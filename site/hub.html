@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Christmas 2026 — North Pole Arcade</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='28' fill='%23e63946'/><polygon points='32,12 37,26 52,26 40,35 45,50 32,41 19,50 24,35 12,26 27,26' fill='%23f6c453'/></svg>" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body class="hub-page">
+  <div class="snow-backdrop" aria-hidden="true"></div>
+  <main class="hub-shell">
+    <header class="hub-header">
+      <div class="hub-eyebrow">RUST &bull; WEBASSEMBLY &bull; WEBGL2</div>
+      <h1 class="hub-title">North Pole Arcade</h1>
+      <p class="hub-subtitle">
+        A winter toybox of tiny, hand-built WebGL games and interactive experiments.
+      </p>
+      <div class="fairy-lights" aria-hidden="true">
+        <span class="bulb b-red"></span>
+        <span class="bulb b-gold"></span>
+        <span class="bulb b-green"></span>
+        <span class="bulb b-ice"></span>
+        <span class="bulb b-red"></span>
+        <span class="bulb b-gold"></span>
+        <span class="bulb b-green"></span>
+        <span class="bulb b-ice"></span>
+      </div>
+    </header>
+
+    <section class="toy-grid" aria-label="Available toys">
+{{TOY_CARDS}}
+    </section>
+
+    <footer class="hub-footer">
+      <span>Built with minimal-dependency Rust &amp; custom low-poly WebGL2.</span>
+    </footer>
+  </main>
+</body>
+</html>

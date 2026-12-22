@@ -1,0 +1,8 @@
+slug = "elf-bowling"
+crate = "elf-bowling"
+title = "Elf Bowling"
+tagline = "Flick a swirled holiday bowling ball down a waxed North Pole lane and scatter ten cheeky low-poly elves."
+badge = "WebGL2 • Low-Poly 3D"
+accent = "#e63946"
+controls_hint = "Drag UP & release to flick (curl left/right for spin) • A/D to slide • R to reset"
+order = 1

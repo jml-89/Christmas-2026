@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>{{TITLE}} — North Pole Arcade</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='28' fill='%23e63946'/><polygon points='32,12 37,26 52,26 40,35 45,50 32,41 19,50 24,35 12,26 27,26' fill='%23f6c453'/></svg>" />
+  <link rel="stylesheet" href="../style.css" />
+</head>
+<body class="toy-page" style="--toy-accent: {{ACCENT}};">
+  <canvas id="game-canvas" aria-label="{{TITLE}} WebGL2 Canvas"></canvas>
+
+  <header class="toy-topbar">
+    <a class="pill-btn" href="../">&larr; Arcade</a>
+    <div class="toy-topbar-title">
+      <span class="toy-topbar-name">{{TITLE}}</span>
+    </div>
+    <div class="toy-topbar-actions">
+      <span id="hud-pins" class="hud-pill">Elves: 10 / 10</span>
+      <button id="btn-reset" class="pill-btn pill-primary" type="button">Reset Rack</button>
+    </div>
+  </header>
+
+  <div class="toy-bottom-hud">
+    <div id="hud-status" class="hud-banner">{{CONTROLS_HINT}}</div>
+  </div>
+
+  <div id="boot-error" class="boot-error" hidden></div>
+
+  <script type="module">
+    import init from "{{MODULE_JS}}";
+
+    async function boot() {
+      try {
+        await init();
+      } catch (err) {
+        console.error(err);
+        const el = document.getElementById("boot-error");
+        el.hidden = false;
+        el.textContent = "Could not start WebGL2 toy: " + (err?.message ?? err);
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
