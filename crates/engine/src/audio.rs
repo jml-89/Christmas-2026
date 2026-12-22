@@ -199,6 +199,29 @@ impl SynthAudio {
         play_tone(ctx, OscillatorType::Sine, base, base * 1.62, now, 0.11, 0.07);
     }
 
+    /// Bouncy arcade pinball BOING-DING when the bowling ball ricochets off a bumper or gift blocker.
+    pub fn play_bumper_boing(&mut self, intensity: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let amp = (0.12 + intensity.clamp(0.0, 1.0) * 0.14).min(0.26);
+        play_tone(ctx, OscillatorType::Triangle, 280.0, 620.0, now, 0.13, amp);
+        play_tone(ctx, OscillatorType::Sine, 880.0, 1320.0, now + 0.02, 0.14, amp * 0.65);
+    }
+
+    /// Crisp upward icy shimmer whoosh when rolling over a turbo boost strip.
+    pub fn play_boost_whoosh(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Triangle, 380.0, 1260.0, now, 0.20, 0.15);
+        play_tone(ctx, OscillatorType::Sine, 760.0, 1760.0, now + 0.03, 0.18, 0.09);
+    }
+
     /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {

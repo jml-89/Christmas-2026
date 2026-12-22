@@ -536,7 +536,7 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 0.45rem;
-  width: min(440px, calc(100vw - 1.5rem));
+  width: min(475px, calc(100vw - 1.5rem));
 }
 
 .timing-meter {

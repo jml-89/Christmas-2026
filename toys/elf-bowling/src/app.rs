@@ -10,11 +10,11 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::controls::{FourTapMeter, TapResult, TapStage};
-use crate::levels::AlleyId;
+use crate::levels::{AlleyId, HazardKind};
 use crate::personality::{BubbleTone, ChatterDirector, profile_for};
 use crate::rules::{RollOutcome, Scoreboard};
 use crate::scene::{self, LEFT_SHOULDER, RIGHT_SHOULDER};
-use crate::sim::{BALL_START_Z, BowlingSim, HEAD_PIN_Z, PIT_BACK_Z, Phase, SimEvent};
+use crate::sim::{BALL_START_Z, BowlingSim, Phase, SimEvent};
 
 struct SnowParticle {
     pos: Vec3,
@@ -44,6 +44,13 @@ struct GpuElfArchetype {
     body: GpuMesh,
     left_arm: GpuMesh,
     right_arm: GpuMesh,
+}
+
+struct GpuHazardMeshes {
+    peppermint_bumper: GpuMesh,
+    crystal_bumper: GpuMesh,
+    moving_gift: GpuMesh,
+    turbo_boost: GpuMesh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,16 +83,17 @@ struct AppState {
     renderer: Renderer,
     audio: SynthAudio,
 
-    // GPU meshes (all 3 alleys pre-uploaded for instant zero-hitch switching!)
-    alley_bundles: [GpuAlleyBundle; 3],
+    // GPU meshes (all 4 alleys & 4 hazard types pre-uploaded for instant zero-hitch switching)
+    alley_bundles: [GpuAlleyBundle; 4],
     elf_archetypes: [GpuElfArchetype; 5],
+    hazard_meshes: GpuHazardMeshes,
     aim_dot_mesh: GpuMesh,
     snow_mesh: GpuMesh,
     spark_mesh: GpuMesh,
 
     // Game & level state
     alley: AlleyId,
-    best_scores: [Option<u16>; 3],
+    best_scores: [Option<u16>; 4],
     sim: BowlingSim,
     scoreboard: Scoreboard,
     meter: FourTapMeter,
@@ -161,6 +169,7 @@ impl AppState {
             upload_alley(AlleyId::PineLodge)?,
             upload_alley(AlleyId::GlacierCavern)?,
             upload_alley(AlleyId::SantasWorkshop)?,
+            upload_alley(AlleyId::CandyChicane)?,
         ];
 
         let upload_elf = |arch: u8| -> Result<GpuElfArchetype, String> {
@@ -179,18 +188,25 @@ impl AppState {
             upload_elf(4)?,
         ];
 
+        let hazard_meshes = GpuHazardMeshes {
+            peppermint_bumper: renderer.upload_mesh(&scene::build_peppermint_bumper())?,
+            crystal_bumper: renderer.upload_mesh(&scene::build_crystal_bumper())?,
+            moving_gift: renderer.upload_mesh(&scene::build_moving_gift_blocker())?,
+            turbo_boost: renderer.upload_mesh(&scene::build_turbo_boost_pad())?,
+        };
+
         let aim_dot_mesh = renderer.upload_mesh(&scene::build_aim_dot())?;
         let snow_mesh = renderer.upload_mesh(&scene::build_snowflake())?;
         let spark_mesh = renderer.upload_mesh(&scene::build_spark_particle())?;
 
         let mut snow_rng = Rng::new(2026_1225);
-        let mut snow = Vec::with_capacity(95);
-        for _ in 0..95 {
+        let mut snow = Vec::with_capacity(110);
+        for _ in 0..110 {
             snow.push(SnowParticle {
                 pos: Vec3::new(
-                    snow_rng.range_f32(-6.8, 6.8),
-                    snow_rng.range_f32(0.4, 7.6),
-                    snow_rng.range_f32(-17.5, 3.2),
+                    snow_rng.range_f32(-8.0, 8.0),
+                    snow_rng.range_f32(0.4, 8.2),
+                    snow_rng.range_f32(-27.0, 3.5),
                 ),
                 fall_speed: snow_rng.range_f32(0.55, 1.35),
                 drift_phase: snow_rng.range_f32(0.0, std::f32::consts::TAU),
@@ -201,11 +217,12 @@ impl AppState {
             load_best_score(&window, AlleyId::PineLodge),
             load_best_score(&window, AlleyId::GlacierCavern),
             load_best_score(&window, AlleyId::SantasWorkshop),
+            load_best_score(&window, AlleyId::CandyChicane),
         ];
 
         let initial_alley = AlleyId::PineLodge;
         let mut sim = BowlingSim::new(2026);
-        sim.set_oil_profile(initial_alley.oil_profile());
+        sim.set_alley(initial_alley);
 
         let mut state = Self {
             window,
@@ -215,6 +232,7 @@ impl AppState {
             audio: SynthAudio::new(),
             alley_bundles,
             elf_archetypes,
+            hazard_meshes,
             aim_dot_mesh,
             snow_mesh,
             spark_mesh,
@@ -235,7 +253,7 @@ impl AppState {
             hitstop_used_this_roll: false,
             trail_timer: 0.0,
             snow,
-            fx: Vec::with_capacity(120),
+            fx: Vec::with_capacity(140),
             fx_rng: Rng::new(2026_777),
             last_time_ms: None,
             last_hud_pins: String::new(),
@@ -252,7 +270,7 @@ impl AppState {
 
     fn select_alley(&mut self, alley: AlleyId) {
         self.alley = alley;
-        self.sim.set_oil_profile(alley.oil_profile());
+        self.sim.set_alley(alley);
         self.sync_alley_button();
         self.new_game();
     }
@@ -266,7 +284,10 @@ impl AppState {
             btn.set_text_content(Some(&format!("Alley: {} ▸", self.alley.name())));
             let _ = btn.set_attribute(
                 "title",
-                &format!("{} — Click or press 1/2/3 to switch alley", self.alley.subtitle()),
+                &format!(
+                    "{} — Click or press 1-4 to switch alley",
+                    self.alley.subtitle()
+                ),
             );
         }
     }
@@ -361,6 +382,7 @@ impl AppState {
             "1" => self.select_alley(AlleyId::PineLodge),
             "2" => self.select_alley(AlleyId::GlacierCavern),
             "3" => self.select_alley(AlleyId::SantasWorkshop),
+            "4" => self.select_alley(AlleyId::CandyChicane),
             "r" | "R" => self.new_game(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -382,7 +404,7 @@ impl AppState {
             let spd = self.fx_rng.range_f32(1.4, 3.8) * (0.6 + intensity * 0.6);
             let vy = self.fx_rng.range_f32(1.8, 4.6);
             self.fx.push(FxParticle {
-                pos: origin + Vec3::new(0.0, 0.25, 0.0),
+                pos: origin + Vec3::new(0.0, 0.22, 0.0),
                 vel: Vec3::new(ang.cos() * spd, vy, ang.sin() * spd),
                 color: palette[i % palette.len()],
                 scale: self.fx_rng.range_f32(0.55, 1.15),
@@ -402,15 +424,16 @@ impl AppState {
             [0.42, 0.86, 1.0],
             [0.98, 0.98, 1.0],
         ];
+        let head_z = self.sim.layout.head_pin_z;
         for i in 0..count {
             if self.fx.len() >= 220 {
                 self.fx.remove(0);
             }
             let x = self.fx_rng.range_f32(-1.45, 1.45);
-            let z = self.fx_rng.range_f32(-13.9, -12.0);
+            let z = self.fx_rng.range_f32(head_z - 1.7, head_z + 0.3);
             let vx = self.fx_rng.range_f32(-1.8, 1.8);
             let vy = self.fx_rng.range_f32(3.2, 6.2);
-            let vz = self.fx_rng.range_f32(-1.4, 2.0);
+            let vz = self.fx_rng.range_f32(-1.6, 2.0);
             let life = self.fx_rng.range_f32(1.4, 2.3);
             self.fx.push(FxParticle {
                 pos: Vec3::new(x, 1.65, z),
@@ -441,7 +464,6 @@ impl AppState {
         };
         self.last_time_ms = Some(now_ms);
 
-        // Micro slow-motion accent on booming pocket hits so you savor the pin scatter!
         let sim_dt = if self.hitstop_timer > 0.0 {
             self.hitstop_timer = (self.hitstop_timer - raw_dt).max(0.0);
             raw_dt * 0.42
@@ -449,27 +471,25 @@ impl AppState {
             raw_dt
         };
 
-        // Advance the 4-tap golf meter while aiming and sync the ball's approach X
         if self.sim.phase == Phase::Aiming {
             self.meter.advance(raw_dt);
             self.sim.set_start_x(self.meter.current_x());
         }
 
-        // Fixed-timestep physics update
         let prev_phase = self.sim.phase;
         let sim = &mut self.sim;
         self.timestep.advance(sim_dt, |dt| sim.step(dt));
 
-        // Update speech bubble chatter & elf voice cues
         self.chatter.tick(raw_dt);
         let standing_ids = self.standing_elf_ids();
+        let panic_z = self.sim.layout.head_pin_z + 6.5;
         match self.sim.phase {
             Phase::Aiming => {
                 self.chatter.maybe_idle_quip(&standing_ids);
             }
             Phase::Rolling => {
                 if !self.sim.ball.in_gutter
-                    && self.sim.ball.pos.z < -4.8
+                    && self.sim.ball.pos.z < panic_z
                     && self.sim.impacts == 0
                 {
                     if let Some(elf_id) = self.chatter.trigger_panic(&standing_ids) {
@@ -480,7 +500,6 @@ impl AppState {
             Phase::Result => {}
         }
 
-        // Drain physics events -> audio, impact sparkles, speech yelps, camera shake & hitstop!
         let events = self.sim.drain_events();
         for ev in events {
             match ev {
@@ -506,6 +525,15 @@ impl AppState {
                 SimEvent::KickbackHit { intensity } => {
                     self.audio.play_pin_hit(intensity * 0.72, -0.65, false);
                 }
+                SimEvent::BumperHit { intensity, pos } => {
+                    self.audio.play_bumper_boing(intensity);
+                    self.spawn_impact_sparks(pos, 10, intensity);
+                    self.cam_shake = (self.cam_shake + intensity * 0.06).min(0.10);
+                }
+                SimEvent::BoostPad { pos } => {
+                    self.audio.play_boost_whoosh();
+                    self.spawn_impact_sparks(pos, 12, 0.9);
+                }
                 SimEvent::GutterEntered => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     if let Some(elf_id) = self.chatter.trigger_gutter_taunt(&standing_ids) {
@@ -515,11 +543,10 @@ impl AppState {
             }
         }
 
-        // Subtle frost/magic hook trail when ball bites on the dry backend with high spin
         let rolling_on_wood = self.sim.phase == Phase::Rolling
             && self.sim.ball.grounded
             && !self.sim.ball.in_gutter
-            && self.sim.ball.pos.z > PIT_BACK_Z + 0.35;
+            && self.sim.ball.pos.z > self.sim.layout.deck_end_z;
         let speed_norm = (self.sim.ball.vel.length() / 14.5).clamp(0.0, 1.0);
         self.audio.set_roll_rumble(speed_norm, rolling_on_wood);
 
@@ -531,11 +558,7 @@ impl AppState {
                 if self.fx.len() < 180 {
                     self.fx.push(FxParticle {
                         pos: self.sim.ball.pos
-                            + Vec3::new(
-                                self.fx_rng.range_f32(-0.07, 0.07),
-                                -0.10,
-                                0.12,
-                            ),
+                            + Vec3::new(self.fx_rng.range_f32(-0.07, 0.07), -0.10, 0.12),
                         vel: Vec3::new(
                             self.fx_rng.range_f32(-0.35, 0.35),
                             self.fx_rng.range_f32(0.35, 0.95),
@@ -552,7 +575,6 @@ impl AppState {
             }
         }
 
-        // Record roll in the 10-frame scoreboard when physics settles into Result
         if prev_phase == Phase::Rolling && self.sim.phase == Phase::Result && !self.roll_recorded {
             let knocked = self.sim.knocked_this_roll();
             let outcome = self.scoreboard.record_roll(knocked);
@@ -586,13 +608,12 @@ impl AppState {
             }
         }
 
-        // Update drifting ambient snow & dynamic FX particles
         let t = self.sim.elapsed;
         for flake in &mut self.snow {
             flake.pos.y -= flake.fall_speed * raw_dt;
             flake.pos.x += (t * 0.9 + flake.drift_phase).sin() * 0.35 * raw_dt;
             if flake.pos.y < 0.05 {
-                flake.pos.y = 7.5;
+                flake.pos.y = 8.0;
             }
         }
         for p in &mut self.fx {
@@ -608,32 +629,41 @@ impl AppState {
         }
         self.fx.retain(|p| p.ttl > 0.0);
 
-        // Decay camera shake cleanly
         self.cam_shake = (self.cam_shake - raw_dt * 0.55).max(0.0);
 
-        // Smooth follow camera (cleanly frames the entire bowling ball & shadow above the 4-tap meter)
+        // Adaptive follow camera: slightly elevated vantage on long curved lanes so the full bend reads clearly,
+        // and lingers cleanly in front of the open archway so you watch balls & elves sail into the yonder!
+        let layout = self.sim.layout;
+        let is_curved = layout.curve_amp.abs() > 0.05;
         let (desired_pos, desired_target) = match self.sim.phase {
-            Phase::Aiming => (
-                Vec3::new(self.sim.start_x * 0.36, 2.38, 5.55),
-                Vec3::new(self.sim.start_x * 0.20, 0.22, -6.2),
-            ),
+            Phase::Aiming => {
+                let aim_y = if is_curved { 2.68 } else { 2.38 };
+                let aim_z = if is_curved { 5.75 } else { 5.55 };
+                let look_z = layout.head_pin_z * 0.52;
+                let look_x = layout.center_x(look_z) * 0.45 + self.sim.start_x * 0.18;
+                (
+                    Vec3::new(self.sim.start_x * 0.35 + look_x * 0.18, aim_y, aim_z),
+                    Vec3::new(look_x, 0.20, look_z),
+                )
+            }
             Phase::Rolling => {
                 let bz = self.sim.ball.pos.z;
-                let follow_z = (bz + 3.6).clamp(HEAD_PIN_Z + 4.4, BALL_START_Z + 3.8);
-                let follow_x = self.sim.ball.pos.x * 0.42;
-                let follow_y = 2.15 + ((BALL_START_Z - bz) / 14.0).clamp(0.0, 1.0) * 0.45;
+                let lane_len = (BALL_START_Z - layout.head_pin_z).max(8.0);
+                let follow_z = (bz + 3.7).clamp(layout.head_pin_z + 4.5, BALL_START_Z + 4.0);
+                let follow_x = self.sim.ball.pos.x * 0.55;
+                let follow_y = 2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45;
                 (
                     Vec3::new(follow_x, follow_y, follow_z),
                     Vec3::new(
-                        self.sim.ball.pos.x * 0.25,
-                        0.45,
-                        (bz - 4.2).max(HEAD_PIN_Z - 1.2),
+                        self.sim.ball.pos.x * 0.35,
+                        0.42,
+                        (bz - 4.4).max(layout.head_pin_z - 3.0),
                     ),
                 )
             }
             Phase::Result => (
-                Vec3::new(0.65 * (t * 0.45).sin(), 2.40, HEAD_PIN_Z + 4.4),
-                Vec3::new(0.0, 0.42, HEAD_PIN_Z - 0.7),
+                Vec3::new(0.70 * (t * 0.45).sin(), 2.48, layout.head_pin_z + 4.8),
+                Vec3::new(0.0, 0.38, layout.head_pin_z - 2.2),
             ),
         };
         let cam_lerp = (1.0 - (-5.4 * raw_dt).exp()).clamp(0.0, 1.0);
@@ -865,15 +895,13 @@ impl AppState {
             if elf.removed {
                 continue;
             }
-            // Project a point just above the speaking elf's hat into screen CSS pixels
             let head_world = elf.com + Vec3::new(0.0, 0.72, 0.0);
             let clip = view_proj * Vec4::new(head_world.x, head_world.y, head_world.z, 1.0);
             if clip.w <= 0.1 {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(130.0, (vw - 130.0).max(130.0));
-            // Offset second simultaneous bubble slightly higher so two bubbles never overlap
+            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(150.0, (vw - 150.0).max(150.0));
             let py = (((1.0 - (ndc.y * 0.5 + 0.5)) * vh) - 10.0 - (slot_idx as f32) * 34.0)
                 .clamp(138.0, (vh - 165.0).max(138.0));
 
@@ -896,11 +924,12 @@ impl AppState {
     }
 
     fn current_elf_mood(&self) -> ElfMood {
+        let panic_z = self.sim.layout.head_pin_z + 6.5;
         match self.sim.phase {
             Phase::Rolling => {
                 if self.sim.ball.in_gutter {
                     ElfMood::Taunt
-                } else if self.sim.ball.pos.z < -4.2 && self.sim.impacts == 0 {
+                } else if self.sim.ball.pos.z < panic_z && self.sim.impacts == 0 {
                     ElfMood::Panic
                 } else {
                     ElfMood::Idle
@@ -945,12 +974,11 @@ impl AppState {
 
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
         let proj =
-            glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 85.0);
+            glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 95.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
         let visuals = self.alley.visuals();
-        // Gentle cozy warm fairy-light twinkle on point lights
         let twinkle_a = 0.90 + 0.14 * (t * 2.4).sin();
         let twinkle_b = 0.90 + 0.14 * (t * 3.1 + 1.4).sin();
         let mut point_col = visuals.point_col;
@@ -977,7 +1005,6 @@ impl AppState {
 
         let bundle = &self.alley_bundles[self.alley as usize];
 
-        // Static alley world diorama
         self.renderer.draw_mesh(
             &bundle.world,
             Mat4::IDENTITY,
@@ -986,7 +1013,6 @@ impl AppState {
             0.0,
         );
 
-        // Glowing festive fairy lights / ice crystals
         let light_pulse = 0.88 + 0.12 * (t * 2.8).sin();
         self.renderer.draw_mesh(
             &bundle.lights,
@@ -996,8 +1022,11 @@ impl AppState {
             0.94,
         );
 
-        // Shimmering translucent northern lights aurora curtain across the starry backdrop
-        let aurora_sway = Mat4::from_translation(Vec3::new((t * 0.35).sin() * 0.8, (t * 0.5).cos() * 0.25, 0.0));
+        let aurora_sway = Mat4::from_translation(Vec3::new(
+            (t * 0.35).sin() * 0.8,
+            (t * 0.5).cos() * 0.25,
+            0.0,
+        ));
         self.renderer.draw_translucent(
             &bundle.aurora,
             aurora_sway,
@@ -1006,25 +1035,82 @@ impl AppState {
             visuals.aurora_alpha * (0.85 + 0.15 * (t * 1.1).sin()),
         );
 
+        // Draw interactive lane hazards (bumpers, sliding gift blocker, glowing turbo boost pads!)
+        let layout = self.sim.layout;
+        for h in &self.sim.hazards {
+            let hx = h.world_x(&layout, t);
+            let model = Mat4::from_translation(Vec3::new(hx, 0.0, h.z));
+            match h.kind {
+                HazardKind::PeppermintBumper => {
+                    self.renderer
+                        .draw_shadow(&self.hazard_meshes.peppermint_bumper, model, 0.0);
+                    let pulse = 1.0 + 0.03 * (t * 4.0 + h.z).sin();
+                    let m = model * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
+                    self.renderer.draw_mesh(
+                        &self.hazard_meshes.peppermint_bumper,
+                        m,
+                        [1.0, 1.0, 1.0],
+                        0.45,
+                        0.08,
+                    );
+                }
+                HazardKind::CrystalBumper => {
+                    self.renderer
+                        .draw_shadow(&self.hazard_meshes.crystal_bumper, model, 0.0);
+                    let spin = Mat4::from_rotation_y(t * 0.8 + h.z);
+                    self.renderer.draw_mesh(
+                        &self.hazard_meshes.crystal_bumper,
+                        model * spin,
+                        [1.0, 1.0, 1.0],
+                        0.65,
+                        0.28,
+                    );
+                }
+                HazardKind::MovingGift => {
+                    self.renderer
+                        .draw_shadow(&self.hazard_meshes.moving_gift, model, 0.0);
+                    self.renderer.draw_mesh(
+                        &self.hazard_meshes.moving_gift,
+                        model,
+                        [1.0, 1.0, 1.0],
+                        0.28,
+                        0.05,
+                    );
+                }
+                HazardKind::TurboBoost => {
+                    let glow = 0.82 + 0.18 * (t * 6.5).sin();
+                    self.renderer.draw_mesh(
+                        &self.hazard_meshes.turbo_boost,
+                        model,
+                        [glow, 1.0, 1.0],
+                        0.3,
+                        0.82,
+                    );
+                }
+            }
+        }
+
         let mood = self.current_elf_mood();
         let ball_pos = self.sim.ball.pos;
         let ball_rolling = self.sim.phase == Phase::Rolling;
 
-        // Ground shadows for active elves & ball
+        // Ground shadows for active elves & ball (projected onto deck y=0 or yonder snow y=-0.14)
         for elf in &self.sim.elves {
             if elf.removed {
                 continue;
             }
             let body_mat = elf_body_matrix(elf, t, mood, ball_pos, ball_rolling);
             let arch = &self.elf_archetypes[(elf.variant as usize) % self.elf_archetypes.len()];
-            self.renderer.draw_shadow(&arch.body, body_mat, 0.0);
+            let ground_y = if elf.com.z < layout.deck_end_z { -0.14 } else { 0.0 };
+            self.renderer.draw_shadow(&arch.body, body_mat, ground_y);
         }
         let ball_model = Mat4::from_rotation_translation(self.sim.ball.rot, self.sim.ball.pos);
         if !self.sim.ball.in_gutter {
-            self.renderer.draw_shadow(&bundle.ball, ball_model, 0.0);
+            let ground_y = if self.sim.ball.pos.z < layout.deck_end_z { -0.14 } else { 0.0 };
+            self.renderer.draw_shadow(&bundle.ball, ball_model, ground_y);
         }
 
-        // Draw articulated elves (body + animated left & right arms!)
+        // Draw articulated elves
         for elf in &self.sim.elves {
             if elf.removed {
                 continue;
@@ -1043,28 +1129,32 @@ impl AppState {
                 .draw_mesh(&arch.right_arm, r_mat, [1.0, 1.0, 1.0], 0.12, 0.0);
         }
 
-        // Draw themed swirled bowling ball
         self.renderer
             .draw_mesh(&bundle.ball, ball_model, [1.0, 1.0, 1.0], 0.72, 0.0);
 
-        // Live 3D diegetic aim / curve / power preview dots during 4-tap aiming
+        // Live 3D aim / hook / bank-shot preview dots during 4-tap aiming
         if self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over() {
             let preview_cmd = self.meter.preview_command();
             let stage = self.meter.stage();
             let (dot_count, tint) = match stage {
-                TapStage::Position => (6, [0.75, 0.92, 1.0]),
-                TapStage::Direction => (15, [1.0, 0.94, 0.55]),
-                TapStage::Spin => (16, [0.45, 0.98, 0.72]),
+                TapStage::Position => (7, [0.75, 0.92, 1.0]),
+                TapStage::Direction => (18, [1.0, 0.94, 0.55]),
+                TapStage::Spin => (20, [0.45, 0.98, 0.72]),
                 TapStage::Power => {
-                    let count = (6.0 + preview_cmd.power * 11.0).round() as usize;
+                    let count = (8.0 + preview_cmd.power * 13.0).round() as usize;
                     let hot = preview_cmd.power;
                     (count, [1.0, 1.0 - hot * 0.55, 0.25])
                 }
             };
-            let pts =
-                BowlingSim::predict_preview_points_with_oil(preview_cmd, dot_count, self.sim.oil);
+            let pts = BowlingSim::predict_preview_points_for_alley(
+                preview_cmd,
+                dot_count,
+                self.sim.oil,
+                self.sim.layout,
+                &self.sim.hazards,
+            );
             for (idx, pt) in pts.iter().enumerate() {
-                let scale = (1.0 - (idx as f32) * 0.035).max(0.45);
+                let scale = (1.0 - (idx as f32) * 0.028).max(0.42);
                 let dot_model =
                     Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
                 self.renderer
@@ -1072,7 +1162,6 @@ impl AppState {
             }
         }
 
-        // Dynamic impact sparks, hook trail & strike confetti particles
         for p in &self.fx {
             let life_frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.35 + 0.65 * life_frac);
@@ -1087,7 +1176,6 @@ impl AppState {
                 .draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.92);
         }
 
-        // Ambient drifting snow / golden workshop sparkles
         for flake in &self.snow {
             let m = Mat4::from_translation(flake.pos);
             self.renderer
@@ -1109,7 +1197,6 @@ fn elf_body_matrix(
         let base = elf.boots_pos();
         let style = profile_for(elf.id).idle_style;
 
-        // Subtle head/body look-at yaw toward the approaching bowling ball!
         let look_yaw = if ball_rolling && ball_pos.z > elf.com.z {
             let to_ball = ball_pos - elf.com;
             to_ball.x.atan2(to_ball.z).clamp(-0.55, 0.55)
@@ -1161,10 +1248,8 @@ fn elf_body_matrix(
     }
 }
 
-/// Expressive articulated arm rotations (local shoulder pivot, arm hangs down -Y at 0 rad).
 fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (Quat, Quat) {
     if elf.hit || elf.knocked {
-        // Flail arms dynamically while cartwheeling through the air!
         let flail = (elf.ang_vel.length() * 0.15).clamp(0.4, 2.2);
         let wave = (elapsed * 18.0 + elf.idle_phase).sin() * 0.45 * flail;
         let l = Quat::from_rotation_z(-1.55 - wave) * Quat::from_rotation_x(0.35);
@@ -1176,14 +1261,12 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
     match mood {
         ElfMood::Idle => match style {
             0 => {
-                // Friendly right-hand wave!
                 let wave = (elapsed * 5.2 + elf.idle_phase).sin() * 0.32;
                 let l = Quat::from_rotation_z(-0.42);
                 let r = Quat::from_rotation_z(2.25 + wave) * Quat::from_rotation_x(-0.2);
                 (l, r)
             }
             1 => {
-                // Cheeky relaxed sway
                 let s = (elapsed * 2.8 + elf.idle_phase).sin() * 0.25;
                 (
                     Quat::from_rotation_z(-0.55 + s) * Quat::from_rotation_x(0.25),
@@ -1191,7 +1274,6 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
                 )
             }
             _ => {
-                // Bouncy cheering stance
                 let b = (elapsed * 4.4 + elf.idle_phase).sin().abs() * 0.45;
                 (
                     Quat::from_rotation_z(-0.75 - b),
@@ -1200,7 +1282,6 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
             }
         },
         ElfMood::Panic => {
-            // Both arms thrown straight overhead waving frantically in terror!
             let flap = (elapsed * 24.0 + elf.idle_phase).sin() * 0.35;
             (
                 Quat::from_rotation_z(-2.72 + flap) * Quat::from_rotation_x(-0.2),
@@ -1208,7 +1289,6 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
             )
         }
         ElfMood::Taunt => {
-            // Mocking celebratory jumping-jacks!
             let jack = ((elapsed * 8.8 + elf.idle_phase).sin() * 0.5 + 0.5) * 1.9;
             (
                 Quat::from_rotation_z(-0.65 - jack),
@@ -1248,7 +1328,6 @@ pub fn run() -> Result<(), String> {
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
     };
 
-    // Canvas pointer tap for the 4-tap golf meter & result continuation
     {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
@@ -1262,7 +1341,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // Prevent browser context menu on right-click step-back
     {
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             ev.prevent_default();
@@ -1273,7 +1351,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // Keyboard controls
     {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
@@ -1286,7 +1363,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // Alley switcher button
     if let Some(btn) = document.get_element_by_id("btn-alley") {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
@@ -1301,7 +1377,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // New Game button
     if let Some(btn) = document.get_element_by_id("btn-reset") {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
@@ -1316,7 +1391,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // SFX Mute toggle button
     if let Some(btn) = document.get_element_by_id("btn-mute") {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
@@ -1331,7 +1405,6 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // requestAnimationFrame loop
     let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
     let raf_clone = Rc::clone(&raf_cell);
     let win_loop = window.clone();
