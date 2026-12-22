@@ -1,3 +1,5 @@
+pub mod controls;
+pub mod rules;
 pub mod scene;
 pub mod sim;
 

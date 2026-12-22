@@ -25,21 +25,21 @@ pub fn build_north_pole_alley() -> MeshData {
     // Wide snowy winter clearing surrounding the alley
     mb.add_box(Vec3::new(0.0, -0.22, -6.5), Vec3::new(36.0, 0.32, 34.0), SNOW_WHITE);
 
-    // Tapered low-poly snow mounds flanking the lane
+    // Tapered low-poly snow mounds flanking the lane (kept cleanly outside pit bounds)
     let mounds = [
-        (Vec3::new(-4.8, -0.06, -3.5), 3.4, 2.0, 0.32),
-        (Vec3::new(5.2, -0.06, -5.0), 3.7, 2.2, 0.38),
-        (Vec3::new(-5.5, -0.06, -13.5), 4.2, 2.4, 0.52),
-        (Vec3::new(5.8, -0.06, -14.2), 4.3, 2.5, 0.56),
-        (Vec3::new(0.0, -0.06, -20.5), 9.5, 6.2, 0.78),
+        (Vec3::new(-5.2, -0.06, -3.5), 3.3, 1.9, 0.32),
+        (Vec3::new(5.4, -0.06, -5.0), 3.5, 2.1, 0.38),
+        (Vec3::new(-5.8, -0.06, -13.5), 3.9, 2.2, 0.52),
+        (Vec3::new(6.0, -0.06, -14.2), 4.0, 2.3, 0.56),
+        (Vec3::new(0.0, -0.06, -24.5), 9.5, 6.2, 0.78),
     ];
     for (pos, r_bot, r_top, h) in mounds {
         mb.add_cylinder(pos, r_bot, r_top, h, 7, SNOW_BLUE);
     }
 
-    // Waxed wooden bowling lane planks (alternating honey & maple strips)
-    let lane_len = 18.0; // z from +3.0 to -15.0
-    let lane_center_z = -6.0;
+    // Waxed wooden bowling lane planks (z from +3.0 to -15.05 so pit deck meets the lodge cleanly)
+    let lane_len = 18.05;
+    let lane_center_z = -6.025;
     let planks = 8;
     let plank_w = (LANE_HALF_WIDTH * 2.0) / (planks as f32);
     for i in 0..planks {
@@ -51,6 +51,12 @@ pub fn build_north_pole_alley() -> MeshData {
             col,
         );
     }
+    // Dark recessed pin-pit apron behind the wood deck right up to the lodge curtain
+    mb.add_box(
+        Vec3::new(0.0, -0.075, PIT_BACK_Z - 0.1),
+        Vec3::new(PIT_HALF_WIDTH * 2.0, 0.05, 0.75),
+        GUTTER_DARK,
+    );
 
     // Foul line & golden target arrows on the lane
     mb.add_box(

@@ -1,0 +1,313 @@
+use web_sys::{
+    AudioBuffer, AudioContext, BiquadFilterNode, BiquadFilterType, GainNode, OscillatorType,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub enum FanfareKind {
+    Strike,
+    Spare,
+    Gutter,
+    GameOver,
+}
+
+/// Zero-asset procedural Web Audio synthesizer for arcade tones, rolling wood rumble,
+/// wooden pin clacks, pitched elf yelps, and holiday fanfares.
+pub struct SynthAudio {
+    ctx: Option<AudioContext>,
+    noise_buf: Option<AudioBuffer>,
+    roll_gain: Option<GainNode>,
+    roll_filter: Option<BiquadFilterNode>,
+    muted: bool,
+    last_hit_time: f64,
+    last_yelp_time: f64,
+}
+
+impl SynthAudio {
+    pub fn new() -> Self {
+        Self {
+            ctx: None,
+            noise_buf: None,
+            roll_gain: None,
+            roll_filter: None,
+            muted: false,
+            last_hit_time: -1.0,
+            last_yelp_time: -1.0,
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn toggle_mute(&mut self) -> bool {
+        self.muted = !self.muted;
+        if self.muted {
+            self.set_roll_rumble(0.0, false);
+        }
+        self.muted
+    }
+
+    /// Lazily create & resume the Web Audio context on first user gesture.
+    pub fn unlock(&mut self) {
+        if self.ctx.is_none() {
+            if let Ok(ctx) = AudioContext::new() {
+                self.noise_buf = create_noise_buffer(&ctx);
+                if let Some((gain, filter)) = create_roll_loop(&ctx, self.noise_buf.as_ref()) {
+                    self.roll_gain = Some(gain);
+                    self.roll_filter = Some(filter);
+                }
+                self.ctx = Some(ctx);
+            }
+        }
+        if let Some(ctx) = &self.ctx {
+            let _ = ctx.resume();
+        }
+    }
+
+    /// Rising crisp arcade click when locking Position (0), Aim (1), Spin (2), and Power/Launch (3).
+    pub fn play_meter_lock(&mut self, stage: u8) {
+        if self.muted {
+            return;
+        }
+        self.unlock();
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+
+        match stage {
+            0 => play_tone(ctx, OscillatorType::Triangle, 440.0, 520.0, now, 0.08, 0.14),
+            1 => play_tone(ctx, OscillatorType::Triangle, 554.37, 622.0, now, 0.08, 0.15),
+            2 => play_tone(ctx, OscillatorType::Triangle, 659.25, 740.0, now, 0.09, 0.16),
+            _ => {
+                // Launch whoosh + bright confirmation chord
+                play_tone(ctx, OscillatorType::Triangle, 523.25, 880.0, now, 0.14, 0.16);
+                play_tone(ctx, OscillatorType::Sine, 783.99, 1046.5, now + 0.03, 0.14, 0.12);
+            }
+        }
+    }
+
+    /// Continuous low-pass filtered wood rumble while the bowling ball rolls down the lane.
+    pub fn set_roll_rumble(&mut self, speed_norm: f32, active: bool) {
+        let Some(ctx) = &self.ctx else { return };
+        let (Some(gain), Some(filter)) = (&self.roll_gain, &self.roll_filter) else {
+            return;
+        };
+        let now = ctx.current_time();
+        let target_gain = if active && !self.muted {
+            (speed_norm.clamp(0.0, 1.0) * 0.16).max(0.015)
+        } else {
+            0.0
+        };
+        let target_freq = 110.0 + speed_norm.clamp(0.0, 1.0) * 190.0;
+        let _ = gain.gain().set_target_at_time(target_gain, now, 0.04);
+        let _ = filter.frequency().set_target_at_time(target_freq, now, 0.05);
+    }
+
+    /// Crisp wooden pin-clack + occasional cartoon elf yelp on heavy impacts.
+    pub fn play_pin_hit(&mut self, intensity: f32, pitch_jitter: f32, with_yelp: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_hit_time < 0.028 {
+            return;
+        }
+        self.last_hit_time = now;
+
+        let amp = (0.08 + intensity.clamp(0.0, 1.0) * 0.24).min(0.32);
+
+        // Resonant wooden clack: short bandpass noise burst + woody sine knock
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 1150.0 + pitch_jitter * 380.0, 2.8, now, 0.075, amp);
+        }
+        play_tone(
+            ctx,
+            OscillatorType::Triangle,
+            240.0 + pitch_jitter * 90.0,
+            120.0,
+            now,
+            0.065,
+            amp * 0.75,
+        );
+
+        // Cheeky pitched elf yelp ("wheee!" / "eek!") on ball-elf impacts, lightly throttled
+        if with_yelp && intensity > 0.28 && (now - self.last_yelp_time) > 0.13 {
+            self.last_yelp_time = now;
+            let base = 680.0 + pitch_jitter.abs() * 340.0;
+            play_tone(
+                ctx,
+                OscillatorType::Sine,
+                base,
+                base * 1.48,
+                now + 0.01,
+                0.13,
+                0.11,
+            );
+            play_tone(
+                ctx,
+                OscillatorType::Triangle,
+                base * 1.48,
+                base * 0.92,
+                now + 0.13,
+                0.11,
+                0.08,
+            );
+        }
+    }
+
+    /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.
+    pub fn play_fanfare(&mut self, kind: FanfareKind) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+
+        match kind {
+            FanfareKind::Strike => {
+                // Sparkling sleigh-bell major9 fanfare
+                let notes = [523.25_f32, 659.25, 783.99, 1046.5, 1174.66, 1318.5];
+                for (i, &freq) in notes.iter().enumerate() {
+                    let t = now + (i as f64) * 0.065;
+                    play_tone(ctx, OscillatorType::Triangle, freq, freq, t, 0.28, 0.15);
+                    play_tone(ctx, OscillatorType::Sine, freq * 2.0, freq * 2.0, t, 0.18, 0.06);
+                }
+                // High shimmer bell jingle
+                if let Some(buf) = &self.noise_buf {
+                    play_noise_burst(ctx, buf, 5400.0, 5.0, now + 0.05, 0.22, 0.09);
+                }
+            }
+            FanfareKind::Spare => {
+                let notes = [523.25_f32, 659.25, 783.99, 1046.5];
+                for (i, &freq) in notes.iter().enumerate() {
+                    let t = now + (i as f64) * 0.075;
+                    play_tone(ctx, OscillatorType::Triangle, freq, freq, t, 0.22, 0.13);
+                }
+            }
+            FanfareKind::Gutter => {
+                // Goofy descending wah-wah
+                play_tone(ctx, OscillatorType::Sawtooth, 311.13, 293.66, now, 0.20, 0.075);
+                play_tone(ctx, OscillatorType::Sawtooth, 277.18, 220.0, now + 0.21, 0.36, 0.075);
+            }
+            FanfareKind::GameOver => {
+                let notes = [523.25_f32, 659.25, 783.99, 659.25, 1046.5];
+                for (i, &freq) in notes.iter().enumerate() {
+                    let t = now + (i as f64) * 0.10;
+                    play_tone(ctx, OscillatorType::Triangle, freq, freq, t, 0.32, 0.14);
+                }
+            }
+        }
+    }
+}
+
+impl Default for SynthAudio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn play_tone(
+    ctx: &AudioContext,
+    osc_type: OscillatorType,
+    start_freq: f32,
+    end_freq: f32,
+    start_time: f64,
+    duration: f64,
+    peak_gain: f32,
+) {
+    let Ok(osc) = ctx.create_oscillator() else { return };
+    let Ok(gain) = ctx.create_gain() else { return };
+    osc.set_type(osc_type);
+    let _ = osc.frequency().set_value_at_time(start_freq, start_time);
+    if (end_freq - start_freq).abs() > 0.1 {
+        let _ = osc
+            .frequency()
+            .exponential_ramp_to_value_at_time(end_freq.max(20.0), start_time + duration);
+    }
+
+    let _ = gain.gain().set_value_at_time(0.0001, start_time);
+    let _ = gain
+        .gain()
+        .linear_ramp_to_value_at_time(peak_gain, start_time + 0.01);
+    let _ = gain
+        .gain()
+        .exponential_ramp_to_value_at_time(0.0001, start_time + duration);
+
+    let _ = osc.connect_with_audio_node(&gain);
+    let _ = gain.connect_with_audio_node(&ctx.destination());
+    let _ = osc.start_with_when(start_time);
+    let _ = osc.stop_with_when(start_time + duration + 0.02);
+}
+
+fn play_noise_burst(
+    ctx: &AudioContext,
+    buf: &AudioBuffer,
+    center_freq: f32,
+    q: f32,
+    start_time: f64,
+    duration: f64,
+    peak_gain: f32,
+) {
+    let Ok(src) = ctx.create_buffer_source() else { return };
+    let Ok(filter) = ctx.create_biquad_filter() else { return };
+    let Ok(gain) = ctx.create_gain() else { return };
+
+    src.set_buffer(Some(buf));
+    filter.set_type(BiquadFilterType::Bandpass);
+    let _ = filter.frequency().set_value_at_time(center_freq, start_time);
+    let _ = filter.q().set_value_at_time(q, start_time);
+
+    let _ = gain.gain().set_value_at_time(peak_gain, start_time);
+    let _ = gain
+        .gain()
+        .exponential_ramp_to_value_at_time(0.0001, start_time + duration);
+
+    let _ = src.connect_with_audio_node(&filter);
+    let _ = filter.connect_with_audio_node(&gain);
+    let _ = gain.connect_with_audio_node(&ctx.destination());
+    let _ = src.start_with_when(start_time);
+    #[allow(deprecated)]
+    let _ = src.stop_with_when(start_time + duration + 0.02);
+}
+
+fn create_noise_buffer(ctx: &AudioContext) -> Option<AudioBuffer> {
+    let sample_rate = ctx.sample_rate();
+    let len = (sample_rate * 1.2) as u32;
+    let buf = ctx.create_buffer(1, len, sample_rate).ok()?;
+    let mut data = vec![0.0_f32; len as usize];
+    let mut seed: u32 = 0x5EED_CAFE;
+    for s in &mut data {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let norm = (seed as f32) / (u32::MAX as f32);
+        *s = norm * 2.0 - 1.0;
+    }
+    let _ = buf.copy_to_channel(&data, 0);
+    Some(buf)
+}
+
+fn create_roll_loop(
+    ctx: &AudioContext,
+    buf: Option<&AudioBuffer>,
+) -> Option<(GainNode, BiquadFilterNode)> {
+    let buf = buf?;
+    let src = ctx.create_buffer_source().ok()?;
+    let filter = ctx.create_biquad_filter().ok()?;
+    let gain = ctx.create_gain().ok()?;
+
+    src.set_buffer(Some(buf));
+    src.set_loop(true);
+
+    filter.set_type(BiquadFilterType::Lowpass);
+    filter.frequency().set_value(160.0);
+    filter.q().set_value(1.2);
+    gain.gain().set_value(0.0);
+
+    let _ = src.connect_with_audio_node(&filter);
+    let _ = filter.connect_with_audio_node(&gain);
+    let _ = gain.connect_with_audio_node(&ctx.destination());
+    let _ = src.start();
+
+    Some((gain, filter))
+}

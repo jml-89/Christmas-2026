@@ -29,9 +29,16 @@ pub enum Phase {
     Result,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SimEvent {
+    BallElfHit { intensity: f32, elf_id: usize },
+    ElfElfHit { intensity: f32 },
+    GutterEntered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThrowCommand {
-    /// Lateral start position across the lane (`-0.65..0.65`).
+    /// Lateral start position across the lane (`-0.62..0.62`).
     pub start_x: f32,
     /// Normalized throw power (`0.0..1.0`).
     pub power: f32,
@@ -74,6 +81,8 @@ pub struct ElfPin {
     pub ang_vel: Vec3,
     pub knocked: bool,
     pub hit: bool,
+    /// True once swept off the lane between Roll 1 and Roll 2 of a frame.
+    pub removed: bool,
     pub idle_phase: f32,
     pub variant: u8,
 }
@@ -90,6 +99,7 @@ impl ElfPin {
             ang_vel: Vec3::ZERO,
             knocked: false,
             hit: false,
+            removed: false,
             idle_phase,
             variant,
         }
@@ -111,6 +121,8 @@ pub struct BowlingSim {
     pub throw_elapsed: f32,
     pub settle_timer: f32,
     pub impacts: u32,
+    standing_at_roll_start: usize,
+    events: Vec<SimEvent>,
     rng: Rng,
 }
 
@@ -125,6 +137,8 @@ impl BowlingSim {
             throw_elapsed: 0.0,
             settle_timer: 0.0,
             impacts: 0,
+            standing_at_roll_start: 10,
+            events: Vec::new(),
             rng: Rng::new(seed),
         };
         sim.reset_rack();
@@ -138,6 +152,7 @@ impl BowlingSim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.events.clear();
 
         self.elves.clear();
         let mut id = 0;
@@ -153,6 +168,44 @@ impl BowlingSim {
                 id += 1;
             }
         }
+        self.standing_at_roll_start = self.elves.len();
+    }
+
+    /// Prepare the lane for the next roll: either a full 10-elf rack or sweeping fallen elves for a spare attempt.
+    pub fn prepare_next_roll(&mut self, full_rack: bool) {
+        if full_rack {
+            self.reset_rack();
+            return;
+        }
+
+        self.phase = Phase::Aiming;
+        self.start_x = 0.0;
+        self.ball = Ball::at_start(self.start_x);
+        self.throw_elapsed = 0.0;
+        self.settle_timer = 0.0;
+        self.impacts = 0;
+        self.events.clear();
+
+        for elf in &mut self.elves {
+            if elf.knocked || elf.removed {
+                elf.removed = true;
+                elf.knocked = true;
+                elf.vel = Vec3::ZERO;
+                elf.ang_vel = Vec3::ZERO;
+            } else {
+                // Steady surviving standing elves cleanly upright for the spare shot
+                elf.pos.y = 0.0;
+                elf.vel = Vec3::ZERO;
+                elf.rot = Quat::IDENTITY;
+                elf.ang_vel = Vec3::ZERO;
+                elf.hit = false;
+            }
+        }
+        self.standing_at_roll_start = self.standing_count();
+    }
+
+    pub fn drain_events(&mut self) -> Vec<SimEvent> {
+        std::mem::take(&mut self.events)
     }
 
     pub fn set_start_x(&mut self, x: f32) {
@@ -163,18 +216,15 @@ impl BowlingSim {
         self.ball.pos.x = self.start_x;
     }
 
-    pub fn nudge_start_x(&mut self, delta: f32) {
-        self.set_start_x(self.start_x + delta);
-    }
-
     pub fn launch(&mut self, cmd: ThrowCommand) {
         if self.phase != Phase::Aiming {
             return;
         }
+        self.standing_at_roll_start = self.standing_count();
         self.start_x = cmd.start_x.clamp(-0.62, 0.62);
         self.ball = Ball::at_start(self.start_x);
 
-        let speed = 8.2 + cmd.power.clamp(0.0, 1.0) * 7.8; // 8.2 .. 16.0 m/s
+        let speed = 7.6 + cmd.power.clamp(0.0, 1.0) * 8.6; // 7.6 .. 16.2 m/s
         let angle = cmd.aim_angle.clamp(-0.32, 0.32);
         let dir = Vec3::new(angle.sin(), 0.0, -angle.cos());
 
@@ -185,14 +235,23 @@ impl BowlingSim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.events.clear();
     }
 
+    /// Number of elves knocked down across the whole rack (including swept elves).
     pub fn knocked_count(&self) -> usize {
-        self.elves.iter().filter(|e| e.knocked).count()
+        self.elves.iter().filter(|e| e.knocked || e.removed).count()
     }
 
+    /// Number of elves still standing right now.
     pub fn standing_count(&self) -> usize {
         self.elves.len() - self.knocked_count()
+    }
+
+    /// Number of elves knocked down specifically by the current/latest roll.
+    pub fn knocked_this_roll(&self) -> u8 {
+        self.standing_at_roll_start
+            .saturating_sub(self.standing_count()) as u8
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -215,6 +274,7 @@ impl BowlingSim {
         let max_elf_speed = self
             .elves
             .iter()
+            .filter(|e| !e.removed)
             .map(|e| e.vel.length())
             .fold(0.0_f32, f32::max);
 
@@ -231,31 +291,32 @@ impl BowlingSim {
     fn step_ball(&mut self, dt: f32) {
         let ball = &mut self.ball;
         let had_impacts = self.impacts > 0;
+        let mut entered_gutter = false;
 
         if !ball.in_gutter {
             // Oil pattern: low friction near start, strong dry-lane hook near pins
             let in_dry_backend = ball.pos.z < OIL_END_Z;
-            let hook_accel = if in_dry_backend { 2.35 } else { 0.42 };
+            let hook_accel = if in_dry_backend { 2.45 } else { 0.42 };
             let speed_z = (-ball.vel.z).max(0.0);
             if speed_z > 1.5 && ball.pos.z > HEAD_PIN_Z - 1.2 {
                 ball.vel.x += ball.spin * hook_accel * dt;
-                // Spin bleeds off slightly as the ball hooks
                 ball.spin *= (1.0 - 0.18 * dt).max(0.0);
             }
 
-            // Gentle lane rolling drag
             let drag = if in_dry_backend { 0.08 } else { 0.03 };
             ball.vel.x *= (1.0 - drag * dt).max(0.0);
             ball.vel.z *= (1.0 - drag * dt).max(0.0);
 
-            // Only count as a gutter ball if it leaves the lane BEFORE reaching the pin rack
-            if !had_impacts && ball.pos.x.abs() > LANE_HALF_WIDTH + 0.03 && ball.pos.z > HEAD_PIN_Z + 0.45 {
+            if !had_impacts
+                && ball.pos.x.abs() > LANE_HALF_WIDTH + 0.03
+                && ball.pos.z > HEAD_PIN_Z + 0.45
+            {
                 ball.in_gutter = true;
                 ball.vel.x = 0.0;
                 ball.spin = 0.0;
+                entered_gutter = true;
             }
         } else {
-            // Pull ball cleanly into gutter channel
             let target_x = ball.pos.x.signum() * GUTTER_CENTER_X;
             ball.pos.x += (target_x - ball.pos.x) * (12.0 * dt).min(1.0);
             ball.pos.y += ((BALL_RADIUS - 0.065) - ball.pos.y) * (14.0 * dt).min(1.0);
@@ -265,12 +326,10 @@ impl BowlingSim {
 
         ball.pos += ball.vel * dt;
 
-        // Keep ball on lane height when not in gutter
         if !ball.in_gutter {
             ball.pos.y = BALL_RADIUS;
         }
 
-        // Pit back bumper & side walls
         if ball.pos.z < PIT_BACK_Z + BALL_RADIUS {
             ball.pos.z = PIT_BACK_Z + BALL_RADIUS;
             ball.vel.z = (-ball.vel.z * 0.14).min(0.45);
@@ -281,7 +340,6 @@ impl BowlingSim {
             ball.vel.x *= -0.35;
         }
 
-        // Visual rolling rotation matching linear velocity + hook spin
         let omega = Vec3::new(
             ball.vel.z / BALL_RADIUS,
             -ball.spin * 6.0,
@@ -292,26 +350,31 @@ impl BowlingSim {
             let dq = Quat::from_axis_angle(omega / omega_len, omega_len * dt);
             ball.rot = (dq * ball.rot).normalize();
         }
+
+        if entered_gutter {
+            self.events.push(SimEvent::GutterEntered);
+        }
     }
 
     fn resolve_ball_elf_collisions(&mut self) {
         let ball = &mut self.ball;
         for elf in &mut self.elves {
+            if elf.removed {
+                continue;
+            }
             let elf_com = elf.center_of_mass();
             let diff = Vec3::new(elf_com.x - ball.pos.x, 0.0, elf_com.z - ball.pos.z);
             let dist_sq = diff.length_squared();
             let min_dist = BALL_RADIUS + ELF_RADIUS;
 
-            // Vertical overlap check so flying elves clear the ball
             let y_overlap = (elf_com.y - ball.pos.y).abs() < (BALL_RADIUS + ELF_HEIGHT * 0.45);
             if !y_overlap || dist_sq >= min_dist * min_dist || dist_sq < 1e-8 {
                 continue;
             }
 
             let dist = dist_sq.sqrt();
-            let normal = diff / dist; // From ball -> elf
+            let normal = diff / dist;
 
-            // Separate overlap
             let penetration = min_dist - dist;
             elf.pos += normal * penetration;
 
@@ -326,35 +389,34 @@ impl BowlingSim {
             let j = -(1.0 + restitution) * vel_along_normal / inv_mass_sum;
             let impulse = normal * j;
 
-            // Heavy bowling ball deflects slightly; elf goes flying!
             ball.vel -= impulse * (1.0 / BALL_MASS) * 0.65;
             let mut elf_dv = impulse * (1.0 / ELF_MASS);
-            // Add cartoonish vertical pop & spin so elves tumble dramatically
             let hit_strength = (-vel_along_normal).min(16.0);
             elf_dv.y += 1.6 + hit_strength * 0.24;
             elf.vel += elf_dv;
 
-            // Spin axis perpendicular to hit normal (makes elf pitch/cartwheel away from impact)
             let spin_axis = Vec3::Y.cross(normal).normalize_or_zero();
             let twist = (ball.pos.x - elf.pos.x) * 4.5 + ball.spin * 5.0;
             elf.ang_vel += spin_axis * (6.0 + hit_strength * 0.85) + Vec3::new(0.0, twist, 0.0);
 
             elf.hit = true;
             self.impacts += 1;
+            self.events.push(SimEvent::BallElfHit {
+                intensity: (hit_strength / 14.0).clamp(0.15, 1.0),
+                elf_id: elf.id,
+            });
         }
     }
 
     fn step_elves(&mut self, dt: f32) {
         for elf in &mut self.elves {
-            if !elf.hit && !elf.knocked {
+            if elf.removed || (!elf.hit && !elf.knocked) {
                 continue;
             }
 
-            // Gravity & linear integration
             elf.vel.y -= GRAVITY * dt;
             elf.pos += elf.vel * dt;
 
-            // Gravity torque topples any tilted elf cleanly so hit pins don't stay weirdly upright
             let up = elf.rot * Vec3::Y;
             if up.y < 0.94 && up.y > 0.05 {
                 let topple_axis = Vec3::Y.cross(up).normalize_or_zero();
@@ -364,14 +426,12 @@ impl BowlingSim {
                 }
             }
 
-            // Angular integration
             let ang_speed = elf.ang_vel.length();
             if ang_speed > 1e-4 {
                 let dq = Quat::from_axis_angle(elf.ang_vel / ang_speed, ang_speed * dt);
                 elf.rot = (dq * elf.rot).normalize();
             }
 
-            // Floor / lane contact
             let up = elf.rot * Vec3::Y;
             let min_y = if up.y.abs() > 0.72 { 0.0 } else { ELF_RADIUS * 0.92 };
             if elf.pos.y < min_y {
@@ -381,18 +441,15 @@ impl BowlingSim {
                 } else {
                     elf.vel.y = 0.0;
                 }
-                // Sliding & rolling friction on the waxed lane
                 let friction = (1.0 - 2.9 * dt).max(0.0);
                 elf.vel.x *= friction;
                 elf.vel.z *= friction;
                 elf.ang_vel *= (1.0 - 2.8 * dt).max(0.0);
             } else {
-                // Mild air drag
                 elf.vel *= (1.0 - 0.12 * dt).max(0.0);
                 elf.ang_vel *= (1.0 - 0.22 * dt).max(0.0);
             }
 
-            // Pit side & back walls keep scattered elves on-camera without clipping the curb
             let wall_x = PIT_HALF_WIDTH - ELF_RADIUS * 1.35;
             if elf.pos.x.abs() > wall_x {
                 elf.pos.x = elf.pos.x.signum() * wall_x;
@@ -413,7 +470,13 @@ impl BowlingSim {
         let min_dist_sq = min_dist * min_dist;
 
         for i in 0..n {
+            if self.elves[i].removed {
+                continue;
+            }
             for j in (i + 1)..n {
+                if self.elves[j].removed {
+                    continue;
+                }
                 if !self.elves[i].hit && !self.elves[j].hit {
                     continue;
                 }
@@ -456,6 +519,9 @@ impl BowlingSim {
                     self.elves[i].hit = true;
                     self.elves[j].hit = true;
                     self.impacts += 1;
+                    self.events.push(SimEvent::ElfElfHit {
+                        intensity: (impact_speed / 11.0).clamp(0.1, 0.9),
+                    });
                 }
             }
         }
@@ -463,12 +529,12 @@ impl BowlingSim {
 
     fn update_knocked_flags(&mut self) {
         for elf in &mut self.elves {
-            if elf.knocked {
+            if elf.knocked || elf.removed {
                 continue;
             }
             let up_y = (elf.rot * Vec3::Y).y;
-            let off_lane = elf.pos.x.abs() > LANE_HALF_WIDTH + 0.05 || elf.pos.z < PIT_BACK_Z + 0.35;
-            // Count as knocked only when genuinely fallen/toppled (> ~50 deg tilt) or pushed off the pin deck
+            let off_lane =
+                elf.pos.x.abs() > LANE_HALF_WIDTH + 0.05 || elf.pos.z < PIT_BACK_Z + 0.35;
             if up_y < 0.64 || off_lane {
                 elf.knocked = true;
             }
@@ -478,7 +544,7 @@ impl BowlingSim {
     /// Predict curved aim preview points along the lane using the exact same oil/hook math.
     pub fn predict_preview_points(cmd: ThrowCommand, count: usize) -> Vec<Vec3> {
         let mut ball = Ball::at_start(cmd.start_x);
-        let speed = 8.2 + cmd.power.clamp(0.0, 1.0) * 7.8;
+        let speed = 7.6 + cmd.power.clamp(0.0, 1.0) * 8.6;
         let angle = cmd.aim_angle.clamp(-0.32, 0.32);
         ball.vel = Vec3::new(angle.sin(), 0.0, -angle.cos()) * speed;
         ball.spin = cmd.spin.clamp(-1.0, 1.0);
@@ -489,7 +555,7 @@ impl BowlingSim {
 
         while pts.len() < count && step_counter < 240 {
             let in_dry_backend = ball.pos.z < OIL_END_Z;
-            let hook_accel = if in_dry_backend { 2.35 } else { 0.42 };
+            let hook_accel = if in_dry_backend { 2.45 } else { 0.42 };
             ball.vel.x += ball.spin * hook_accel * dt;
             ball.spin *= (1.0 - 0.18 * dt).max(0.0);
             ball.pos += ball.vel * dt;
@@ -576,6 +642,31 @@ mod tests {
         assert_eq!(sim.phase, Phase::Result);
         assert!(sim.ball.in_gutter, "wide throw should enter gutter");
         assert_eq!(sim.knocked_count(), 0);
+        assert_eq!(sim.knocked_this_roll(), 0);
+    }
+
+    #[test]
+    fn spare_sweep_removes_knocked_and_keeps_standing_elves() {
+        let mut sim = run_throw(
+            7,
+            ThrowCommand {
+                start_x: -0.58,
+                power: 0.35,
+                aim_angle: 0.0,
+                spin: 0.0,
+            },
+        );
+        let knocked_r1 = sim.knocked_this_roll() as usize;
+        assert!(
+            knocked_r1 > 0 && knocked_r1 < 10,
+            "expected partial knock on outer edge throw, got {knocked_r1}"
+        );
+        let remaining_before = sim.standing_count();
+
+        sim.prepare_next_roll(false);
+        assert_eq!(sim.phase, Phase::Aiming);
+        assert_eq!(sim.standing_count(), remaining_before);
+        assert_eq!(sim.elves.iter().filter(|e| e.removed).count(), knocked_r1);
     }
 
     #[test]

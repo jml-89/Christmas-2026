@@ -1,15 +1,18 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, Renderer};
-use engine::sim::{DragFlickTracker, FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use engine::sim::{FixedTimestep, Rng};
+use glam::{Mat4, Quat, Vec3};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
+use crate::controls::{FourTapMeter, TapResult, TapStage};
+use crate::rules::{RollOutcome, Scoreboard};
 use crate::scene;
-use crate::sim::{BALL_START_Z, BowlingSim, HEAD_PIN_Z, Phase, ThrowCommand};
+use crate::sim::{BALL_START_Z, BowlingSim, HEAD_PIN_Z, PIT_BACK_Z, Phase, SimEvent};
 
 struct SnowParticle {
     pos: Vec3,
@@ -17,12 +20,33 @@ struct SnowParticle {
     drift_phase: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ElfMood {
+    Idle,
+    Panic,
+    Taunt,
+}
+
+struct HudRefs {
+    pins: Option<HtmlElement>,
+    status: Option<HtmlElement>,
+    scoreboard: Option<HtmlElement>,
+    meter: Option<HtmlElement>,
+    meter_track: Option<HtmlElement>,
+    meter_needle: Option<HtmlElement>,
+    meter_left: Option<HtmlElement>,
+    meter_center: Option<HtmlElement>,
+    meter_right: Option<HtmlElement>,
+    steps: [Option<HtmlElement>; 4],
+    mute_btn: Option<HtmlElement>,
+}
+
 struct AppState {
     window: Window,
     canvas: HtmlCanvasElement,
-    hud_pins: Option<HtmlElement>,
-    hud_status: Option<HtmlElement>,
+    hud: HudRefs,
     renderer: Renderer,
+    audio: SynthAudio,
 
     // GPU meshes
     alley_mesh: GpuMesh,
@@ -32,13 +56,14 @@ struct AppState {
     aim_dot_mesh: GpuMesh,
     snow_mesh: GpuMesh,
 
-    // Simulation & input
+    // Game state
     sim: BowlingSim,
+    scoreboard: Scoreboard,
+    meter: FourTapMeter,
     timestep: FixedTimestep,
-    flick: DragFlickTracker,
-    active_pointer_id: Option<i32>,
-    move_left: bool,
-    move_right: bool,
+    roll_recorded: bool,
+    last_outcome: Option<RollOutcome>,
+    last_tap_ms: f64,
 
     // Camera & ambient visuals
     cam_pos: Vec3,
@@ -47,6 +72,9 @@ struct AppState {
     last_time_ms: Option<f64>,
     last_hud_pins: String,
     last_hud_status: String,
+    last_scoreboard_html: String,
+    last_meter_stage: Option<TapStage>,
+    last_meter_visible: Option<bool>,
 }
 
 impl AppState {
@@ -54,12 +82,30 @@ impl AppState {
         let document = window
             .document()
             .ok_or_else(|| "window has no document".to_string())?;
-        let hud_pins = document
-            .get_element_by_id("hud-pins")
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok());
-        let hud_status = document
-            .get_element_by_id("hud-status")
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+        let get_el = |id: &str| {
+            document
+                .get_element_by_id(id)
+                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        };
+
+        let hud = HudRefs {
+            pins: get_el("hud-pins"),
+            status: get_el("hud-status"),
+            scoreboard: get_el("hud-scoreboard"),
+            meter: get_el("hud-meter"),
+            meter_track: get_el("meter-track"),
+            meter_needle: get_el("meter-needle"),
+            meter_left: get_el("meter-left"),
+            meter_center: get_el("meter-center"),
+            meter_right: get_el("meter-right"),
+            steps: [
+                get_el("step-0"),
+                get_el("step-1"),
+                get_el("step-2"),
+                get_el("step-3"),
+            ],
+            mute_btn: get_el("btn-mute"),
+        };
 
         let renderer = Renderer::from_canvas(&canvas)?;
         let alley_mesh = renderer.upload_mesh(&scene::build_north_pole_alley())?;
@@ -87,12 +133,12 @@ impl AppState {
             });
         }
 
-        Ok(Self {
+        let mut state = Self {
             window,
             canvas,
-            hud_pins,
-            hud_status,
+            hud,
             renderer,
+            audio: SynthAudio::new(),
             alley_mesh,
             lights_mesh,
             ball_mesh,
@@ -100,86 +146,111 @@ impl AppState {
             aim_dot_mesh,
             snow_mesh,
             sim: BowlingSim::new(2026),
+            scoreboard: Scoreboard::new(),
+            meter: FourTapMeter::new(),
             timestep: FixedTimestep::new(1.0 / 120.0),
-            flick: DragFlickTracker::new(),
-            active_pointer_id: None,
-            move_left: false,
-            move_right: false,
-            cam_pos: Vec3::new(0.0, 2.15, 4.75),
-            cam_target: Vec3::new(0.0, 0.35, -7.0),
+            roll_recorded: false,
+            last_outcome: None,
+            last_tap_ms: -1000.0,
+            cam_pos: Vec3::new(0.0, 2.30, 5.20),
+            cam_target: Vec3::new(0.0, 0.25, -6.5),
             snow,
             last_time_ms: None,
             last_hud_pins: String::new(),
             last_hud_status: String::new(),
-        })
+            last_scoreboard_html: String::new(),
+            last_meter_stage: None,
+            last_meter_visible: None,
+        };
+        state.sync_scoreboard_dom();
+        Ok(state)
     }
 
-    fn reset(&mut self) {
+    fn new_game(&mut self) {
+        self.scoreboard.reset();
         self.sim.reset_rack();
-        self.flick.cancel();
-        self.active_pointer_id = None;
+        self.meter.reset();
+        self.roll_recorded = false;
+        self.last_outcome = None;
+        self.audio.set_roll_rumble(0.0, false);
+        self.sync_scoreboard_dom();
     }
 
-    fn pointer_norm(&self, ev: &PointerEvent) -> Vec2 {
-        let rect = self.canvas.get_bounding_client_rect();
-        let w = rect.width().max(1.0) as f32;
-        let h = rect.height().max(1.0) as f32;
-        let x = ((ev.client_x() as f32) - (rect.left() as f32)) / w;
-        let y = ((ev.client_y() as f32) - (rect.top() as f32)) / h;
-        Vec2::new(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+    fn toggle_mute(&mut self) {
+        let muted = self.audio.toggle_mute();
+        if let Some(btn) = &self.hud.mute_btn {
+            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
+        }
     }
 
-    fn on_pointer_down(&mut self, ev: &PointerEvent, time_s: f32) {
-        if self.sim.phase == Phase::Result {
-            // Clicking canvas on Result quickly resets the rack for the next throw
-            self.reset();
+    fn handle_primary_tap(&mut self, now_ms: f64) {
+        // Brief debounce to avoid accidental double-triggers on touch + mouse
+        if now_ms - self.last_tap_ms < 85.0 {
             return;
         }
-        if self.sim.phase != Phase::Aiming || self.active_pointer_id.is_some() {
-            return;
-        }
-        let norm = self.pointer_norm(ev);
-        // Allow lining up across the lane based on where you start your drag horizontally
-        let mapped_x = ((norm.x - 0.5) * 2.1).clamp(-0.58, 0.58);
-        self.sim.set_start_x(mapped_x);
+        self.last_tap_ms = now_ms;
+        self.audio.unlock();
 
-        self.active_pointer_id = Some(ev.pointer_id());
-        self.flick.begin(norm, time_s);
-        let _ = self.canvas.set_pointer_capture(ev.pointer_id());
-    }
-
-    fn on_pointer_move(&mut self, ev: &PointerEvent, time_s: f32) {
-        if self.active_pointer_id != Some(ev.pointer_id()) {
-            return;
-        }
-        let norm = self.pointer_norm(ev);
-        self.flick.update(norm, time_s);
-    }
-
-    fn on_pointer_up(&mut self, ev: &PointerEvent, time_s: f32) {
-        if self.active_pointer_id != Some(ev.pointer_id()) {
-            return;
-        }
-        let norm = self.pointer_norm(ev);
-        self.active_pointer_id = None;
-        let _ = self.canvas.release_pointer_capture(ev.pointer_id());
-
-        if let Some(preview) = self.flick.end(norm, time_s) {
-            self.sim.launch(ThrowCommand {
-                start_x: self.sim.start_x,
-                power: preview.power,
-                aim_angle: preview.aim_angle,
-                spin: preview.spin,
-            });
+        match self.sim.phase {
+            Phase::Aiming => match self.meter.tap() {
+                TapResult::Locked { stage } => {
+                    self.audio.play_meter_lock(stage as u8);
+                }
+                TapResult::Launch(cmd) => {
+                    self.audio.play_meter_lock(3);
+                    self.roll_recorded = false;
+                    self.last_outcome = None;
+                    self.sim.launch(cmd);
+                }
+            },
+            Phase::Rolling => {
+                // Ignore taps while the ball is in flight
+            }
+            Phase::Result => {
+                if self.scoreboard.is_game_over() {
+                    self.new_game();
+                } else {
+                    let full_rack = self
+                        .last_outcome
+                        .map(|o| o.needs_full_rack)
+                        .unwrap_or(true);
+                    self.sim.prepare_next_roll(full_rack);
+                    self.meter.reset();
+                    self.roll_recorded = false;
+                    self.last_outcome = None;
+                    self.audio.play_meter_lock(0);
+                }
+            }
         }
     }
 
-    fn on_key(&mut self, key: &str, down: bool) {
-        match key {
-            "ArrowLeft" | "a" | "A" => self.move_left = down,
-            "ArrowRight" | "d" | "D" => self.move_right = down,
-            "r" | "R" if down => self.reset(),
-            " " | "Enter" if down && self.sim.phase == Phase::Result => self.reset(),
+    fn on_pointer_down(&mut self, ev: &PointerEvent, now_ms: f64) {
+        if ev.button() == 2 {
+            // Right-click steps back one meter stage during aiming
+            if self.sim.phase == Phase::Aiming {
+                self.meter.step_back();
+            }
+            return;
+        }
+        self.handle_primary_tap(now_ms);
+    }
+
+    fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
+        if ev.repeat() {
+            return;
+        }
+        match ev.key().as_str() {
+            " " | "Enter" => {
+                ev.prevent_default();
+                self.handle_primary_tap(now_ms);
+            }
+            "Escape" | "Backspace" => {
+                if self.sim.phase == Phase::Aiming {
+                    self.meter.step_back();
+                }
+            }
+            "r" | "R" => self.new_game(),
+            "m" | "M" => self.toggle_mute(),
             _ => {}
         }
     }
@@ -191,17 +262,60 @@ impl AppState {
         };
         self.last_time_ms = Some(now_ms);
 
-        // Keyboard lateral positioning while aiming
+        // Advance the 4-tap golf meter while aiming and sync the ball's approach X
         if self.sim.phase == Phase::Aiming {
-            let move_dir = (self.move_right as i32 - self.move_left as i32) as f32;
-            if move_dir != 0.0 {
-                self.sim.nudge_start_x(move_dir * 1.15 * frame_dt);
-            }
+            self.meter.advance(frame_dt);
+            self.sim.set_start_x(self.meter.current_x());
         }
 
         // Fixed-timestep physics update
+        let prev_phase = self.sim.phase;
         let sim = &mut self.sim;
         self.timestep.advance(frame_dt, |dt| sim.step(dt));
+
+        // Drain physics events to trigger procedural Web Audio SFX
+        let events = self.sim.drain_events();
+        for ev in events {
+            match ev {
+                SimEvent::BallElfHit { intensity, elf_id } => {
+                    let jitter = ((elf_id as f32) * 0.37).sin();
+                    self.audio.play_pin_hit(intensity, jitter, true);
+                }
+                SimEvent::ElfElfHit { intensity } => {
+                    let jitter = (self.sim.elapsed * 19.0).sin();
+                    self.audio.play_pin_hit(intensity * 0.85, jitter, false);
+                }
+                SimEvent::GutterEntered => {
+                    self.audio.play_fanfare(FanfareKind::Gutter);
+                }
+            }
+        }
+
+        // Continuous wood-lane rolling rumble while the ball glides down the lane
+        let rolling_on_wood = self.sim.phase == Phase::Rolling
+            && !self.sim.ball.in_gutter
+            && self.sim.ball.pos.z > PIT_BACK_Z + 0.35;
+        let speed_norm = (self.sim.ball.vel.length() / 16.0).clamp(0.0, 1.0);
+        self.audio.set_roll_rumble(speed_norm, rolling_on_wood);
+
+        // Record roll in the 10-frame scoreboard the moment physics settles into Result
+        if prev_phase == Phase::Rolling && self.sim.phase == Phase::Result && !self.roll_recorded {
+            let knocked = self.sim.knocked_this_roll();
+            let outcome = self.scoreboard.record_roll(knocked);
+            self.last_outcome = Some(outcome);
+            self.roll_recorded = true;
+            self.sync_scoreboard_dom();
+
+            if outcome.game_over {
+                self.audio.play_fanfare(FanfareKind::GameOver);
+            } else if outcome.is_strike {
+                self.audio.play_fanfare(FanfareKind::Strike);
+            } else if outcome.is_spare {
+                self.audio.play_fanfare(FanfareKind::Spare);
+            } else if outcome.is_gutter && !self.sim.ball.in_gutter {
+                self.audio.play_fanfare(FanfareKind::Gutter);
+            }
+        }
 
         // Update drifting ambient snow
         let t = self.sim.elapsed;
@@ -213,28 +327,32 @@ impl AppState {
             }
         }
 
-        // Smooth follow camera
+        // Smooth follow camera (pulled slightly back while aiming so ball sits cleanly above the 4-tap meter)
         let (desired_pos, desired_target) = match self.sim.phase {
             Phase::Aiming => (
-                Vec3::new(self.sim.start_x * 0.45, 2.15, 4.75),
-                Vec3::new(self.sim.start_x * 0.25, 0.35, -7.0),
+                Vec3::new(self.sim.start_x * 0.38, 2.30, 5.20),
+                Vec3::new(self.sim.start_x * 0.22, 0.25, -6.5),
             ),
             Phase::Rolling => {
                 let bz = self.sim.ball.pos.z;
-                let follow_z = (bz + 3.6).clamp(HEAD_PIN_Z + 4.4, BALL_START_Z + 3.4);
+                let follow_z = (bz + 3.6).clamp(HEAD_PIN_Z + 4.4, BALL_START_Z + 3.8);
                 let follow_x = self.sim.ball.pos.x * 0.42;
                 let follow_y = 2.15 + ((BALL_START_Z - bz) / 14.0).clamp(0.0, 1.0) * 0.45;
                 (
                     Vec3::new(follow_x, follow_y, follow_z),
-                    Vec3::new(self.sim.ball.pos.x * 0.25, 0.45, (bz - 4.2).max(HEAD_PIN_Z - 1.2)),
+                    Vec3::new(
+                        self.sim.ball.pos.x * 0.25,
+                        0.45,
+                        (bz - 4.2).max(HEAD_PIN_Z - 1.2),
+                    ),
                 )
             }
             Phase::Result => (
-                Vec3::new(0.65 * (t * 0.45).sin(), 2.45, HEAD_PIN_Z + 4.5),
-                Vec3::new(0.0, 0.42, HEAD_PIN_Z - 0.8),
+                Vec3::new(0.65 * (t * 0.45).sin(), 2.40, HEAD_PIN_Z + 4.4),
+                Vec3::new(0.0, 0.42, HEAD_PIN_Z - 0.7),
             ),
         };
-        let cam_lerp = (1.0 - (-5.2 * frame_dt).exp()).clamp(0.0, 1.0);
+        let cam_lerp = (1.0 - (-5.4 * frame_dt).exp()).clamp(0.0, 1.0);
         self.cam_pos = self.cam_pos.lerp(desired_pos, cam_lerp);
         self.cam_target = self.cam_target.lerp(desired_target, cam_lerp);
 
@@ -242,73 +360,218 @@ impl AppState {
         self.render();
     }
 
+    fn sync_scoreboard_dom(&mut self) {
+        let frames = self.scoreboard.frames();
+        let total = self.scoreboard.current_total();
+        let mut html = String::with_capacity(1400);
+
+        for f in &frames {
+            let mut classes = String::from("sb-frame");
+            if f.number == 10 {
+                classes.push_str(" sb-frame-10");
+            }
+            if f.is_current {
+                classes.push_str(" is-current");
+            }
+            html.push_str(&format!(
+                r#"<div class="{classes}"><div class="sb-head">{}</div><div class="sb-rolls">"#,
+                f.number
+            ));
+            for slot in f.slots.iter().take(f.slot_count) {
+                let mark_cls = if slot == "X" || slot == "/" {
+                    " is-mark"
+                } else {
+                    ""
+                };
+                let text = if slot.is_empty() { "&nbsp;" } else { slot.as_str() };
+                html.push_str(&format!(r#"<span class="sb-slot{mark_cls}">{text}</span>"#));
+            }
+            let cum = f
+                .cumulative
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "&nbsp;".to_string());
+            html.push_str(&format!(r#"</div><div class="sb-total">{cum}</div></div>"#));
+        }
+
+        html.push_str(&format!(
+            r#"<div class="sb-summary"><span class="sb-summary-lbl">TOTAL</span><span class="sb-summary-val">{total}</span></div>"#
+        ));
+
+        if html != self.last_scoreboard_html {
+            if let Some(el) = &self.hud.scoreboard {
+                el.set_inner_html(&html);
+            }
+            self.last_scoreboard_html = html;
+        }
+    }
+
     fn sync_hud(&mut self) {
+        let frame = self.scoreboard.current_frame();
         let standing = self.sim.standing_count();
-        let knocked = self.sim.knocked_count();
-        let pins_text = format!("Elves: {standing} / 10");
+        let pins_text = if self.scoreboard.is_game_over() {
+            format!("Final Score: {}", self.scoreboard.current_total())
+        } else {
+            format!("Frame {frame}/10 • Elves: {standing}")
+        };
         if pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud_pins {
+            if let Some(el) = &self.hud.pins {
                 el.set_text_content(Some(&pins_text));
             }
             self.last_hud_pins = pins_text;
         }
 
-        let status_text = match self.sim.phase {
-            Phase::Aiming => {
-                if let Some(p) = self.flick.preview() {
-                    if p.is_valid_throw {
-                        let spin_label = if p.spin < -0.18 {
-                            "Left Hook"
-                        } else if p.spin > 0.18 {
-                            "Right Hook"
-                        } else {
-                            "Straight"
-                        };
-                        format!(
-                            "Power: {}% • {} — Release to launch!",
-                            (p.power * 100.0).round() as u32,
-                            spin_label
-                        )
-                    } else {
-                        "Drag UP toward the elves to build power...".to_string()
-                    }
-                } else {
-                    "Click & drag UP to flick (curl for spin) • A/D to slide • R to reset"
-                        .to_string()
-                }
+        // Toggle & update the 4-tap timing meter HUD
+        let meter_visible = self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over();
+        if self.last_meter_visible != Some(meter_visible) {
+            if let Some(meter_el) = &self.hud.meter {
+                meter_el.set_hidden(!meter_visible);
             }
+            self.last_meter_visible = Some(meter_visible);
+        }
+
+        if meter_visible {
+            let stage = self.meter.stage();
+            if self.last_meter_stage != Some(stage) {
+                let stage_idx = stage as usize;
+                for (i, step_el) in self.hud.steps.iter().enumerate() {
+                    if let Some(el) = step_el {
+                        let cls = if i < stage_idx {
+                            "meter-step is-done"
+                        } else if i == stage_idx {
+                            "meter-step is-active"
+                        } else {
+                            "meter-step"
+                        };
+                        el.set_class_name(cls);
+                    }
+                }
+                if let Some(track) = &self.hud.meter_track {
+                    track.set_class_name(if stage == TapStage::Power {
+                        "meter-track mode-power"
+                    } else {
+                        "meter-track"
+                    });
+                }
+                let (l, c, r) = match stage {
+                    TapStage::Position => ("LEFT LANE", "CENTER", "RIGHT LANE"),
+                    TapStage::Direction => ("AIM LEFT", "STRAIGHT", "AIM RIGHT"),
+                    TapStage::Spin => ("HOOK LEFT", "NO SPIN", "HOOK RIGHT"),
+                    TapStage::Power => ("SOFT", "STRONG", "MAX POWER"),
+                };
+                if let Some(el) = &self.hud.meter_left {
+                    el.set_text_content(Some(l));
+                }
+                if let Some(el) = &self.hud.meter_center {
+                    el.set_text_content(Some(c));
+                }
+                if let Some(el) = &self.hud.meter_right {
+                    el.set_text_content(Some(r));
+                }
+                self.last_meter_stage = Some(stage);
+            }
+
+            if let Some(needle) = &self.hud.meter_needle {
+                let pct = (self.meter.normalized_needle() * 100.0).clamp(1.0, 99.0);
+                let _ = needle.set_attribute("style", &format!("left: {pct:.1}%;"));
+            }
+        }
+
+        let status_text = match self.sim.phase {
+            Phase::Aiming => match self.meter.stage() {
+                TapStage::Position => "Tap or Space (1/4) — Lock ball position".to_string(),
+                TapStage::Direction => {
+                    "Tap or Space (2/4) — Lock aim direction • Esc to step back".to_string()
+                }
+                TapStage::Spin => {
+                    "Tap or Space (3/4) — Lock hook spin • Esc to step back".to_string()
+                }
+                TapStage::Power => {
+                    let pct = (self.meter.current_power() * 100.0).round() as u32;
+                    format!("Tap or Space (4/4) — Lock power ({pct}%) & LAUNCH!")
+                }
+            },
             Phase::Rolling => {
                 if self.sim.ball.in_gutter {
-                    "Gutter ball! The elves are safe this time...".to_string()
+                    "Gutter ball! The elves are laughing at you...".to_string()
                 } else {
                     "Here it comes!".to_string()
                 }
             }
-            Phase::Result => {
-                if knocked == 10 {
-                    "STRIKE! All 10 elves bowled over! Click anywhere or press R for a fresh rack."
-                        .to_string()
-                } else if knocked == 0 {
-                    "0 / 10 elves knocked — Gutter Ball! Click anywhere or press R to try again."
-                        .to_string()
-                } else {
-                    format!(
-                        "{knocked} / 10 elves knocked down! Click anywhere or press R for a fresh rack."
-                    )
+            Phase::Result => match self.last_outcome {
+                Some(o) if o.game_over => format!(
+                    "GAME OVER! Final Score: {} — Tap or Space to play again!",
+                    self.scoreboard.current_total()
+                ),
+                Some(o) if o.is_strike => format!(
+                    "STRIKE! All 10 elves bowled over! Tap or Space for Frame {}",
+                    self.scoreboard.current_frame()
+                ),
+                Some(o) if o.is_spare => format!(
+                    "SPARE! Clean pickup! Tap or Space for Frame {}",
+                    self.scoreboard.current_frame()
+                ),
+                Some(o) if o.is_gutter => {
+                    if o.needs_full_rack {
+                        format!(
+                            "Gutter ball! Tap or Space for Frame {}",
+                            self.scoreboard.current_frame()
+                        )
+                    } else {
+                        "Gutter ball! Tap or Space for Roll 2 spare attempt.".to_string()
+                    }
                 }
-            }
+                Some(o) => {
+                    if o.needs_full_rack {
+                        format!(
+                            "{} knocked! Tap or Space for Frame {}",
+                            o.knocked,
+                            self.scoreboard.current_frame()
+                        )
+                    } else {
+                        format!(
+                            "{} knocked — {} left! Tap or Space for Roll 2 spare attempt.",
+                            o.knocked,
+                            self.sim.standing_count()
+                        )
+                    }
+                }
+                None => "Tap or Space to continue".to_string(),
+            },
         };
 
         if status_text != self.last_hud_status {
-            if let Some(el) = &self.hud_status {
+            if let Some(el) = &self.hud.status {
                 el.set_text_content(Some(&status_text));
             }
             self.last_hud_status = status_text;
         }
     }
 
+    fn current_elf_mood(&self) -> ElfMood {
+        match self.sim.phase {
+            Phase::Rolling => {
+                if self.sim.ball.in_gutter {
+                    ElfMood::Taunt
+                } else if self.sim.ball.pos.z < -4.0 && self.sim.impacts == 0 {
+                    ElfMood::Panic
+                } else {
+                    ElfMood::Idle
+                }
+            }
+            Phase::Result => {
+                if self.sim.ball.in_gutter
+                    || self.last_outcome.map(|o| o.is_gutter).unwrap_or(false)
+                {
+                    ElfMood::Taunt
+                } else {
+                    ElfMood::Idle
+                }
+            }
+            Phase::Aiming => ElfMood::Idle,
+        }
+    }
+
     fn render(&self) {
-        // Resize backing buffer to match CSS pixels * DPR
         let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
         let css_w = self.canvas.client_width().max(1) as f64;
         let css_h = self.canvas.client_height().max(1) as f64;
@@ -334,7 +597,7 @@ impl AppState {
             self.cam_pos,
         );
 
-        // Static North Pole lane & trees (waxed wood catches gentle specular sheen)
+        // Static North Pole alley, candy-cane curbs, pine trees, and lodge arch
         self.renderer
             .draw_mesh(&self.alley_mesh, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.26, 0.0);
 
@@ -342,10 +605,15 @@ impl AppState {
         self.renderer
             .draw_mesh(&self.lights_mesh, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.1, 0.92);
 
-        // Ground shadows for elves & ball on the lane surface
         let t = self.sim.elapsed;
+        let mood = self.current_elf_mood();
+
+        // Ground shadows for active elves & ball
         for elf in &self.sim.elves {
-            let model = elf_model_matrix(elf, t);
+            if elf.removed {
+                continue;
+            }
+            let model = elf_model_matrix(elf, t, mood);
             let mesh = &self.elf_meshes[(elf.variant as usize) % self.elf_meshes.len()];
             self.renderer.draw_shadow(mesh, model, 0.0);
         }
@@ -354,43 +622,46 @@ impl AppState {
             self.renderer.draw_shadow(&self.ball_mesh, ball_model, 0.0);
         }
 
-        // Draw elves
+        // Draw active elves
         for elf in &self.sim.elves {
-            let model = elf_model_matrix(elf, t);
+            if elf.removed {
+                continue;
+            }
+            let model = elf_model_matrix(elf, t, mood);
             let mesh = &self.elf_meshes[(elf.variant as usize) % self.elf_meshes.len()];
             self.renderer
                 .draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.12, 0.0);
         }
 
-        // Draw glossy swirled bowling ball
+        // Draw swirled bowling ball
         self.renderer
             .draw_mesh(&self.ball_mesh, ball_model, [1.0, 1.0, 1.0], 0.65, 0.0);
 
-        // Live curved drag-flick aim preview dots while dragging
-        if self.sim.phase == Phase::Aiming {
-            if let Some(preview) = self.flick.preview() {
-                if preview.is_valid_throw {
-                    let pts = BowlingSim::predict_preview_points(
-                        ThrowCommand {
-                            start_x: self.sim.start_x,
-                            power: preview.power,
-                            aim_angle: preview.aim_angle,
-                            spin: preview.spin,
-                        },
-                        16,
-                    );
-                    for (idx, pt) in pts.iter().enumerate() {
-                        let scale = 1.0 - (idx as f32) * 0.035;
-                        let dot_model =
-                            Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
-                        self.renderer
-                            .draw_mesh(&self.aim_dot_mesh, dot_model, [1.0, 0.95, 0.6], 0.1, 0.9);
-                    }
+        // Live 3D diegetic aim / curve / power preview dots during the 4-tap aiming sequence
+        if self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over() {
+            let preview_cmd = self.meter.preview_command();
+            let stage = self.meter.stage();
+            let (dot_count, tint) = match stage {
+                TapStage::Position => (6, [0.75, 0.92, 1.0]),
+                TapStage::Direction => (15, [1.0, 0.94, 0.55]),
+                TapStage::Spin => (16, [0.45, 0.98, 0.72]),
+                TapStage::Power => {
+                    let count = (6.0 + preview_cmd.power * 11.0).round() as usize;
+                    let hot = preview_cmd.power;
+                    (count, [1.0, 1.0 - hot * 0.55, 0.25])
                 }
+            };
+            let pts = BowlingSim::predict_preview_points(preview_cmd, dot_count);
+            for (idx, pt) in pts.iter().enumerate() {
+                let scale = (1.0 - (idx as f32) * 0.035).max(0.45);
+                let dot_model =
+                    Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
+                self.renderer
+                    .draw_mesh(&self.aim_dot_mesh, dot_model, tint, 0.1, 0.92);
             }
         }
 
-        // Drifting ambient snowflakes
+        // Ambient drifting snow
         for flake in &self.snow {
             let m = Mat4::from_translation(flake.pos);
             self.renderer
@@ -399,14 +670,34 @@ impl AppState {
     }
 }
 
-fn elf_model_matrix(elf: &crate::sim::ElfPin, elapsed: f32) -> Mat4 {
+fn elf_model_matrix(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> Mat4 {
     if !elf.hit && !elf.knocked {
-        // Playful idle holiday bounce & sway while waiting for the ball
-        let bob = ((elapsed * 3.4 + elf.idle_phase).sin() * 0.5 + 0.5) * 0.025;
-        let sway = (elapsed * 2.1 + elf.idle_phase).sin() * 0.06;
-        let pos = elf.pos + Vec3::new(0.0, bob, 0.0);
-        let rot = Quat::from_rotation_z(sway);
-        Mat4::from_rotation_translation(rot, pos)
+        match mood {
+            ElfMood::Idle => {
+                let bob = ((elapsed * 3.4 + elf.idle_phase).sin() * 0.5 + 0.5) * 0.025;
+                let sway = (elapsed * 2.1 + elf.idle_phase).sin() * 0.06;
+                let pos = elf.pos + Vec3::new(0.0, bob, 0.0);
+                let rot = Quat::from_rotation_z(sway);
+                Mat4::from_rotation_translation(rot, pos)
+            }
+            ElfMood::Panic => {
+                // Startled jittery shivering & nervous little hops as the ball closes in!
+                let hop = ((elapsed * 16.0 + elf.idle_phase).sin().abs()) * 0.065;
+                let shiver = (elapsed * 28.0 + elf.idle_phase).sin() * 0.14;
+                let pos = elf.pos + Vec3::new(0.0, hop, 0.0);
+                let rot = Quat::from_rotation_z(shiver);
+                Mat4::from_rotation_translation(rot, pos)
+            }
+            ElfMood::Taunt => {
+                // Cheeky celebratory jumping & mocking wiggle after a gutter ball!
+                let jump = ((elapsed * 8.5 + elf.idle_phase).sin().abs()) * 0.15;
+                let spin = (elapsed * 6.5 + elf.idle_phase).sin() * 0.45;
+                let tilt = (elapsed * 8.5 + elf.idle_phase).cos() * 0.14;
+                let pos = elf.pos + Vec3::new(0.0, jump, 0.0);
+                let rot = Quat::from_rotation_y(spin) * Quat::from_rotation_z(tilt);
+                Mat4::from_rotation_translation(rot, pos)
+            }
+        }
     } else {
         Mat4::from_rotation_translation(elf.rot, elf.pos)
     }
@@ -425,89 +716,68 @@ pub fn run() -> Result<(), String> {
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
     let perf = window.performance();
-
-    let now_sec = {
+    let now_ms = {
         let perf = perf.clone();
-        move || perf.as_ref().map(|p| (p.now() * 0.001) as f32).unwrap_or(0.0)
+        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
     };
 
-    // Pointer events for drag-flick aiming
+    // Canvas pointer tap for the 4-tap golf meter & result continuation
     {
         let st = Rc::clone(&state);
-        let now_sec = now_sec.clone();
+        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
-            st.borrow_mut().on_pointer_down(&ev, now_sec());
+            st.borrow_mut().on_pointer_down(&ev, now_ms());
         });
         canvas
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
         cb.forget();
     }
+
+    // Prevent browser context menu on right-click step-back
     {
-        let st = Rc::clone(&state);
-        let now_sec = now_sec.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            st.borrow_mut().on_pointer_move(&ev, now_sec());
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.prevent_default();
         });
         canvas
-            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let now_sec = now_sec.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            st.borrow_mut().on_pointer_up(&ev, now_sec());
-        });
-        canvas
-            .add_event_listener_with_callback("pointerup", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerup bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let now_sec = now_sec.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            st.borrow_mut().on_pointer_up(&ev, now_sec());
-        });
-        canvas
-            .add_event_listener_with_callback("pointercancel", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointercancel bind failed: {e:?}"))?;
+            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
         cb.forget();
     }
 
-    // Keyboard controls (A/D / Arrows to slide, R / Space to reset)
+    // Keyboard controls (Space/Enter = tap, Esc = step back, R = new game, M = mute)
     {
         let st = Rc::clone(&state);
+        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key(&ev.key(), true);
+            st.borrow_mut().on_key_down(&ev, now_ms());
         });
         window
             .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("keydown bind failed: {e:?}"))?;
         cb.forget();
     }
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key(&ev.key(), false);
-        });
-        window
-            .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keyup bind failed: {e:?}"))?;
-        cb.forget();
-    }
 
-    // Reset Rack button
+    // New Game button
     if let Some(btn) = document.get_element_by_id("btn-reset") {
         let st = Rc::clone(&state);
         let cb = Closure::<dyn FnMut()>::new(move || {
-            st.borrow_mut().reset();
+            st.borrow_mut().new_game();
         });
         btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("reset button bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    // SFX Mute toggle button
+    if let Some(btn) = document.get_element_by_id("btn-mute") {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            st.borrow_mut().toggle_mute();
+        });
+        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("mute button bind failed: {e:?}"))?;
         cb.forget();
     }
 
@@ -517,8 +787,8 @@ pub fn run() -> Result<(), String> {
     let win_loop = window.clone();
     let st_loop = Rc::clone(&state);
 
-    *raf_cell.borrow_mut() = Some(Closure::new(move |now_ms: f64| {
-        st_loop.borrow_mut().frame(now_ms);
+    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
+        st_loop.borrow_mut().frame(t_ms);
         if let Some(cb) = raf_clone.borrow().as_ref() {
             let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
         }

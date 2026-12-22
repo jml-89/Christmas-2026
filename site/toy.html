@@ -14,14 +14,34 @@
     <a class="pill-btn" href="../">&larr; Arcade</a>
     <div class="toy-topbar-title">
       <span class="toy-topbar-name">{{TITLE}}</span>
+      <span id="hud-pins" class="toy-topbar-sub">Frame 1 &bull; Elves: 10</span>
     </div>
     <div class="toy-topbar-actions">
-      <span id="hud-pins" class="hud-pill">Elves: 10 / 10</span>
-      <button id="btn-reset" class="pill-btn pill-primary" type="button">Reset Rack</button>
+      <button id="btn-mute" class="pill-btn" type="button" aria-label="Toggle sound">SFX: ON</button>
+      <button id="btn-reset" class="pill-btn pill-primary" type="button">New Game</button>
     </div>
   </header>
 
+  <div id="hud-scoreboard" class="scoreboard-wrap" aria-label="10-Frame Bowling Scoreboard"></div>
+
   <div class="toy-bottom-hud">
+    <div id="hud-meter" class="timing-meter" hidden>
+      <div class="meter-steps">
+        <span id="step-0" class="meter-step">1 POS</span>
+        <span id="step-1" class="meter-step">2 AIM</span>
+        <span id="step-2" class="meter-step">3 SPIN</span>
+        <span id="step-3" class="meter-step">4 PWR</span>
+      </div>
+      <div id="meter-track" class="meter-track">
+        <div id="meter-sweet" class="meter-sweet"></div>
+        <div id="meter-needle" class="meter-needle"></div>
+      </div>
+      <div class="meter-labels">
+        <span id="meter-left">LEFT</span>
+        <span id="meter-center">CENTER</span>
+        <span id="meter-right">RIGHT</span>
+      </div>
+    </div>
     <div id="hud-status" class="hud-banner">{{CONTROLS_HINT}}</div>
   </div>
 

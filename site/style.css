@@ -264,6 +264,7 @@ body {
 .toy-topbar-title {
   display: flex;
   align-items: center;
+  gap: 0.65rem;
   padding: 0.45rem 0.95rem;
   border-radius: 999px;
   background: var(--surface-strong);
@@ -277,6 +278,12 @@ body {
   letter-spacing: 0.02em;
 }
 
+.toy-topbar-sub {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--gold);
+}
+
 .toy-topbar-actions {
   display: flex;
   align-items: center;
@@ -288,12 +295,12 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.5rem 0.9rem;
+  padding: 0.48rem 0.88rem;
   border-radius: 999px;
   background: var(--surface-strong);
   border: 1px solid var(--border);
   color: var(--text);
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   font-weight: 700;
   text-decoration: none;
   backdrop-filter: blur(8px);
@@ -318,24 +325,249 @@ body {
   color: var(--gold);
 }
 
+/* --- Retro 10-Frame Bowling Scoreboard --- */
+.scoreboard-wrap {
+  position: fixed;
+  top: 3.65rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(10, 19, 32, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.38);
+  z-index: 10;
+  pointer-events: none;
+  max-width: calc(100vw - 1.2rem);
+  overflow-x: auto;
+}
+
+.scoreboard-wrap:empty {
+  display: none;
+}
+
+.sb-frame {
+  min-width: 52px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-frame.sb-frame-10 {
+  min-width: 70px;
+}
+
+.sb-frame.is-current {
+  border-color: var(--gold);
+  background: rgba(246, 196, 83, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(246, 196, 83, 0.35);
+}
+
+.sb-head {
+  font-size: 0.62rem;
+  font-weight: 800;
+  text-align: center;
+  color: var(--muted);
+  padding: 2px 0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sb-frame.is-current .sb-head {
+  color: var(--gold);
+}
+
+.sb-rolls {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.sb-slot {
+  flex: 1;
+  min-height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #f4f8ff;
+}
+
+.sb-slot + .sb-slot {
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.sb-slot.is-mark {
+  color: var(--gold);
+}
+
+.sb-total {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.sb-summary {
+  min-width: 60px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(230, 57, 70, 0.32), rgba(230, 57, 70, 0.14));
+  border: 1px solid rgba(230, 57, 70, 0.45);
+}
+
+.sb-summary-lbl {
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #ffd3d7;
+}
+
+.sb-summary-val {
+  font-size: 1.05rem;
+  font-weight: 900;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Bottom 4-Tap Timing Meter & Status --- */
 .toy-bottom-hud {
   position: fixed;
   left: 50%;
-  bottom: 1.1rem;
+  bottom: 0.85rem;
   transform: translateX(-50%);
   pointer-events: none;
   z-index: 10;
-  max-width: calc(100vw - 2rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  width: min(440px, calc(100vw - 1.5rem));
+}
+
+.timing-meter {
+  width: 100%;
+  padding: 0.55rem 0.75rem 0.5rem;
+  border-radius: 14px;
+  background: rgba(11, 21, 35, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.timing-meter[hidden] {
+  display: none;
+}
+
+.meter-steps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.35rem;
+}
+
+.meter-step {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-align: center;
+  padding: 0.2rem 0.35rem;
+  border-radius: 999px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid transparent;
+}
+
+.meter-step.is-active {
+  color: #111827;
+  background: var(--gold);
+  box-shadow: 0 0 12px rgba(246, 196, 83, 0.45);
+}
+
+.meter-step.is-done {
+  color: #b5f5d9;
+  background: rgba(46, 196, 134, 0.18);
+  border-color: rgba(46, 196, 134, 0.45);
+}
+
+.meter-track {
+  position: relative;
+  height: 16px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1b2f4d 0%, #243e63 50%, #1b2f4d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+
+.meter-track.mode-power {
+  background: linear-gradient(90deg, #274c77 0%, #2ec486 55%, #f6c453 84%, #e63946 100%);
+}
+
+.meter-sweet {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 44%;
+  width: 12%;
+  background: rgba(46, 196, 134, 0.38);
+  border-left: 1px solid rgba(255, 255, 255, 0.35);
+  border-right: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.meter-track.mode-power .meter-sweet {
+  left: 82%;
+  width: 16%;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.meter-needle {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 50%;
+  width: 6px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.95), 0 0 2px #000;
+}
+
+.meter-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--muted);
 }
 
 .hud-banner {
-  padding: 0.55rem 1.1rem;
+  padding: 0.48rem 1rem;
   border-radius: 999px;
   background: var(--surface-strong);
   border: 1px solid var(--border);
   color: #eef5ff;
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-size: 0.85rem;
+  font-weight: 700;
   text-align: center;
   backdrop-filter: blur(8px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -355,8 +587,14 @@ body {
   z-index: 50;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .toy-topbar-title {
     display: none;
+  }
+  .sb-frame {
+    min-width: 34px;
+  }
+  .sb-frame.sb-frame-10 {
+    min-width: 48px;
   }
 }
