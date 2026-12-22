@@ -261,6 +261,83 @@ body {
   pointer-events: auto;
 }
 
+.toy-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pill-alley {
+  background: rgba(24, 46, 74, 0.88);
+  border-color: rgba(114, 214, 255, 0.34);
+  color: #e4f4ff;
+}
+
+.pill-alley:hover {
+  border-color: var(--gold);
+}
+
+/* --- 3D-Projected Elf Speech Bubbles --- */
+.speech-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 8;
+}
+
+.elf-bubble {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  width: max-content;
+  max-width: min(320px, 88vw);
+  padding: 0.36rem 0.72rem;
+  border-radius: 12px;
+  background: rgba(11, 21, 36, 0.92);
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  color: #f6f9ff;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.28;
+  text-align: center;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  white-space: normal;
+}
+
+.elf-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%) rotate(45deg);
+  width: 9px;
+  height: 9px;
+  background: inherit;
+  border-right: 1.5px solid rgba(255, 255, 255, 0.24);
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.24);
+}
+
+.elf-bubble-name {
+  color: var(--gold);
+  margin-right: 0.28rem;
+}
+
+.elf-bubble.tone-panic {
+  background: rgba(84, 24, 16, 0.94);
+  border-color: #ff9f43;
+}
+
+.elf-bubble.tone-hit {
+  background: rgba(94, 58, 12, 0.94);
+  border-color: var(--gold);
+}
+
+.elf-bubble.tone-taunt {
+  background: rgba(74, 14, 30, 0.94);
+  border-color: #ff6b81;
+}
+
 .toy-topbar-title {
   display: flex;
   align-items: center;

@@ -39,17 +39,24 @@ in vec3 v_color;
 
 uniform vec3 u_camera_pos;
 uniform vec3 u_light_dir;
+uniform vec3 u_key_color;
+uniform vec3 u_sky_color;
+uniform vec3 u_ground_color;
+uniform vec3 u_fog_color;
 uniform vec3 u_tint;
 uniform float u_specular;
 uniform float u_emissive;
 uniform float u_shadow_pass;
-uniform vec3 u_fog_color;
+uniform float u_alpha;
+
+uniform vec3 u_point_pos[4];
+uniform vec3 u_point_col[4];
 
 out vec4 out_color;
 
 void main() {
     if (u_shadow_pass > 0.5) {
-        out_color = vec4(0.03, 0.06, 0.13, 0.34);
+        out_color = vec4(0.03, 0.06, 0.14, 0.36);
         return;
     }
 
@@ -58,33 +65,89 @@ void main() {
     vec3 v = normalize(u_camera_pos - v_world_pos);
     vec3 h = normalize(l + v);
 
-    // Warm key sun/lantern light + cool twilight sky hemisphere fill
+    // Key directional light + rich hemisphere twilight/hearth bounce
     float ndotl = max(dot(n, l), 0.0);
     float hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 sky_fill = mix(vec3(0.16, 0.22, 0.36), vec3(0.42, 0.56, 0.78), hemi);
-    vec3 key_light = vec3(1.05, 0.96, 0.84) * ndotl;
+    vec3 hemi_fill = mix(u_ground_color, u_sky_color, hemi);
+    vec3 key_light = u_key_color * ndotl;
 
-    // Gentle rim highlight for crisp low-poly silhouette separation
-    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.22;
-    vec3 rim_color = vec3(0.55, 0.78, 1.0) * rim;
+    // 4 dynamic colored point lights (warm pin-deck spotlight + alley lantern pools)
+    vec3 point_accum = vec3(0.0);
+    vec3 point_spec = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+        vec3 to_light = u_point_pos[i] - v_world_pos;
+        float d2 = dot(to_light, to_light);
+        float atten = 1.0 / (1.0 + 0.095 * d2);
+        vec3 pl = to_light * inversesqrt(max(d2, 0.0001));
+        float pndotl = max(dot(n, pl), 0.0);
+        point_accum += u_point_col[i] * (pndotl * atten);
+        vec3 ph = normalize(pl + v);
+        float pspec = pow(max(dot(n, ph), 0.0), 32.0) * u_specular * atten * 0.65;
+        point_spec += u_point_col[i] * pspec;
+    }
 
-    // Specular sheen for waxed wood lane & glossy ball
-    float spec = pow(max(dot(n, h), 0.0), 36.0) * u_specular;
+    // Subtle height-based grounding ambient occlusion near floor contact
+    float ground_ao = mix(0.84, 1.0, smoothstep(-0.08, 0.42, v_world_pos.y));
+
+    // Stylized rim highlight for crisp low-poly figurine silhouettes
+    float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.24;
+    vec3 rim_color = mix(u_sky_color, vec3(0.75, 0.90, 1.0), 0.5) * rim;
+
+    // Crisp key specular sheen (waxed maple / frosted ice / glossy ball)
+    float spec = pow(max(dot(n, h), 0.0), 42.0) * u_specular;
 
     vec3 base = v_color * u_tint;
-    vec3 lit = base * (sky_fill * 0.62 + key_light * 0.88) + vec3(spec) + rim_color;
-    lit = mix(lit, base * 1.25, clamp(u_emissive, 0.0, 1.0));
+    vec3 diffuse = (hemi_fill * 0.62 + key_light * 0.84 + point_accum * 0.95) * ground_ao;
+    vec3 lit = base * diffuse + u_key_color * spec + point_spec + rim_color;
+    lit = mix(lit, base * 1.28, clamp(u_emissive, 0.0, 1.0));
 
-    // Distance atmospheric winter mist
+    // Atmospheric winter depth fog
     float dist = length(u_camera_pos - v_world_pos);
-    float fog = clamp((dist - 22.0) / 42.0, 0.0, 0.78);
-    vec3 final_rgb = mix(lit, u_fog_color, fog);
+    float fog = clamp((dist - 20.0) / 38.0, 0.0, 0.82);
+    vec3 final_rgb = mix(lit, u_fog_color, fog * (1.0 - u_emissive * 0.65));
 
-    // Subtle gamma polish
+    // Gentle warm filmic polish
     final_rgb = pow(max(final_rgb, 0.0), vec3(1.0 / 1.12));
-    out_color = vec4(final_rgb, 1.0);
+    out_color = vec4(final_rgb, u_alpha);
 }
 "#;
+
+#[derive(Clone, Copy, Debug)]
+pub struct LightingEnv {
+    pub clear_color: [f32; 3],
+    pub fog_color: [f32; 3],
+    pub light_dir: Vec3,
+    pub key_color: [f32; 3],
+    pub sky_color: [f32; 3],
+    pub ground_color: [f32; 3],
+    pub point_pos: [Vec3; 4],
+    pub point_col: [[f32; 3]; 4],
+}
+
+impl Default for LightingEnv {
+    fn default() -> Self {
+        Self {
+            clear_color: [0.05, 0.09, 0.19],
+            fog_color: [0.06, 0.11, 0.21],
+            light_dir: Vec3::new(0.42, 0.88, 0.35).normalize(),
+            key_color: [1.05, 0.96, 0.84],
+            sky_color: [0.42, 0.58, 0.82],
+            ground_color: [0.16, 0.22, 0.36],
+            point_pos: [
+                Vec3::new(0.0, 2.2, -12.6),
+                Vec3::new(-1.8, 1.8, -5.5),
+                Vec3::new(1.8, 1.8, -5.5),
+                Vec3::new(0.0, 1.5, 0.5),
+            ],
+            point_col: [
+                [0.85, 0.65, 0.35],
+                [0.45, 0.32, 0.18],
+                [0.45, 0.32, 0.18],
+                [0.25, 0.32, 0.45],
+            ],
+        }
+    }
+}
 
 pub struct GpuMesh {
     vao: glow::VertexArray,
@@ -100,13 +163,18 @@ pub struct Renderer {
     u_normal_mat: Option<glow::UniformLocation>,
     u_camera_pos: Option<glow::UniformLocation>,
     u_light_dir: Option<glow::UniformLocation>,
+    u_key_color: Option<glow::UniformLocation>,
+    u_sky_color: Option<glow::UniformLocation>,
+    u_ground_color: Option<glow::UniformLocation>,
+    u_fog_color: Option<glow::UniformLocation>,
     u_tint: Option<glow::UniformLocation>,
     u_specular: Option<glow::UniformLocation>,
     u_emissive: Option<glow::UniformLocation>,
     u_shadow_pass: Option<glow::UniformLocation>,
-    u_fog_color: Option<glow::UniformLocation>,
+    u_alpha: Option<glow::UniformLocation>,
+    u_point_pos: [Option<glow::UniformLocation>; 4],
+    u_point_col: [Option<glow::UniformLocation>; 4],
     light_dir: Vec3,
-    fog_color: [f32; 3],
 }
 
 impl Renderer {
@@ -133,11 +201,27 @@ impl Renderer {
             let u_normal_mat = gl.get_uniform_location(program, "u_normal_mat");
             let u_camera_pos = gl.get_uniform_location(program, "u_camera_pos");
             let u_light_dir = gl.get_uniform_location(program, "u_light_dir");
+            let u_key_color = gl.get_uniform_location(program, "u_key_color");
+            let u_sky_color = gl.get_uniform_location(program, "u_sky_color");
+            let u_ground_color = gl.get_uniform_location(program, "u_ground_color");
+            let u_fog_color = gl.get_uniform_location(program, "u_fog_color");
             let u_tint = gl.get_uniform_location(program, "u_tint");
             let u_specular = gl.get_uniform_location(program, "u_specular");
             let u_emissive = gl.get_uniform_location(program, "u_emissive");
             let u_shadow_pass = gl.get_uniform_location(program, "u_shadow_pass");
-            let u_fog_color = gl.get_uniform_location(program, "u_fog_color");
+            let u_alpha = gl.get_uniform_location(program, "u_alpha");
+            let u_point_pos = [
+                gl.get_uniform_location(program, "u_point_pos[0]"),
+                gl.get_uniform_location(program, "u_point_pos[1]"),
+                gl.get_uniform_location(program, "u_point_pos[2]"),
+                gl.get_uniform_location(program, "u_point_pos[3]"),
+            ];
+            let u_point_col = [
+                gl.get_uniform_location(program, "u_point_col[0]"),
+                gl.get_uniform_location(program, "u_point_col[1]"),
+                gl.get_uniform_location(program, "u_point_col[2]"),
+                gl.get_uniform_location(program, "u_point_col[3]"),
+            ];
 
             Ok(Self {
                 gl,
@@ -147,13 +231,18 @@ impl Renderer {
                 u_normal_mat,
                 u_camera_pos,
                 u_light_dir,
+                u_key_color,
+                u_sky_color,
+                u_ground_color,
+                u_fog_color,
                 u_tint,
                 u_specular,
                 u_emissive,
                 u_shadow_pass,
-                u_fog_color,
+                u_alpha,
+                u_point_pos,
+                u_point_col,
                 light_dir: Vec3::new(0.42, 0.88, 0.35).normalize(),
-                fog_color: [0.06, 0.11, 0.21],
             })
         }
     }
@@ -178,15 +267,12 @@ impl Renderer {
             );
 
             let stride = std::mem::size_of::<crate::mesh::Vertex>() as i32;
-            // location 0: position (3 x f32)
             self.gl.enable_vertex_attrib_array(0);
             self.gl
                 .vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-            // location 1: normal (3 x f32)
             self.gl.enable_vertex_attrib_array(1);
             self.gl
                 .vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
-            // location 2: color (3 x f32)
             self.gl.enable_vertex_attrib_array(2);
             self.gl
                 .vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, stride, 24);
@@ -209,18 +295,19 @@ impl Renderer {
         }
     }
 
-    pub fn begin_frame(
-        &self,
+    pub fn begin_frame_env(
+        &mut self,
         width: i32,
         height: i32,
-        clear_color: [f32; 3],
+        env: &LightingEnv,
         view_proj: Mat4,
         camera_pos: Vec3,
     ) {
+        self.light_dir = env.light_dir.normalize_or_zero();
         unsafe {
             self.gl.viewport(0, 0, width.max(1), height.max(1));
             self.gl
-                .clear_color(clear_color[0], clear_color[1], clear_color[2], 1.0);
+                .clear_color(env.clear_color[0], env.clear_color[1], env.clear_color[2], 1.0);
             self.gl
                 .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
 
@@ -243,12 +330,41 @@ impl Renderer {
                 self.light_dir.z,
             );
             self.gl.uniform_3_f32(
-                self.u_fog_color.as_ref(),
-                self.fog_color[0],
-                self.fog_color[1],
-                self.fog_color[2],
+                self.u_key_color.as_ref(),
+                env.key_color[0],
+                env.key_color[1],
+                env.key_color[2],
             );
+            self.gl.uniform_3_f32(
+                self.u_sky_color.as_ref(),
+                env.sky_color[0],
+                env.sky_color[1],
+                env.sky_color[2],
+            );
+            self.gl.uniform_3_f32(
+                self.u_ground_color.as_ref(),
+                env.ground_color[0],
+                env.ground_color[1],
+                env.ground_color[2],
+            );
+            self.gl.uniform_3_f32(
+                self.u_fog_color.as_ref(),
+                env.fog_color[0],
+                env.fog_color[1],
+                env.fog_color[2],
+            );
+
+            for i in 0..4 {
+                let p = env.point_pos[i];
+                let c = env.point_col[i];
+                self.gl
+                    .uniform_3_f32(self.u_point_pos[i].as_ref(), p.x, p.y, p.z);
+                self.gl
+                    .uniform_3_f32(self.u_point_col[i].as_ref(), c[0], c[1], c[2]);
+            }
+
             self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_alpha.as_ref(), 1.0);
         }
     }
 
@@ -270,6 +386,7 @@ impl Renderer {
             self.gl.enable(glow::CULL_FACE);
 
             self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_alpha.as_ref(), 1.0);
             self.gl
                 .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, model.as_ref());
             self.gl.uniform_matrix_3_f32_slice(
@@ -288,6 +405,48 @@ impl Renderer {
         }
     }
 
+    /// Draw a translucent double-sided emissive mesh (ideal for aurora ribbons & glowing frost trails).
+    pub fn draw_translucent(
+        &self,
+        mesh: &GpuMesh,
+        model: Mat4,
+        tint: [f32; 3],
+        emissive: f32,
+        alpha: f32,
+    ) {
+        if mesh.vertex_count == 0 || alpha <= 0.001 {
+            return;
+        }
+        let normal_mat = glam::Mat3::from_mat4(model).inverse().transpose();
+        unsafe {
+            self.gl.enable(glow::BLEND);
+            self.gl.depth_mask(false);
+            self.gl.disable(glow::CULL_FACE);
+
+            self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
+            self.gl
+                .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, model.as_ref());
+            self.gl.uniform_matrix_3_f32_slice(
+                self.u_normal_mat.as_ref(),
+                false,
+                normal_mat.as_ref(),
+            );
+            self.gl
+                .uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
+            self.gl.uniform_1_f32(self.u_specular.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_emissive.as_ref(), emissive);
+
+            self.gl.bind_vertex_array(Some(mesh.vao));
+            self.gl.draw_arrays(glow::TRIANGLES, 0, mesh.vertex_count);
+            self.gl.bind_vertex_array(None);
+
+            self.gl.depth_mask(true);
+            self.gl.disable(glow::BLEND);
+            self.gl.enable(glow::CULL_FACE);
+        }
+    }
+
     /// Draw a fast planar-projected ground shadow onto `y = ground_y`.
     pub fn draw_shadow(&self, mesh: &GpuMesh, model: Mat4, ground_y: f32) {
         if mesh.vertex_count == 0 {
@@ -295,14 +454,13 @@ impl Renderer {
         }
         let l = self.light_dir;
         let ly = l.y.max(0.25);
-        // Flatten world y onto ground_y + tiny bias along -light_dir
         let sx = -l.x / ly;
         let sz = -l.z / ly;
         let proj = Mat4::from_cols_array(&[
-            1.0, 0.0, 0.0, 0.0, // col 0 (x)
-            sx, 0.0, sz, 0.0, // col 1 (y -> shifts x,z)
-            0.0, 0.0, 1.0, 0.0, // col 2 (z)
-            -sx * ground_y, ground_y + 0.006, -sz * ground_y, 1.0, // col 3 (translation)
+            1.0, 0.0, 0.0, 0.0,
+            sx, 0.0, sz, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            -sx * ground_y, ground_y + 0.006, -sz * ground_y, 1.0,
         ]);
         let shadow_model = proj * model;
 
@@ -312,11 +470,8 @@ impl Renderer {
             self.gl.disable(glow::CULL_FACE);
 
             self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 1.0);
-            self.gl.uniform_matrix_4_f32_slice(
-                self.u_model.as_ref(),
-                false,
-                shadow_model.as_ref(),
-            );
+            self.gl
+                .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, shadow_model.as_ref());
 
             self.gl.bind_vertex_array(Some(mesh.vao));
             self.gl.draw_arrays(glow::TRIANGLES, 0, mesh.vertex_count);

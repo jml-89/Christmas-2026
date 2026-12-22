@@ -1,6 +1,8 @@
 use engine::sim::Rng;
 use glam::{Mat3, Mat4, Quat, Vec3};
 
+use crate::levels::OilProfile;
+
 pub const LANE_HALF_WIDTH: f32 = 0.92;
 pub const GUTTER_CENTER_X: f32 = 1.12;
 pub const LANE_START_Z: f32 = 1.4;
@@ -213,6 +215,7 @@ pub struct BowlingSim {
     pub throw_elapsed: f32,
     pub settle_timer: f32,
     pub impacts: u32,
+    pub oil: OilProfile,
     standing_at_roll_start: usize,
     events: Vec<SimEvent>,
     rng: Rng,
@@ -229,12 +232,17 @@ impl BowlingSim {
             throw_elapsed: 0.0,
             settle_timer: 0.0,
             impacts: 0,
+            oil: OilProfile::default(),
             standing_at_roll_start: 10,
             events: Vec::new(),
             rng: Rng::new(seed),
         };
         sim.reset_rack();
         sim
+    }
+
+    pub fn set_oil_profile(&mut self, oil: OilProfile) {
+        self.oil = oil;
     }
 
     pub fn reset_rack(&mut self) {
@@ -255,7 +263,7 @@ impl BowlingSim {
             for col in 0..count {
                 let x = -row_width * 0.5 + (col as f32) * PIN_DX;
                 let phase = self.rng.range_f32(0.0, std::f32::consts::TAU);
-                let variant = (id % 3) as u8;
+                let variant = crate::personality::profile_for(id).archetype;
                 self.elves.push(ElfPin::new(id, x, z, phase, variant));
                 id += 1;
             }
@@ -349,9 +357,10 @@ impl BowlingSim {
 
         // 2x physics substeps (240 Hz) keep fast ball-pin & pin-pin capsule contacts rock-solid
         let sub_dt = dt * 0.5;
+        let oil = self.oil;
         for _ in 0..2 {
             let had_impacts = self.impacts > 0;
-            if let Some(ev) = step_ball_physics(&mut self.ball, sub_dt, had_impacts) {
+            if let Some(ev) = step_ball_physics(&mut self.ball, sub_dt, had_impacts, oil) {
                 self.events.push(ev);
             }
             self.resolve_ball_elf_collisions();
@@ -671,14 +680,14 @@ impl BowlingSim {
                 }
             }
 
-            // Hardwood side kickbacks (lively bounce can send a flying elf back into corner pins!)
+            // Hardwood / ice side kickbacks (lively bounce can send a flying elf back into corner pins!)
             let wall_x = PIT_HALF_WIDTH - ELF_RADIUS * 1.15;
             if elf.com.x.abs() > wall_x {
                 let sign = elf.com.x.signum();
                 elf.com.x = sign * wall_x;
                 let impact = elf.vel.x * sign;
                 if impact > 0.0 {
-                    elf.vel.x = -elf.vel.x * 0.58;
+                    elf.vel.x = -elf.vel.x * self.oil.kickback_restitution;
                     elf.vel.z *= 0.88;
                     elf.ang_vel *= 0.85;
                     if impact > 1.2 {
@@ -717,15 +726,24 @@ impl BowlingSim {
         }
     }
 
-    /// Predict the curved trajectory preview using the exact same Skid -> Hook -> Roll physics!
+    /// Predict the curved trajectory preview using the default oil profile.
     pub fn predict_preview_points(cmd: ThrowCommand, count: usize) -> Vec<Vec3> {
+        Self::predict_preview_points_with_oil(cmd, count, OilProfile::default())
+    }
+
+    /// Predict the curved trajectory preview using the exact same Skid -> Hook -> Roll physics for any alley!
+    pub fn predict_preview_points_with_oil(
+        cmd: ThrowCommand,
+        count: usize,
+        oil: OilProfile,
+    ) -> Vec<Vec3> {
         let mut ball = Ball::from_throw(cmd);
         let dt = 1.0 / 120.0;
         let mut pts = Vec::with_capacity(count);
         let mut step_counter = 0;
 
         while pts.len() < count && step_counter < 360 {
-            let _ = step_ball_physics(&mut ball, dt, false);
+            let _ = step_ball_physics(&mut ball, dt, false, oil);
             step_counter += 1;
 
             if ball.pos.z < HEAD_PIN_Z + 0.35 || ball.in_gutter {
@@ -752,7 +770,12 @@ fn floor_height_at(x: f32, z: f32) -> f32 {
 
 /// Pure Skid -> Hook -> Roll rigid-body step for the bowling ball.
 /// Shared identically by live simulation and trajectory preview!
-fn step_ball_physics(ball: &mut Ball, dt: f32, had_impacts: bool) -> Option<SimEvent> {
+fn step_ball_physics(
+    ball: &mut Ball,
+    dt: f32,
+    had_impacts: bool,
+    oil: OilProfile,
+) -> Option<SimEvent> {
     let mut emitted = None;
 
     if !ball.in_gutter {
@@ -788,26 +811,24 @@ fn step_ball_physics(ball: &mut Ball, dt: f32, had_impacts: bool) -> Option<SimE
             let v_slip = Vec3::new(v_contact.x, 0.0, v_contact.z);
             let slip_speed = v_slip.length();
 
-            // Smooth oil-to-dry friction profile (typical house shot: oiled front, dry reactive backend)
-            let dry_t = ((OIL_END_Z - ball.pos.z) / 2.2).clamp(0.0, 1.0);
-            let mu = 0.045 + dry_t * 0.375; // 0.045 in oil -> 0.42 on dry backend!
+            // Per-alley oil-to-dry friction transition
+            let dry_t = ((oil.oil_end_z - ball.pos.z) / oil.transition_len.max(0.2)).clamp(0.0, 1.0);
+            let mu = oil.mu_oil + dry_t * (oil.mu_dry - oil.mu_oil);
 
             if slip_speed > 0.04 {
-                // Maximum Coulomb friction impulse over dt: mu * m * g * dt
                 let max_j = mu * BALL_MASS * GRAVITY * dt;
-                // Effective mass for horizontal contact slip on a sphere: 1 / (1/m + r^2 / I) = (2/7) m
-                let stop_slip_j = slip_speed / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
+                let stop_slip_j =
+                    slip_speed / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
                 let j_mag = max_j.min(stop_slip_j);
                 let j_fric = -(v_slip / slip_speed) * j_mag;
 
                 ball.vel += j_fric * BALL_INV_MASS;
                 ball.ang_vel += r_contact.cross(j_fric) * BALL_INV_INERTIA;
             } else {
-                // Pure roll phase: very low rolling resistance preserves heavy pin-carry drive!
-                let roll_drag = (1.0 - 0.045 * dt).max(0.0);
+                // Pure roll phase: low rolling resistance preserves heavy pin-carry drive!
+                let roll_drag = (1.0 - oil.roll_drag * dt).max(0.0);
                 ball.vel.x *= roll_drag;
                 ball.vel.z *= roll_drag;
-                // Keep rolling angular velocity gently coupled to linear speed
                 ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
                 ball.ang_vel.z = -ball.vel.x / BALL_RADIUS;
             }
@@ -1101,5 +1122,33 @@ mod tests {
         for (ea, eb) in a.elves.iter().zip(b.elves.iter()) {
             assert!((ea.com - eb.com).length() < 1e-5);
         }
+    }
+
+    #[test]
+    fn alley_oil_profiles_produce_distinct_hook_timings() {
+        use crate::levels::AlleyId;
+        let cmd = ThrowCommand {
+            start_x: 0.0,
+            power: 0.72,
+            aim_angle: 0.0,
+            spin: -0.85,
+        };
+        let ice = BowlingSim::predict_preview_points_with_oil(
+            cmd,
+            16,
+            AlleyId::GlacierCavern.oil_profile(),
+        );
+        let oak = BowlingSim::predict_preview_points_with_oil(
+            cmd,
+            16,
+            AlleyId::SantasWorkshop.oil_profile(),
+        );
+        // Mid-lane (~halfway): grippy Workshop Oak should have hooked noticeably more than slick Glacier Ice
+        let mid_ice = ice[ice.len() / 2].x.abs();
+        let mid_oak = oak[oak.len() / 2].x.abs();
+        assert!(
+            mid_oak > mid_ice * 1.35,
+            "expected Workshop Oak to hook earlier than Glacier Ice: oak={mid_oak}, ice={mid_ice}"
+        );
     }
 }

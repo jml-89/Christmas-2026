@@ -1,8 +1,8 @@
 slug = "elf-bowling"
 crate = "elf-bowling"
 title = "Elf Bowling"
-tagline = "Nail a 4-tap arcade timing swing (Position, Aim, Spin, Power) to bowl over ten cheeky low-poly elves across 10 festive frames."
-badge = "WebGL2 • 10 Frames"
+tagline = "Master a 4-tap arcade swing across 3 North Pole alleys with realistic lane-oil hook physics and ten heckling low-poly elves."
+badge = "WebGL2 • 3 Alleys • 10 Frames"
 accent = "#e63946"
-controls_hint = "Tap or Space (4 taps): Position • Aim • Spin • Power"
+controls_hint = "Tap or Space (4 taps): Position • Aim • Spin • Power • 1/2/3 Switch Alley"
 order = 1

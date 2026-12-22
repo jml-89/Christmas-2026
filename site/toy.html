@@ -10,11 +10,18 @@
 <body class="toy-page" style="--toy-accent: {{ACCENT}};">
   <canvas id="game-canvas" aria-label="{{TITLE}} WebGL2 Canvas"></canvas>
 
+  <div id="hud-bubbles" class="speech-layer" aria-hidden="true"></div>
+
   <header class="toy-topbar">
-    <a class="pill-btn" href="../">&larr; Arcade</a>
+    <div class="toy-topbar-left">
+      <a class="pill-btn" href="../">&larr; Arcade</a>
+      <button id="btn-alley" class="pill-btn pill-alley" type="button" title="Switch North Pole alley (or press 1, 2, 3)">
+        Alley: Pine Lodge &#9656;
+      </button>
+    </div>
     <div class="toy-topbar-title">
       <span class="toy-topbar-name">{{TITLE}}</span>
-      <span id="hud-pins" class="toy-topbar-sub">Frame 1 &bull; Elves: 10</span>
+      <span id="hud-pins" class="toy-topbar-sub">Frame 1/10 &bull; Best: &mdash;</span>
     </div>
     <div class="toy-topbar-actions">
       <button id="btn-mute" class="pill-btn" type="button" aria-label="Toggle sound">SFX: ON</button>

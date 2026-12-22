@@ -145,14 +145,14 @@ impl SynthAudio {
         );
 
         // Cheeky pitched elf yelp ("wheee!" / "eek!") on ball-elf impacts, lightly throttled
-        if with_yelp && intensity > 0.28 && (now - self.last_yelp_time) > 0.13 {
+        if with_yelp && intensity > 0.24 && (now - self.last_yelp_time) > 0.11 {
             self.last_yelp_time = now;
-            let base = 680.0 + pitch_jitter.abs() * 340.0;
+            let base = 660.0 + pitch_jitter.abs() * 380.0;
             play_tone(
                 ctx,
                 OscillatorType::Sine,
                 base,
-                base * 1.48,
+                base * 1.52,
                 now + 0.01,
                 0.13,
                 0.11,
@@ -160,13 +160,43 @@ impl SynthAudio {
             play_tone(
                 ctx,
                 OscillatorType::Triangle,
-                base * 1.48,
-                base * 0.92,
+                base * 1.52,
+                base * 0.90,
                 now + 0.13,
                 0.11,
                 0.08,
             );
         }
+    }
+
+    /// Playful high-pitched elf giggle when heckling a gutter ball.
+    pub fn play_elf_giggle(&mut self, pitch_offset: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let base = 740.0 + pitch_offset * 180.0;
+        for i in 0..3 {
+            let t = now + (i as f64) * 0.095;
+            let f = base * (1.0 + (i as f32) * 0.11);
+            play_tone(ctx, OscillatorType::Triangle, f, f * 1.24, t, 0.075, 0.075);
+        }
+    }
+
+    /// Brief startled elf squeak as the ball closes in on the rack.
+    pub fn play_elf_panic(&mut self, pitch_offset: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_yelp_time < 0.25 {
+            return;
+        }
+        self.last_yelp_time = now;
+        let base = 580.0 + pitch_offset * 160.0;
+        play_tone(ctx, OscillatorType::Sine, base, base * 1.62, now, 0.11, 0.07);
     }
 
     /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.

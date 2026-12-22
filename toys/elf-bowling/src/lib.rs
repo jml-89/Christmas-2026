@@ -1,4 +1,6 @@
 pub mod controls;
+pub mod levels;
+pub mod personality;
 pub mod rules;
 pub mod scene;
 pub mod sim;
