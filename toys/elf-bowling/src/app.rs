@@ -277,6 +277,9 @@ impl AppState {
         let events = self.sim.drain_events();
         for ev in events {
             match ev {
+                SimEvent::BallLanded { intensity } => {
+                    self.audio.play_wood_thump(intensity);
+                }
                 SimEvent::BallElfHit { intensity, elf_id } => {
                     let jitter = ((elf_id as f32) * 0.37).sin();
                     self.audio.play_pin_hit(intensity, jitter, true);
@@ -285,17 +288,21 @@ impl AppState {
                     let jitter = (self.sim.elapsed * 19.0).sin();
                     self.audio.play_pin_hit(intensity * 0.85, jitter, false);
                 }
+                SimEvent::KickbackHit { intensity } => {
+                    self.audio.play_pin_hit(intensity * 0.72, -0.65, false);
+                }
                 SimEvent::GutterEntered => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
                 }
             }
         }
 
-        // Continuous wood-lane rolling rumble while the ball glides down the lane
+        // Continuous wood-lane rolling rumble once the lofted ball lands on the maple planks
         let rolling_on_wood = self.sim.phase == Phase::Rolling
+            && self.sim.ball.grounded
             && !self.sim.ball.in_gutter
             && self.sim.ball.pos.z > PIT_BACK_Z + 0.35;
-        let speed_norm = (self.sim.ball.vel.length() / 16.0).clamp(0.0, 1.0);
+        let speed_norm = (self.sim.ball.vel.length() / 14.5).clamp(0.0, 1.0);
         self.audio.set_roll_rumble(speed_norm, rolling_on_wood);
 
         // Record roll in the 10-frame scoreboard the moment physics settles into Result
@@ -672,11 +679,12 @@ impl AppState {
 
 fn elf_model_matrix(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> Mat4 {
     if !elf.hit && !elf.knocked {
+        let base = elf.boots_pos();
         match mood {
             ElfMood::Idle => {
                 let bob = ((elapsed * 3.4 + elf.idle_phase).sin() * 0.5 + 0.5) * 0.025;
                 let sway = (elapsed * 2.1 + elf.idle_phase).sin() * 0.06;
-                let pos = elf.pos + Vec3::new(0.0, bob, 0.0);
+                let pos = base + Vec3::new(0.0, bob, 0.0);
                 let rot = Quat::from_rotation_z(sway);
                 Mat4::from_rotation_translation(rot, pos)
             }
@@ -684,7 +692,7 @@ fn elf_model_matrix(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> Ma
                 // Startled jittery shivering & nervous little hops as the ball closes in!
                 let hop = ((elapsed * 16.0 + elf.idle_phase).sin().abs()) * 0.065;
                 let shiver = (elapsed * 28.0 + elf.idle_phase).sin() * 0.14;
-                let pos = elf.pos + Vec3::new(0.0, hop, 0.0);
+                let pos = base + Vec3::new(0.0, hop, 0.0);
                 let rot = Quat::from_rotation_z(shiver);
                 Mat4::from_rotation_translation(rot, pos)
             }
@@ -693,13 +701,13 @@ fn elf_model_matrix(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> Ma
                 let jump = ((elapsed * 8.5 + elf.idle_phase).sin().abs()) * 0.15;
                 let spin = (elapsed * 6.5 + elf.idle_phase).sin() * 0.45;
                 let tilt = (elapsed * 8.5 + elf.idle_phase).cos() * 0.14;
-                let pos = elf.pos + Vec3::new(0.0, jump, 0.0);
+                let pos = base + Vec3::new(0.0, jump, 0.0);
                 let rot = Quat::from_rotation_y(spin) * Quat::from_rotation_z(tilt);
                 Mat4::from_rotation_translation(rot, pos)
             }
         }
     } else {
-        Mat4::from_rotation_translation(elf.rot, elf.pos)
+        elf.render_transform()
     }
 }
 

@@ -85,6 +85,20 @@ impl SynthAudio {
         }
     }
 
+    /// Weighty low maple-wood thump when a lofted bowling ball touches down on the lane.
+    pub fn play_wood_thump(&mut self, intensity: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let amp = (0.12 + intensity.clamp(0.0, 1.0) * 0.22).min(0.32);
+        play_tone(ctx, OscillatorType::Sine, 118.0, 46.0, now, 0.11, amp);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 260.0, 1.4, now, 0.06, amp * 0.55);
+        }
+    }
+
     /// Continuous low-pass filtered wood rumble while the bowling ball rolls down the lane.
     pub fn set_roll_rumble(&mut self, speed_norm: f32, active: bool) {
         let Some(ctx) = &self.ctx else { return };
