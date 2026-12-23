@@ -78,10 +78,12 @@ fn build_site(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&out_path)
         .map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
 
-    // Copy shared stylesheet
+    // Copy shared static assets
     let site_dir = root.join("site");
-    fs::copy(site_dir.join("style.css"), out_path.join("style.css"))
-        .map_err(|e| format!("failed to copy site/style.css: {e}"))?;
+    for asset in ["style.css", "manifest.webmanifest", "icon.svg"] {
+        fs::copy(site_dir.join(asset), out_path.join(asset))
+            .map_err(|e| format!("failed to copy site/{asset}: {e}"))?;
+    }
 
     // Add .nojekyll so GitHub Pages serves everything cleanly
     fs::write(out_path.join(".nojekyll"), "")

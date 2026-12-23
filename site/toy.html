@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1320" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>{{TITLE}} — North Pole Arcade</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='28' fill='%23e63946'/><polygon points='32,12 37,26 52,26 40,35 45,50 32,41 19,50 24,35 12,26 27,26' fill='%23f6c453'/></svg>" />
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="icon" href="../icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="../style.css" />
 </head>
 <body class="toy-page" style="--toy-accent: {{ACCENT}};">
@@ -25,6 +30,14 @@
     </div>
     <div class="toy-topbar-actions">
       <button id="btn-mute" class="pill-btn" type="button" aria-label="Toggle sound">SFX: ON</button>
+      <button id="btn-fullscreen" class="pill-btn pill-icon" type="button" aria-label="Enter fullscreen" aria-pressed="false" title="Fullscreen (F)">
+        <svg class="icon-fs-enter" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8V4a1 1 0 0 1 1-1h4M12 3h4a1 1 0 0 1 1 1v4M17 12v4a1 1 0 0 1-1 1h-4M8 17H4a1 1 0 0 1-1-1v-4"/>
+        </svg>
+        <svg class="icon-fs-exit" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 3v4a1 1 0 0 1-1 1H3M17 8h-4a1 1 0 0 1-1-1V3M12 17v-4a1 1 0 0 1 1-1h4M3 12h4a1 1 0 0 1 1 1v4"/>
+        </svg>
+      </button>
       <button id="btn-reset" class="pill-btn pill-primary" type="button">New Game</button>
     </div>
   </header>
@@ -56,6 +69,84 @@
 
   <script type="module">
     import init from "{{MODULE_JS}}";
+
+    function setupFullscreen() {
+      const btn = document.getElementById("btn-fullscreen");
+      if (!btn) return;
+
+      const root = document.documentElement;
+      const getFsElement = () =>
+        document.fullscreenElement || document.webkitFullscreenElement || null;
+      const canFullscreen = Boolean(
+        (root.requestFullscreen || root.webkitRequestFullscreen) &&
+        (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true)
+      );
+
+      if (!canFullscreen) {
+        btn.hidden = true;
+        return;
+      }
+
+      const syncUi = () => {
+        const active = Boolean(getFsElement());
+        document.body.classList.toggle("is-fullscreen", active);
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.setAttribute("aria-label", active ? "Exit fullscreen" : "Enter fullscreen");
+        btn.title = active ? "Exit fullscreen (F or Esc)" : "Fullscreen (F)";
+      };
+
+      const toggleFullscreen = () => {
+        if (getFsElement()) {
+          const exit = document.exitFullscreen || document.webkitExitFullscreen;
+          if (exit) {
+            Promise.resolve(exit.call(document)).catch(() => {});
+          }
+          return;
+        }
+        if (root.requestFullscreen) {
+          try {
+            Promise.resolve(root.requestFullscreen({ navigationUI: "hide" })).catch(() => {
+              Promise.resolve(root.requestFullscreen()).catch(() => {});
+            });
+          } catch {
+            Promise.resolve(root.requestFullscreen()).catch(() => {});
+          }
+        } else if (root.webkitRequestFullscreen) {
+          try {
+            root.webkitRequestFullscreen();
+          } catch {}
+        }
+      };
+
+      btn.addEventListener("click", () => {
+        btn.blur();
+        toggleFullscreen();
+      });
+
+      window.addEventListener("keydown", (ev) => {
+        if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        if (ev.key !== "f" && ev.key !== "F") return;
+        const target = ev.target;
+        if (
+          target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT")
+        ) {
+          return;
+        }
+        ev.preventDefault();
+        toggleFullscreen();
+      });
+
+      document.addEventListener("fullscreenchange", syncUi);
+      document.addEventListener("webkitfullscreenchange", syncUi);
+      syncUi();
+    }
+
+    setupFullscreen();
 
     async function boot() {
       try {
