@@ -1,0 +1,8 @@
+slug = "snowball-siege"
+crate = "snowball-siege"
+title = "Snowball Siege"
+tagline = "Launch giant snowballs and ornament bombs from a candy-cane catapult to demolish gingerbread & ice forts manned by heckling elves."
+badge = "WebGL2 • Destructible Forts"
+accent = "#2ec486"
+controls_hint = "Tap or Space (2 taps): Angle • Power • Q Toggle Bomb • 1-3 Switch Fort"
+order = 2

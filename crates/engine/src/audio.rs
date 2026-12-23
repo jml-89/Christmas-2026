@@ -236,6 +236,62 @@ impl SynthAudio {
         }
     }
 
+    /// Woody elastic TWANG-WHOOSH when firing the Snowball Siege catapult.
+    pub fn play_catapult_launch(&mut self) {
+        if self.muted {
+            return;
+        }
+        self.unlock();
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Triangle, 145.0, 390.0, now, 0.17, 0.20);
+        play_tone(ctx, OscillatorType::Sine, 210.0, 95.0, now + 0.04, 0.14, 0.12);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 920.0, 1.6, now + 0.02, 0.18, 0.11);
+        }
+    }
+
+    /// Crisp gingerbread cookie crunch or crystalline ice shatter on fort block impacts.
+    pub fn play_block_crack(&mut self, intensity: f32, icy: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_hit_time < 0.032 {
+            return;
+        }
+        self.last_hit_time = now;
+        let amp = (0.09 + intensity.clamp(0.0, 1.0) * 0.20).min(0.28);
+        if icy {
+            play_tone(ctx, OscillatorType::Sine, 1520.0, 2240.0, now, 0.09, amp * 0.65);
+            play_tone(ctx, OscillatorType::Triangle, 1180.0, 680.0, now + 0.02, 0.10, amp * 0.55);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 3400.0, 3.2, now, 0.11, amp * 0.75);
+            }
+        } else {
+            play_tone(ctx, OscillatorType::Triangle, 195.0, 72.0, now, 0.09, amp * 0.85);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 780.0, 1.9, now, 0.085, amp * 0.85);
+            }
+        }
+    }
+
+    /// Punchy festive KABOOM when an Ornament Bomb or Ornament Keg detonates!
+    pub fn play_explosion(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Sine, 140.0, 34.0, now, 0.34, 0.30);
+        play_tone(ctx, OscillatorType::Sawtooth, 110.0, 42.0, now, 0.24, 0.14);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 420.0, 0.9, now, 0.32, 0.28);
+            play_noise_burst(ctx, buf, 3200.0, 3.5, now + 0.03, 0.22, 0.10);
+        }
+    }
+
     /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {

@@ -4,6 +4,7 @@ members = [
     "xtask",
     "crates/engine",
     "toys/elf-bowling",
+    "toys/snowball-siege",
 ]
 
 [workspace.package]

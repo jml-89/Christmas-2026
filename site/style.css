@@ -562,6 +562,10 @@ body {
   gap: 0.35rem;
 }
 
+.meter-steps.is-two-step {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .meter-step {
   font-size: 0.70rem;
   font-weight: 800;
