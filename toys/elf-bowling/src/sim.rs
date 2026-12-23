@@ -1,7 +1,7 @@
 use engine::sim::Rng;
 use glam::{Mat3, Mat4, Quat, Vec3};
 
-use crate::levels::{AlleyId, HazardKind, LaneHazard, LaneLayout, OilProfile};
+use crate::levels::{AlleyId, HazardKind, LaneHazard, LaneLayout, LaneRamp, OilProfile};
 
 pub const LANE_HALF_WIDTH: f32 = 0.92;
 pub const GUTTER_CENTER_X: f32 = 1.12;
@@ -53,6 +53,7 @@ pub enum SimEvent {
     KickbackHit { intensity: f32 },
     BumperHit { intensity: f32, pos: Vec3 },
     BoostPad { pos: Vec3 },
+    RampLaunch { pos: Vec3 },
     GutterEntered,
 }
 
@@ -197,6 +198,8 @@ pub struct BowlingSim {
     pub oil: OilProfile,
     pub layout: LaneLayout,
     pub hazards: Vec<LaneHazard>,
+    pub ramps: Vec<LaneRamp>,
+    on_ramp_idx: Option<usize>,
     boost_used: Vec<bool>,
     standing_at_roll_start: usize,
     events: Vec<SimEvent>,
@@ -217,6 +220,8 @@ impl BowlingSim {
             oil: OilProfile::default(),
             layout: LaneLayout::default(),
             hazards: Vec::new(),
+            ramps: Vec::new(),
+            on_ramp_idx: None,
             boost_used: Vec::new(),
             standing_at_roll_start: 10,
             events: Vec::new(),
@@ -230,6 +235,8 @@ impl BowlingSim {
         self.oil = alley.oil_profile();
         self.layout = alley.layout();
         self.hazards = alley.hazards();
+        self.ramps = alley.ramps();
+        self.on_ramp_idx = None;
         self.boost_used = vec![false; self.hazards.len()];
         self.reset_rack();
     }
@@ -245,18 +252,20 @@ impl BowlingSim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.on_ramp_idx = None;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
 
         self.elves.clear();
         let mut id = 0;
         let head_z = self.layout.head_pin_z;
+        let deck_x = self.layout.pin_deck_x();
         for row in 0..4 {
             let count = row + 1;
             let z = head_z - (row as f32) * PIN_DZ;
             let row_width = (count - 1) as f32 * PIN_DX;
             for col in 0..count {
-                let x = -row_width * 0.5 + (col as f32) * PIN_DX;
+                let x = deck_x - row_width * 0.5 + (col as f32) * PIN_DX;
                 let phase = self.rng.range_f32(0.0, std::f32::consts::TAU);
                 let variant = crate::personality::profile_for(id).archetype;
                 self.elves.push(ElfPin::new(id, x, z, phase, variant));
@@ -278,6 +287,7 @@ impl BowlingSim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.on_ramp_idx = None;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
 
@@ -321,6 +331,7 @@ impl BowlingSim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.on_ramp_idx = None;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
     }
@@ -353,7 +364,15 @@ impl BowlingSim {
         let layout = self.layout;
         for _ in 0..2 {
             let had_impacts = self.impacts > 0;
-            if let Some(ev) = step_ball_physics(&mut self.ball, sub_dt, had_impacts, oil, layout) {
+            if let Some(ev) = step_ball_physics(
+                &mut self.ball,
+                sub_dt,
+                had_impacts,
+                oil,
+                layout,
+                &self.ramps,
+                &mut self.on_ramp_idx,
+            ) {
                 if emit_audio {
                     self.events.push(ev);
                 }
@@ -793,31 +812,42 @@ impl BowlingSim {
 
     /// Predict the curved trajectory preview using the default pine-lodge profile.
     pub fn predict_preview_points(cmd: ThrowCommand, count: usize) -> Vec<Vec3> {
-        Self::predict_preview_points_for_alley(cmd, count, OilProfile::default(), LaneLayout::default(), &[])
+        Self::predict_preview_points_for_alley(
+            cmd,
+            count,
+            OilProfile::default(),
+            LaneLayout::default(),
+            &[],
+            &[],
+        )
     }
 
-    /// Predict trajectory points using the exact Skid -> Hook -> Roll physics, curved lane, and static bumpers/boosts!
+    /// Predict trajectory points using the exact Skid -> Hook -> Roll physics, curved lane, ramps, and static bumpers/boosts!
     pub fn predict_preview_points_for_alley(
         cmd: ThrowCommand,
         count: usize,
         oil: OilProfile,
         layout: LaneLayout,
         hazards: &[LaneHazard],
+        ramps: &[LaneRamp],
     ) -> Vec<Vec3> {
         let mut ball = Ball::from_throw(cmd);
         let mut boost_used = vec![false; hazards.len()];
+        let mut on_ramp = None;
         let dt = 1.0 / 120.0;
         let mut pts = Vec::with_capacity(count);
         let mut step_counter = 0;
 
-        while pts.len() < count && step_counter < 480 {
-            let _ = step_ball_physics(&mut ball, dt, false, oil, layout);
+        while pts.len() < count && step_counter < 520 {
+            let _ = step_ball_physics(&mut ball, dt, false, oil, layout, ramps, &mut on_ramp);
             if !ball.in_gutter {
                 for (i, h) in hazards.iter().enumerate() {
                     let hx = layout.center_x(h.z) + h.offset_x;
                     match h.kind {
                         HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
-                            let _ = collide_ball_with_bumper(&mut ball, hx, h.z, h.radius, 0.0, 0.88, 4.8);
+                            let _ = collide_ball_with_bumper(
+                                &mut ball, hx, h.z, h.radius, 0.0, 0.88, 4.8,
+                            );
                         }
                         HazardKind::TurboBoost if !boost_used[i] => {
                             if (ball.pos.x - hx).abs() < h.radius + BALL_RADIUS * 0.5
@@ -838,8 +868,9 @@ impl BowlingSim {
             if ball.pos.z < layout.head_pin_z + 0.35 || ball.in_gutter {
                 break;
             }
-            if step_counter % 9 == 0 {
-                pts.push(Vec3::new(ball.pos.x, 0.045, ball.pos.z));
+            if step_counter % 8 == 0 {
+                let y = (ball.pos.y - BALL_RADIUS + 0.045).max(0.045);
+                pts.push(Vec3::new(ball.pos.x, y, ball.pos.z));
             }
         }
         pts
@@ -855,6 +886,11 @@ fn collide_ball_with_bumper(
     restitution: f32,
     min_rebound_speed: f32,
 ) -> Option<f32> {
+    // Allow an airborne ramp-launched ball to fly cleanly OVER bumpers!
+    if ball.pos.y - BALL_RADIUS > 0.28 {
+        return None;
+    }
+
     let diff = Vec3::new(ball.pos.x - hx, 0.0, ball.pos.z - hz);
     let dist_sq = diff.length_squared();
     let min_dist = BALL_RADIUS + radius;
@@ -897,13 +933,16 @@ fn floor_height_at(x: f32, z: f32, layout: &LaneLayout) -> f32 {
     }
 }
 
-/// Pure Skid -> Hook -> Roll rigid-body step for the bowling ball with curved-lane gutters and open back!
+/// Pure Skid -> Hook -> Roll rigid-body step for the bowling ball with curved-lane gutters,
+/// 3D launch ramps, and open back!
 fn step_ball_physics(
     ball: &mut Ball,
     dt: f32,
     had_impacts: bool,
     oil: OilProfile,
     layout: LaneLayout,
+    ramps: &[LaneRamp],
+    on_ramp: &mut Option<usize>,
 ) -> Option<SimEvent> {
     let mut emitted = None;
     let past_deck = ball.pos.z < layout.deck_end_z;
@@ -915,79 +954,122 @@ fn step_ball_physics(
             ball.grounded = false;
         }
 
-        if !ball.grounded {
+        if !ball.grounded && on_ramp.is_none() {
             ball.vel.y -= GRAVITY * dt;
         }
 
         ball.pos += ball.vel * dt;
 
-        let surface_y = if ball.pos.z < layout.deck_end_z {
-            YONDER_FLOOR_Y
-        } else {
-            0.0
-        };
-        let ground_center_y = surface_y + BALL_RADIUS;
-
-        if ball.pos.y <= ground_center_y {
-            let impact_vy = -ball.vel.y;
-            ball.pos.y = ground_center_y;
-            if !ball.grounded && impact_vy > 0.85 && !past_deck {
-                emitted = Some(SimEvent::BallLanded {
-                    intensity: (impact_vy / 3.5).clamp(0.2, 0.85),
-                });
-            }
-            if impact_vy > 1.25 {
-                ball.vel.y = impact_vy * (if past_deck { 0.26 } else { 0.16 });
-            } else {
-                ball.vel.y = 0.0;
-                ball.grounded = true;
-            }
-
-            if past_deck {
-                // Soft snow drag out in the yonder — ball sails far and gradually slows in the snow!
-                let snow_drag = (1.0 - 0.52 * dt).max(0.0);
-                ball.vel.x *= snow_drag;
-                ball.vel.z *= snow_drag;
-                ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
-                ball.ang_vel.z = -ball.vel.x / BALL_RADIUS;
-                ball.ang_vel.y *= (1.0 - 1.2 * dt).max(0.0);
-            } else {
-                // Coulomb contact-point friction: Skid (oil) -> Hook (dry backend) -> Pure Roll!
-                let r_contact = Vec3::new(0.0, -BALL_RADIUS, 0.0);
-                let v_contact =
-                    Vec3::new(ball.vel.x, 0.0, ball.vel.z) + ball.ang_vel.cross(r_contact);
-                let v_slip = Vec3::new(v_contact.x, 0.0, v_contact.z);
-                let slip_speed = v_slip.length();
-
-                let dry_t =
-                    ((oil.oil_end_z - ball.pos.z) / oil.transition_len.max(0.2)).clamp(0.0, 1.0);
-                let mu = oil.mu_oil + dry_t * (oil.mu_dry - oil.mu_oil);
-
-                if slip_speed > 0.04 {
-                    let max_j = mu * BALL_MASS * GRAVITY * dt;
-                    let stop_slip_j =
-                        slip_speed / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
-                    let j_mag = max_j.min(stop_slip_j);
-                    let j_fric = -(v_slip / slip_speed) * j_mag;
-
-                    ball.vel += j_fric * BALL_INV_MASS;
-                    ball.ang_vel += r_contact.cross(j_fric) * BALL_INV_INERTIA;
-                } else {
-                    let roll_drag = (1.0 - oil.roll_drag * dt).max(0.0);
-                    ball.vel.x *= roll_drag;
-                    ball.vel.z *= roll_drag;
-                    ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
-                    ball.ang_vel.z = -ball.vel.x / BALL_RADIUS;
+        // Check 3D launch ramps along the lane surface
+        let mut ramp_hit: Option<(usize, f32, f32)> = None;
+        if !past_deck {
+            for (idx, r) in ramps.iter().enumerate() {
+                if let Some((ry, slope)) = r.sample(&layout, ball.pos.x, ball.pos.z) {
+                    ramp_hit = Some((idx, ry, slope));
+                    break;
                 }
-
-                ball.ang_vel.y *= (1.0 - 0.45 * dt).max(0.0);
             }
         }
 
-        // Check curved-lane gutter entry before reaching the pin rack
+        let mut riding_ramp = false;
+        if let Some((idx, ramp_y, slope)) = ramp_hit {
+            let ramp_center_y = ramp_y + BALL_RADIUS;
+            if ball.pos.y <= ramp_center_y + 0.045 {
+                ball.pos.y = ramp_center_y;
+                ball.vel.y = (-ball.vel.z).max(0.0) * slope;
+                ball.grounded = true;
+                *on_ramp = Some(idx);
+                riding_ramp = true;
+
+                // Keep forward speed crisp on the ramp while preserving side-hook spin
+                let ramp_drag = (1.0 - 0.03 * dt).max(0.0);
+                ball.vel.x *= ramp_drag;
+                ball.vel.z *= ramp_drag;
+                ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
+            }
+        } else if let Some(prev_idx) = *on_ramp {
+            *on_ramp = None;
+            ball.grounded = false;
+            if let Some(ramp) = ramps.get(prev_idx) {
+                if ball.pos.z <= ramp.z_end + 0.08 && ball.vel.z < -1.0 {
+                    // Clean lip launch!
+                    let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
+                    ball.vel.y = ball.vel.y.max(launch_vy);
+                    emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
+                }
+            }
+        }
+
+        if !riding_ramp {
+            let surface_y = if ball.pos.z < layout.deck_end_z {
+                YONDER_FLOOR_Y
+            } else {
+                0.0
+            };
+            let ground_center_y = surface_y + BALL_RADIUS;
+
+            if ball.pos.y <= ground_center_y {
+                let impact_vy = -ball.vel.y;
+                ball.pos.y = ground_center_y;
+                if !ball.grounded && impact_vy > 0.85 && !past_deck {
+                    emitted = Some(SimEvent::BallLanded {
+                        intensity: (impact_vy / 3.5).clamp(0.2, 0.9),
+                    });
+                }
+                if impact_vy > 1.25 {
+                    ball.vel.y = impact_vy * (if past_deck { 0.26 } else { 0.16 });
+                } else {
+                    ball.vel.y = 0.0;
+                    ball.grounded = true;
+                }
+
+                if past_deck {
+                    // Soft snow drag out in the yonder — ball sails far and gradually slows in the snow!
+                    let snow_drag = (1.0 - 0.52 * dt).max(0.0);
+                    ball.vel.x *= snow_drag;
+                    ball.vel.z *= snow_drag;
+                    ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
+                    ball.ang_vel.z = -ball.vel.x / BALL_RADIUS;
+                    ball.ang_vel.y *= (1.0 - 1.2 * dt).max(0.0);
+                } else {
+                    // Coulomb contact-point friction: Skid (oil) -> Hook (dry backend) -> Pure Roll!
+                    let r_contact = Vec3::new(0.0, -BALL_RADIUS, 0.0);
+                    let v_contact =
+                        Vec3::new(ball.vel.x, 0.0, ball.vel.z) + ball.ang_vel.cross(r_contact);
+                    let v_slip = Vec3::new(v_contact.x, 0.0, v_contact.z);
+                    let slip_speed = v_slip.length();
+
+                    let dry_t =
+                        ((oil.oil_end_z - ball.pos.z) / oil.transition_len.max(0.2)).clamp(0.0, 1.0);
+                    let mu = oil.mu_oil + dry_t * (oil.mu_dry - oil.mu_oil);
+
+                    if slip_speed > 0.04 {
+                        let max_j = mu * BALL_MASS * GRAVITY * dt;
+                        let stop_slip_j = slip_speed
+                            / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
+                        let j_mag = max_j.min(stop_slip_j);
+                        let j_fric = -(v_slip / slip_speed) * j_mag;
+
+                        ball.vel += j_fric * BALL_INV_MASS;
+                        ball.ang_vel += r_contact.cross(j_fric) * BALL_INV_INERTIA;
+                    } else {
+                        let roll_drag = (1.0 - oil.roll_drag * dt).max(0.0);
+                        ball.vel.x *= roll_drag;
+                        ball.vel.z *= roll_drag;
+                        ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
+                        ball.ang_vel.z = -ball.vel.x / BALL_RADIUS;
+                    }
+
+                    ball.ang_vel.y *= (1.0 - 0.45 * dt).max(0.0);
+                }
+            }
+        }
+
+        // Check curved-lane gutter entry before reaching the pin rack (only when near lane height)
         if !past_deck {
             let local_x = ball.pos.x - layout.center_x(ball.pos.z);
             if !had_impacts
+                && ball.pos.y < BALL_RADIUS + 0.14
                 && local_x.abs() > LANE_HALF_WIDTH + 0.035
                 && ball.pos.z > layout.head_pin_z + 0.45
             {
@@ -996,6 +1078,7 @@ fn step_ball_physics(
                 ball.vel.x = 0.0;
                 ball.ang_vel.z = 0.0;
                 ball.ang_vel.y = 0.0;
+                *on_ramp = None;
                 emitted = Some(SimEvent::GutterEntered);
             } else if local_x.abs() > PIT_HALF_WIDTH - BALL_RADIUS {
                 // Keep deflected pin-deck balls inside the deck side rails until they exit the open back
@@ -1143,24 +1226,103 @@ mod tests {
     }
 
     #[test]
-    fn curved_glacier_lane_curves_and_punishes_dead_straight_left_edge() {
+    fn glacier_single_curve_sweeps_left_and_rewards_left_spin() {
         let layout = AlleyId::GlacierCavern.layout();
-        assert!(layout.center_x(-7.6) > 0.75, "glacier mid-lane should bow right");
         assert!(layout.center_x(0.0).abs() < 1e-5);
-        assert!(layout.center_x(layout.head_pin_z).abs() < 1e-5);
+        assert!(
+            layout.pin_deck_x() < -1.0,
+            "glacier curve should sweep monotonically left to offset deck"
+        );
+        // Verify monotonic leftward curve (no double S-bend!)
+        let mut prev_x = layout.center_x(0.0);
+        for i in 1..=20 {
+            let z = (i as f32 / 20.0) * layout.head_pin_z;
+            let cx = layout.center_x(z);
+            assert!(
+                cx <= prev_x + 1e-4,
+                "expected single monotonic leftward curve, got x={cx} after {prev_x} at z={z}"
+            );
+            prev_x = cx;
+        }
 
-        // Straight shot from left side gets caught by left gutter when lane bows right!
-        let sim = run_throw_on(
+        // Dead straight shot from the right side misses the leftward sweep and drops into the right gutter
+        let straight_miss = run_throw_on(
             AlleyId::GlacierCavern,
             7,
             ThrowCommand {
-                start_x: -0.35,
-                power: 0.75,
+                start_x: 0.35,
+                power: 0.78,
                 aim_angle: 0.0,
                 spin: 0.0,
             },
         );
-        assert_eq!(sim.knocked_count(), 0);
+        assert_eq!(straight_miss.knocked_count(), 0);
+
+        // Straight aim + big left-hook spin curves smoothly around the single bend into the offset elf rack!
+        let hooked = run_throw_on(
+            AlleyId::GlacierCavern,
+            7,
+            ThrowCommand {
+                start_x: 0.12,
+                power: 0.78,
+                aim_angle: 0.0,
+                spin: -0.82,
+            },
+        );
+        assert!(
+            !hooked.ball.in_gutter && hooked.knocked_count() >= 5,
+            "expected big left-hook spin to curve into the Glacier elf rack (deck_x={}), got knocked={} gutter={} ball_pos={:?}",
+            layout.pin_deck_x(),
+            hooked.knocked_count(),
+            hooked.ball.in_gutter,
+            hooked.ball.pos
+        );
+    }
+
+    #[test]
+    fn candy_ramp_launches_ball_airborne_over_bumper() {
+        let mut sim = BowlingSim::new(11);
+        sim.set_alley(AlleyId::CandyRamps);
+        sim.launch(ThrowCommand {
+            start_x: 0.0,
+            power: 0.85,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+
+        let mut saw_launch = false;
+        let mut saw_bumper = false;
+        let mut max_y = 0.0_f32;
+        let dt = 1.0 / 120.0;
+        for _ in 0..480 {
+            sim.step(dt);
+            max_y = max_y.max(sim.ball.pos.y);
+            for ev in sim.drain_events() {
+                match ev {
+                    SimEvent::RampLaunch { .. } => saw_launch = true,
+                    SimEvent::BumperHit { .. } => saw_bumper = true,
+                    _ => {}
+                }
+            }
+            if sim.phase == Phase::Result {
+                break;
+            }
+        }
+
+        assert!(saw_launch, "expected center ramp to emit SimEvent::RampLaunch");
+        assert!(
+            !saw_bumper,
+            "expected airborne ramp launch to cleanly clear the peppermint bumper behind the ramp"
+        );
+        assert!(
+            max_y > BALL_RADIUS + 0.42,
+            "expected ball to catch significant air off the launch ramp, got max_y={max_y}"
+        );
+        assert!(
+            sim.knocked_count() >= 6,
+            "expected center launch jump to land and smash the elf rack, got {}",
+            sim.knocked_count()
+        );
     }
 
     #[test]
@@ -1184,7 +1346,10 @@ mod tests {
                 }
             }
         }
-        assert!(saw_bumper, "expected ball aimed at peppermint bumper to trigger BumperHit");
+        assert!(
+            saw_bumper,
+            "expected ball aimed at peppermint bumper to trigger BumperHit"
+        );
     }
 
     #[test]
@@ -1258,12 +1423,14 @@ mod tests {
             AlleyId::GlacierCavern.oil_profile(),
             straight,
             &[],
+            &[],
         );
         let oak = BowlingSim::predict_preview_points_for_alley(
             cmd,
             16,
             AlleyId::SantasWorkshop.oil_profile(),
             straight,
+            &[],
             &[],
         );
         let mid_ice = ice[ice.len() / 2].x.abs();

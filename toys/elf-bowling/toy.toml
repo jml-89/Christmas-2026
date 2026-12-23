@@ -1,8 +1,8 @@
 slug = "elf-bowling"
 crate = "elf-bowling"
 title = "Elf Bowling"
-tagline = "Master a 4-tap arcade swing across 4 North Pole alleys—curved ice lanes, pinball hazards, open snowy drops, and ten heckling elves."
-badge = "WebGL2 • 4 Alleys • Hazards"
+tagline = "Master a 4-tap arcade swing across 4 North Pole alleys—curved ice hooks, candy launch ramps, pinball hazards, open drops, and ten heckling elves."
+badge = "WebGL2 • 4 Alleys • Ramps & Curves"
 accent = "#e63946"
 controls_hint = "Tap or Space (4 taps): Position • Aim • Spin • Power • 1-4 Switch Alley"
 order = 1

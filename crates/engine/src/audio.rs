@@ -222,6 +222,20 @@ impl SynthAudio {
         play_tone(ctx, OscillatorType::Sine, 760.0, 1760.0, now + 0.03, 0.18, 0.09);
     }
 
+    /// Playful ascending arcade jump whoosh when the bowling ball launches airborne off a candy ramp!
+    pub fn play_ramp_launch(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Sine, 290.0, 1080.0, now, 0.24, 0.17);
+        play_tone(ctx, OscillatorType::Triangle, 440.0, 1320.0, now + 0.02, 0.20, 0.11);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 1800.0, 1.8, now, 0.16, 0.07);
+        }
+    }
+
     /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {

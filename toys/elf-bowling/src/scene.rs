@@ -69,9 +69,9 @@ pub fn build_alley_scene(alley: AlleyId) -> AlleySceneMeshes {
             aurora: MeshData::default(),
             ball: build_bowling_ball(alley),
         },
-        AlleyId::CandyChicane => AlleySceneMeshes {
-            world: build_candy_chicane_world(&layout, oil_z),
-            lights: build_candy_chicane_lights(&layout),
+        AlleyId::CandyRamps => AlleySceneMeshes {
+            world: build_candy_ramps_world(&layout, oil_z),
+            lights: build_candy_ramps_lights(&layout),
             aurora: build_tapered_aurora([1.0, 0.42, 0.74], [0.34, 0.96, 0.78], 5.4),
             ball: build_bowling_ball(alley),
         },
@@ -230,6 +230,76 @@ pub fn build_turbo_boost_pad() -> MeshData {
     mb.build()
 }
 
+/// Striped candy-carnival 3D wedge launch ramp!
+/// Origin at `(center_x, 0, z_start)`, climbing along `-Z` to `z = -length, y = height`.
+pub fn build_candy_ramp_mesh(half_width: f32, length: f32, height: f32) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let stripes = 5usize;
+
+    // Striped inclined top deck (alternating pink & cream with bright gold launch lip)
+    for s in 0..stripes {
+        let t0 = (s as f32) / (stripes as f32);
+        let t1 = ((s + 1) as f32) / (stripes as f32);
+        let z0 = -t0 * length;
+        let z1 = -t1 * length;
+        let y0 = t0 * height + 0.004;
+        let y1 = t1 * height + 0.004;
+        let col = if s == stripes - 1 {
+            GOLD
+        } else if s % 2 == 0 {
+            CANDY_PINK
+        } else {
+            CANDY_WHITE
+        };
+        mb.push_quad(
+            Vec3::new(-half_width, y0, z0),
+            Vec3::new(half_width, y0, z0),
+            Vec3::new(half_width, y1, z1),
+            Vec3::new(-half_width, y1, z1),
+            col,
+        );
+    }
+
+    // Solid peppermint-red wedge side cheeks (tiny front height keeps non-degenerate quad normals)
+    let front_lip = 0.008;
+    // Left (-X) cheek
+    mb.push_quad(
+        Vec3::new(-half_width, 0.0, -length),
+        Vec3::new(-half_width, 0.0, 0.0),
+        Vec3::new(-half_width, front_lip, 0.0),
+        Vec3::new(-half_width, height + 0.004, -length),
+        CANDY_RED,
+    );
+    // Right (+X) cheek
+    mb.push_quad(
+        Vec3::new(half_width, 0.0, 0.0),
+        Vec3::new(half_width, 0.0, -length),
+        Vec3::new(half_width, height + 0.004, -length),
+        Vec3::new(half_width, front_lip, 0.0),
+        CANDY_RED,
+    );
+    // Back (-Z) vertical drop face
+    mb.push_quad(
+        Vec3::new(half_width, 0.0, -length),
+        Vec3::new(-half_width, 0.0, -length),
+        Vec3::new(-half_width, height + 0.004, -length),
+        Vec3::new(half_width, height + 0.004, -length),
+        CANDY_RED,
+    );
+
+    // Subtle raised gold launch rails flanking the sloped edges so the ramp pops from down-lane!
+    let slope_len = (length * length + height * height).sqrt();
+    let pitch = (height / length).atan();
+    for side in [-1.0_f32, 1.0_f32] {
+        let rx = side * (half_width - 0.022);
+        let rail_xform = Mat4::from_translation(Vec3::new(rx, height * 0.5 + 0.018, -length * 0.5))
+            * Mat4::from_rotation_x(pitch);
+        mb.add_box_transformed(rail_xform, Vec3::new(0.044, 0.032, slope_len), GOLD);
+    }
+
+    mb.build()
+}
+
 pub fn build_aim_dot() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_icosphere(Vec3::ZERO, 0.048, 0, GOLD);
@@ -258,7 +328,7 @@ fn build_bowling_ball(alley: AlleyId) -> MeshData {
         AlleyId::PineLodge => ([0.86, 0.14, 0.22], [0.95, 0.78, 0.28], [0.14, 0.22, 0.44]),
         AlleyId::GlacierCavern => ([0.28, 0.86, 1.0], [0.92, 0.98, 1.0], [0.22, 0.16, 0.56]),
         AlleyId::SantasWorkshop => ([0.95, 0.72, 0.20], [0.96, 0.96, 0.96], [0.68, 0.11, 0.16]),
-        AlleyId::CandyChicane => ([0.98, 0.34, 0.62], [0.98, 0.98, 0.99], [0.16, 0.76, 0.58]),
+        AlleyId::CandyRamps => ([0.98, 0.34, 0.62], [0.98, 0.98, 0.99], [0.16, 0.76, 0.58]),
     };
 
     mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
@@ -487,27 +557,28 @@ fn build_pine_lodge_lights(layout: &LaneLayout) -> MeshData {
 }
 
 // ---------------------------------------------------------------------------
-// ALLEY 2: GLACIER CURVE (Long 15.2m Sweeping Curved Ice + Open Tundra Arch!)
+// ALLEY 2: GLACIER CURVE (Long 14.8m Single Sweeping Curve + Open Tundra Arch!)
 // ---------------------------------------------------------------------------
 fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
+    let deck_x = layout.pin_deck_x();
 
     // Endless open frozen glacier valley extending far into the yonder!
-    mb.add_box(Vec3::new(0.0, -0.30, -18.0), Vec3::new(58.0, 0.32, 62.0), [0.64, 0.80, 0.95]);
+    mb.add_box(Vec3::new(0.0, -0.30, -18.0), Vec3::new(60.0, 0.32, 62.0), [0.64, 0.80, 0.95]);
     add_horizon_mountains(&mut mb, [0.16, 0.30, 0.56], ICE_PALE);
 
     for (pos, r_bot, r_top, h) in [
-        (Vec3::new(-5.8, -0.14, -4.0), 3.6, 1.8, 0.55),
-        (Vec3::new(6.8, -0.14, -6.5), 3.8, 2.0, 0.62),
-        (Vec3::new(-6.4, -0.14, -15.5), 4.2, 2.1, 0.80),
-        (Vec3::new(6.8, -0.14, -16.0), 4.2, 2.1, 0.82),
-        (Vec3::new(-5.2, -0.14, -26.5), 5.2, 2.8, 1.05),
-        (Vec3::new(5.6, -0.14, -27.0), 5.4, 3.0, 1.10),
+        (Vec3::new(-6.4, -0.14, -4.0), 3.6, 1.8, 0.55),
+        (Vec3::new(6.4, -0.14, -6.5), 3.8, 2.0, 0.62),
+        (Vec3::new(-7.8, -0.14, -15.5), 4.2, 2.1, 0.80),
+        (Vec3::new(6.2, -0.14, -16.0), 4.2, 2.1, 0.82),
+        (Vec3::new(-6.8, -0.14, -26.5), 5.2, 2.8, 1.05),
+        (Vec3::new(5.4, -0.14, -27.0), 5.4, 3.0, 1.10),
     ] {
         mb.add_cylinder(pos, r_bot, r_top, h, 6, ICE_MID);
     }
 
-    // Sweeping curved glacial ice lane!
+    // Sweeping single-curve glacial ice lane!
     add_curved_lane_planks(
         &mut mb,
         layout,
@@ -521,11 +592,11 @@ fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     add_curved_arrows(&mut mb, layout, [0.35, 0.88, 1.0], AURORA_VIOLET, oil_end_z);
     add_curved_striped_rails(&mut mb, layout, ICE_DEEP, ICE_PALE);
 
-    // OPEN Jagged Glacier Ice Archway (no solid back wall!)
+    // OPEN Jagged Glacier Ice Archway centered cleanly on the offset pin deck!
     let arch_z = layout.deck_end_z - 0.15;
     for side in [-1.0_f32, 1.0_f32] {
         mb.add_cylinder(
-            Vec3::new(side * 1.58, -0.14, arch_z),
+            Vec3::new(deck_x + side * 1.58, -0.14, arch_z),
             0.34,
             0.16,
             2.70,
@@ -533,9 +604,9 @@ fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
             ICE_MID,
         );
     }
-    mb.add_box(Vec3::new(0.0, 2.30, arch_z), Vec3::new(3.50, 0.34, 0.52), ICE_PALE);
+    mb.add_box(Vec3::new(deck_x, 2.30, arch_z), Vec3::new(3.50, 0.34, 0.52), ICE_PALE);
     for i in -3_i32..=3 {
-        let ix = (i as f32) * 0.40;
+        let ix = deck_x + (i as f32) * 0.40;
         let len = 0.26 + ((i.abs() % 2) as f32) * 0.18;
         let icicle = Mat4::from_translation(Vec3::new(ix, 2.14, arch_z + 0.14))
             * Mat4::from_rotation_x(std::f32::consts::PI);
@@ -572,6 +643,7 @@ fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
 
 fn build_glacier_lights(layout: &LaneLayout) -> MeshData {
     let mut mb = MeshBuilder::new();
+    let deck_x = layout.pin_deck_x();
     add_night_sky_stars(&mut mb, Vec3::new(12.4, 9.4, -35.0), [0.82, 0.94, 1.0]);
     let palette = [
         [0.98, 0.24, 0.84],
@@ -587,7 +659,7 @@ fn build_glacier_lights(layout: &LaneLayout) -> MeshData {
             idx += 1;
         }
     }
-    mb.add_icosphere(Vec3::new(0.0, 2.62, layout.deck_end_z - 0.12), 0.24, 0, CRYSTAL_GLOW);
+    mb.add_icosphere(Vec3::new(deck_x, 2.62, layout.deck_end_z - 0.12), 0.24, 0, CRYSTAL_GLOW);
     mb.build()
 }
 
@@ -713,10 +785,11 @@ fn build_workshop_lights(layout: &LaneLayout) -> MeshData {
 }
 
 // ---------------------------------------------------------------------------
-// ALLEY 4: CANDY CHICANE (Long 14.4m Double S-Curve Winter Carnival!)
+// ALLEY 4: CANDY RAMPS (Straight 14.4m Mint Carnival + 3D Launch Ramps & Jumps!)
 // ---------------------------------------------------------------------------
-fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
+fn build_candy_ramps_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
+    let deck_x = layout.pin_deck_x();
 
     // Frosted sugar-snow carnival meadow extending endlessly into the yonder!
     mb.add_box(Vec3::new(0.0, -0.30, -17.0), Vec3::new(58.0, 0.32, 62.0), [0.95, 0.90, 0.97]);
@@ -731,7 +804,7 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         mb.add_cylinder(pos, r_bot, r_top, h, 7, [0.88, 0.78, 0.94]);
     }
 
-    // Mint-and-cream S-curved carnival lane!
+    // Mint-and-cream carnival lane!
     add_curved_lane_planks(&mut mb, layout, oil_end_z, MINT_LIGHT, MINT_MID, MINT_DRY, MINT_LIGHT);
     add_curved_gutters(&mut mb, layout, [0.22, 0.12, 0.30]);
     add_curved_arrows(&mut mb, layout, CANDY_PINK, GOLD, oil_end_z);
@@ -743,7 +816,7 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         for seg in 0..5 {
             let col = if seg % 2 == 0 { CANDY_RED } else { CANDY_WHITE };
             mb.add_cylinder(
-                Vec3::new(side * 1.56, -0.14 + (seg as f32) * 0.50, arch_z),
+                Vec3::new(deck_x + side * 1.56, -0.14 + (seg as f32) * 0.50, arch_z),
                 0.15,
                 0.15,
                 0.505,
@@ -752,11 +825,11 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
             );
         }
     }
-    mb.add_box(Vec3::new(0.0, 2.32, arch_z), Vec3::new(3.55, 0.28, 0.42), CANDY_PINK);
-    mb.add_box(Vec3::new(0.0, 2.50, arch_z), Vec3::new(3.70, 0.12, 0.48), CANDY_WHITE);
-    mb.add_icosphere(Vec3::new(0.0, 2.72, arch_z + 0.12), 0.24, 0, GOLD);
+    mb.add_box(Vec3::new(deck_x, 2.32, arch_z), Vec3::new(3.55, 0.28, 0.42), CANDY_PINK);
+    mb.add_box(Vec3::new(deck_x, 2.50, arch_z), Vec3::new(3.70, 0.12, 0.48), CANDY_WHITE);
+    mb.add_icosphere(Vec3::new(deck_x, 2.72, arch_z + 0.12), 0.24, 0, GOLD);
 
-    // Giant Peppermint Lollipops & Candy Canes hugging the S-curve!
+    // Giant Peppermint Lollipops & Candy Canes framing the jump carnival!
     let lollipop_colors = [CANDY_PINK, [0.26, 0.88, 0.72], GOLD, CANDY_RED];
     for (idx, &(pz, side_off)) in [
         (-2.4_f32, -2.7_f32),
@@ -779,7 +852,7 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         }
     }
 
-    // Sugar-frosted pines & gifts in the carnival clearing
+    // Sugar-frosted pines in the carnival clearing
     for (pos, scale) in [
         (Vec3::new(-5.4, -0.14, -4.0), 1.15),
         (Vec3::new(5.6, -0.14, -5.0), 1.20),
@@ -791,7 +864,7 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         add_pine_tree(&mut mb, pos, scale);
     }
 
-    // Carnival lamp posts following the S-curve!
+    // Carnival lamp posts lining the ramp jump runway!
     for &pz in &[-1.8_f32, -5.6, -9.4, -13.2, -15.6] {
         let cx = layout.center_x(pz);
         for side in [-1.0_f32, 1.0_f32] {
@@ -802,8 +875,9 @@ fn build_candy_chicane_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     mb.build()
 }
 
-fn build_candy_chicane_lights(layout: &LaneLayout) -> MeshData {
+fn build_candy_ramps_lights(layout: &LaneLayout) -> MeshData {
     let mut mb = MeshBuilder::new();
+    let deck_x = layout.pin_deck_x();
     add_night_sky_stars(&mut mb, Vec3::new(-11.8, 9.4, -35.0), [1.0, 0.88, 0.96]);
     let palette = [
         [1.0, 0.36, 0.68],
@@ -822,7 +896,7 @@ fn build_candy_chicane_lights(layout: &LaneLayout) -> MeshData {
     let arch_z = layout.deck_end_z - 0.02;
     for i in 0..7 {
         let t = (i as f32) / 6.0;
-        let x = -1.32 + t * 2.64;
+        let x = deck_x - 1.32 + t * 2.64;
         let sag = (t * std::f32::consts::PI).sin() * 0.14;
         mb.add_icosphere(Vec3::new(x, 2.08 - sag, arch_z), 0.075, 1, palette[i % 4]);
     }

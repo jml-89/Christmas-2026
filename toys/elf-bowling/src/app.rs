@@ -51,6 +51,8 @@ struct GpuHazardMeshes {
     crystal_bumper: GpuMesh,
     moving_gift: GpuMesh,
     turbo_boost: GpuMesh,
+    center_ramp: GpuMesh,
+    side_ramp: GpuMesh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +85,7 @@ struct AppState {
     renderer: Renderer,
     audio: SynthAudio,
 
-    // GPU meshes (all 4 alleys & 4 hazard types pre-uploaded for instant zero-hitch switching)
+    // GPU meshes (all 4 alleys, hazards & launch ramps pre-uploaded for instant zero-hitch switching)
     alley_bundles: [GpuAlleyBundle; 4],
     elf_archetypes: [GpuElfArchetype; 5],
     hazard_meshes: GpuHazardMeshes,
@@ -169,7 +171,7 @@ impl AppState {
             upload_alley(AlleyId::PineLodge)?,
             upload_alley(AlleyId::GlacierCavern)?,
             upload_alley(AlleyId::SantasWorkshop)?,
-            upload_alley(AlleyId::CandyChicane)?,
+            upload_alley(AlleyId::CandyRamps)?,
         ];
 
         let upload_elf = |arch: u8| -> Result<GpuElfArchetype, String> {
@@ -193,6 +195,8 @@ impl AppState {
             crystal_bumper: renderer.upload_mesh(&scene::build_crystal_bumper())?,
             moving_gift: renderer.upload_mesh(&scene::build_moving_gift_blocker())?,
             turbo_boost: renderer.upload_mesh(&scene::build_turbo_boost_pad())?,
+            center_ramp: renderer.upload_mesh(&scene::build_candy_ramp_mesh(0.50, 1.60, 0.30))?,
+            side_ramp: renderer.upload_mesh(&scene::build_candy_ramp_mesh(0.32, 1.20, 0.22))?,
         };
 
         let aim_dot_mesh = renderer.upload_mesh(&scene::build_aim_dot())?;
@@ -217,7 +221,7 @@ impl AppState {
             load_best_score(&window, AlleyId::PineLodge),
             load_best_score(&window, AlleyId::GlacierCavern),
             load_best_score(&window, AlleyId::SantasWorkshop),
-            load_best_score(&window, AlleyId::CandyChicane),
+            load_best_score(&window, AlleyId::CandyRamps),
         ];
 
         let initial_alley = AlleyId::PineLodge;
@@ -382,7 +386,7 @@ impl AppState {
             "1" => self.select_alley(AlleyId::PineLodge),
             "2" => self.select_alley(AlleyId::GlacierCavern),
             "3" => self.select_alley(AlleyId::SantasWorkshop),
-            "4" => self.select_alley(AlleyId::CandyChicane),
+            "4" => self.select_alley(AlleyId::CandyRamps),
             "r" | "R" => self.new_game(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -425,11 +429,12 @@ impl AppState {
             [0.98, 0.98, 1.0],
         ];
         let head_z = self.sim.layout.head_pin_z;
+        let deck_x = self.sim.layout.pin_deck_x();
         for i in 0..count {
             if self.fx.len() >= 220 {
                 self.fx.remove(0);
             }
-            let x = self.fx_rng.range_f32(-1.45, 1.45);
+            let x = deck_x + self.fx_rng.range_f32(-1.45, 1.45);
             let z = self.fx_rng.range_f32(head_z - 1.7, head_z + 0.3);
             let vx = self.fx_rng.range_f32(-1.8, 1.8);
             let vy = self.fx_rng.range_f32(3.2, 6.2);
@@ -534,6 +539,10 @@ impl AppState {
                     self.audio.play_boost_whoosh();
                     self.spawn_impact_sparks(pos, 12, 0.9);
                 }
+                SimEvent::RampLaunch { pos } => {
+                    self.audio.play_ramp_launch();
+                    self.spawn_impact_sparks(pos, 10, 0.85);
+                }
                 SimEvent::GutterEntered => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     if let Some(elf_id) = self.chatter.trigger_gutter_taunt(&standing_ids) {
@@ -631,39 +640,55 @@ impl AppState {
 
         self.cam_shake = (self.cam_shake - raw_dt * 0.55).max(0.0);
 
-        // Adaptive follow camera: slightly elevated vantage on long curved lanes so the full bend reads clearly,
-        // and lingers cleanly in front of the open archway so you watch balls & elves sail into the yonder!
+        // Adaptive follow camera: frames the full single leftward sweep on Glacier Curve,
+        // elevates slightly on Candy Ramps so the jump ramps & bumper pop, and orbits deck_x on Result!
         let layout = self.sim.layout;
-        let is_curved = layout.curve_amp.abs() > 0.05;
+        let deck_x = layout.pin_deck_x();
+        let is_curved = layout.is_curved();
+        let has_ramps = !self.sim.ramps.is_empty();
         let (desired_pos, desired_target) = match self.sim.phase {
             Phase::Aiming => {
-                let aim_y = if is_curved { 2.68 } else { 2.38 };
-                let aim_z = if is_curved { 5.75 } else { 5.55 };
-                let look_z = layout.head_pin_z * 0.52;
-                let look_x = layout.center_x(look_z) * 0.45 + self.sim.start_x * 0.18;
+                let aim_y = if is_curved {
+                    2.72
+                } else if has_ramps {
+                    2.58
+                } else {
+                    2.38
+                };
+                let aim_z = if is_curved {
+                    5.82
+                } else if has_ramps {
+                    5.68
+                } else {
+                    5.55
+                };
+                let look_z = layout.head_pin_z * 0.54;
+                let look_x = deck_x * 0.42 + self.sim.start_x * 0.18;
                 (
-                    Vec3::new(self.sim.start_x * 0.35 + look_x * 0.18, aim_y, aim_z),
-                    Vec3::new(look_x, 0.20, look_z),
+                    Vec3::new(self.sim.start_x * 0.32 + deck_x * 0.14, aim_y, aim_z),
+                    Vec3::new(look_x, 0.22, look_z),
                 )
             }
             Phase::Rolling => {
                 let bz = self.sim.ball.pos.z;
                 let lane_len = (BALL_START_Z - layout.head_pin_z).max(8.0);
                 let follow_z = (bz + 3.7).clamp(layout.head_pin_z + 4.5, BALL_START_Z + 4.0);
-                let follow_x = self.sim.ball.pos.x * 0.55;
-                let follow_y = 2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45;
+                let follow_x = self.sim.ball.pos.x * 0.62;
+                let air_lift = (self.sim.ball.pos.y - 0.165).max(0.0) * 0.45;
+                let follow_y =
+                    2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45 + air_lift;
                 (
                     Vec3::new(follow_x, follow_y, follow_z),
                     Vec3::new(
-                        self.sim.ball.pos.x * 0.35,
-                        0.42,
+                        self.sim.ball.pos.x * 0.45 + deck_x * 0.20,
+                        0.42 + air_lift * 0.5,
                         (bz - 4.4).max(layout.head_pin_z - 3.0),
                     ),
                 )
             }
             Phase::Result => (
-                Vec3::new(0.70 * (t * 0.45).sin(), 2.48, layout.head_pin_z + 4.8),
-                Vec3::new(0.0, 0.38, layout.head_pin_z - 2.2),
+                Vec3::new(deck_x + 0.70 * (t * 0.45).sin(), 2.48, layout.head_pin_z + 4.8),
+                Vec3::new(deck_x, 0.38, layout.head_pin_z - 2.2),
             ),
         };
         let cam_lerp = (1.0 - (-5.4 * raw_dt).exp()).clamp(0.0, 1.0);
@@ -1035,8 +1060,22 @@ impl AppState {
             visuals.aurora_alpha * (0.85 + 0.15 * (t * 1.1).sin()),
         );
 
-        // Draw interactive lane hazards (bumpers, sliding gift blocker, glowing turbo boost pads!)
+        // Draw 3D candy launch ramps
         let layout = self.sim.layout;
+        for r in &self.sim.ramps {
+            let rx = r.world_x(&layout);
+            let model = Mat4::from_translation(Vec3::new(rx, 0.0, r.z_start));
+            let mesh = if r.half_width > 0.40 {
+                &self.hazard_meshes.center_ramp
+            } else {
+                &self.hazard_meshes.side_ramp
+            };
+            self.renderer.draw_shadow(mesh, model, 0.0);
+            self.renderer
+                .draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.36, 0.08);
+        }
+
+        // Draw interactive lane hazards (bumpers, sliding gift blocker, glowing turbo boost pads!)
         for h in &self.sim.hazards {
             let hx = h.world_x(&layout, t);
             let model = Mat4::from_translation(Vec3::new(hx, 0.0, h.z));
@@ -1132,16 +1171,16 @@ impl AppState {
         self.renderer
             .draw_mesh(&bundle.ball, ball_model, [1.0, 1.0, 1.0], 0.72, 0.0);
 
-        // Live 3D aim / hook / bank-shot preview dots during 4-tap aiming
+        // Live 3D aim / hook / ramp-arc preview dots during 4-tap aiming
         if self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over() {
             let preview_cmd = self.meter.preview_command();
             let stage = self.meter.stage();
             let (dot_count, tint) = match stage {
-                TapStage::Position => (7, [0.75, 0.92, 1.0]),
-                TapStage::Direction => (18, [1.0, 0.94, 0.55]),
-                TapStage::Spin => (20, [0.45, 0.98, 0.72]),
+                TapStage::Position => (10, [0.75, 0.92, 1.0]),
+                TapStage::Direction => (20, [1.0, 0.94, 0.55]),
+                TapStage::Spin => (22, [0.45, 0.98, 0.72]),
                 TapStage::Power => {
-                    let count = (8.0 + preview_cmd.power * 13.0).round() as usize;
+                    let count = (10.0 + preview_cmd.power * 13.0).round() as usize;
                     let hot = preview_cmd.power;
                     (count, [1.0, 1.0 - hot * 0.55, 0.25])
                 }
@@ -1152,9 +1191,10 @@ impl AppState {
                 self.sim.oil,
                 self.sim.layout,
                 &self.sim.hazards,
+                &self.sim.ramps,
             );
             for (idx, pt) in pts.iter().enumerate() {
-                let scale = (1.0 - (idx as f32) * 0.028).max(0.42);
+                let scale = (1.0 - (idx as f32) * 0.026).max(0.42);
                 let dot_model =
                     Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
                 self.renderer

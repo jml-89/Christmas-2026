@@ -5,7 +5,7 @@ pub enum AlleyId {
     PineLodge = 0,
     GlacierCavern = 1,
     SantasWorkshop = 2,
-    CandyChicane = 3,
+    CandyRamps = 3,
 }
 
 impl AlleyId {
@@ -13,7 +13,7 @@ impl AlleyId {
         AlleyId::PineLodge,
         AlleyId::GlacierCavern,
         AlleyId::SantasWorkshop,
-        AlleyId::CandyChicane,
+        AlleyId::CandyRamps,
     ];
 
     pub fn from_index(idx: usize) -> Self {
@@ -29,16 +29,16 @@ impl AlleyId {
             AlleyId::PineLodge => "Pine Lodge",
             AlleyId::GlacierCavern => "Glacier Curve",
             AlleyId::SantasWorkshop => "Workshop Sprint",
-            AlleyId::CandyChicane => "Candy Chicane",
+            AlleyId::CandyRamps => "Candy Ramps",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
             AlleyId::PineLodge => "Classic Maple • Straight",
-            AlleyId::GlacierCavern => "Long Curved Ice • Turbo & Crystals",
+            AlleyId::GlacierCavern => "Long Single Curve • Big Spin Hook",
             AlleyId::SantasWorkshop => "Short Oak • Bumpers & Moving Gift",
-            AlleyId::CandyChicane => "Long S-Curve • Pinball Bumpers",
+            AlleyId::CandyRamps => "Mint Carnival • Launch Ramps & Jumps",
         }
     }
 
@@ -47,7 +47,7 @@ impl AlleyId {
             AlleyId::PineLodge => "elf_bowling_best_pine_lodge",
             AlleyId::GlacierCavern => "elf_bowling_best_glacier_cavern",
             AlleyId::SantasWorkshop => "elf_bowling_best_santas_workshop",
-            AlleyId::CandyChicane => "elf_bowling_best_candy_chicane",
+            AlleyId::CandyRamps => "elf_bowling_best_candy_ramps",
         }
     }
 
@@ -56,143 +56,130 @@ impl AlleyId {
             AlleyId::PineLodge => LaneLayout {
                 head_pin_z: -12.2,
                 deck_end_z: -14.05,
-                curve_amp: 0.0,
-                curve_cycles: 1.0,
+                curve: CurveShape::Straight,
             },
             AlleyId::GlacierCavern => LaneLayout {
-                head_pin_z: -15.2,
-                deck_end_z: -17.05,
-                curve_amp: 0.82,
-                curve_cycles: 1.0,
+                head_pin_z: -14.8,
+                deck_end_z: -16.65,
+                // Single smooth leftward sweep to x = -1.15m: rewards big left-hook spin!
+                curve: CurveShape::SingleSweep { end_x: -1.15 },
             },
             AlleyId::SantasWorkshop => LaneLayout {
                 head_pin_z: -9.8,
                 deck_end_z: -11.65,
-                curve_amp: 0.0,
-                curve_cycles: 1.0,
+                curve: CurveShape::Straight,
             },
-            AlleyId::CandyChicane => LaneLayout {
+            AlleyId::CandyRamps => LaneLayout {
                 head_pin_z: -14.4,
                 deck_end_z: -16.25,
-                curve_amp: 0.72,
-                curve_cycles: 2.0,
+                curve: CurveShape::Straight,
             },
         }
     }
 
+    pub fn ramps(self) -> Vec<LaneRamp> {
+        match self {
+            AlleyId::CandyRamps => vec![
+                // Big center launch ramp: clears the peppermint blocker behind it and arcs into the dry zone!
+                LaneRamp {
+                    z_start: -4.2,
+                    z_end: -5.8,
+                    offset_x: 0.0,
+                    half_width: 0.50,
+                    height: 0.30,
+                },
+                // Twin side mini-kickers for outside bypass / hook-jump lines!
+                LaneRamp {
+                    z_start: -9.6,
+                    z_end: -10.8,
+                    offset_x: -0.52,
+                    half_width: 0.32,
+                    height: 0.22,
+                },
+                LaneRamp {
+                    z_start: -9.6,
+                    z_end: -10.8,
+                    offset_x: 0.52,
+                    half_width: 0.32,
+                    height: 0.22,
+                },
+            ],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn hazards(self) -> Vec<LaneHazard> {
-        let layout = self.layout();
         match self {
             AlleyId::PineLodge => Vec::new(),
             AlleyId::GlacierCavern => {
-                // Inside apex crystal bumper + outside bank bumper + glacial turbo strip!
-                let z_boost = -5.4;
-                let z_inner = -8.4;
-                let z_outer = -11.2;
-                vec![
-                    LaneHazard {
-                        kind: HazardKind::TurboBoost,
-                        z: z_boost,
-                        offset_x: 0.0,
-                        radius: 0.34,
-                        half_len_z: 0.78,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::CrystalBumper,
-                        z: z_inner,
-                        offset_x: -0.52,
-                        radius: 0.21,
-                        half_len_z: 0.21,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::CrystalBumper,
-                        z: z_outer,
-                        offset_x: 0.56,
-                        radius: 0.21,
-                        half_len_z: 0.21,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                ]
+                // Inside-apex crystal bumper guards the straight shortcut, rewarding a sweeping left-hook spin around the bend!
+                vec![LaneHazard {
+                    kind: HazardKind::CrystalBumper,
+                    z: -8.6,
+                    offset_x: -0.62,
+                    radius: 0.20,
+                    half_len_z: 0.20,
+                    move_amp: 0.0,
+                    move_speed: 0.0,
+                    move_phase: 0.0,
+                }]
             }
-            AlleyId::SantasWorkshop => {
-                // Flanking peppermint bumpers + sliding gift-box blocker across mid-lane!
-                let _ = layout;
-                vec![
-                    LaneHazard {
-                        kind: HazardKind::PeppermintBumper,
-                        z: -3.6,
-                        offset_x: -0.54,
-                        radius: 0.20,
-                        half_len_z: 0.20,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::PeppermintBumper,
-                        z: -3.6,
-                        offset_x: 0.54,
-                        radius: 0.20,
-                        half_len_z: 0.20,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::MovingGift,
-                        z: -6.2,
-                        offset_x: 0.0,
-                        radius: 0.24,
-                        half_len_z: 0.18,
-                        move_amp: 0.52,
-                        move_speed: 1.55,
-                        move_phase: 0.0,
-                    },
-                ]
-            }
-            AlleyId::CandyChicane => {
-                // Bouncy peppermint pinball bumpers tucked on the S-curve apexes + mid-chicane boost!
-                vec![
-                    LaneHazard {
-                        kind: HazardKind::PeppermintBumper,
-                        z: -4.2,
-                        offset_x: -0.46,
-                        radius: 0.21,
-                        half_len_z: 0.21,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::TurboBoost,
-                        z: -7.1,
-                        offset_x: 0.0,
-                        radius: 0.32,
-                        half_len_z: 0.72,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                    LaneHazard {
-                        kind: HazardKind::PeppermintBumper,
-                        z: -10.2,
-                        offset_x: 0.46,
-                        radius: 0.21,
-                        half_len_z: 0.21,
-                        move_amp: 0.0,
-                        move_speed: 0.0,
-                        move_phase: 0.0,
-                    },
-                ]
-            }
+            AlleyId::SantasWorkshop => vec![
+                LaneHazard {
+                    kind: HazardKind::PeppermintBumper,
+                    z: -3.6,
+                    offset_x: -0.54,
+                    radius: 0.20,
+                    half_len_z: 0.20,
+                    move_amp: 0.0,
+                    move_speed: 0.0,
+                    move_phase: 0.0,
+                },
+                LaneHazard {
+                    kind: HazardKind::PeppermintBumper,
+                    z: -3.6,
+                    offset_x: 0.54,
+                    radius: 0.20,
+                    half_len_z: 0.20,
+                    move_amp: 0.0,
+                    move_speed: 0.0,
+                    move_phase: 0.0,
+                },
+                LaneHazard {
+                    kind: HazardKind::MovingGift,
+                    z: -6.2,
+                    offset_x: 0.0,
+                    radius: 0.24,
+                    half_len_z: 0.18,
+                    move_amp: 0.52,
+                    move_speed: 1.55,
+                    move_phase: 0.0,
+                },
+            ],
+            AlleyId::CandyRamps => vec![
+                // Turbo strip leading straight into the center launch ramp for huge air!
+                LaneHazard {
+                    kind: HazardKind::TurboBoost,
+                    z: -2.9,
+                    offset_x: 0.0,
+                    radius: 0.34,
+                    half_len_z: 0.68,
+                    move_amp: 0.0,
+                    move_speed: 0.0,
+                    move_phase: 0.0,
+                },
+                // Peppermint bumper tucked behind the center ramp: jump right over it, or bounce off if rolling low!
+                LaneHazard {
+                    kind: HazardKind::PeppermintBumper,
+                    z: -7.1,
+                    offset_x: 0.0,
+                    radius: 0.23,
+                    half_len_z: 0.23,
+                    move_amp: 0.0,
+                    move_speed: 0.0,
+                    move_phase: 0.0,
+                },
+            ],
         }
     }
 
@@ -207,12 +194,13 @@ impl AlleyId {
                 roll_drag: 0.045,
             },
             AlleyId::GlacierCavern => OilProfile {
-                oil_end_z: -9.8,
-                transition_len: 1.8,
-                mu_oil: 0.020,
-                mu_dry: 0.56,
-                kickback_restitution: 0.68,
-                roll_drag: 0.020,
+                // Slick front glide into high-grip frosted backend so big left-hook spin carves around the bend!
+                oil_end_z: -5.2,
+                transition_len: 2.2,
+                mu_oil: 0.034,
+                mu_dry: 0.72,
+                kickback_restitution: 0.66,
+                roll_drag: 0.022,
             },
             AlleyId::SantasWorkshop => OilProfile {
                 oil_end_z: -4.2,
@@ -222,13 +210,13 @@ impl AlleyId {
                 kickback_restitution: 0.54,
                 roll_drag: 0.058,
             },
-            AlleyId::CandyChicane => OilProfile {
-                oil_end_z: -7.8,
+            AlleyId::CandyRamps => OilProfile {
+                oil_end_z: -8.6,
                 transition_len: 2.4,
-                mu_oil: 0.040,
-                mu_dry: 0.52,
-                kickback_restitution: 0.64,
-                roll_drag: 0.032,
+                mu_oil: 0.038,
+                mu_dry: 0.44,
+                kickback_restitution: 0.62,
+                roll_drag: 0.030,
             },
         }
     }
@@ -236,6 +224,7 @@ impl AlleyId {
     pub fn visuals(self) -> AlleyVisuals {
         let layout = self.layout();
         let pin_z = layout.head_pin_z - 0.5;
+        let deck_x = layout.pin_deck_x();
         let mid_z = layout.head_pin_z * 0.45;
         let mid_cx = layout.center_x(mid_z);
 
@@ -248,7 +237,7 @@ impl AlleyId {
                 sky_color: [0.40, 0.58, 0.84],
                 ground_color: [0.16, 0.22, 0.36],
                 point_pos: [
-                    Vec3::new(0.0, 2.15, pin_z),
+                    Vec3::new(deck_x, 2.15, pin_z),
                     Vec3::new(mid_cx - 1.85, 1.75, mid_z),
                     Vec3::new(mid_cx + 1.85, 1.75, mid_z),
                     Vec3::new(0.0, 1.55, 0.2),
@@ -273,10 +262,14 @@ impl AlleyId {
                 sky_color: [0.36, 0.66, 0.96],
                 ground_color: [0.15, 0.25, 0.44],
                 point_pos: [
-                    Vec3::new(0.0, 2.25, pin_z),
+                    Vec3::new(deck_x, 2.25, pin_z),
                     Vec3::new(mid_cx - 1.90, 1.70, mid_z),
                     Vec3::new(mid_cx + 1.90, 1.70, mid_z),
-                    Vec3::new(layout.center_x(layout.head_pin_z * 0.75), 1.65, layout.head_pin_z * 0.75),
+                    Vec3::new(
+                        layout.center_x(layout.head_pin_z * 0.75),
+                        1.65,
+                        layout.head_pin_z * 0.75,
+                    ),
                 ],
                 point_col: [
                     [0.45, 0.92, 1.15],
@@ -298,7 +291,7 @@ impl AlleyId {
                 sky_color: [0.62, 0.42, 0.44],
                 ground_color: [0.28, 0.16, 0.16],
                 point_pos: [
-                    Vec3::new(0.0, 2.20, pin_z),
+                    Vec3::new(deck_x, 2.20, pin_z),
                     Vec3::new(-1.85, 1.75, mid_z),
                     Vec3::new(1.85, 1.75, mid_z),
                     Vec3::new(0.0, 1.60, 0.2),
@@ -315,7 +308,7 @@ impl AlleyId {
                 snow_color: [1.0, 0.91, 0.68],
                 trail_color: [1.0, 0.80, 0.36],
             },
-            AlleyId::CandyChicane => AlleyVisuals {
+            AlleyId::CandyRamps => AlleyVisuals {
                 clear_color: [0.09, 0.05, 0.16],
                 fog_color: [0.14, 0.08, 0.23],
                 light_dir: Vec3::new(0.38, 0.88, 0.38).normalize(),
@@ -323,9 +316,9 @@ impl AlleyId {
                 sky_color: [0.64, 0.42, 0.78],
                 ground_color: [0.24, 0.18, 0.34],
                 point_pos: [
-                    Vec3::new(0.0, 2.20, pin_z),
-                    Vec3::new(mid_cx - 1.9, 1.75, mid_z),
-                    Vec3::new(mid_cx + 1.9, 1.75, mid_z),
+                    Vec3::new(deck_x, 2.20, pin_z),
+                    Vec3::new(-1.9, 1.75, mid_z),
+                    Vec3::new(1.9, 1.75, mid_z),
                     Vec3::new(0.0, 1.60, 0.2),
                 ],
                 point_col: [
@@ -344,15 +337,19 @@ impl AlleyId {
     }
 }
 
-/// Variable length and curved centerline geometry for an alley.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CurveShape {
+    Straight,
+    /// Single smooth monotonic sweep from `x = 0.0` at approach to `x = end_x` at the pin deck!
+    SingleSweep { end_x: f32 },
+}
+
+/// Variable length and centerline geometry for an alley.
 #[derive(Clone, Copy, Debug)]
 pub struct LaneLayout {
     pub head_pin_z: f32,
     pub deck_end_z: f32,
-    /// Lateral curve amplitude in meters (`0.0` = straight lane).
-    pub curve_amp: f32,
-    /// `1.0` = single sweeping C-curve, `2.0` = double S-curve chicane.
-    pub curve_cycles: f32,
+    pub curve: CurveShape,
 }
 
 impl Default for LaneLayout {
@@ -362,37 +359,83 @@ impl Default for LaneLayout {
 }
 
 impl LaneLayout {
-    /// Lateral lane center X at any world `z`.
-    /// Approach (`z >= 0`) and pin deck (`z <= head_pin_z + 0.4`) stay aligned at `x = 0.0`.
-    pub fn center_x(&self, z: f32) -> f32 {
-        if self.curve_amp.abs() < 1e-4 {
-            return 0.0;
-        }
-        let curve_start = 0.0_f32;
-        let curve_end = self.head_pin_z + 0.4;
-        if z >= curve_start || z <= curve_end {
-            return 0.0;
-        }
-        let t = ((curve_start - z) / (curve_start - curve_end)).clamp(0.0, 1.0);
-        let pi = std::f32::consts::PI;
-        if self.curve_cycles <= 1.5 {
-            // Smooth raised-cosine C-bend: zero slope at foul line and pin deck!
-            let s = (t * pi).sin();
-            self.curve_amp * s * s
-        } else {
-            // Smooth S-curve chicane bowing right then left, easing smoothly to 0 at both ends
-            let envelope = (t * pi).sin();
-            self.curve_amp * (t * 2.0 * pi).sin() * envelope
+    pub fn is_curved(&self) -> bool {
+        !matches!(self.curve, CurveShape::Straight)
+    }
+
+    /// World X center of the pin deck (where the head elf and open archway are centered).
+    pub fn pin_deck_x(&self) -> f32 {
+        match self.curve {
+            CurveShape::Straight => 0.0,
+            CurveShape::SingleSweep { end_x } => end_x,
         }
     }
 
-    /// Derivative `d(center_x)/dz` used for tangent orientation along curved gutters.
+    /// Lateral lane center X at any world `z`.
+    pub fn center_x(&self, z: f32) -> f32 {
+        match self.curve {
+            CurveShape::Straight => 0.0,
+            CurveShape::SingleSweep { end_x } => {
+                let curve_start = -1.2_f32;
+                let curve_end = self.head_pin_z + 0.6;
+                if z >= curve_start {
+                    0.0
+                } else if z <= curve_end {
+                    end_x
+                } else {
+                    // Smoothstep ease-in-out: zero slope at approach, graceful single sweep into offset deck!
+                    let t = ((curve_start - z) / (curve_start - curve_end)).clamp(0.0, 1.0);
+                    let s = t * t * (3.0 - 2.0 * t);
+                    end_x * s
+                }
+            }
+        }
+    }
+
     pub fn slope_dx_dz(&self, z: f32) -> f32 {
-        if self.curve_amp.abs() < 1e-4 {
+        if !self.is_curved() {
             return 0.0;
         }
         let eps = 0.06;
         (self.center_x(z + eps) - self.center_x(z - eps)) / (2.0 * eps)
+    }
+}
+
+/// Wedge-shaped 3D launch ramp sitting on the lane surface, climbing from `z_start` up to `z_end` (`z_end < z_start`).
+#[derive(Clone, Copy, Debug)]
+pub struct LaneRamp {
+    pub z_start: f32,
+    pub z_end: f32,
+    pub offset_x: f32,
+    pub half_width: f32,
+    pub height: f32,
+}
+
+impl LaneRamp {
+    pub fn length(&self) -> f32 {
+        (self.z_start - self.z_end).abs().max(0.1)
+    }
+
+    pub fn slope(&self) -> f32 {
+        self.height / self.length()
+    }
+
+    pub fn world_x(&self, layout: &LaneLayout) -> f32 {
+        let z_mid = (self.z_start + self.z_end) * 0.5;
+        layout.center_x(z_mid) + self.offset_x
+    }
+
+    /// If `(x, z)` lies within this ramp's horizontal footprint, returns `(surface_y, climb_slope)`.
+    pub fn sample(&self, layout: &LaneLayout, x: f32, z: f32) -> Option<(f32, f32)> {
+        if z > self.z_start || z < self.z_end {
+            return None;
+        }
+        let cx = self.world_x(layout);
+        if (x - cx).abs() > self.half_width {
+            return None;
+        }
+        let t = ((self.z_start - z) / self.length()).clamp(0.0, 1.0);
+        Some((t * self.height, self.slope()))
     }
 }
 
@@ -408,7 +451,6 @@ pub enum HazardKind {
 pub struct LaneHazard {
     pub kind: HazardKind,
     pub z: f32,
-    /// Lateral offset relative to `layout.center_x(z)`.
     pub offset_x: f32,
     pub radius: f32,
     pub half_len_z: f32,
@@ -436,7 +478,6 @@ impl LaneHazard {
     }
 }
 
-/// Physical lane friction and bounce characteristics per alley.
 #[derive(Clone, Copy, Debug)]
 pub struct OilProfile {
     pub oil_end_z: f32,
