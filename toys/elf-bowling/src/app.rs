@@ -55,6 +55,15 @@ struct GpuHazardMeshes {
     side_ramp: GpuMesh,
 }
 
+struct GpuAimGuides {
+    dash_outer: GpuMesh,
+    dash_inner: GpuMesh,
+    bead_outer: GpuMesh,
+    bead_inner: GpuMesh,
+    target_outer: GpuMesh,
+    target_inner: GpuMesh,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ElfMood {
     Idle,
@@ -89,7 +98,7 @@ struct AppState {
     alley_bundles: [GpuAlleyBundle; 6],
     elf_archetypes: [GpuElfArchetype; 5],
     hazard_meshes: GpuHazardMeshes,
-    aim_dot_mesh: GpuMesh,
+    aim_guides: GpuAimGuides,
     snow_mesh: GpuMesh,
     spark_mesh: GpuMesh,
 
@@ -201,7 +210,15 @@ impl AppState {
             side_ramp: renderer.upload_mesh(&scene::build_candy_ramp_mesh(0.32, 1.20, 0.22))?,
         };
 
-        let aim_dot_mesh = renderer.upload_mesh(&scene::build_aim_dot())?;
+        let guide_data = scene::build_aim_guide_meshes();
+        let aim_guides = GpuAimGuides {
+            dash_outer: renderer.upload_mesh(&guide_data.dash_outer)?,
+            dash_inner: renderer.upload_mesh(&guide_data.dash_inner)?,
+            bead_outer: renderer.upload_mesh(&guide_data.bead_outer)?,
+            bead_inner: renderer.upload_mesh(&guide_data.bead_inner)?,
+            target_outer: renderer.upload_mesh(&guide_data.target_outer)?,
+            target_inner: renderer.upload_mesh(&guide_data.target_inner)?,
+        };
         let snow_mesh = renderer.upload_mesh(&scene::build_snowflake())?;
         let spark_mesh = renderer.upload_mesh(&scene::build_spark_particle())?;
 
@@ -241,7 +258,7 @@ impl AppState {
             alley_bundles,
             elf_archetypes,
             hazard_meshes,
-            aim_dot_mesh,
+            aim_guides,
             snow_mesh,
             spark_mesh,
             alley: initial_alley,
@@ -856,12 +873,22 @@ impl AppState {
                         el.set_class_name(cls);
                     }
                 }
+                if let Some(meter_el) = &self.hud.meter {
+                    let stage_cls = match stage {
+                        TapStage::Position => "timing-meter stage-pos",
+                        TapStage::Direction => "timing-meter stage-dir",
+                        TapStage::Spin => "timing-meter stage-spin",
+                        TapStage::Power => "timing-meter stage-power",
+                    };
+                    meter_el.set_class_name(stage_cls);
+                }
                 if let Some(track) = &self.hud.meter_track {
-                    track.set_class_name(if stage == TapStage::Power {
-                        "meter-track mode-power"
-                    } else {
-                        "meter-track"
-                    });
+                    let track_cls = match stage {
+                        TapStage::Spin => "meter-track mode-spin",
+                        TapStage::Power => "meter-track mode-power",
+                        _ => "meter-track",
+                    };
+                    track.set_class_name(track_cls);
                 }
                 let (l, c, r) = match stage {
                     TapStage::Position => ("LEFT LANE", "CENTER", "RIGHT LANE"),
@@ -888,22 +915,41 @@ impl AppState {
         }
 
         let status_text = match self.sim.phase {
-            Phase::Aiming => match self.meter.stage() {
-                TapStage::Position => format!(
-                    "{} • Tap or Space (1/4) to lock position",
-                    self.alley.name()
-                ),
-                TapStage::Direction => {
-                    "Tap or Space (2/4) — Lock aim direction • Esc to step back".to_string()
+            Phase::Aiming => {
+                let cmd = self.meter.preview_command();
+                match self.meter.stage() {
+                    TapStage::Position => format!(
+                        "{} • Tap or Space (1/4) to lock position",
+                        self.alley.name()
+                    ),
+                    TapStage::Direction => {
+                        let deg = cmd.aim_angle.to_degrees();
+                        let dir_str = if deg.abs() < 0.8 {
+                            "STRAIGHT".to_string()
+                        } else if deg < 0.0 {
+                            format!("{:.0}° LEFT", deg.abs())
+                        } else {
+                            format!("{:.0}° RIGHT", deg)
+                        };
+                        format!("AIM: {dir_str} • Tap/Space (2/4) to lock • Esc back")
+                    }
+                    TapStage::Spin => {
+                        let pct = (cmd.spin.abs() * 100.0).round() as u32;
+                        let spin_str = if pct < 6 {
+                            "NO SPIN".to_string()
+                        } else if cmd.spin < 0.0 {
+                            format!("{pct}% HOOK LEFT")
+                        } else {
+                            format!("{pct}% HOOK RIGHT")
+                        };
+                        format!("SPIN: {spin_str} • Tap/Space (3/4) to lock • Esc back")
+                    }
+                    TapStage::Power => {
+                        let pct = (self.meter.current_power() * 100.0).round() as u32;
+                        format!("POWER: {pct}% • Tap or Space (4/4) to LAUNCH!")
+                    }
                 }
-                TapStage::Spin => {
-                    "Tap or Space (3/4) — Lock hook spin • Esc to step back".to_string()
-                }
-                TapStage::Power => {
-                    let pct = (self.meter.current_power() * 100.0).round() as u32;
-                    format!("Tap or Space (4/4) — Lock power ({pct}%) & LAUNCH!")
-                }
-            },
+            }
             Phase::Rolling => {
                 if self.sim.ball.in_gutter {
                     "Gutter ball! The elves are laughing at you...".to_string()
@@ -1242,29 +1288,29 @@ impl AppState {
         self.renderer
             .draw_mesh(&bundle.ball, ball_model, [1.0, 1.0, 1.0], 0.72, 0.0);
 
-        // Live 3D aim / hook / ramp-arc / mogul / ski-jump flight preview dots during 4-tap aiming!
+        // Live high-contrast 3D aim / hook / ramp-arc / mogul / ski-jump guide ribbon + landing bullseye!
         if self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over() {
             let preview_cmd = self.meter.preview_command();
             let stage = self.meter.stage();
             let extra_dots = if layout.is_ski_jump() {
-                10
+                12
             } else if layout.is_sloped() {
-                5
+                6
             } else {
                 0
             };
             let (dot_count, tint) = match stage {
-                TapStage::Position => (10 + extra_dots / 2, [0.75, 0.92, 1.0]),
-                TapStage::Direction => (20 + extra_dots, [1.0, 0.94, 0.55]),
-                TapStage::Spin => (22 + extra_dots, [0.45, 0.98, 0.72]),
+                TapStage::Position => (9 + extra_dots / 3, [0.06, 0.86, 1.0]),
+                TapStage::Direction => (20 + extra_dots, [1.0, 0.78, 0.04]),
+                TapStage::Spin => (22 + extra_dots, [1.0, 0.16, 0.70]),
                 TapStage::Power => {
                     let base = if layout.is_ski_jump() {
                         (18.0 + preview_cmd.power * 16.0).round() as usize
                     } else {
-                        (10.0 + preview_cmd.power * 13.0).round() as usize + extra_dots
+                        (12.0 + preview_cmd.power * 14.0).round() as usize + extra_dots
                     };
                     let hot = preview_cmd.power;
-                    (base, [1.0, 1.0 - hot * 0.55, 0.25])
+                    (base, [1.0, (0.58 - hot * 0.44).max(0.10), 0.08])
                 }
             };
             let pts = BowlingSim::predict_preview_points_for_alley(
@@ -1276,12 +1322,75 @@ impl AppState {
                 &self.sim.ramps,
                 &self.sim.moguls,
             );
+
+            // 1. Dark-rimmed luminous 3D trajectory dashes connecting consecutive points
+            if pts.len() >= 2 {
+                for idx in 0..(pts.len() - 1) {
+                    let p0 = pts[idx];
+                    let p1 = pts[idx + 1];
+                    let delta = p1 - p0;
+                    let seg_len = delta.length();
+                    if seg_len < 0.03 {
+                        continue;
+                    }
+                    let dir = delta / seg_len;
+                    let mid = (p0 + p1) * 0.5;
+                    let rot = Quat::from_rotation_arc(Vec3::NEG_Z, dir);
+                    // Gently widen distant dashes so perspective never makes them disappear on 18m-24m hills!
+                    let dist_boost = 1.0 + (idx as f32 * 0.022).min(0.55);
+                    let dash_len = (seg_len * 0.72).max(0.18);
+                    let m = Mat4::from_scale_rotation_translation(
+                        Vec3::new(dist_boost, dist_boost, dash_len),
+                        rot,
+                        mid,
+                    );
+                    self.renderer.draw_mesh(
+                        &self.aim_guides.dash_outer,
+                        m,
+                        [1.0, 1.0, 1.0],
+                        0.05,
+                        0.55,
+                    );
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.dash_inner, m, tint, 0.12, 0.98);
+                }
+            }
+
+            // 2. Dark-rimmed contrast beads on Position stage (and rhythmic milestone beads on longer stages)
+            let bead_stride = if stage == TapStage::Position { 1 } else { 3 };
             for (idx, pt) in pts.iter().enumerate() {
-                let scale = (1.0 - (idx as f32) * 0.020).max(0.45);
-                let dot_model =
-                    Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
+                if idx % bead_stride != 0 {
+                    continue;
+                }
+                let dist_boost = 1.0 + (idx as f32 * 0.018).min(0.45);
+                let bead_m =
+                    Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(dist_boost));
+                self.renderer.draw_mesh(
+                    &self.aim_guides.bead_outer,
+                    bead_m,
+                    [1.0, 1.0, 1.0],
+                    0.05,
+                    0.55,
+                );
                 self.renderer
-                    .draw_mesh(&self.aim_dot_mesh, dot_model, tint, 0.1, 0.94);
+                    .draw_mesh(&self.aim_guides.bead_inner, bead_m, tint, 0.12, 0.98);
+            }
+
+            // 3. Pulsing dark-rimmed 3D landing target bullseye reticle at the trajectory endpoint!
+            if let Some(&end_pt) = pts.last() {
+                let pulse = 1.04 + 0.09 * (t * 6.5).sin();
+                let dist_scale = (1.0 + (pts.len() as f32 * 0.015).min(0.42)) * pulse;
+                let target_m =
+                    Mat4::from_translation(end_pt) * Mat4::from_scale(Vec3::splat(dist_scale));
+                self.renderer.draw_mesh(
+                    &self.aim_guides.target_outer,
+                    target_m,
+                    [1.0, 1.0, 1.0],
+                    0.05,
+                    0.55,
+                );
+                self.renderer
+                    .draw_mesh(&self.aim_guides.target_inner, target_m, tint, 0.12, 0.98);
             }
         }
 

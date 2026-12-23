@@ -314,10 +314,65 @@ pub fn build_candy_ramp_mesh(half_width: f32, length: f32, height: f32) -> MeshD
     mb.build()
 }
 
-pub fn build_aim_dot() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_icosphere(Vec3::ZERO, 0.048, 0, GOLD);
-    mb.build()
+pub struct AimGuideMeshes {
+    pub dash_outer: MeshData,
+    pub dash_inner: MeshData,
+    pub bead_outer: MeshData,
+    pub bead_inner: MeshData,
+    pub target_outer: MeshData,
+    pub target_inner: MeshData,
+}
+
+/// High-contrast 3D aiming guide kit: every bright luminous indicator is framed by a dark
+/// obsidian rim so Position / Direction / Spin / Power read crisply over snow, ice, mint, wood, or sky!
+pub fn build_aim_guide_meshes() -> AimGuideMeshes {
+    const RIM_DARK: [f32; 3] = [0.04, 0.06, 0.12];
+    const CORE_WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+
+    // 1. Trajectory dash segment along Z (length = 1.0): dark outer casing + bright inner core
+    let mut dash_outer = MeshBuilder::new();
+    dash_outer.add_box(Vec3::ZERO, Vec3::new(0.145, 0.042, 1.0), RIM_DARK);
+
+    let mut dash_inner = MeshBuilder::new();
+    dash_inner.add_box(Vec3::new(0.0, 0.008, 0.0), Vec3::new(0.076, 0.052, 0.90), CORE_WHITE);
+
+    // 2. Junction / position bead: wide dark collar + bright spherical jewel core
+    let mut bead_outer = MeshBuilder::new();
+    bead_outer.add_cylinder(Vec3::new(0.0, -0.022, 0.0), 0.105, 0.095, 0.040, 10, RIM_DARK);
+    bead_outer.add_icosphere(Vec3::ZERO, 0.074, 1, RIM_DARK);
+
+    let mut bead_inner = MeshBuilder::new();
+    bead_inner.add_icosphere(Vec3::new(0.0, 0.012, 0.0), 0.060, 1, CORE_WHITE);
+
+    // 3. Landing target bullseye ring at the end of the predicted trajectory!
+    let mut target_outer = MeshBuilder::new();
+    let mut target_inner = MeshBuilder::new();
+    let segs = 12usize;
+    let ring_r = 0.255_f32;
+    for i in 0..segs {
+        let ang = (i as f32 + 0.5) * (std::f32::consts::TAU / segs as f32);
+        let seg_len = 2.0 * ring_r * (std::f32::consts::PI / segs as f32) * 1.08;
+        let xform = Mat4::from_translation(Vec3::new(ang.sin() * ring_r, 0.0, ang.cos() * ring_r))
+            * Mat4::from_rotation_y(ang);
+        target_outer.add_box_transformed(xform, Vec3::new(seg_len, 0.046, 0.098), RIM_DARK);
+        target_inner.add_box_transformed(
+            xform * Mat4::from_translation(Vec3::new(0.0, 0.010, 0.0)),
+            Vec3::new(seg_len * 0.92, 0.054, 0.048),
+            CORE_WHITE,
+        );
+    }
+    // Center bullseye dot inside the landing ring
+    target_outer.add_cylinder(Vec3::new(0.0, -0.018, 0.0), 0.105, 0.095, 0.044, 10, RIM_DARK);
+    target_inner.add_icosphere(Vec3::new(0.0, 0.016, 0.0), 0.068, 1, CORE_WHITE);
+
+    AimGuideMeshes {
+        dash_outer: dash_outer.build(),
+        dash_inner: dash_inner.build(),
+        bead_outer: bead_outer.build(),
+        bead_inner: bead_inner.build(),
+        target_outer: target_outer.build(),
+        target_inner: target_inner.build(),
+    }
 }
 
 pub fn build_snowflake() -> MeshData {

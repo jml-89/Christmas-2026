@@ -1686,4 +1686,29 @@ mod tests {
             big_sim.ball.pos
         );
     }
+
+    #[test]
+    fn ski_jump_preview_reaches_across_chasm_to_landing_hill() {
+        let alley = AlleyId::SkiJump;
+        let pts = BowlingSim::predict_preview_points_for_alley(
+            ThrowCommand {
+                start_x: 0.0,
+                power: 0.70,
+                aim_angle: 0.0,
+                spin: 0.0,
+            },
+            30,
+            alley.oil_profile(),
+            alley.layout(),
+            &alley.hazards(),
+            &alley.ramps(),
+            &alley.moguls(),
+        );
+        let last = pts.last().copied().unwrap_or(Vec3::ZERO);
+        assert!(
+            pts.len() >= 15 && last.z < -18.0,
+            "expected Ski Jump preview arc to soar across the 7.8m chasm onto the landing hill, got {} pts, last={last:?}",
+            pts.len()
+        );
+    }
 }
