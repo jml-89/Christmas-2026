@@ -32,44 +32,52 @@ const DARK_BOOT: [f32; 3] = [0.16, 0.11, 0.10];
 pub struct SiegeGuideMeshes {
     pub dash_outer: MeshData,
     pub dash_inner: MeshData,
+    pub tip_outer: MeshData,
+    pub tip_inner: MeshData,
+    pub ghost_dot: MeshData,
 }
 
 pub fn build_siege_world() -> MeshData {
     let mut mb = MeshBuilder::new();
 
-    // Expansive snowy meadow floor (`top y = 0.0`)
-    mb.add_box(Vec3::new(1.0, -0.25, -4.0), Vec3::new(68.0, 0.50, 44.0), SNOW_WHITE);
+    // Expansive snowy meadow floor covering both close forts and extreme-range alpine keeps (`top y = 0.0`)
+    mb.add_box(Vec3::new(9.0, -0.25, -4.0), Vec3::new(96.0, 0.50, 52.0), SNOW_WHITE);
 
-    // Subtle frosted cobblestone siege pads under the catapult and the fort
+    // Subtle frosted cobblestone siege pad under the catapult
     mb.add_box(
         Vec3::new(CATAPULT_PIVOT.x, 0.02, 0.0),
         Vec3::new(4.4, 0.05, 3.0),
         [0.74, 0.84, 0.94],
     );
-    mb.add_box(
-        Vec3::new(9.7, 0.02, 0.0),
-        Vec3::new(11.6, 0.05, 3.2),
-        [0.78, 0.86, 0.95],
-    );
 
-    // Gentle snow mounds in background & sides
+    // Diegetic candy-cane distance stakes along the snow ridge every 8m so varying fort ranges read immediately!
+    for &x in &[-2.2_f32, 5.8, 13.8, 21.8, 29.8] {
+        mb.add_cylinder(Vec3::new(x, 0.0, -2.35), 0.055, 0.05, 0.72, 6, CANDY_WHITE);
+        mb.add_cylinder(Vec3::new(x, 0.22, -2.35), 0.06, 0.058, 0.18, 6, CANDY_RED);
+        mb.add_cylinder(Vec3::new(x, 0.50, -2.35), 0.06, 0.058, 0.16, 6, CANDY_RED);
+        mb.add_icosphere(Vec3::new(x, 0.78, -2.35), 0.075, 0, GOLD);
+    }
+
+    // Gentle snow mounds in background & sides spanning the full valley
     for &(x, z, rb, rt, h) in &[
-        (-16.0_f32, -5.5_f32, 5.2_f32, 2.8_f32, 0.95_f32),
-        (-3.5, -8.0, 6.2, 3.4, 1.15),
-        (11.5, -9.2, 7.0, 3.6, 1.25),
-        (21.0, -5.8, 5.8, 3.0, 1.05),
+        (-18.0_f32, -6.0_f32, 5.6_f32, 3.0_f32, 0.98_f32),
+        (-4.5, -8.5, 6.4, 3.5, 1.15),
+        (9.5, -9.8, 7.2, 3.8, 1.28),
+        (22.5, -9.4, 7.6, 4.0, 1.35),
+        (35.0, -6.8, 6.8, 3.4, 1.18),
     ] {
         mb.add_cylinder(Vec3::new(x, 0.0, z), rb, rt, h, 7, SNOW_BLUE);
     }
 
-    // Distant twilight mountain peaks behind the battlefield
+    // Distant twilight mountain peaks behind the entire siege valley
     for &(x, z, rad, height) in &[
-        (-22.0_f32, -23.0_f32, 7.6_f32, 10.5_f32),
-        (-12.5, -26.0, 7.2, 12.8),
-        (-2.2, -28.0, 7.8, 11.4),
-        (8.4, -27.5, 7.4, 13.6),
-        (18.5, -25.0, 7.8, 12.0),
-        (27.5, -22.0, 7.2, 10.2),
+        (-24.0_f32, -25.0_f32, 8.2_f32, 11.2_f32),
+        (-13.0, -28.0, 7.6, 13.6),
+        (-1.5, -30.0, 8.4, 12.2),
+        (10.0, -29.5, 8.2, 14.8),
+        (21.5, -28.5, 8.8, 15.6),
+        (33.0, -27.0, 8.4, 13.8),
+        (43.5, -24.5, 7.8, 11.6),
     ] {
         let lower_h = height * 0.62;
         let mid_r = rad * 0.36;
@@ -86,23 +94,25 @@ pub fn build_siege_world() -> MeshData {
 
     // Snow-dusted pine forest framing the meadow behind the action
     for &(x, z, scale) in &[
-        (-15.2_f32, -3.5_f32, 1.35_f32),
-        (-12.4, -7.2, 1.65),
-        (-7.4, -5.2, 1.25),
-        (-3.2, -6.4, 1.45),
-        (1.6, -5.6, 1.30),
-        (4.8, -8.5, 1.70),
-        (15.2, -6.2, 1.55),
-        (18.4, -4.0, 1.40),
-        (20.0, -9.0, 1.85),
+        (-16.0_f32, -3.8_f32, 1.35_f32),
+        (-12.6, -7.6, 1.65),
+        (-7.4, -5.6, 1.25),
+        (-2.6, -7.0, 1.45),
+        (2.4, -6.2, 1.30),
+        (7.2, -9.2, 1.75),
+        (13.4, -7.4, 1.55),
+        (19.0, -9.6, 1.85),
+        (25.2, -7.2, 1.60),
+        (31.5, -5.4, 1.50),
+        (35.8, -8.5, 1.90),
     ] {
         add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), scale);
     }
 
     // Festive background lamp posts along the ridge
-    for &x in &[-13.5_f32, -5.5, 3.0, 16.2] {
-        mb.add_cylinder(Vec3::new(x, 0.0, -3.6), 0.07, 0.06, 2.25, 6, WOOD_DARK);
-        mb.add_box(Vec3::new(x, 2.25, -3.6), Vec3::new(0.22, 0.08, 0.22), GOLD);
+    for &x in &[-13.5_f32, -5.0, 4.5, 14.5, 24.5, 33.5] {
+        mb.add_cylinder(Vec3::new(x, 0.0, -4.2), 0.07, 0.06, 2.35, 6, WOOD_DARK);
+        mb.add_box(Vec3::new(x, 2.35, -4.2), Vec3::new(0.22, 0.08, 0.22), GOLD);
     }
 
     // Spare snowballs stacked beside the catapult
@@ -122,22 +132,36 @@ pub fn build_siege_world() -> MeshData {
     mb.build()
 }
 
+/// Unit frosted cobblestone pad placed dynamically beneath each fort regardless of distance/width.
+pub fn build_fort_pad_unit() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, 0.025, 0.0), Vec3::new(1.0, 0.05, 1.0), [0.76, 0.85, 0.95]);
+    mb.add_box(Vec3::new(0.0, 0.015, 0.0), Vec3::new(1.04, 0.03, 1.06), [0.64, 0.75, 0.88]);
+    mb.build()
+}
+
 pub fn build_siege_lights() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_icosphere(Vec3::new(-16.0, 12.2, -26.0), 1.15, 1, [1.0, 0.95, 0.76]);
+    mb.add_icosphere(Vec3::new(-14.0, 13.8, -28.0), 1.25, 1, [1.0, 0.95, 0.76]);
     for &(x, y, z) in &[
-        (-11.0_f32, 13.8_f32, -27.0_f32),
-        (-5.5, 12.4, -27.5),
-        (1.2, 14.0, -27.5),
-        (7.4, 13.0, -27.0),
-        (14.0, 14.2, -26.5),
-        (20.0, 12.2, -26.0),
+        (-11.0_f32, 15.2_f32, -29.0_f32),
+        (-3.5, 13.6, -29.5),
+        (5.2, 15.6, -29.5),
+        (13.4, 14.2, -29.0),
+        (22.0, 15.8, -28.5),
+        (31.0, 14.0, -28.0),
+        (39.0, 15.0, -27.5),
     ] {
-        mb.add_icosphere(Vec3::new(x, y, z), 0.14, 0, [1.0, 0.97, 0.88]);
+        mb.add_icosphere(Vec3::new(x, y, z), 0.16, 0, [1.0, 0.97, 0.88]);
     }
-    let cols = [[1.0, 0.82, 0.28], [1.0, 0.30, 0.30], [0.24, 0.94, 0.62], [0.42, 0.86, 1.0]];
-    for (i, &x) in [-13.5_f32, -5.5, 3.0, 16.2].iter().enumerate() {
-        mb.add_icosphere(Vec3::new(x, 2.40, -3.6), 0.15, 1, cols[i % cols.len()]);
+    let cols = [
+        [1.0, 0.82, 0.28],
+        [1.0, 0.30, 0.30],
+        [0.24, 0.94, 0.62],
+        [0.42, 0.86, 1.0],
+    ];
+    for (i, &x) in [-13.5_f32, -5.0, 4.5, 14.5, 24.5, 33.5].iter().enumerate() {
+        mb.add_icosphere(Vec3::new(x, 2.50, -4.2), 0.16, 1, cols[i % cols.len()]);
     }
     mb.build()
 }
@@ -146,24 +170,24 @@ pub fn build_siege_aurora() -> MeshData {
     let mut mb = MeshBuilder::new();
     let col_a = [0.20, 0.96, 0.68];
     let col_b = [0.42, 0.68, 1.0];
-    let segs = 22usize;
+    let segs = 28usize;
     for i in 0..segs {
         let t0 = (i as f32) / (segs as f32);
         let t1 = ((i + 1) as f32) / (segs as f32);
-        let env0 = (t0 * std::f32::consts::PI).sin().powf(1.4);
-        let env1 = (t1 * std::f32::consts::PI).sin().powf(1.4);
-        let x0 = -24.0 + t0 * 50.0;
-        let x1 = -24.0 + t1 * 50.0;
-        let y0 = 9.2 + (t0 * 5.0).sin() * 0.9 + env0 * 0.9;
-        let y1 = 9.2 + (t1 * 5.0).sin() * 0.9 + env1 * 0.9;
-        let z0 = -24.0 + (t0 * std::f32::consts::TAU).sin() * 1.8;
-        let z1 = -24.0 + (t1 * std::f32::consts::TAU).sin() * 1.8;
-        let h0 = 3.2 * env0;
-        let h1 = 3.2 * env1;
+        let env0 = (t0 * std::f32::consts::PI).sin().powf(1.3);
+        let env1 = (t1 * std::f32::consts::PI).sin().powf(1.3);
+        let x0 = -26.0 + t0 * 74.0;
+        let x1 = -26.0 + t1 * 74.0;
+        let y0 = 10.6 + (t0 * 5.6).sin() * 1.1 + env0 * 1.1;
+        let y1 = 10.6 + (t1 * 5.6).sin() * 1.1 + env1 * 1.1;
+        let z0 = -26.5 + (t0 * std::f32::consts::TAU).sin() * 2.0;
+        let z1 = -26.5 + (t1 * std::f32::consts::TAU).sin() * 2.0;
+        let h0 = 3.8 * env0;
+        let h1 = 3.8 * env1;
         if h0 < 0.05 && h1 < 0.05 {
             continue;
         }
-        let mix = (t0 * 1.8).sin() * 0.5 + 0.5;
+        let mix = (t0 * 2.1).sin() * 0.5 + 0.5;
         let col = [
             col_a[0] * (1.0 - mix) + col_b[0] * mix,
             col_a[1] * (1.0 - mix) + col_b[1] * mix,
@@ -283,7 +307,6 @@ pub fn build_fruitcake_stone_unit_block() -> MeshData {
     mb.add_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), FRUITCAKE_DARK);
     mb.add_box(Vec3::new(0.0, 0.43, 0.0), Vec3::new(1.03, 0.14, 1.03), SNOW_BLUE);
     mb.add_box(Vec3::new(0.0, -0.44, 0.0), Vec3::new(1.04, 0.12, 1.04), FRUITCAKE_TRIM);
-    // Studded candied gems on front & back faces so it reads immediately as dense Fruitcake Stone
     for &(gx, gy, col) in &[
         (-0.26_f32, 0.12_f32, GEM_RUBY),
         (0.24, -0.10, GEM_EMERALD),
@@ -300,11 +323,9 @@ pub fn build_fruitcake_stone_unit_block() -> MeshData {
 /// Unit `1×1×1` Plump bouncy Marshmallow cushion block!
 pub fn build_marshmallow_unit_block() -> MeshData {
     let mut mb = MeshBuilder::new();
-    // Soft stepped bevel silhouette so it looks plump and bouncy
     mb.add_box(Vec3::ZERO, Vec3::new(0.96, 0.94, 0.96), MARSH_CREAM);
     mb.add_box(Vec3::ZERO, Vec3::new(1.02, 0.72, 0.86), MARSH_CREAM);
     mb.add_box(Vec3::ZERO, Vec3::new(0.84, 1.00, 0.86), MARSH_CREAM);
-    // Pastel blush center cushion band
     mb.add_box(Vec3::ZERO, Vec3::new(1.03, 0.24, 0.90), MARSH_BLUSH);
     mb.build()
 }
@@ -369,7 +390,7 @@ pub fn build_ornament_bomb_projectile() -> MeshData {
     mb.build()
 }
 
-/// Chunky low-poly garrison elf centered at `y = 0.0`.
+/// Chunky low-poly garrison elf with boots resting at `y = 0.0` (rendered around `ELF_COM_Y`).
 pub fn build_garrison_elf(archetype: u8) -> MeshData {
     let (tunic, hat, scarf) = match archetype % 5 {
         0 => ([0.14, 0.62, 0.34], [0.14, 0.62, 0.34], CANDY_RED),
@@ -406,12 +427,19 @@ pub fn build_garrison_elf(archetype: u8) -> MeshData {
     mb.build()
 }
 
-/// Gleaming gold-tin kettle helmet worn by Armored Captain elves!
+/// Gleaming gold-tin kettle helmet worn by Armored Captain elves (local origin at helmet brim for easy pop-off!).
 pub fn build_captain_helmet() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, 0.63, 0.0), 0.22, 0.21, 0.06, 9, STEEL_GOLD);
-    mb.add_cylinder(Vec3::new(0.0, 0.69, 0.0), 0.18, 0.13, 0.19, 9, GOLD);
-    mb.add_icosphere(Vec3::new(0.0, 0.90, 0.0), 0.07, 1, CANDY_RED);
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.22, 0.21, 0.06, 9, STEEL_GOLD);
+    mb.add_cylinder(Vec3::new(0.0, 0.06, 0.0), 0.18, 0.13, 0.19, 9, GOLD);
+    mb.add_icosphere(Vec3::new(0.0, 0.27, 0.0), 0.07, 1, CANDY_RED);
+    mb.build()
+}
+
+/// Tiny gleaming star orbiting KO'd elves' heads!
+pub fn build_dizzy_star() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::ZERO, 0.065, 0, GOLD);
     mb.build()
 }
 
@@ -430,20 +458,48 @@ pub fn build_blast_ring() -> MeshData {
     mb.build()
 }
 
-/// Minimal dark-rimmed 3D parabolic launch dashes (no giant floating target reticle!).
+/// Crisp dark-rimmed 3D parabolic trajectory dashes, leading directional chevron tip, and previous-shot ghost dots!
 pub fn build_siege_guides() -> SiegeGuideMeshes {
     const RIM_DARK: [f32; 3] = [0.04, 0.06, 0.12];
     const CORE_WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
     let mut dash_outer = MeshBuilder::new();
-    dash_outer.add_box(Vec3::ZERO, Vec3::new(1.0, 0.18, 0.12), RIM_DARK);
+    dash_outer.add_box(Vec3::ZERO, Vec3::new(1.0, 0.21, 0.12), RIM_DARK);
 
     let mut dash_inner = MeshBuilder::new();
-    dash_inner.add_box(Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.86, 0.095, 0.12), CORE_WHITE);
+    dash_inner.add_box(Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.88, 0.12, 0.12), CORE_WHITE);
+
+    // Directional cone/arrowhead tip oriented along `+X`
+    let tip_rot = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    let mut tip_outer = MeshBuilder::new();
+    tip_outer.add_cylinder_transformed(
+        Mat4::from_translation(Vec3::new(-0.20, 0.0, 0.0)) * tip_rot,
+        0.24,
+        0.0,
+        0.58,
+        6,
+        RIM_DARK,
+    );
+
+    let mut tip_inner = MeshBuilder::new();
+    tip_inner.add_cylinder_transformed(
+        Mat4::from_translation(Vec3::new(-0.14, 0.0, 0.02)) * tip_rot,
+        0.16,
+        0.0,
+        0.46,
+        6,
+        CORE_WHITE,
+    );
+
+    let mut ghost_dot = MeshBuilder::new();
+    ghost_dot.add_icosphere(Vec3::ZERO, 0.085, 0, [0.72, 0.88, 1.0]);
 
     SiegeGuideMeshes {
         dash_outer: dash_outer.build(),
         dash_inner: dash_inner.build(),
+        tip_outer: tip_outer.build(),
+        tip_inner: tip_inner.build(),
+        ghost_dot: ghost_dot.build(),
     }
 }
 

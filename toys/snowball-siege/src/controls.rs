@@ -77,8 +77,8 @@ impl TwoTapCatapult {
 
     pub fn advance(&mut self, dt: f32) {
         let base_speed = match self.stage {
-            AimStage::Angle => 1.72,
-            AimStage::Power => 2.38,
+            AimStage::Angle => 1.52,
+            AimStage::Power => 2.02,
         };
         self.phase += dt * base_speed * self.speed_scale;
     }
@@ -102,8 +102,8 @@ impl TwoTapCatapult {
 
     pub fn current_power(&self) -> f32 {
         match self.stage {
-            AimStage::Angle => 0.62,
-            AimStage::Power => (0.22 + self.normalized_needle() * 0.78).clamp(0.22, 1.0),
+            AimStage::Angle => 0.56,
+            AimStage::Power => (0.20 + self.normalized_needle() * 0.80).clamp(0.20, 1.0),
         }
     }
 
@@ -120,7 +120,8 @@ impl TwoTapCatapult {
             AimStage::Angle => {
                 self.locked_angle = self.current_angle_rad();
                 self.stage = AimStage::Power;
-                self.phase = 0.0;
+                // Start at low tension so the drawn trajectory line extends cleanly outward as power builds
+                self.phase = -1.0;
                 AimTapResult::LockedAngle
             }
             AimStage::Power => {
@@ -164,7 +165,7 @@ mod tests {
             AimTapResult::Fire(cmd) => {
                 let deg = cmd.angle_rad.to_degrees();
                 assert!((TwoTapCatapult::MIN_ANGLE_DEG..=TwoTapCatapult::MAX_ANGLE_DEG).contains(&deg));
-                assert!((0.22..=1.0).contains(&cmd.power));
+                assert!((0.20..=1.0).contains(&cmd.power));
             }
             other => panic!("expected Fire, got {other:?}"),
         }

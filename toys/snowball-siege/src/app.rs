@@ -4,15 +4,18 @@ use std::rc::Rc;
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
+use crate::chatter::{BubbleTone, ElfChatterInfo, SiegeChatterDirector, voice_pitch_for};
 use crate::controls::{AimStage, AimTapResult, TwoTapCatapult};
 use crate::forts::{BlockMaterial, FortId};
 use crate::scene;
-use crate::sim::{AmmoKind, CATAPULT_PIVOT, SiegeEvent, SiegePhase, SiegeSim};
+use crate::sim::{
+    AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, LAUNCH_ORIGIN, SiegeEvent, SiegePhase, SiegeSim,
+};
 
 struct SnowParticle {
     pos: Vec3,
@@ -31,6 +34,14 @@ struct DebrisParticle {
     spin_phase: f32,
 }
 
+struct FlyingHelmet {
+    pos: Vec3,
+    vel: Vec3,
+    rot_z: f32,
+    ang_vel: f32,
+    ttl: f32,
+}
+
 struct BlastRing {
     pos: Vec2,
     max_radius: f32,
@@ -41,17 +52,17 @@ struct BlastRing {
 struct GpuGuides {
     dash_outer: GpuMesh,
     dash_inner: GpuMesh,
+    tip_outer: GpuMesh,
+    tip_inner: GpuMesh,
+    ghost_dot: GpuMesh,
 }
 
 struct HudRefs {
     pins: Option<HtmlElement>,
     status: Option<HtmlElement>,
+    bubbles: Option<HtmlElement>,
     fort_btn: Option<HtmlElement>,
     ammo_btn: Option<HtmlElement>,
-    meter: Option<HtmlElement>,
-    meter_track: Option<HtmlElement>,
-    meter_needle: Option<HtmlElement>,
-    meter_left: Option<HtmlElement>,
     mute_btn: Option<HtmlElement>,
 }
 
@@ -64,6 +75,7 @@ struct AppState {
 
     // GPU meshes
     world_mesh: GpuMesh,
+    fort_pad_mesh: GpuMesh,
     lights_mesh: GpuMesh,
     aurora_mesh: GpuMesh,
     catapult_base: GpuMesh,
@@ -81,6 +93,7 @@ struct AppState {
     bomb_mesh: GpuMesh,
     elf_meshes: [GpuMesh; 5],
     helmet_mesh: GpuMesh,
+    dizzy_star_mesh: GpuMesh,
     blast_ring_mesh: GpuMesh,
     guides: GpuGuides,
     snow_mesh: GpuMesh,
@@ -89,17 +102,25 @@ struct AppState {
     // Game state
     sim: SiegeSim,
     catapult: TwoTapCatapult,
-    best_scores: [Option<u32>; 5],
+    chatter: SiegeChatterDirector,
+    best_scores: [Option<u32>; 6],
     timestep: FixedTimestep,
     last_tap_ms: f64,
     last_time_ms: Option<f64>,
 
-    // Camera & particles
+    // Cinematic camera & particles
     cam_pos: Vec3,
     cam_target: Vec3,
+    cam_fov_deg: f32,
     cam_shake: f32,
+    action_focus: Vec2,
+    flight_elapsed: f32,
+    intro_sweep_timer: f32,
+    slowmo_timer: f32,
+    slowmo_cooldown: f32,
     snow: Vec<SnowParticle>,
     debris: Vec<DebrisParticle>,
+    flying_helmets: Vec<FlyingHelmet>,
     blast_rings: Vec<BlastRing>,
     fx_rng: Rng,
 
@@ -107,9 +128,7 @@ struct AppState {
     last_hud_pins: String,
     last_hud_status: String,
     last_status_visible: Option<bool>,
-    last_meter_stage: Option<AimStage>,
-    last_meter_visible: Option<bool>,
-    last_meter_label: String,
+    last_bubbles_html: String,
     last_ammo_label: String,
     last_ammo_class: String,
 }
@@ -130,16 +149,15 @@ impl AppState {
             body.set_class_name("toy-page toy-minimal-hud");
         }
 
-        // Hide unused bubble layer & secondary meter labels to eliminate hovering clutter
-        if let Some(bubbles) = get_el("hud-bubbles") {
-            bubbles.set_hidden(true);
-            bubbles.set_inner_html("");
+        // Permanently hide the floating timing meter: angle & power are communicated purely via the 3D trajectory line!
+        if let Some(meter) = get_el("hud-meter") {
+            meter.set_hidden(true);
         }
-        if let Some(el) = get_el("meter-center") {
-            el.set_hidden(true);
-        }
-        if let Some(el) = get_el("meter-right") {
-            el.set_hidden(true);
+        // Enable the 3D-projected elf speech bubble layer (à la Elf Bowling!)
+        let bubbles = get_el("hud-bubbles");
+        if let Some(el) = &bubbles {
+            el.set_hidden(false);
+            el.set_inner_html("");
         }
         if let Some(reset_btn) = get_el("btn-reset") {
             reset_btn.set_text_content(Some("Reset"));
@@ -165,17 +183,15 @@ impl AppState {
         let hud = HudRefs {
             pins: get_el("hud-pins"),
             status: get_el("hud-status"),
+            bubbles,
             fort_btn: get_el("btn-alley"),
             ammo_btn,
-            meter: get_el("hud-meter"),
-            meter_track: get_el("meter-track"),
-            meter_needle: get_el("meter-needle"),
-            meter_left: get_el("meter-left"),
             mute_btn: get_el("btn-mute"),
         };
 
         let renderer = Renderer::from_canvas(&canvas)?;
         let world_mesh = renderer.upload_mesh(&scene::build_siege_world())?;
+        let fort_pad_mesh = renderer.upload_mesh(&scene::build_fort_pad_unit())?;
         let lights_mesh = renderer.upload_mesh(&scene::build_siege_lights())?;
         let aurora_mesh = renderer.upload_mesh(&scene::build_siege_aurora())?;
         let catapult_base = renderer.upload_mesh(&scene::build_catapult_base())?;
@@ -199,24 +215,28 @@ impl AppState {
             renderer.upload_mesh(&scene::build_garrison_elf(4))?,
         ];
         let helmet_mesh = renderer.upload_mesh(&scene::build_captain_helmet())?;
+        let dizzy_star_mesh = renderer.upload_mesh(&scene::build_dizzy_star())?;
         let blast_ring_mesh = renderer.upload_mesh(&scene::build_blast_ring())?;
 
         let g = scene::build_siege_guides();
         let guides = GpuGuides {
             dash_outer: renderer.upload_mesh(&g.dash_outer)?,
             dash_inner: renderer.upload_mesh(&g.dash_inner)?,
+            tip_outer: renderer.upload_mesh(&g.tip_outer)?,
+            tip_inner: renderer.upload_mesh(&g.tip_inner)?,
+            ghost_dot: renderer.upload_mesh(&g.ghost_dot)?,
         };
         let snow_mesh = renderer.upload_mesh(&scene::build_snowflake())?;
         let debris_mesh = renderer.upload_mesh(&scene::build_debris_chunk())?;
 
         let mut snow_rng = Rng::new(2026_2512);
-        let mut snow = Vec::with_capacity(120);
-        for _ in 0..120 {
+        let mut snow = Vec::with_capacity(150);
+        for _ in 0..150 {
             snow.push(SnowParticle {
                 pos: Vec3::new(
-                    snow_rng.range_f32(-22.0, 24.0),
-                    snow_rng.range_f32(0.4, 13.5),
-                    snow_rng.range_f32(-14.0, 6.0),
+                    snow_rng.range_f32(-24.0, 42.0),
+                    snow_rng.range_f32(0.4, 15.0),
+                    snow_rng.range_f32(-14.0, 7.0),
                 ),
                 fall_speed: snow_rng.range_f32(0.70, 1.55),
                 drift_phase: snow_rng.range_f32(0.0, std::f32::consts::TAU),
@@ -228,12 +248,15 @@ impl AppState {
             load_best(&window, FortId::FrostingTower),
             load_best(&window, FortId::MarshmallowBastion),
             load_best(&window, FortId::CandyCitadel),
+            load_best(&window, FortId::GlacialFortress),
             load_best(&window, FortId::KrampusKeep),
         ];
 
         let sim = SiegeSim::new(2026);
         let mut catapult = TwoTapCatapult::new();
         catapult.set_speed_scale(sim.fort.meter_speed_scale());
+        let fort_cx = sim.fort_center_x();
+        let (aim_pos, aim_target) = Self::aiming_camera_for(&sim);
 
         let state = Self {
             window,
@@ -242,6 +265,7 @@ impl AppState {
             renderer,
             audio: SynthAudio::new(),
             world_mesh,
+            fort_pad_mesh,
             lights_mesh,
             aurora_mesh,
             catapult_base,
@@ -259,29 +283,36 @@ impl AppState {
             bomb_mesh,
             elf_meshes,
             helmet_mesh,
+            dizzy_star_mesh,
             blast_ring_mesh,
             guides,
             snow_mesh,
             debris_mesh,
             sim,
             catapult,
+            chatter: SiegeChatterDirector::new(2026_1225),
             best_scores,
             timestep: FixedTimestep::new(1.0 / 120.0),
             last_tap_ms: -1000.0,
             last_time_ms: None,
-            cam_pos: Vec3::new(-0.1, 5.4, 20.2),
-            cam_target: Vec3::new(0.6, 3.1, 0.0),
+            cam_pos: aim_pos,
+            cam_target: aim_target,
+            cam_fov_deg: 46.0,
             cam_shake: 0.0,
+            action_focus: Vec2::new(fort_cx, 2.8),
+            flight_elapsed: 0.0,
+            intro_sweep_timer: 0.95,
+            slowmo_timer: 0.0,
+            slowmo_cooldown: 0.0,
             snow,
-            debris: Vec::with_capacity(220),
+            debris: Vec::with_capacity(240),
+            flying_helmets: Vec::with_capacity(6),
             blast_rings: Vec::with_capacity(8),
             fx_rng: Rng::new(2026_999),
             last_hud_pins: String::new(),
             last_hud_status: String::new(),
             last_status_visible: None,
-            last_meter_stage: None,
-            last_meter_visible: None,
-            last_meter_label: String::new(),
+            last_bubbles_html: String::new(),
             last_ammo_label: String::new(),
             last_ammo_class: String::new(),
         };
@@ -289,14 +320,61 @@ impl AppState {
         Ok(state)
     }
 
+    fn aiming_camera_for(sim: &SiegeSim) -> (Vec3, Vec3) {
+        let left_x = CATAPULT_PIVOT.x - 1.4;
+        let right_x = sim.fort_max_x + 1.4;
+        let span = (right_x - left_x).max(16.0);
+        let mid_x = 0.5 * (left_x + right_x);
+        let cam_z = (span * 0.62 + 6.0).clamp(18.6, 29.8);
+        let cam_y = (4.6 + sim.fort_max_y * 0.25).clamp(5.2, 7.6);
+        let look_y = (2.2 + sim.fort_max_y * 0.22).clamp(2.8, 4.6);
+        (
+            Vec3::new(mid_x - span * 0.035, cam_y, cam_z),
+            Vec3::new(mid_x + 0.4, look_y, 0.0),
+        )
+    }
+
+    fn elf_chatter_snapshot(&self) -> Vec<ElfChatterInfo> {
+        self.sim
+            .elves
+            .iter()
+            .map(|e| ElfChatterInfo {
+                id: e.id,
+                name: e.name,
+                kind: e.kind,
+                helmet_intact: e.helmet_intact,
+                x: e.pos.x,
+                knocked: e.knocked,
+            })
+            .collect()
+    }
+
     fn select_fort(&mut self, fort: FortId) {
         self.sim.load_fort(fort);
         self.catapult.reset();
         self.catapult.set_ammo(AmmoKind::Snowball);
         self.catapult.set_speed_scale(fort.meter_speed_scale());
+        self.chatter.clear();
         self.debris.clear();
+        self.flying_helmets.clear();
         self.blast_rings.clear();
         self.cam_shake = 0.0;
+        self.slowmo_timer = 0.0;
+        self.slowmo_cooldown = 0.0;
+        self.flight_elapsed = 0.0;
+        self.action_focus = Vec2::new(self.sim.fort_center_x(), (self.sim.fort_max_y * 0.45).max(2.4));
+        // Brief heroic establishing pan from the new fort back to the battlefield overview!
+        self.intro_sweep_timer = 1.05;
+        self.cam_pos = Vec3::new(
+            self.sim.fort_center_x() - 2.6,
+            (self.sim.fort_max_y * 0.55 + 2.4).clamp(4.4, 7.4),
+            14.2,
+        );
+        self.cam_target = Vec3::new(
+            self.sim.fort_center_x(),
+            (self.sim.fort_max_y * 0.42).clamp(2.2, 4.6),
+            0.0,
+        );
         self.sync_fort_button();
     }
 
@@ -310,8 +388,14 @@ impl AppState {
 
     fn toggle_ammo(&mut self) {
         if self.sim.phase == SiegePhase::Aiming {
-            self.catapult.toggle_ammo(self.sim.bombs_left);
+            let new_ammo = self.catapult.toggle_ammo(self.sim.bombs_left);
             self.audio.play_meter_lock(0);
+            if new_ammo == AmmoKind::OrnamentBomb {
+                let info = self.elf_chatter_snapshot();
+                if let Some(elf_id) = self.chatter.trigger_bomb_selected(&info) {
+                    self.audio.play_elf_panic(voice_pitch_for(elf_id));
+                }
+            }
         }
     }
 
@@ -323,7 +407,7 @@ impl AppState {
             let _ = btn.set_attribute(
                 "title",
                 &format!(
-                    "{} — Click or press 1-5 to switch fort",
+                    "{} — Click or press 1-{total} to switch fort",
                     self.sim.fort.subtitle()
                 ),
             );
@@ -343,6 +427,7 @@ impl AppState {
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
+        self.intro_sweep_timer = 0.0;
 
         match self.sim.phase {
             SiegePhase::Aiming => match self.catapult.tap() {
@@ -351,6 +436,10 @@ impl AppState {
                 }
                 AimTapResult::Fire(cmd) => {
                     if self.sim.fire(cmd) {
+                        self.flight_elapsed = 0.0;
+                        self.slowmo_timer = 0.0;
+                        self.action_focus = Vec2::new(self.sim.fort_center_x(), 2.8);
+                        self.chatter.reset_for_new_shot();
                         self.catapult.sync_ammo_availability(self.sim.bombs_left);
                     }
                 }
@@ -402,7 +491,8 @@ impl AppState {
             "2" => self.select_fort(FortId::FrostingTower),
             "3" => self.select_fort(FortId::MarshmallowBastion),
             "4" => self.select_fort(FortId::CandyCitadel),
-            "5" => self.select_fort(FortId::KrampusKeep),
+            "5" => self.select_fort(FortId::GlacialFortress),
+            "6" => self.select_fort(FortId::KrampusKeep),
             "r" | "R" => self.reset_fort(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -431,6 +521,13 @@ impl AppState {
         }
     }
 
+    fn trigger_impact_slowmo(&mut self, duration: f32) {
+        if self.slowmo_cooldown <= 0.0 {
+            self.slowmo_timer = self.slowmo_timer.max(duration);
+            self.slowmo_cooldown = 0.85;
+        }
+    }
+
     fn material_palette(material: BlockMaterial) -> &'static [[f32; 3]] {
         match material {
             BlockMaterial::Ice => &[[0.58, 0.90, 1.0], [0.95, 0.99, 1.0]],
@@ -447,6 +544,52 @@ impl AppState {
         }
     }
 
+    fn compute_action_focus(&self) -> Vec2 {
+        let mut weighted = Vec2::ZERO;
+        let mut total_w = 0.0_f32;
+
+        if let Some(imp) = self.sim.last_impact_pos {
+            weighted += imp * 1.8;
+            total_w += 1.8;
+        }
+        for b in &self.sim.blocks {
+            if b.destroyed {
+                continue;
+            }
+            if b.fuse_timer.is_some() {
+                weighted += b.pos * 4.0;
+                total_w += 4.0;
+            } else if b.awake {
+                let spd = b.vel.length();
+                if spd > 1.2 {
+                    let w = (spd * 0.28).min(2.2);
+                    weighted += b.pos * w;
+                    total_w += w;
+                }
+            }
+        }
+        for e in &self.sim.elves {
+            if e.awake {
+                let spd = e.vel.length();
+                if spd > 1.0 {
+                    let w = (spd * 0.55).min(3.5);
+                    weighted += e.pos * w;
+                    total_w += w;
+                }
+            }
+        }
+
+        if total_w > 0.1 {
+            let p = weighted / total_w;
+            Vec2::new(
+                p.x.clamp(self.sim.fort_min_x - 3.5, self.sim.fort_max_x + 4.5),
+                p.y.clamp(1.2, (self.sim.fort_max_y + 1.5).max(5.0)),
+            )
+        } else {
+            Vec2::new(self.sim.fort_center_x(), (self.sim.fort_max_y * 0.42).clamp(2.2, 4.4))
+        }
+    }
+
     fn frame(&mut self, now_ms: f64) {
         let raw_dt = match self.last_time_ms {
             Some(prev) => ((now_ms - prev) * 0.001).clamp(0.0, 0.1) as f32,
@@ -454,13 +597,70 @@ impl AppState {
         };
         self.last_time_ms = Some(now_ms);
 
+        let prev_phase = self.sim.phase;
+
+        if self.intro_sweep_timer > 0.0 {
+            self.intro_sweep_timer = (self.intro_sweep_timer - raw_dt).max(0.0);
+        }
+        if self.slowmo_cooldown > 0.0 {
+            self.slowmo_cooldown = (self.slowmo_cooldown - raw_dt).max(0.0);
+        }
+        let sim_dt = if self.slowmo_timer > 0.0 {
+            self.slowmo_timer = (self.slowmo_timer - raw_dt).max(0.0);
+            raw_dt * 0.38
+        } else {
+            raw_dt
+        };
+
         if self.sim.phase == SiegePhase::Aiming {
             self.catapult.sync_ammo_availability(self.sim.bombs_left);
             self.catapult.advance(raw_dt);
+        } else if matches!(self.sim.phase, SiegePhase::InFlight | SiegePhase::Settling) {
+            self.flight_elapsed += raw_dt;
         }
 
         let sim = &mut self.sim;
-        self.timestep.advance(raw_dt, |dt| sim.step(dt));
+        self.timestep.advance(sim_dt, |dt| sim.step(dt));
+
+        // Tick elf chatter director & emit situational Elf-Bowling-style dialogue!
+        self.chatter.tick(raw_dt);
+        let chatter_info = self.elf_chatter_snapshot();
+        match self.sim.phase {
+            SiegePhase::Aiming => {
+                let wind = self.sim.current_wind_x();
+                let dist = self.sim.fort_distance();
+                let bomb_armed = self.catapult.ammo() == AmmoKind::OrnamentBomb;
+                self.chatter
+                    .maybe_idle_quip(&chatter_info, wind, dist, bomb_armed);
+            }
+            SiegePhase::InFlight => {
+                if let Some(proj) = &self.sim.projectile {
+                    if proj.active
+                        && !proj.impacted
+                        && proj.pos.x > self.sim.fort_min_x - 8.5
+                        && proj.pos.x < self.sim.fort_max_x + 2.0
+                    {
+                        let is_bomb = proj.ammo == AmmoKind::OrnamentBomb;
+                        if let Some(elf_id) =
+                            self.chatter.trigger_panic(&chatter_info, is_bomb, proj.pos.x)
+                        {
+                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // If a shot finished settling with zero elves knocked and we're back to Aiming, let survivors taunt!
+        if prev_phase == SiegePhase::Settling
+            && self.sim.phase == SiegePhase::Aiming
+            && self.sim.elves_knocked_this_shot == 0
+        {
+            if let Some(elf_id) = self.chatter.trigger_miss_taunt(&chatter_info, false) {
+                self.audio.play_elf_giggle(voice_pitch_for(elf_id));
+            }
+        }
 
         // Emit sizzling sparks from any primed Ornament Kegs!
         let primed_positions: Vec<Vec2> = self
@@ -474,7 +674,7 @@ impl AppState {
             self.spawn_debris(pos, 2, &[[1.0, 0.88, 0.24], [1.0, 0.42, 0.12]], 0.75);
         }
 
-        // Process simulation events into material-distinct SFX, debris, shockwave rings & camera shake
+        // Process simulation events into SFX, debris, flying helmets, dialogue, shockwave rings & impact slow-mo!
         let events = self.sim.drain_events();
         for ev in events {
             match ev {
@@ -487,7 +687,15 @@ impl AppState {
                     material,
                 } => {
                     match material {
-                        BlockMaterial::Marshmallow => self.audio.play_bumper_boing(intensity),
+                        BlockMaterial::Marshmallow => {
+                            self.audio.play_bumper_boing(intensity);
+                            if intensity > 0.35 {
+                                let info = self.elf_chatter_snapshot();
+                                if let Some(elf_id) = self.chatter.trigger_marshmallow_boing(&info) {
+                                    self.audio.play_elf_giggle(voice_pitch_for(elf_id));
+                                }
+                            }
+                        }
                         BlockMaterial::FruitcakeStone => self.audio.play_wood_thump(intensity),
                         BlockMaterial::Ice => self.audio.play_block_crack(intensity, true),
                         _ => self.audio.play_block_crack(intensity, false),
@@ -520,43 +728,70 @@ impl AppState {
                 }
                 SiegeEvent::Explosion { pos, radius } => {
                     self.audio.play_explosion();
+                    self.trigger_impact_slowmo(0.24);
                     self.blast_rings.push(BlastRing {
                         pos,
                         max_radius: radius * 0.92,
-                        ttl: 0.36,
-                        max_ttl: 0.36,
+                        ttl: 0.38,
+                        max_ttl: 0.38,
                     });
                     self.spawn_debris(
                         pos,
-                        32,
+                        34,
                         &[
                             [1.0, 0.82, 0.22],
                             [1.0, 0.36, 0.12],
                             [1.0, 0.16, 0.24],
                             [1.0, 0.98, 0.90],
                         ],
-                        1.65,
+                        1.70,
                     );
-                    self.cam_shake = 0.45;
+                    self.cam_shake = 0.46;
                 }
-                SiegeEvent::HelmetPopped { pos, .. } => {
+                SiegeEvent::HelmetPopped { elf_id, pos } => {
                     self.audio.play_bumper_boing(0.88);
                     self.audio.play_block_crack(0.65, true);
+                    self.trigger_impact_slowmo(0.18);
+                    if let Some(elf) = self.sim.elves.get(elf_id) {
+                        self.chatter.trigger_helmet_popped(elf_id, elf.name);
+                    }
+                    self.flying_helmets.push(FlyingHelmet {
+                        pos: Vec3::new(pos.x, pos.y + 0.12, 0.08),
+                        vel: Vec3::new(
+                            self.fx_rng.range_f32(-2.2, 3.6),
+                            self.fx_rng.range_f32(5.4, 7.6),
+                            self.fx_rng.range_f32(0.8, 2.2),
+                        ),
+                        rot_z: 0.0,
+                        ang_vel: self.fx_rng.range_f32(-14.0, -7.5),
+                        ttl: 2.8,
+                    });
                     self.spawn_debris(
-                        pos + Vec2::new(0.0, 0.35),
+                        pos + Vec2::new(0.0, 0.15),
                         10,
                         &[[0.98, 0.80, 0.22], [0.90, 0.18, 0.24], [1.0, 0.98, 0.92]],
                         1.1,
                     );
                 }
+                SiegeEvent::ElfWobbled { elf_id, .. } => {
+                    if let Some(elf) = self.sim.elves.get(elf_id) {
+                        if self.chatter.trigger_wobble_shout(elf_id, elf.name) {
+                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
+                        }
+                    }
+                }
                 SiegeEvent::ElfKnocked { elf_id, pos } => {
-                    let pitch = -0.3 + ((elf_id % 5) as f32) * 0.18;
-                    self.audio.play_pin_hit(0.85, pitch, true);
+                    let pitch = voice_pitch_for(elf_id);
+                    self.audio.play_pin_hit(0.88, pitch, true);
+                    self.trigger_impact_slowmo(0.18);
+                    if let Some(elf) = self.sim.elves.get(elf_id) {
+                        self.chatter.trigger_hit_yelp(elf_id, elf.name);
+                    }
                     self.spawn_debris(
                         pos,
-                        12,
+                        14,
                         &[[1.0, 0.84, 0.22], [0.22, 0.94, 0.56], [1.0, 0.98, 0.96]],
-                        0.95,
+                        1.05,
                     );
                 }
                 SiegeEvent::Victory { .. } => {
@@ -568,43 +803,48 @@ impl AppState {
                         save_best(&self.window, self.sim.fort, score);
                     }
                     self.spawn_debris(
-                        Vec2::new(9.5, 4.5),
-                        38,
+                        Vec2::new(self.sim.fort_center_x(), self.sim.fort_max_y.max(4.5)),
+                        42,
                         &[
                             [1.0, 0.24, 0.30],
                             [1.0, 0.82, 0.22],
                             [0.20, 0.92, 0.54],
                             [0.42, 0.86, 1.0],
                         ],
-                        1.25,
+                        1.35,
                     );
                 }
                 SiegeEvent::OutOfAmmo => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
-                    self.audio.play_elf_giggle(0.25);
+                    let info = self.elf_chatter_snapshot();
+                    if let Some(elf_id) = self.chatter.trigger_miss_taunt(&info, true) {
+                        self.audio.play_elf_giggle(voice_pitch_for(elf_id));
+                    } else {
+                        self.audio.play_elf_giggle(0.25);
+                    }
                 }
             }
         }
 
-        // Wind-driven snowfall & debris simulation
+        // Wind-driven snowfall, debris, and flying 3D captain helmets
         let t = self.sim.elapsed;
         let wind_x = self.sim.current_wind_x();
         for flake in &mut self.snow {
             flake.pos.y -= flake.fall_speed * raw_dt;
             flake.pos.x += (wind_x * 2.1 + (t * 0.9 + flake.drift_phase).sin() * 0.38) * raw_dt;
             if flake.pos.y < 0.05 {
-                flake.pos.y = 13.5;
+                flake.pos.y = 15.0;
             }
-            if flake.pos.x > 24.0 {
-                flake.pos.x = -22.0;
-            } else if flake.pos.x < -22.0 {
-                flake.pos.x = 24.0;
+            if flake.pos.x > 42.0 {
+                flake.pos.x = -24.0;
+            } else if flake.pos.x < -24.0 {
+                flake.pos.x = 42.0;
             }
         }
         for p in &mut self.debris {
-            p.ttl -= raw_dt;
-            p.vel.y -= p.gravity * raw_dt;
-            p.pos += p.vel * raw_dt;
+            p.ttl -= sim_dt;
+            p.vel.y -= p.gravity * sim_dt;
+            p.pos += p.vel * sim_dt;
             if p.pos.y < 0.08 {
                 p.pos.y = 0.08;
                 p.vel.y = -p.vel.y * 0.35;
@@ -614,38 +854,168 @@ impl AppState {
         }
         self.debris.retain(|p| p.ttl > 0.0);
 
+        for h in &mut self.flying_helmets {
+            h.ttl -= sim_dt;
+            h.vel.y -= 12.4 * sim_dt;
+            h.pos += h.vel * sim_dt;
+            h.rot_z += h.ang_vel * sim_dt;
+            if h.pos.y < 0.14 {
+                h.pos.y = 0.14;
+                h.vel.y = -h.vel.y * 0.42;
+                h.vel.x *= 0.76;
+                h.vel.z *= 0.76;
+                h.ang_vel *= 0.72;
+            }
+        }
+        self.flying_helmets.retain(|h| h.ttl > 0.0);
+
         for r in &mut self.blast_rings {
-            r.ttl -= raw_dt;
+            r.ttl -= sim_dt;
         }
         self.blast_rings.retain(|r| r.ttl > 0.0);
         self.cam_shake = (self.cam_shake - raw_dt * 1.15).max(0.0);
 
-        // Adaptive diorama camera: full battlefield overview while aiming -> smooth pan onto fort on impact
-        let (desired_pos, desired_target) = match self.sim.phase {
-            SiegePhase::Aiming => (Vec3::new(0.2, 5.5, 20.6), Vec3::new(0.8, 3.1, 0.0)),
-            SiegePhase::InFlight => {
-                if let Some(proj) = &self.sim.projectile {
-                    let px = proj.pos.x.clamp(-6.0, 10.0);
-                    let py = proj.pos.y.clamp(1.5, 9.0);
-                    (
-                        Vec3::new(px * 0.45 + 1.8, 5.0 + py * 0.18, 18.2),
-                        Vec3::new(px * 0.55 + 3.0, 2.8 + py * 0.15, 0.0),
-                    )
-                } else {
-                    (Vec3::new(5.5, 5.1, 17.0), Vec3::new(9.5, 2.8, 0.0))
-                }
-            }
-            SiegePhase::Settling | SiegePhase::Victory | SiegePhase::OutOfAmmo => (
-                Vec3::new(6.0 + 0.5 * (t * 0.5).sin(), 5.1, 16.4),
-                Vec3::new(9.6, 2.7, 0.0),
-            ),
+        // Smoothly update weighted active destruction focus
+        let live_focus = self.compute_action_focus();
+        let focus_lerp = (1.0 - (-5.2 * raw_dt).exp()).clamp(0.0, 1.0);
+        self.action_focus = self.action_focus.lerp(live_focus, focus_lerp);
+
+        // Cinematic multi-beat camera director!
+        let (desired_pos, desired_target, desired_fov) = self.compute_cinematic_camera(t);
+        let cam_speed = match self.sim.phase {
+            SiegePhase::InFlight => 6.4,
+            SiegePhase::Settling => 4.4,
+            SiegePhase::Aiming if self.intro_sweep_timer > 0.0 => 3.2,
+            _ => 4.2,
         };
-        let cam_lerp = (1.0 - (-4.2 * raw_dt).exp()).clamp(0.0, 1.0);
+        let cam_lerp = (1.0 - (-cam_speed * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_pos = self.cam_pos.lerp(desired_pos, cam_lerp);
         self.cam_target = self.cam_target.lerp(desired_target, cam_lerp);
+        self.cam_fov_deg += (desired_fov - self.cam_fov_deg) * cam_lerp;
 
         self.sync_hud();
-        self.render();
+        let view_proj = self.render();
+        self.sync_speech_bubbles(view_proj);
+    }
+
+    fn compute_cinematic_camera(&self, t: f32) -> (Vec3, Vec3, f32) {
+        let fort_cx = self.sim.fort_center_x();
+        let fort_w = (self.sim.fort_max_x - self.sim.fort_min_x).max(6.0);
+        let fort_h = self.sim.fort_max_y.max(4.5);
+
+        match self.sim.phase {
+            SiegePhase::Aiming => {
+                if self.intro_sweep_timer > 0.48 {
+                    // Brief heroic close-up establishing the new fort before pulling back to aim!
+                    (
+                        Vec3::new(fort_cx - 2.2, (fort_h * 0.55 + 2.0).clamp(4.2, 7.2), 14.4),
+                        Vec3::new(fort_cx, (fort_h * 0.42).clamp(2.2, 4.4), 0.0),
+                        44.0,
+                    )
+                } else {
+                    let (pos, target) = Self::aiming_camera_for(&self.sim);
+                    // Subtle living handheld breathing sway
+                    let breathe = Vec3::new((t * 0.42).sin() * 0.14, (t * 0.65).cos() * 0.08, 0.0);
+                    (pos + breathe, target, 46.0)
+                }
+            }
+            SiegePhase::InFlight => {
+                if let Some(proj) = &self.sim.projectile {
+                    if proj.impacted {
+                        // Dramatic 3/4 impact close-up tracking active mayhem!
+                        let f = self.action_focus;
+                        let z = (11.2 + fort_w * 0.24).clamp(11.8, 15.6);
+                        (
+                            Vec3::new(f.x - 3.4, (f.y * 0.48 + 3.2).clamp(3.6, 7.0), z),
+                            Vec3::new(f.x + 0.7, f.y.clamp(1.6, 5.2), 0.0),
+                            43.0,
+                        )
+                    } else if self.flight_elapsed < 0.34 {
+                        // Beat 1: Low-angle heroic launch push beside the catapult!
+                        let lead = proj.pos + proj.vel * 0.20;
+                        (
+                            Vec3::new(CATAPULT_PIVOT.x - 1.5, 3.1 + proj.pos.y * 0.14, 12.2),
+                            Vec3::new(lead.x + 2.4, (lead.y * 0.72 + 1.2).clamp(2.4, 8.0), 0.0),
+                            49.0,
+                        )
+                    } else if proj.pos.x < self.sim.fort_min_x - 6.2 {
+                        // Beat 2: Sweeping 3/4 oblique chase camera riding alongside the snowball arc!
+                        let spd = proj.vel.length();
+                        let lead_x = proj.pos.x + proj.vel.x * 0.24 + 2.6;
+                        let lead_y = (proj.pos.y * 0.72 + 1.5).clamp(2.2, 9.8);
+                        let chase_z = (11.4 + proj.pos.y * 0.34).clamp(11.4, 15.8);
+                        let fov = (46.0 + ((spd - 12.0) * 0.32).clamp(0.0, 5.5)).min(52.0);
+                        (
+                            Vec3::new(
+                                proj.pos.x - 5.2,
+                                (2.8 + proj.pos.y * 0.52).clamp(3.2, 11.2),
+                                chase_z,
+                            ),
+                            Vec3::new(lead_x.min(fort_cx), lead_y, 0.0),
+                            fov,
+                        )
+                    } else {
+                        // Beat 3: Terminal approach! Swing smoothly into an angled 3/4 fortress impact shot!
+                        let blend_x = proj.pos.x.clamp(self.sim.fort_min_x - 5.5, fort_cx + 1.0);
+                        let focus_x = blend_x * 0.52 + fort_cx * 0.48;
+                        let z = (11.8 + fort_w * 0.26).clamp(12.4, 16.4);
+                        (
+                            Vec3::new(focus_x - 4.0, (3.6 + proj.pos.y * 0.28).clamp(3.8, 7.6), z),
+                            Vec3::new(
+                                focus_x + 1.2,
+                                (proj.pos.y * 0.42 + fort_h * 0.24).clamp(2.2, 6.2),
+                                0.0,
+                            ),
+                            44.5,
+                        )
+                    }
+                } else {
+                    let f = self.action_focus;
+                    let z = (11.8 + fort_w * 0.26).clamp(12.2, 16.0);
+                    (
+                        Vec3::new(f.x - 3.2, (f.y * 0.45 + 3.4).clamp(3.6, 6.8), z),
+                        Vec3::new(f.x + 0.6, f.y.clamp(1.8, 5.0), 0.0),
+                        43.5,
+                    )
+                }
+            }
+            SiegePhase::Settling => {
+                // Dramatic 3/4 crane shot hovering over the collapsing rubble & tumbling elves!
+                let f = self.action_focus;
+                let z = (12.0 + fort_w * 0.28).clamp(12.4, 16.6);
+                (
+                    Vec3::new(
+                        f.x - 3.0 + 0.9 * (t * 0.55).sin(),
+                        (f.y * 0.42 + 3.6).clamp(3.8, 7.2),
+                        z,
+                    ),
+                    Vec3::new(f.x + 0.5, f.y.clamp(1.6, 5.0), 0.0),
+                    43.5,
+                )
+            }
+            SiegePhase::Victory => {
+                // Heroic victory crane sweep around the conquered fort!
+                let z = (12.8 + fort_w * 0.30).clamp(13.2, 17.4);
+                (
+                    Vec3::new(
+                        fort_cx + 2.4 * (t * 0.45).sin(),
+                        (fort_h * 0.48 + 3.2).clamp(4.5, 7.4),
+                        z,
+                    ),
+                    Vec3::new(fort_cx, (fort_h * 0.35).clamp(2.0, 4.2), 0.0),
+                    44.0,
+                )
+            }
+            SiegePhase::OutOfAmmo => {
+                // Close-up on the mocking surviving garrison!
+                let z = (12.4 + fort_w * 0.28).clamp(12.6, 16.8);
+                (
+                    Vec3::new(fort_cx - 2.0 + 0.8 * (t * 0.5).sin(), 4.8, z),
+                    Vec3::new(fort_cx, (fort_h * 0.38).clamp(2.2, 4.2), 0.0),
+                    44.5,
+                )
+            }
+        }
     }
 
     fn sync_hud(&mut self) {
@@ -671,7 +1041,7 @@ impl AppState {
             self.last_ammo_class = ammo_cls;
         }
 
-        // 2. Slim single-line top stat strip
+        // 2. Slim single-line top stat strip (includes fort range in meters!)
         let wind = self.sim.current_wind_x();
         let wind_str = if wind.abs() < 0.12 {
             "Calm".to_string()
@@ -680,14 +1050,16 @@ impl AppState {
         } else {
             format!("Wind ← {:.1}", -wind)
         };
+        let dist_m = self.sim.fort_distance().round() as u32;
         let best_suffix = self.best_scores[self.sim.fort as usize]
             .map(|b| format!(" ({b})"))
             .unwrap_or_default();
         let pins_text = format!(
-            "Elves {}/{} • Shots {} • {} • {}{}",
+            "Elves {}/{} • Shots {} • {}m • {} • {}{}",
             self.sim.remaining_elves(),
             self.sim.elves.len(),
             self.sim.shots_left,
+            dist_m,
             wind_str,
             self.sim.score,
             best_suffix
@@ -699,57 +1071,7 @@ impl AppState {
             self.last_hud_pins = pins_text;
         }
 
-        // 3. Minimal slim bottom gauge (visible ONLY while Aiming; completely gone in flight!)
-        let meter_visible = self.sim.phase == SiegePhase::Aiming;
-        if self.last_meter_visible != Some(meter_visible) {
-            if let Some(el) = &self.hud.meter {
-                el.set_hidden(!meter_visible);
-            }
-            self.last_meter_visible = Some(meter_visible);
-        }
-
-        if meter_visible {
-            let stage = self.catapult.stage();
-            if self.last_meter_stage != Some(stage) {
-                if let Some(meter_el) = &self.hud.meter {
-                    meter_el.set_class_name(match stage {
-                        AimStage::Angle => "timing-meter stage-dir",
-                        AimStage::Power => "timing-meter stage-power",
-                    });
-                }
-                if let Some(track) = &self.hud.meter_track {
-                    track.set_class_name(match stage {
-                        AimStage::Angle => "meter-track",
-                        AimStage::Power => "meter-track mode-power",
-                    });
-                }
-                self.last_meter_stage = Some(stage);
-            }
-
-            let lbl = match stage {
-                AimStage::Angle => {
-                    let deg = self.catapult.current_angle_rad().to_degrees().round() as u32;
-                    format!("ANG {deg}°")
-                }
-                AimStage::Power => {
-                    let pct = (self.catapult.current_power() * 100.0).round() as u32;
-                    format!("PWR {pct}%")
-                }
-            };
-            if lbl != self.last_meter_label {
-                if let Some(el) = &self.hud.meter_left {
-                    el.set_text_content(Some(&lbl));
-                }
-                self.last_meter_label = lbl;
-            }
-
-            if let Some(needle) = &self.hud.meter_needle {
-                let pct = (self.catapult.normalized_needle() * 100.0).clamp(1.0, 99.0);
-                let _ = needle.set_attribute("style", &format!("left: {pct:.1}%;"));
-            }
-        }
-
-        // 4. Hide bottom status banner during active gameplay; show concise prompt ONLY on Victory / OutOfAmmo!
+        // 3. NO floating UI for power or angle! Bottom banner only appears on Victory / OutOfAmmo.
         let (status_visible, status_text) = match self.sim.phase {
             SiegePhase::Victory => (
                 true,
@@ -782,7 +1104,58 @@ impl AppState {
         }
     }
 
-    fn render(&mut self) {
+    fn sync_speech_bubbles(&mut self, view_proj: Mat4) {
+        let Some(layer) = &self.hud.bubbles else {
+            return;
+        };
+        let bubbles = self.chatter.bubbles();
+        if bubbles.is_empty() {
+            if !self.last_bubbles_html.is_empty() {
+                layer.set_inner_html("");
+                self.last_bubbles_html.clear();
+            }
+            return;
+        }
+
+        let vw = self.canvas.client_width().max(1) as f32;
+        let vh = self.canvas.client_height().max(1) as f32;
+        let mut html = String::with_capacity(512);
+
+        for (slot_idx, b) in bubbles.iter().enumerate() {
+            let Some(elf) = self.sim.elves.get(b.elf_id) else {
+                continue;
+            };
+            let head2 = elf.head_world_pos();
+            let head_world = Vec3::new(head2.x, head2.y + 0.34, 0.0);
+            let clip = view_proj * Vec4::new(head_world.x, head_world.y, head_world.z, 1.0);
+            if clip.w <= 0.1 {
+                continue;
+            }
+            let ndc = clip.truncate() / clip.w;
+            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(145.0, (vw - 145.0).max(145.0));
+            let py = (((1.0 - (ndc.y * 0.5 + 0.5)) * vh) - 10.0 - (slot_idx as f32) * 36.0)
+                .clamp(68.0, (vh - 76.0).max(68.0));
+
+            let tone_cls = match b.tone {
+                BubbleTone::Quip => "tone-quip",
+                BubbleTone::Panic => "tone-panic",
+                BubbleTone::Hit => "tone-hit",
+                BubbleTone::Taunt => "tone-taunt",
+                BubbleTone::Captain => "tone-captain",
+            };
+            html.push_str(&format!(
+                r#"<div class="elf-bubble {tone_cls}" style="left:{px:.1}px;top:{py:.1}px;"><span class="elf-bubble-name">{}:</span>{}</div>"#,
+                b.speaker, b.text
+            ));
+        }
+
+        if html != self.last_bubbles_html {
+            layer.set_inner_html(&html);
+            self.last_bubbles_html = html;
+        }
+    }
+
+    fn render(&mut self) -> Mat4 {
         let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
         let css_w = self.canvas.client_width().max(1) as f64;
         let css_h = self.canvas.client_height().max(1) as f64;
@@ -808,11 +1181,17 @@ impl AppState {
         let cam_target = self.cam_target + shake * 0.4;
 
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
-        let proj =
-            glam::camera::rh::proj::opengl::perspective(46.0_f32.to_radians(), aspect, 0.1, 110.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(
+            self.cam_fov_deg.to_radians(),
+            aspect,
+            0.1,
+            135.0,
+        );
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
+        let fort_cx = self.sim.fort_center_x();
+        let fort_rx = self.sim.fort_max_x;
         let env = LightingEnv {
             clear_color: [0.05, 0.09, 0.20],
             fog_color: [0.07, 0.12, 0.25],
@@ -821,25 +1200,32 @@ impl AppState {
             sky_color: [0.42, 0.62, 0.92],
             ground_color: [0.18, 0.24, 0.40],
             point_pos: [
-                Vec3::new(9.5, 4.8, 2.2),
-                Vec3::new(-10.5, 3.6, 2.0),
-                Vec3::new(0.0, 4.2, -2.5),
-                Vec3::new(13.0, 3.0, -2.0),
+                Vec3::new(fort_cx, 5.2, 2.6),
+                Vec3::new(CATAPULT_PIVOT.x + 0.3, 3.6, 2.0),
+                Vec3::new(0.5 * (CATAPULT_PIVOT.x + fort_cx), 4.6, -2.5),
+                Vec3::new(fort_rx + 1.0, 3.8, -2.0),
             ],
             point_col: [
-                [1.05, 0.78, 0.42],
-                [0.85, 0.62, 0.36],
+                [1.10, 0.80, 0.44],
+                [0.88, 0.64, 0.38],
                 [0.32, 0.88, 0.78],
-                [0.92, 0.40, 0.32],
+                [0.95, 0.44, 0.34],
             ],
         };
 
         self.renderer
             .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
 
-        // World, lights, and shimmering aurora
+        // World, dynamic fort cobblestone pad, lights, and shimmering aurora
         self.renderer
             .draw_mesh(&self.world_mesh, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.24, 0.0);
+
+        let pad_w = (self.sim.fort_max_x - self.sim.fort_min_x) + 2.4;
+        let pad_m = Mat4::from_translation(Vec3::new(fort_cx, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(pad_w, 1.0, 3.4));
+        self.renderer
+            .draw_mesh(&self.fort_pad_mesh, pad_m, [1.0, 1.0, 1.0], 0.22, 0.0);
+
         let pulse = 0.88 + 0.12 * (t * 2.6).sin();
         self.renderer.draw_mesh(
             &self.lights_mesh,
@@ -883,7 +1269,7 @@ impl AppState {
         self.renderer
             .draw_mesh(&self.wind_pennant, pennant_m, [1.0, 1.0, 1.0], 0.20, 0.15);
 
-        // Catapult chassis + animated throwing arm
+        // Catapult chassis + tension-animated throwing arm
         let cat_base_m = Mat4::from_translation(Vec3::new(CATAPULT_PIVOT.x, 0.0, 0.0));
         self.renderer.draw_shadow(&self.catapult_base, cat_base_m, 0.0);
         self.renderer
@@ -891,11 +1277,12 @@ impl AppState {
 
         let arm_angle = if self.sim.catapult_arm_anim > 0.0 {
             let f = self.sim.catapult_arm_anim;
-            -1.15 * f + 0.25 * (1.0 - f)
+            -1.20 * f + 0.24 * (1.0 - f)
         } else if self.sim.phase == SiegePhase::Aiming && self.catapult.stage() == AimStage::Power {
-            0.18 + self.catapult.current_power() * 0.36
+            // Pulls dramatically further back as power rises so catapult tension reads visually!
+            0.14 + self.catapult.current_power() * 0.52
         } else {
-            0.25
+            0.24
         };
         let arm_m = Mat4::from_translation(Vec3::new(CATAPULT_PIVOT.x, CATAPULT_PIVOT.y, 0.0))
             * Mat4::from_rotation_z(arm_angle);
@@ -908,7 +1295,7 @@ impl AppState {
             let cup_world = arm_m.transform_point3(Vec3::new(-1.82, 0.48, 0.0));
             let (ammo_mesh, emissive) = match self.catapult.ammo() {
                 AmmoKind::Snowball => (&self.snowball_mesh, 0.05),
-                AmmoKind::OrnamentBomb => (&self.bomb_mesh, 0.26),
+                AmmoKind::OrnamentBomb => (&self.bomb_mesh, 0.28 + 0.10 * (t * 14.0).sin().abs()),
             };
             let load_m = Mat4::from_translation(cup_world);
             self.renderer
@@ -955,22 +1342,21 @@ impl AppState {
             self.renderer.draw_shadow(mesh, m, 0.0);
             self.renderer.draw_mesh(mesh, m, tint, spec, emissive);
 
-            // Visible fracture cracks on damaged masonry / ice / candy beams!
             if dmg > 0.28 && b.material != BlockMaterial::OrnamentKeg {
                 self.renderer
                     .draw_mesh(&self.crack_mesh, m, [1.0, 1.0, 1.0], 0.0, 0.0);
             }
         }
 
-        // Garrison Elves (diegetic 3D panic/taunt motion + gleaming Captain helmets!)
+        // Garrison Elves rendered around true Center of Mass (`ELF_COM_Y`) matching 2D capsule physics!
         let incoming_danger = self.sim.phase == SiegePhase::InFlight;
         for elf in &self.sim.elves {
             let mesh = &self.elf_meshes[(elf.archetype as usize) % self.elf_meshes.len()];
             let (bob, sway) = if !elf.knocked && !elf.awake {
                 if incoming_danger {
                     (
-                        ((t * 14.0 + elf.idle_phase).sin().abs()) * 0.12,
-                        (t * 18.0 + elf.idle_phase).sin() * 0.16,
+                        ((t * 15.0 + elf.idle_phase).sin().abs()) * 0.13,
+                        (t * 20.0 + elf.idle_phase).sin() * 0.18,
                     )
                 } else {
                     (
@@ -981,16 +1367,44 @@ impl AppState {
             } else {
                 (0.0, 0.0)
             };
-            let m = Mat4::from_translation(Vec3::new(elf.pos.x, elf.pos.y - elf.radius + bob, 0.0))
-                * Mat4::from_rotation_z(elf.angle + sway);
+            let m = Mat4::from_translation(Vec3::new(elf.pos.x, elf.pos.y + bob, 0.0))
+                * Mat4::from_rotation_z(elf.angle + sway)
+                * Mat4::from_translation(Vec3::new(0.0, -ELF_COM_Y, 0.0));
             self.renderer.draw_shadow(mesh, m, 0.0);
             self.renderer
                 .draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.16, 0.0);
 
             if elf.helmet_intact {
+                let hm = m * Mat4::from_translation(Vec3::new(0.0, 0.63, 0.0));
                 self.renderer
-                    .draw_mesh(&self.helmet_mesh, m, [1.0, 1.0, 1.0], 0.72, 0.12);
+                    .draw_mesh(&self.helmet_mesh, hm, [1.0, 1.0, 1.0], 0.72, 0.12);
             }
+
+            // Orbiting golden dizzy stars above freshly knocked-out elves!
+            if elf.knocked && elf.ko_time < 4.0 {
+                let h = elf.head_world_pos();
+                for s in 0..2 {
+                    let ang = t * 5.6 + (s as f32) * std::f32::consts::PI;
+                    let star_pos = Vec3::new(
+                        h.x + ang.cos() * 0.24,
+                        h.y + 0.18 + (ang * 2.0).sin() * 0.04,
+                        ang.sin() * 0.20,
+                    );
+                    let sm = Mat4::from_translation(star_pos) * Mat4::from_rotation_y(ang);
+                    self.renderer
+                        .draw_mesh(&self.dizzy_star_mesh, sm, [1.0, 0.90, 0.30], 0.4, 0.95);
+                }
+            }
+        }
+
+        // Tumbling 3D Captain Helmets popped off in combat!
+        for h in &self.flying_helmets {
+            let hm = Mat4::from_translation(h.pos)
+                * Mat4::from_rotation_z(h.rot_z)
+                * Mat4::from_rotation_x(h.rot_z * 0.5);
+            self.renderer.draw_shadow(&self.helmet_mesh, hm, 0.0);
+            self.renderer
+                .draw_mesh(&self.helmet_mesh, hm, [1.0, 1.0, 1.0], 0.76, 0.18);
         }
 
         // Active flying / rolling projectile (scaled dynamically as snowball sheds snow!)
@@ -1015,20 +1429,72 @@ impl AppState {
             }
         }
 
-        // Short partial 3D launch arc (guides angle & power near the catapult without spoiling impact!)
+        // Diegetic 3D Drawing Trajectory Line (sole angle & power communicator — zero floating meter UI!)
         if self.sim.phase == SiegePhase::Aiming {
+            // Subtle faded previous-shot reference dots for wind & range adjustment
+            if let Some(prev) = self.sim.last_shot {
+                let prev_pts = SiegeSim::predict_trajectory_guide(prev, true, 12);
+                for pt in prev_pts.iter().skip(1) {
+                    let dm = Mat4::from_translation(*pt + Vec3::new(0.0, 0.0, -0.08));
+                    self.renderer.draw_translucent(
+                        &self.guides.ghost_dot,
+                        dm,
+                        [0.72, 0.88, 1.0],
+                        0.85,
+                        0.42,
+                    );
+                }
+            }
+
             let cmd = self.catapult.preview_command();
             let stage = self.catapult.stage();
-            let (count, tint) = match stage {
-                AimStage::Angle => (10, [1.0, 0.80, 0.10]),
-                AimStage::Power => {
-                    let hot = cmd.power;
-                    (13, [1.0, (0.58 - hot * 0.44).max(0.10), 0.10])
+            let is_power = stage == AimStage::Power;
+
+            // Subtle min/max elevation reference ticks near the catapult during Angle stage
+            if !is_power {
+                for &deg in &[TwoTapCatapult::MIN_ANGLE_DEG, TwoTapCatapult::MAX_ANGLE_DEG] {
+                    let rad = deg.to_radians();
+                    let dir = Vec3::new(rad.cos(), rad.sin(), 0.0);
+                    let pos = Vec3::new(LAUNCH_ORIGIN.x, LAUNCH_ORIGIN.y, -0.05) + dir * 2.6;
+                    let tm = Mat4::from_translation(pos)
+                        * Mat4::from_rotation_z(rad)
+                        * Mat4::from_scale(Vec3::new(0.55, 0.55, 0.55));
+                    self.renderer.draw_translucent(
+                        &self.guides.dash_inner,
+                        tm,
+                        [0.75, 0.88, 1.0],
+                        0.8,
+                        0.38,
+                    );
+                }
+            }
+
+            let max_pts = if is_power { 22 } else { 11 };
+            let pts = SiegeSim::predict_trajectory_guide(cmd, is_power, max_pts);
+            let tint = if !is_power {
+                // Crisp bright gold-cyan beam while sweeping launch angle
+                [1.0, 0.88, 0.24]
+            } else {
+                // Vivid heat ramp communicating power directly on the growing arc:
+                // low power = frosty cyan -> mid power = bright gold -> max power = fiery crimson-orange!
+                let p = ((cmd.power - 0.20) / 0.80).clamp(0.0, 1.0);
+                if p < 0.5 {
+                    let k = p * 2.0;
+                    [0.24 + 0.76 * k, 0.94 - 0.08 * k, 0.96 - 0.80 * k]
+                } else {
+                    let k = (p - 0.5) * 2.0;
+                    [1.0, 0.86 - 0.62 * k, 0.16 - 0.08 * k]
                 }
             };
-            let pts = SiegeSim::predict_trajectory_partial(cmd, count);
+
             if pts.len() >= 2 {
                 let seg_total = (pts.len() - 1) as f32;
+                let thickness = if is_power {
+                    0.92 + cmd.power * 0.36
+                } else {
+                    0.96
+                };
+
                 for i in 0..(pts.len() - 1) {
                     let p0 = pts[i];
                     let p1 = pts[i + 1];
@@ -1037,17 +1503,32 @@ impl AppState {
                     if len < 0.04 {
                         continue;
                     }
-                    let taper = 1.0 - (i as f32 / seg_total) * 0.45;
+                    let frac = i as f32 / seg_total;
+                    let taper = thickness * (1.0 - frac * 0.30);
                     let ang = delta.y.atan2(delta.x);
                     let mid = (p0 + p1) * 0.5;
                     let m = Mat4::from_translation(mid)
                         * Mat4::from_rotation_z(ang)
-                        * Mat4::from_scale(Vec3::new(len * 0.62, taper, taper));
+                        * Mat4::from_scale(Vec3::new(len * 0.66, taper, taper));
                     self.renderer
                         .draw_mesh(&self.guides.dash_outer, m, [1.0, 1.0, 1.0], 0.05, 0.50);
                     self.renderer
-                        .draw_mesh(&self.guides.dash_inner, m, tint, 0.10, 0.95);
+                        .draw_mesh(&self.guides.dash_inner, m, tint, 0.10, 0.96);
                 }
+
+                // Crisp leading directional chevron tip at the end of the drawn trajectory line!
+                let tip_p = pts[pts.len() - 1];
+                let prev_p = pts[pts.len() - 2];
+                let tip_dir = tip_p - prev_p;
+                let tip_ang = tip_dir.y.atan2(tip_dir.x);
+                let tip_scale = thickness * (1.0 + 0.08 * (t * 10.0).sin());
+                let tip_m = Mat4::from_translation(tip_p)
+                    * Mat4::from_rotation_z(tip_ang)
+                    * Mat4::from_scale(Vec3::splat(tip_scale));
+                self.renderer
+                    .draw_mesh(&self.guides.tip_outer, tip_m, [1.0, 1.0, 1.0], 0.05, 0.55);
+                self.renderer
+                    .draw_mesh(&self.guides.tip_inner, tip_m, tint, 0.12, 0.98);
             }
         }
 
@@ -1083,6 +1564,8 @@ impl AppState {
             self.renderer
                 .draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.80);
         }
+
+        view_proj
     }
 }
 

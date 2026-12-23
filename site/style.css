@@ -783,9 +783,11 @@ body {
   color: #9ff5c4;
 }
 
-/* --- Minimal HUD Mode (Snowball Siege: clean viewport, zero hovering clutter) --- */
-.toy-minimal-hud .speech-layer {
-  display: none;
+/* --- Minimal HUD Mode (Snowball Siege: no floating angle/power bar, crisp 3D elf dialogue!) --- */
+.elf-bubble.tone-captain {
+  background: rgba(24, 34, 62, 0.95);
+  border-color: var(--gold);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.50), 0 0 10px rgba(246, 196, 83, 0.30);
 }
 
 .toy-minimal-hud .toy-topbar {
@@ -833,46 +835,13 @@ body {
 }
 
 .toy-minimal-hud .toy-bottom-hud {
-  bottom: 0.60rem;
-  width: min(300px, calc(100vw - 1.6rem));
+  bottom: 0.65rem;
+  width: min(360px, calc(100vw - 1.6rem));
   gap: 0.35rem;
 }
 
 .toy-minimal-hud .timing-meter {
-  flex-direction: row;
-  align-items: center;
-  gap: 0.55rem;
-  padding: 0.28rem 0.60rem;
-  border-radius: 999px;
-  background: rgba(7, 13, 24, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
-}
-
-.toy-minimal-hud .meter-steps,
-.toy-minimal-hud .meter-sweet {
-  display: none;
-}
-
-.toy-minimal-hud .meter-track {
-  flex: 1;
-  height: 10px;
-  border-width: 1px;
-  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5);
-}
-
-.toy-minimal-hud .meter-needle {
-  width: 6px;
-  border-width: 1.5px;
-}
-
-.toy-minimal-hud .meter-labels {
-  order: -1;
-  min-width: 5.1rem;
-  font-size: 0.68rem;
-  letter-spacing: 0.05em;
-  color: var(--gold);
-  white-space: nowrap;
+  display: none !important;
 }
 
 .toy-minimal-hud .hud-banner {

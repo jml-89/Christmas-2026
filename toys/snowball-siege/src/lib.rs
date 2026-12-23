@@ -1,3 +1,4 @@
+pub mod chatter;
 pub mod controls;
 pub mod forts;
 pub mod sim;
