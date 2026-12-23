@@ -5,6 +5,7 @@ members = [
     "crates/engine",
     "toys/elf-bowling",
     "toys/snowball-siege",
+    "toys/chimney-drop",
 ]
 
 [workspace.package]

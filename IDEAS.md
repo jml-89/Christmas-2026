@@ -10,6 +10,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Interaction:** 4-tap golf-style timing meter (Position → Direction → Spin → Power).
 - **Simulation:** Rigid-body Skid → Hook → Roll ball physics, capsule-capsule elf pins, curved ice lanes, 3D launch ramps, downhill mogul heightfields, and an Olympic ski jump chasm across 6 North Pole alleys.
 
+### 2. Santa's Chimney Drop (`toys/chimney-drop`) — *Live (Vertical 1)*
+- **Interaction:** 1-button tap to drop a gift as Santa's sleigh sweeps back and forth over a snowy low-poly village; a bombsight arc previews the drop and turns green on a clean swish.
+- **Simulation:** Inherited sleigh momentum, steady breezes and shifting gusts (telegraphed by streaking snow, drifting chimney smoke and swinging weathervanes), and tumbling gifts with spin + Coulomb friction that slide off snowy pitched roofs, rattle off chimney rims, and boing off snowmen and striped awnings. Deliveries light up each house, chain a combo multiplier, and score Swish / Bank Shot / Trick Shot bonuses.
+- **Courses:** Calm Suburbia → Steep Alpine Roofs → Blustery Chimney Alley → Supersonic Reindeer Blitz (procedurally generated streets, 3-star ratings, per-course best scores).
+- **Future ideas:** Hold-to-charge heavy gifts, chimney-hopping cats that swat gifts away, moving targets (carolers with open sacks), and a zen endless-street mode.
+
 ---
 
 ## In Progress
@@ -22,11 +28,6 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 ---
 
 ## Backlog
-
-### 2. Santa's Chimney Drop
-- **Interaction:** 1-button (tap or hold-to-drop) as Santa's sleigh glides smoothly over a snowy low-poly Victorian village skyline.
-- **Simulation:** Inherited sleigh momentum, shifting wind gusts (telegraphed by blowing snow and spinning weathervanes), and tumbling 3D gift boxes that ricochet off pitched roofs, bounce off awnings/snowmen, or swish straight down smoking brick chimneys—lighting up each house's windows with combo multipliers.
-- **Course ideas:** Calm Suburbia → Steep Alpine Roofs (bank shots) → Blustery Chimney Alley → Supersonic Reindeer Blitz.
 
 ### 3. Penguin / Sleigh-Bell Curling
 - **Interaction:** 2-tap (aim + weight) followed by rapid tapping while sliding to sweep the ice ahead of your stone.

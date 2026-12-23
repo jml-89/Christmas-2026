@@ -725,3 +725,60 @@ body {
     min-width: 48px;
   }
 }
+
+/* --- 3D-Projected Floating Score Popups (Santa's Chimney Drop) --- */
+.score-pop {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  white-space: nowrap;
+  font-weight: 900;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+  color: #fff6d8;
+  text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95), 0 0 12px rgba(255, 196, 83, 0.75);
+  pointer-events: none;
+}
+
+.score-pop small {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-align: center;
+  color: #9ff5c4;
+}
+
+.score-pop.tone-big {
+  font-size: 1.4rem;
+  color: #ffe27a;
+}
+
+.score-pop.tone-miss {
+  font-size: 0.85rem;
+  color: #b9cdf0;
+  text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95);
+}
+
+.result-card {
+  padding: 0.55rem 1.4rem 0.65rem;
+  text-align: center;
+  color: #f4f8ff;
+  font-weight: 700;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.result-card .result-stars {
+  font-size: 1.9rem;
+  letter-spacing: 0.22em;
+  color: var(--gold);
+  text-shadow: 0 0 16px rgba(246, 196, 83, 0.7);
+}
+
+.result-card .result-score {
+  font-size: 1.25rem;
+  font-weight: 900;
+}
+
+.result-card .result-new {
+  color: #9ff5c4;
+}

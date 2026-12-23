@@ -405,6 +405,18 @@ impl Renderer {
         }
     }
 
+    /// Draw an always-on-top emissive mesh that ignores scene depth (aim guides & bombsights
+    /// that must stay readable even when they pass behind scenery).
+    pub fn draw_overlay(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3], emissive: f32) {
+        unsafe {
+            self.gl.disable(glow::DEPTH_TEST);
+        }
+        self.draw_mesh(mesh, model, tint, 0.0, emissive);
+        unsafe {
+            self.gl.enable(glow::DEPTH_TEST);
+        }
+    }
+
     /// Draw a translucent double-sided emissive mesh (ideal for aurora ribbons & glowing frost trails).
     pub fn draw_translucent(
         &self,

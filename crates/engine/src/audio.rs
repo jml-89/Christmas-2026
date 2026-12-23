@@ -293,6 +293,57 @@ impl SynthAudio {
     }
 
     /// Festive holiday chimes for Strikes/Spares, goofy sad slide for Gutter Balls.
+    /// Slide-whistle "bloop" with a sleigh-bell tick as a gift tumbles out of Santa's sleigh.
+    pub fn play_gift_drop(&mut self) {
+        if self.muted {
+            return;
+        }
+        self.unlock();
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Sine, 980.0, 430.0, now, 0.20, 0.11);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 6200.0, 6.0, now, 0.07, 0.05);
+        }
+    }
+
+    /// Chimney delivery chime that climbs a major scale with the combo streak;
+    /// `sparkle` adds a shimmering bell tail for clean swishes and trick shots.
+    pub fn play_chimney_chime(&mut self, streak: u32, sparkle: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        const SCALE: [f32; 8] = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0, 12.0];
+        let semis = SCALE[(streak.min(7)) as usize];
+        let f = 523.25 * 2.0_f32.powf(semis / 12.0);
+        // Hollow flue "foomp" then the bell
+        play_tone(ctx, OscillatorType::Sine, 190.0, 80.0, now, 0.12, 0.16);
+        play_tone(ctx, OscillatorType::Triangle, f, f, now + 0.05, 0.32, 0.16);
+        play_tone(ctx, OscillatorType::Sine, f * 1.5, f * 1.5, now + 0.11, 0.30, 0.10);
+        if sparkle {
+            play_tone(ctx, OscillatorType::Sine, f * 2.0, f * 2.0, now + 0.17, 0.34, 0.08);
+            play_tone(ctx, OscillatorType::Sine, f * 3.0, f * 3.0, now + 0.23, 0.30, 0.05);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 5800.0, 5.0, now + 0.08, 0.24, 0.07);
+            }
+        }
+    }
+
+    /// Soft muffled plop of a gift landing in deep snow.
+    pub fn play_snow_plop(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Sine, 170.0, 62.0, now, 0.14, 0.16);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 420.0, 0.9, now, 0.13, 0.12);
+        }
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;
