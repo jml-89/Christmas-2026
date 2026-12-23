@@ -1,7 +1,7 @@
 use engine::sim::Rng;
 use glam::{Mat3, Mat4, Quat, Vec3};
 
-use crate::levels::{AlleyId, HazardKind, LaneHazard, LaneLayout, LaneRamp, OilProfile};
+use crate::levels::{AlleyId, HazardKind, LaneHazard, LaneLayout, LaneRamp, MogulBump, OilProfile};
 
 pub const LANE_HALF_WIDTH: f32 = 0.92;
 pub const GUTTER_CENTER_X: f32 = 1.12;
@@ -35,8 +35,6 @@ pub const PIN_DX: f32 = 0.44;
 pub const PIN_DZ: f32 = 0.39;
 
 const GRAVITY: f32 = 9.81 * 1.18;
-/// Outer tundra floor height once the ball or elves fly off the open back of the deck!
-const YONDER_FLOOR_Y: f32 = -0.14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -130,12 +128,12 @@ pub struct ElfPin {
 }
 
 impl ElfPin {
-    fn new(id: usize, x: f32, z: f32, idle_phase: f32, variant: u8) -> Self {
-        let home = Vec3::new(x, 0.0, z);
+    fn new(id: usize, x: f32, floor_y: f32, z: f32, idle_phase: f32, variant: u8) -> Self {
+        let home = Vec3::new(x, floor_y, z);
         Self {
             id,
             home_pos: home,
-            com: Vec3::new(x, ELF_COM_Y, z),
+            com: Vec3::new(x, floor_y + ELF_COM_Y, z),
             vel: Vec3::ZERO,
             rot: Quat::IDENTITY,
             ang_vel: Vec3::ZERO,
@@ -199,7 +197,9 @@ pub struct BowlingSim {
     pub layout: LaneLayout,
     pub hazards: Vec<LaneHazard>,
     pub ramps: Vec<LaneRamp>,
+    pub moguls: Vec<MogulBump>,
     on_ramp_idx: Option<usize>,
+    ski_launched: bool,
     boost_used: Vec<bool>,
     standing_at_roll_start: usize,
     events: Vec<SimEvent>,
@@ -221,7 +221,9 @@ impl BowlingSim {
             layout: LaneLayout::default(),
             hazards: Vec::new(),
             ramps: Vec::new(),
+            moguls: Vec::new(),
             on_ramp_idx: None,
+            ski_launched: false,
             boost_used: Vec::new(),
             standing_at_roll_start: 10,
             events: Vec::new(),
@@ -236,13 +238,32 @@ impl BowlingSim {
         self.layout = alley.layout();
         self.hazards = alley.hazards();
         self.ramps = alley.ramps();
+        self.moguls = alley.moguls();
         self.on_ramp_idx = None;
+        self.ski_launched = false;
         self.boost_used = vec![false; self.hazards.len()];
         self.reset_rack();
     }
 
     pub fn set_oil_profile(&mut self, oil: OilProfile) {
         self.oil = oil;
+    }
+
+    /// Ground height directly below `(x, z)` for crisp planar shadow projection across flat decks,
+    /// downhill mogul slopes, ski-jump chasms, and outer snowy valleys.
+    pub fn surface_y_for_shadow(&self, x: f32, z: f32) -> f32 {
+        if z < self.layout.deck_end_z {
+            return self.layout.yonder_floor_y();
+        }
+        let local_x = x - self.layout.center_x(z);
+        if local_x.abs() > PIT_HALF_WIDTH {
+            return self.layout.yonder_floor_y();
+        }
+        if let Some((sy, _, _)) = self.layout.sample_surface(x, z, &self.moguls) {
+            sy
+        } else {
+            self.layout.yonder_floor_y()
+        }
     }
 
     pub fn reset_rack(&mut self) {
@@ -253,6 +274,7 @@ impl BowlingSim {
         self.settle_timer = 0.0;
         self.impacts = 0;
         self.on_ramp_idx = None;
+        self.ski_launched = false;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
 
@@ -260,6 +282,7 @@ impl BowlingSim {
         let mut id = 0;
         let head_z = self.layout.head_pin_z;
         let deck_x = self.layout.pin_deck_x();
+        let deck_y = self.layout.deck_y();
         for row in 0..4 {
             let count = row + 1;
             let z = head_z - (row as f32) * PIN_DZ;
@@ -268,7 +291,7 @@ impl BowlingSim {
                 let x = deck_x - row_width * 0.5 + (col as f32) * PIN_DX;
                 let phase = self.rng.range_f32(0.0, std::f32::consts::TAU);
                 let variant = crate::personality::profile_for(id).archetype;
-                self.elves.push(ElfPin::new(id, x, z, phase, variant));
+                self.elves.push(ElfPin::new(id, x, deck_y, z, phase, variant));
                 id += 1;
             }
         }
@@ -288,9 +311,11 @@ impl BowlingSim {
         self.settle_timer = 0.0;
         self.impacts = 0;
         self.on_ramp_idx = None;
+        self.ski_launched = false;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
 
+        let deck_y = self.layout.deck_y();
         for elf in &mut self.elves {
             if elf.knocked || elf.removed {
                 elf.removed = true;
@@ -298,7 +323,7 @@ impl BowlingSim {
                 elf.vel = Vec3::ZERO;
                 elf.ang_vel = Vec3::ZERO;
             } else {
-                elf.com.y = ELF_COM_Y;
+                elf.com.y = deck_y + ELF_COM_Y;
                 elf.vel = Vec3::ZERO;
                 elf.rot = Quat::IDENTITY;
                 elf.ang_vel = Vec3::ZERO;
@@ -332,6 +357,7 @@ impl BowlingSim {
         self.settle_timer = 0.0;
         self.impacts = 0;
         self.on_ramp_idx = None;
+        self.ski_launched = false;
         self.events.clear();
         self.boost_used = vec![false; self.hazards.len()];
     }
@@ -371,7 +397,9 @@ impl BowlingSim {
                 oil,
                 layout,
                 &self.ramps,
+                &self.moguls,
                 &mut self.on_ramp_idx,
+                &mut self.ski_launched,
             ) {
                 if emit_audio {
                     self.events.push(ev);
@@ -394,6 +422,7 @@ impl BowlingSim {
         self.update_knocked_flags();
 
         // Ball is considered past the pin deck once it sails off the open back edge into the yonder
+        // (or comes to rest after dropping short into the ski-jump chasm)
         let ball_done = self.ball.pos.z < self.layout.deck_end_z - 1.8
             || self.ball.vel.length() < 0.30;
 
@@ -419,10 +448,17 @@ impl BowlingSim {
             up_y < 0.992 || e.ang_vel.length() > 0.45
         });
 
+        let max_roll_time = if self.layout.is_ski_jump() {
+            7.2
+        } else if self.layout.is_sloped() {
+            6.0
+        } else {
+            4.8
+        };
         let calm = ball_done && max_deck_lin < 0.32 && max_deck_ang < 0.85 && !any_wobbling;
-        if calm || self.throw_elapsed > 4.8 {
+        if calm || self.throw_elapsed > max_roll_time {
             self.settle_timer += dt;
-            if self.settle_timer >= 0.42 || self.throw_elapsed > 5.4 {
+            if self.settle_timer >= 0.42 || self.throw_elapsed > max_roll_time + 0.6 {
                 self.phase = Phase::Result;
             }
         } else {
@@ -819,10 +855,12 @@ impl BowlingSim {
             LaneLayout::default(),
             &[],
             &[],
+            &[],
         )
     }
 
-    /// Predict trajectory points using the exact Skid -> Hook -> Roll physics, curved lane, ramps, and static bumpers/boosts!
+    /// Predict 3D trajectory points using exact Skid -> Hook -> Roll physics, curves, ramps,
+    /// downhill mogul domes, and Olympic ski-jump flight arcs!
     pub fn predict_preview_points_for_alley(
         cmd: ThrowCommand,
         count: usize,
@@ -830,16 +868,44 @@ impl BowlingSim {
         layout: LaneLayout,
         hazards: &[LaneHazard],
         ramps: &[LaneRamp],
+        moguls: &[MogulBump],
     ) -> Vec<Vec3> {
         let mut ball = Ball::from_throw(cmd);
         let mut boost_used = vec![false; hazards.len()];
         let mut on_ramp = None;
+        let mut ski_launched = false;
         let dt = 1.0 / 120.0;
         let mut pts = Vec::with_capacity(count);
         let mut step_counter = 0;
 
-        while pts.len() < count && step_counter < 520 {
-            let _ = step_ball_physics(&mut ball, dt, false, oil, layout, ramps, &mut on_ramp);
+        let max_steps = if layout.is_ski_jump() {
+            760
+        } else if layout.is_sloped() {
+            640
+        } else {
+            520
+        };
+        let stride = if layout.is_ski_jump() {
+            10
+        } else if layout.is_sloped() {
+            9
+        } else {
+            8
+        };
+        let min_y = layout.yonder_floor_y() + 0.05;
+
+        while pts.len() < count && step_counter < max_steps {
+            let _ = step_ball_physics(
+                &mut ball,
+                dt,
+                false,
+                oil,
+                layout,
+                ramps,
+                moguls,
+                &mut on_ramp,
+                &mut ski_launched,
+            );
             if !ball.in_gutter {
                 for (i, h) in hazards.iter().enumerate() {
                     let hx = layout.center_x(h.z) + h.offset_x;
@@ -868,8 +934,15 @@ impl BowlingSim {
             if ball.pos.z < layout.head_pin_z + 0.35 || ball.in_gutter {
                 break;
             }
-            if step_counter % 8 == 0 {
-                let y = (ball.pos.y - BALL_RADIUS + 0.045).max(0.045);
+            // Stop preview if a weak ski jump already dropped onto the deep chasm floor
+            if layout.is_ski_jump()
+                && ball.pos.y <= layout.yonder_floor_y() + BALL_RADIUS + 0.05
+                && ball.grounded
+            {
+                break;
+            }
+            if step_counter % stride == 0 {
+                let y = (ball.pos.y - BALL_RADIUS + 0.055).max(min_y);
                 pts.push(Vec3::new(ball.pos.x, y, ball.pos.z));
             }
         }
@@ -922,19 +995,25 @@ fn collide_ball_with_bumper(
 
 fn floor_height_at(x: f32, z: f32, layout: &LaneLayout) -> f32 {
     if z < layout.deck_end_z {
-        YONDER_FLOOR_Y // Open snowy tundra beyond the back of the deck!
-    } else {
+        return layout.yonder_floor_y(); // Open snowy valley beyond the back of the deck!
+    }
+    if let Some(by) = layout.base_y(z) {
         let local_x = x - layout.center_x(z);
-        if local_x.abs() > LANE_HALF_WIDTH + 0.02 {
-            -0.055 // Gutter trough
+        if local_x.abs() > PIT_HALF_WIDTH && layout.is_ski_jump() {
+            layout.yonder_floor_y()
+        } else if local_x.abs() > LANE_HALF_WIDTH + 0.02 {
+            by - 0.055 // Gutter trough
         } else {
-            0.0 // Lane surface
+            by // Lane / pin deck surface
         }
+    } else {
+        layout.yonder_floor_y() // Open-air ski-jump chasm floor!
     }
 }
 
 /// Pure Skid -> Hook -> Roll rigid-body step for the bowling ball with curved-lane gutters,
-/// 3D launch ramps, and open back!
+/// 3D launch ramps, downhill mogul heightfields, Olympic ski-jump flight, and open back!
+#[allow(clippy::too_many_arguments)]
 fn step_ball_physics(
     ball: &mut Ball,
     dt: f32,
@@ -942,10 +1021,14 @@ fn step_ball_physics(
     oil: OilProfile,
     layout: LaneLayout,
     ramps: &[LaneRamp],
+    moguls: &[MogulBump],
     on_ramp: &mut Option<usize>,
+    ski_launched: &mut bool,
 ) -> Option<SimEvent> {
     let mut emitted = None;
+    let prev_z = ball.pos.z;
     let past_deck = ball.pos.z < layout.deck_end_z;
+    let sloped_terrain = layout.is_sloped() || !moguls.is_empty();
 
     if !ball.in_gutter || past_deck {
         // Once past the end of the gutter, ball launches freely out into the snowy yonder!
@@ -954,18 +1037,19 @@ fn step_ball_physics(
             ball.grounded = false;
         }
 
-        if !ball.grounded && on_ramp.is_none() {
+        if (!ball.grounded || sloped_terrain) && on_ramp.is_none() {
             ball.vel.y -= GRAVITY * dt;
         }
 
         ball.pos += ball.vel * dt;
 
-        // Check 3D launch ramps along the lane surface
+        // Check 3D wedge launch ramps along the lane surface (Candy Ramps)
         let mut ramp_hit: Option<(usize, f32, f32)> = None;
         if !past_deck {
             for (idx, r) in ramps.iter().enumerate() {
                 if let Some((ry, slope)) = r.sample(&layout, ball.pos.x, ball.pos.z) {
-                    ramp_hit = Some((idx, ry, slope));
+                    let base = layout.base_y(ball.pos.z).unwrap_or(0.0);
+                    ramp_hit = Some((idx, base + ry, slope));
                     break;
                 }
             }
@@ -992,7 +1076,6 @@ fn step_ball_physics(
             ball.grounded = false;
             if let Some(ramp) = ramps.get(prev_idx) {
                 if ball.pos.z <= ramp.z_end + 0.08 && ball.vel.z < -1.0 {
-                    // Clean lip launch!
                     let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
                     ball.vel.y = ball.vel.y.max(launch_vy);
                     emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
@@ -1000,32 +1083,74 @@ fn step_ball_physics(
             }
         }
 
+        // Detect crossing the Ski Jump takeoff lip into the open-air chasm!
+        if let Some(lip_z) = layout.ski_jump_lip_z() {
+            if !*ski_launched && prev_z >= lip_z && ball.pos.z < lip_z {
+                *ski_launched = true;
+                ball.grounded = false;
+                let lip_slope = (-layout.base_dy_dz(lip_z + 0.02)).max(0.25);
+                let launch_vy = ((-ball.vel.z) * lip_slope).max(1.8);
+                ball.vel.y = ball.vel.y.max(launch_vy);
+                emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
+            }
+        }
+
+        let mut on_yonder = past_deck;
+        let mut active_surface_y = layout.yonder_floor_y();
+
         if !riding_ramp {
-            let surface_y = if ball.pos.z < layout.deck_end_z {
-                YONDER_FLOOR_Y
+            let local_x = ball.pos.x - layout.center_x(ball.pos.z);
+            let (surface_y, normal, is_yonder) = if past_deck {
+                (layout.yonder_floor_y(), Vec3::Y, true)
+            } else if let Some((sy, dy_dx, dy_dz)) =
+                layout.sample_surface(ball.pos.x, ball.pos.z, moguls)
+            {
+                // On the Ski Jump, if a short jump already dropped below the elevated landing deck
+                // or flew wide past the landing deck rails, it stays on the deep snowy valley floor!
+                let under_deck = layout.is_ski_jump()
+                    && (ball.pos.y + BALL_RADIUS < sy - 0.25 || local_x.abs() > PIT_HALF_WIDTH);
+                if under_deck {
+                    (layout.yonder_floor_y(), Vec3::Y, true)
+                } else {
+                    (sy, Vec3::new(-dy_dx, 1.0, -dy_dz).normalize(), false)
+                }
             } else {
-                0.0
+                // Open-air chasm under the Ski Jump!
+                (layout.yonder_floor_y(), Vec3::Y, true)
             };
+
+            on_yonder = is_yonder;
+            active_surface_y = surface_y;
             let ground_center_y = surface_y + BALL_RADIUS;
 
             if ball.pos.y <= ground_center_y {
-                let impact_vy = -ball.vel.y;
                 ball.pos.y = ground_center_y;
-                if !ball.grounded && impact_vy > 0.85 && !past_deck {
-                    emitted = Some(SimEvent::BallLanded {
-                        intensity: (impact_vy / 3.5).clamp(0.2, 0.9),
-                    });
-                }
-                if impact_vy > 1.25 {
-                    ball.vel.y = impact_vy * (if past_deck { 0.26 } else { 0.16 });
-                } else {
-                    ball.vel.y = 0.0;
-                    ball.grounded = true;
+                let vn = ball.vel.dot(normal);
+                if vn < 0.0 {
+                    let impact = -vn;
+                    if !ball.grounded && impact > 0.85 && !is_yonder {
+                        emitted = Some(SimEvent::BallLanded {
+                            intensity: (impact / 4.2).clamp(0.2, 0.95),
+                        });
+                    }
+                    if impact > 1.35 {
+                        let bounce = if is_yonder { 0.24 } else { 0.16 };
+                        ball.vel -= (1.0 + bounce) * vn * normal;
+                        ball.grounded = false;
+                    } else {
+                        // Project velocity cleanly onto the 3D sloped/mogul tangent plane!
+                        ball.vel -= vn * normal;
+                        ball.grounded = true;
+                    }
+                } else if vn > 0.40 {
+                    // Cresting a mogul bump or lip at speed launches the ball airborne!
+                    ball.grounded = false;
                 }
 
-                if past_deck {
-                    // Soft snow drag out in the yonder — ball sails far and gradually slows in the snow!
-                    let snow_drag = (1.0 - 0.52 * dt).max(0.0);
+                if is_yonder {
+                    // Deep snow drag in the valley / chasm (slightly thicker in chasm so short falls settle briskly)
+                    let drag_rate = if past_deck { 0.52 } else { 1.15 };
+                    let snow_drag = (1.0 - drag_rate * dt).max(0.0);
                     ball.vel.x *= snow_drag;
                     ball.vel.z *= snow_drag;
                     ball.ang_vel.x = ball.vel.z / BALL_RADIUS;
@@ -1033,10 +1158,9 @@ fn step_ball_physics(
                     ball.ang_vel.y *= (1.0 - 1.2 * dt).max(0.0);
                 } else {
                     // Coulomb contact-point friction: Skid (oil) -> Hook (dry backend) -> Pure Roll!
-                    let r_contact = Vec3::new(0.0, -BALL_RADIUS, 0.0);
-                    let v_contact =
-                        Vec3::new(ball.vel.x, 0.0, ball.vel.z) + ball.ang_vel.cross(r_contact);
-                    let v_slip = Vec3::new(v_contact.x, 0.0, v_contact.z);
+                    let r_contact = -normal * BALL_RADIUS;
+                    let v_contact = ball.vel + ball.ang_vel.cross(r_contact);
+                    let v_slip = v_contact - normal * v_contact.dot(normal);
                     let slip_speed = v_slip.length();
 
                     let dry_t =
@@ -1044,7 +1168,8 @@ fn step_ball_physics(
                     let mu = oil.mu_oil + dry_t * (oil.mu_dry - oil.mu_oil);
 
                     if slip_speed > 0.04 {
-                        let max_j = mu * BALL_MASS * GRAVITY * dt;
+                        let normal_force = BALL_MASS * GRAVITY * normal.y.max(0.35);
+                        let max_j = mu * normal_force * dt;
                         let stop_slip_j = slip_speed
                             / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
                         let j_mag = max_j.min(stop_slip_j);
@@ -1062,14 +1187,17 @@ fn step_ball_physics(
 
                     ball.ang_vel.y *= (1.0 - 0.45 * dt).max(0.0);
                 }
+            } else if sloped_terrain {
+                // Ball is above the surface (e.g., airborne off a mogul crest or soaring over the Ski Jump chasm!)
+                ball.grounded = false;
             }
         }
 
-        // Check curved-lane gutter entry before reaching the pin rack (only when near lane height)
-        if !past_deck {
+        // Check lane gutter entry before reaching the pin rack (only when on a solid lane section & near surface height)
+        if !on_yonder {
             let local_x = ball.pos.x - layout.center_x(ball.pos.z);
             if !had_impacts
-                && ball.pos.y < BALL_RADIUS + 0.14
+                && ball.pos.y < active_surface_y + BALL_RADIUS + 0.14
                 && local_x.abs() > LANE_HALF_WIDTH + 0.035
                 && ball.pos.z > layout.head_pin_z + 0.45
             {
@@ -1088,15 +1216,25 @@ fn step_ball_physics(
             }
         }
     } else {
-        // Curved gutter channel physics: tracks `layout.center_x(z) ± GUTTER_CENTER_X` cleanly!
-        let target_x = layout.center_x(ball.pos.z) + ball.gutter_side * GUTTER_CENTER_X;
-        ball.pos.x += (target_x - ball.pos.x) * (16.0 * dt).min(1.0);
-        ball.pos.y += ((BALL_RADIUS - 0.06) - ball.pos.y) * (16.0 * dt).min(1.0);
-        ball.vel.x = layout.slope_dx_dz(ball.pos.z) * ball.vel.z;
-        ball.vel.y = 0.0;
-        ball.vel.z *= (1.0 - 0.14 * dt).max(0.0);
-        ball.pos.z += ball.vel.z * dt;
-        ball.ang_vel = Vec3::new(ball.vel.z / BALL_RADIUS, 0.0, 0.0);
+        // Gutter channel physics: follows curved centerlines AND downhill slopes; exits freely over ski-jump gaps!
+        if let Some(base_y) = layout.base_y(ball.pos.z) {
+            let target_x = layout.center_x(ball.pos.z) + ball.gutter_side * GUTTER_CENTER_X;
+            let target_y = base_y + BALL_RADIUS - 0.06;
+            ball.pos.x += (target_x - ball.pos.x) * (16.0 * dt).min(1.0);
+            ball.pos.y += (target_y - ball.pos.y) * (16.0 * dt).min(1.0);
+            ball.vel.x = layout.slope_dx_dz(ball.pos.z) * ball.vel.z;
+            ball.vel.y = 0.0;
+            // Downhill gravity helps gutter balls keep rolling down mountain slopes
+            let slope_z = layout.base_dy_dz(ball.pos.z);
+            ball.vel.z -= GRAVITY * slope_z * 0.50 * dt;
+            ball.vel.z *= (1.0 - 0.14 * dt).max(0.0);
+            ball.pos.z += ball.vel.z * dt;
+            ball.ang_vel = Vec3::new(ball.vel.z / BALL_RADIUS, 0.0, 0.0);
+        } else {
+            // Ran off the end of the ski-jump inrun gutter into open air!
+            ball.in_gutter = false;
+            ball.grounded = false;
+        }
     }
 
     let omega_len = ball.ang_vel.length();
@@ -1424,6 +1562,7 @@ mod tests {
             straight,
             &[],
             &[],
+            &[],
         );
         let oak = BowlingSim::predict_preview_points_for_alley(
             cmd,
@@ -1432,9 +1571,119 @@ mod tests {
             straight,
             &[],
             &[],
+            &[],
         );
         let mid_ice = ice[ice.len() / 2].x.abs();
         let mid_oak = oak[oak.len() / 2].x.abs();
         assert!(mid_oak > mid_ice * 1.35);
+    }
+
+    #[test]
+    fn alpine_moguls_accelerates_downhill_and_reaches_lower_elf_deck() {
+        let mut sim = BowlingSim::new(21);
+        sim.set_alley(AlleyId::AlpineMoguls);
+        let deck_y = sim.layout.deck_y();
+        assert!(deck_y < -2.0, "alpine moguls deck should sit far downhill");
+        for elf in &sim.elves {
+            assert!((elf.boots_pos().y - deck_y).abs() < 1e-4);
+        }
+
+        let cmd = ThrowCommand {
+            start_x: 0.05,
+            power: 0.55,
+            aim_angle: 0.0,
+            spin: 0.0,
+        };
+        let start_speed = 6.8 + cmd.power * 7.6;
+        sim.launch(cmd);
+
+        let mut max_speed = 0.0_f32;
+        let dt = 1.0 / 120.0;
+        for _ in 0..960 {
+            sim.step(dt);
+            max_speed = max_speed.max(sim.ball.vel.length());
+            if sim.phase == Phase::Result {
+                break;
+            }
+        }
+        assert!(
+            max_speed > start_speed + 1.5,
+            "expected downhill slope to accelerate ball beyond launch speed ({start_speed}), got max_speed={max_speed}"
+        );
+        assert!(
+            sim.knocked_count() >= 4,
+            "expected downhill mogul run to reach and knock elves at the bottom, got knocked={} pos={:?}",
+            sim.knocked_count(),
+            sim.ball.pos
+        );
+    }
+
+    #[test]
+    fn ski_jump_launches_across_chasm_and_rewards_power_control() {
+        // 1. Weak throw launches off lip but falls short into the snowy pine chasm
+        let mut short_sim = BowlingSim::new(33);
+        short_sim.set_alley(AlleyId::SkiJump);
+        short_sim.launch(ThrowCommand {
+            start_x: 0.0,
+            power: 0.0,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+        let mut short_launched = false;
+        let dt = 1.0 / 120.0;
+        for _ in 0..1100 {
+            short_sim.step(dt);
+            for ev in short_sim.drain_events() {
+                if matches!(ev, SimEvent::RampLaunch { .. }) {
+                    short_launched = true;
+                }
+            }
+            if short_sim.phase == Phase::Result {
+                break;
+            }
+        }
+        assert!(short_launched, "expected even soft ski jump to trigger lip RampLaunch");
+        assert_eq!(
+            short_sim.knocked_count(),
+            0,
+            "expected 0% power ski jump to drop short into the chasm, pos={:?}",
+            short_sim.ball.pos
+        );
+
+        // 2. Strong jump soars across the 7.8m open chasm and smashes the lower elf stadium!
+        let mut big_sim = BowlingSim::new(33);
+        big_sim.set_alley(AlleyId::SkiJump);
+        big_sim.launch(ThrowCommand {
+            start_x: 0.0,
+            power: 0.68,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+        let mut saw_launch = false;
+        let mut saw_chasm_flight = false;
+        for _ in 0..1100 {
+            big_sim.step(dt);
+            if big_sim.layout.base_y(big_sim.ball.pos.z).is_none()
+                && big_sim.ball.pos.y > big_sim.layout.yonder_floor_y() + 1.5
+            {
+                saw_chasm_flight = true;
+            }
+            for ev in big_sim.drain_events() {
+                if matches!(ev, SimEvent::RampLaunch { .. }) {
+                    saw_launch = true;
+                }
+            }
+            if big_sim.phase == Phase::Result {
+                break;
+            }
+        }
+        assert!(saw_launch, "expected ski jump takeoff lip to emit RampLaunch");
+        assert!(saw_chasm_flight, "expected ball to soar high over the open-air chasm");
+        assert!(
+            big_sim.knocked_count() >= 6,
+            "expected strong ski jump to clear the chasm and smash the elf rack, got knocked={} pos={:?}",
+            big_sim.knocked_count(),
+            big_sim.ball.pos
+        );
     }
 }

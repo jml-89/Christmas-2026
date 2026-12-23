@@ -85,8 +85,8 @@ struct AppState {
     renderer: Renderer,
     audio: SynthAudio,
 
-    // GPU meshes (all 4 alleys, hazards & launch ramps pre-uploaded for instant zero-hitch switching)
-    alley_bundles: [GpuAlleyBundle; 4],
+    // GPU meshes (all 6 alleys, hazards & launch ramps pre-uploaded for instant zero-hitch switching)
+    alley_bundles: [GpuAlleyBundle; 6],
     elf_archetypes: [GpuElfArchetype; 5],
     hazard_meshes: GpuHazardMeshes,
     aim_dot_mesh: GpuMesh,
@@ -95,7 +95,7 @@ struct AppState {
 
     // Game & level state
     alley: AlleyId,
-    best_scores: [Option<u16>; 4],
+    best_scores: [Option<u16>; 6],
     sim: BowlingSim,
     scoreboard: Scoreboard,
     meter: FourTapMeter,
@@ -172,6 +172,8 @@ impl AppState {
             upload_alley(AlleyId::GlacierCavern)?,
             upload_alley(AlleyId::SantasWorkshop)?,
             upload_alley(AlleyId::CandyRamps)?,
+            upload_alley(AlleyId::AlpineMoguls)?,
+            upload_alley(AlleyId::SkiJump)?,
         ];
 
         let upload_elf = |arch: u8| -> Result<GpuElfArchetype, String> {
@@ -204,13 +206,13 @@ impl AppState {
         let spark_mesh = renderer.upload_mesh(&scene::build_spark_particle())?;
 
         let mut snow_rng = Rng::new(2026_1225);
-        let mut snow = Vec::with_capacity(110);
-        for _ in 0..110 {
+        let mut snow = Vec::with_capacity(130);
+        for _ in 0..130 {
             snow.push(SnowParticle {
                 pos: Vec3::new(
-                    snow_rng.range_f32(-8.0, 8.0),
-                    snow_rng.range_f32(0.4, 8.2),
-                    snow_rng.range_f32(-27.0, 3.5),
+                    snow_rng.range_f32(-9.5, 9.5),
+                    snow_rng.range_f32(-3.8, 8.6),
+                    snow_rng.range_f32(-34.0, 3.5),
                 ),
                 fall_speed: snow_rng.range_f32(0.55, 1.35),
                 drift_phase: snow_rng.range_f32(0.0, std::f32::consts::TAU),
@@ -222,6 +224,8 @@ impl AppState {
             load_best_score(&window, AlleyId::GlacierCavern),
             load_best_score(&window, AlleyId::SantasWorkshop),
             load_best_score(&window, AlleyId::CandyRamps),
+            load_best_score(&window, AlleyId::AlpineMoguls),
+            load_best_score(&window, AlleyId::SkiJump),
         ];
 
         let initial_alley = AlleyId::PineLodge;
@@ -289,7 +293,7 @@ impl AppState {
             let _ = btn.set_attribute(
                 "title",
                 &format!(
-                    "{} — Click or press 1-4 to switch alley",
+                    "{} — Click or press 1-6 to switch alley",
                     self.alley.subtitle()
                 ),
             );
@@ -387,6 +391,8 @@ impl AppState {
             "2" => self.select_alley(AlleyId::GlacierCavern),
             "3" => self.select_alley(AlleyId::SantasWorkshop),
             "4" => self.select_alley(AlleyId::CandyRamps),
+            "5" => self.select_alley(AlleyId::AlpineMoguls),
+            "6" => self.select_alley(AlleyId::SkiJump),
             "r" | "R" => self.new_game(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -430,6 +436,7 @@ impl AppState {
         ];
         let head_z = self.sim.layout.head_pin_z;
         let deck_x = self.sim.layout.pin_deck_x();
+        let deck_y = self.sim.layout.deck_y();
         for i in 0..count {
             if self.fx.len() >= 220 {
                 self.fx.remove(0);
@@ -441,7 +448,7 @@ impl AppState {
             let vz = self.fx_rng.range_f32(-1.6, 2.0);
             let life = self.fx_rng.range_f32(1.4, 2.3);
             self.fx.push(FxParticle {
-                pos: Vec3::new(x, 1.65, z),
+                pos: Vec3::new(x, deck_y + 1.65, z),
                 vel: Vec3::new(vx, vy, vz),
                 color: palette[i % palette.len()],
                 scale: self.fx_rng.range_f32(0.85, 1.55),
@@ -487,7 +494,8 @@ impl AppState {
 
         self.chatter.tick(raw_dt);
         let standing_ids = self.standing_elf_ids();
-        let panic_z = self.sim.layout.head_pin_z + 6.5;
+        let panic_z = self.sim.layout.head_pin_z
+            + if self.sim.layout.is_ski_jump() { 9.5 } else { 6.5 };
         match self.sim.phase {
             Phase::Aiming => {
                 self.chatter.maybe_idle_quip(&standing_ids);
@@ -541,7 +549,7 @@ impl AppState {
                 }
                 SimEvent::RampLaunch { pos } => {
                     self.audio.play_ramp_launch();
-                    self.spawn_impact_sparks(pos, 10, 0.85);
+                    self.spawn_impact_sparks(pos, 14, 0.95);
                 }
                 SimEvent::GutterEntered => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
@@ -559,25 +567,32 @@ impl AppState {
         let speed_norm = (self.sim.ball.vel.length() / 14.5).clamp(0.0, 1.0);
         self.audio.set_roll_rumble(speed_norm, rolling_on_wood);
 
-        if rolling_on_wood && self.sim.ball.pos.z < self.sim.oil.oil_end_z + 0.8 {
+        // Emit frosty snow/spark trail during dry backend, mogul carving, or big Ski Jump flight!
+        let emit_trail = (rolling_on_wood && self.sim.ball.pos.z < self.sim.oil.oil_end_z + 0.8)
+            || (self.sim.phase == Phase::Rolling
+                && self.sim.layout.is_ski_jump()
+                && !self.sim.ball.grounded
+                && self.sim.ball.pos.z < -9.2
+                && self.sim.ball.pos.z > self.sim.layout.deck_end_z);
+        if emit_trail {
             self.trail_timer += raw_dt;
-            if self.trail_timer >= 0.032 {
+            if self.trail_timer >= 0.028 {
                 self.trail_timer = 0.0;
                 let trail_col = self.alley.visuals().trail_color;
-                if self.fx.len() < 180 {
+                if self.fx.len() < 190 {
                     self.fx.push(FxParticle {
                         pos: self.sim.ball.pos
-                            + Vec3::new(self.fx_rng.range_f32(-0.07, 0.07), -0.10, 0.12),
+                            + Vec3::new(self.fx_rng.range_f32(-0.07, 0.07), -0.08, 0.12),
                         vel: Vec3::new(
                             self.fx_rng.range_f32(-0.35, 0.35),
-                            self.fx_rng.range_f32(0.35, 0.95),
+                            self.fx_rng.range_f32(0.25, 0.85),
                             self.fx_rng.range_f32(0.2, 0.8),
                         ),
                         color: trail_col,
-                        scale: self.fx_rng.range_f32(0.35, 0.65),
-                        ttl: 0.35,
-                        max_ttl: 0.35,
-                        gravity: 1.5,
+                        scale: self.fx_rng.range_f32(0.38, 0.72),
+                        ttl: 0.42,
+                        max_ttl: 0.42,
+                        gravity: 1.4,
                         spin_phase: self.fx_rng.range_f32(0.0, std::f32::consts::TAU),
                     });
                 }
@@ -618,19 +633,21 @@ impl AppState {
         }
 
         let t = self.sim.elapsed;
+        let snow_floor = self.sim.layout.yonder_floor_y() + 0.05;
         for flake in &mut self.snow {
             flake.pos.y -= flake.fall_speed * raw_dt;
             flake.pos.x += (t * 0.9 + flake.drift_phase).sin() * 0.35 * raw_dt;
-            if flake.pos.y < 0.05 {
-                flake.pos.y = 8.0;
+            if flake.pos.y < snow_floor {
+                flake.pos.y = 8.4;
             }
         }
+        let fx_floor = self.sim.layout.deck_y().min(0.0) + 0.04;
         for p in &mut self.fx {
             p.ttl -= raw_dt;
             p.vel.y -= p.gravity * raw_dt;
             p.pos += p.vel * raw_dt;
-            if p.pos.y < 0.04 {
-                p.pos.y = 0.04;
+            if p.pos.y < fx_floor {
+                p.pos.y = fx_floor;
                 p.vel.y = -p.vel.y * 0.35;
                 p.vel.x *= 0.7;
                 p.vel.z *= 0.7;
@@ -640,55 +657,104 @@ impl AppState {
 
         self.cam_shake = (self.cam_shake - raw_dt * 0.55).max(0.0);
 
-        // Adaptive follow camera: frames the full single leftward sweep on Glacier Curve,
-        // elevates slightly on Candy Ramps so the jump ramps & bumper pop, and orbits deck_x on Result!
+        // Adaptive follow camera across all 6 alleys:
+        // - Glacier Curve: elevated pan showing the full single leftward sweep
+        // - Alpine Moguls: alpine slope overlook following the ball down the mountainside
+        // - North Pole Ski Jump: top-of-the-tower vista -> Olympic 3/4 side-broadcast flight angle over the chasm!
         let layout = self.sim.layout;
         let deck_x = layout.pin_deck_x();
+        let deck_y = layout.deck_y();
         let is_curved = layout.is_curved();
+        let is_ski_jump = layout.is_ski_jump();
+        let is_sloped = layout.is_sloped();
         let has_ramps = !self.sim.ramps.is_empty();
         let (desired_pos, desired_target) = match self.sim.phase {
             Phase::Aiming => {
-                let aim_y = if is_curved {
-                    2.72
-                } else if has_ramps {
-                    2.58
+                if is_ski_jump {
+                    (
+                        Vec3::new(self.sim.start_x * 0.30, 3.15, 5.95),
+                        Vec3::new(self.sim.start_x * 0.16, -1.65, -13.5),
+                    )
+                } else if is_sloped {
+                    (
+                        Vec3::new(self.sim.start_x * 0.32, 2.95, 5.90),
+                        Vec3::new(self.sim.start_x * 0.18, -0.88, -10.5),
+                    )
                 } else {
-                    2.38
-                };
-                let aim_z = if is_curved {
-                    5.82
-                } else if has_ramps {
-                    5.68
-                } else {
-                    5.55
-                };
-                let look_z = layout.head_pin_z * 0.54;
-                let look_x = deck_x * 0.42 + self.sim.start_x * 0.18;
-                (
-                    Vec3::new(self.sim.start_x * 0.32 + deck_x * 0.14, aim_y, aim_z),
-                    Vec3::new(look_x, 0.22, look_z),
-                )
+                    let aim_y = if is_curved {
+                        2.72
+                    } else if has_ramps {
+                        2.58
+                    } else {
+                        2.38
+                    };
+                    let aim_z = if is_curved {
+                        5.82
+                    } else if has_ramps {
+                        5.68
+                    } else {
+                        5.55
+                    };
+                    let look_z = layout.head_pin_z * 0.54;
+                    let look_x = deck_x * 0.42 + self.sim.start_x * 0.18;
+                    (
+                        Vec3::new(self.sim.start_x * 0.32 + deck_x * 0.14, aim_y, aim_z),
+                        Vec3::new(look_x, 0.22, look_z),
+                    )
+                }
             }
             Phase::Rolling => {
                 let bz = self.sim.ball.pos.z;
-                let lane_len = (BALL_START_Z - layout.head_pin_z).max(8.0);
-                let follow_z = (bz + 3.7).clamp(layout.head_pin_z + 4.5, BALL_START_Z + 4.0);
-                let follow_x = self.sim.ball.pos.x * 0.62;
-                let air_lift = (self.sim.ball.pos.y - 0.165).max(0.0) * 0.45;
-                let follow_y =
-                    2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45 + air_lift;
-                (
-                    Vec3::new(follow_x, follow_y, follow_z),
-                    Vec3::new(
-                        self.sim.ball.pos.x * 0.45 + deck_x * 0.20,
-                        0.42 + air_lift * 0.5,
-                        (bz - 4.4).max(layout.head_pin_z - 3.0),
-                    ),
-                )
+                let by = self.sim.ball.pos.y;
+                if is_ski_jump {
+                    let over_chasm = layout.base_y(bz).is_none();
+                    let side_sweep = if over_chasm { 2.25 } else { 0.0 };
+                    let follow_z = (bz + if over_chasm { 5.2 } else { 4.1 })
+                        .clamp(layout.head_pin_z + 4.8, BALL_START_Z + 4.2);
+                    let follow_y = (by + 2.35).max(deck_y + 2.15);
+                    (
+                        Vec3::new(self.sim.ball.pos.x * 0.55 + side_sweep, follow_y, follow_z),
+                        Vec3::new(
+                            self.sim.ball.pos.x * 0.45,
+                            by.max(deck_y + 0.35),
+                            (bz - 4.2).max(layout.head_pin_z - 2.6),
+                        ),
+                    )
+                } else if is_sloped {
+                    let follow_z = (bz + 3.9).clamp(layout.head_pin_z + 4.6, BALL_START_Z + 4.2);
+                    let follow_y = (by + 2.30).max(deck_y + 2.10);
+                    (
+                        Vec3::new(self.sim.ball.pos.x * 0.58, follow_y, follow_z),
+                        Vec3::new(
+                            self.sim.ball.pos.x * 0.40,
+                            (by - 0.35).max(deck_y + 0.35),
+                            (bz - 4.8).max(layout.head_pin_z - 2.8),
+                        ),
+                    )
+                } else {
+                    let lane_len = (BALL_START_Z - layout.head_pin_z).max(8.0);
+                    let follow_z = (bz + 3.7).clamp(layout.head_pin_z + 4.5, BALL_START_Z + 4.0);
+                    let follow_x = self.sim.ball.pos.x * 0.62;
+                    let air_lift = (by - 0.165).max(0.0) * 0.45;
+                    let follow_y =
+                        2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45 + air_lift;
+                    (
+                        Vec3::new(follow_x, follow_y, follow_z),
+                        Vec3::new(
+                            self.sim.ball.pos.x * 0.45 + deck_x * 0.20,
+                            0.42 + air_lift * 0.5,
+                            (bz - 4.4).max(layout.head_pin_z - 3.0),
+                        ),
+                    )
+                }
             }
             Phase::Result => (
-                Vec3::new(deck_x + 0.70 * (t * 0.45).sin(), 2.48, layout.head_pin_z + 4.8),
-                Vec3::new(deck_x, 0.38, layout.head_pin_z - 2.2),
+                Vec3::new(
+                    deck_x + 0.70 * (t * 0.45).sin(),
+                    deck_y + 2.48,
+                    layout.head_pin_z + 4.8,
+                ),
+                Vec3::new(deck_x, deck_y + 0.38, layout.head_pin_z - 2.2),
             ),
         };
         let cam_lerp = (1.0 - (-5.4 * raw_dt).exp()).clamp(0.0, 1.0);
@@ -999,7 +1065,7 @@ impl AppState {
 
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
         let proj =
-            glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 95.0);
+            glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 130.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1078,11 +1144,12 @@ impl AppState {
         // Draw interactive lane hazards (bumpers, sliding gift blocker, glowing turbo boost pads!)
         for h in &self.sim.hazards {
             let hx = h.world_x(&layout, t);
-            let model = Mat4::from_translation(Vec3::new(hx, 0.0, h.z));
+            let hy = layout.base_y(h.z).unwrap_or(0.0);
+            let model = Mat4::from_translation(Vec3::new(hx, hy, h.z));
             match h.kind {
                 HazardKind::PeppermintBumper => {
                     self.renderer
-                        .draw_shadow(&self.hazard_meshes.peppermint_bumper, model, 0.0);
+                        .draw_shadow(&self.hazard_meshes.peppermint_bumper, model, hy);
                     let pulse = 1.0 + 0.03 * (t * 4.0 + h.z).sin();
                     let m = model * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
                     self.renderer.draw_mesh(
@@ -1095,7 +1162,7 @@ impl AppState {
                 }
                 HazardKind::CrystalBumper => {
                     self.renderer
-                        .draw_shadow(&self.hazard_meshes.crystal_bumper, model, 0.0);
+                        .draw_shadow(&self.hazard_meshes.crystal_bumper, model, hy);
                     let spin = Mat4::from_rotation_y(t * 0.8 + h.z);
                     self.renderer.draw_mesh(
                         &self.hazard_meshes.crystal_bumper,
@@ -1107,7 +1174,7 @@ impl AppState {
                 }
                 HazardKind::MovingGift => {
                     self.renderer
-                        .draw_shadow(&self.hazard_meshes.moving_gift, model, 0.0);
+                        .draw_shadow(&self.hazard_meshes.moving_gift, model, hy);
                     self.renderer.draw_mesh(
                         &self.hazard_meshes.moving_gift,
                         model,
@@ -1133,19 +1200,23 @@ impl AppState {
         let ball_pos = self.sim.ball.pos;
         let ball_rolling = self.sim.phase == Phase::Rolling;
 
-        // Ground shadows for active elves & ball (projected onto deck y=0 or yonder snow y=-0.14)
+        // Elevation-aware planar ground shadows for elves & ball (flat decks, ski-jump chasm valley, yonder snow!)
         for elf in &self.sim.elves {
             if elf.removed {
                 continue;
             }
             let body_mat = elf_body_matrix(elf, t, mood, ball_pos, ball_rolling);
             let arch = &self.elf_archetypes[(elf.variant as usize) % self.elf_archetypes.len()];
-            let ground_y = if elf.com.z < layout.deck_end_z { -0.14 } else { 0.0 };
+            let ground_y = self.sim.surface_y_for_shadow(elf.com.x, elf.com.z);
             self.renderer.draw_shadow(&arch.body, body_mat, ground_y);
         }
         let ball_model = Mat4::from_rotation_translation(self.sim.ball.rot, self.sim.ball.pos);
-        if !self.sim.ball.in_gutter {
-            let ground_y = if self.sim.ball.pos.z < layout.deck_end_z { -0.14 } else { 0.0 };
+        let on_steep_slope =
+            layout.base_dy_dz(self.sim.ball.pos.z).abs() > 0.08 && self.sim.ball.grounded;
+        if !self.sim.ball.in_gutter && !on_steep_slope {
+            let ground_y = self
+                .sim
+                .surface_y_for_shadow(self.sim.ball.pos.x, self.sim.ball.pos.z);
             self.renderer.draw_shadow(&bundle.ball, ball_model, ground_y);
         }
 
@@ -1171,18 +1242,29 @@ impl AppState {
         self.renderer
             .draw_mesh(&bundle.ball, ball_model, [1.0, 1.0, 1.0], 0.72, 0.0);
 
-        // Live 3D aim / hook / ramp-arc preview dots during 4-tap aiming
+        // Live 3D aim / hook / ramp-arc / mogul / ski-jump flight preview dots during 4-tap aiming!
         if self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over() {
             let preview_cmd = self.meter.preview_command();
             let stage = self.meter.stage();
+            let extra_dots = if layout.is_ski_jump() {
+                10
+            } else if layout.is_sloped() {
+                5
+            } else {
+                0
+            };
             let (dot_count, tint) = match stage {
-                TapStage::Position => (10, [0.75, 0.92, 1.0]),
-                TapStage::Direction => (20, [1.0, 0.94, 0.55]),
-                TapStage::Spin => (22, [0.45, 0.98, 0.72]),
+                TapStage::Position => (10 + extra_dots / 2, [0.75, 0.92, 1.0]),
+                TapStage::Direction => (20 + extra_dots, [1.0, 0.94, 0.55]),
+                TapStage::Spin => (22 + extra_dots, [0.45, 0.98, 0.72]),
                 TapStage::Power => {
-                    let count = (10.0 + preview_cmd.power * 13.0).round() as usize;
+                    let base = if layout.is_ski_jump() {
+                        (18.0 + preview_cmd.power * 16.0).round() as usize
+                    } else {
+                        (10.0 + preview_cmd.power * 13.0).round() as usize + extra_dots
+                    };
                     let hot = preview_cmd.power;
-                    (count, [1.0, 1.0 - hot * 0.55, 0.25])
+                    (base, [1.0, 1.0 - hot * 0.55, 0.25])
                 }
             };
             let pts = BowlingSim::predict_preview_points_for_alley(
@@ -1192,9 +1274,10 @@ impl AppState {
                 self.sim.layout,
                 &self.sim.hazards,
                 &self.sim.ramps,
+                &self.sim.moguls,
             );
             for (idx, pt) in pts.iter().enumerate() {
-                let scale = (1.0 - (idx as f32) * 0.026).max(0.42);
+                let scale = (1.0 - (idx as f32) * 0.020).max(0.45);
                 let dot_model =
                     Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(scale));
                 self.renderer

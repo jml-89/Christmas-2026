@@ -1,7 +1,7 @@
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec3};
 
-use crate::levels::{AlleyId, LaneLayout};
+use crate::levels::{AlleyId, ElevationProfile, LaneLayout, MogulBump};
 use crate::sim::{BALL_RADIUS, GUTTER_CENTER_X, LANE_HALF_WIDTH, PIT_HALF_WIDTH};
 
 const SNOW_WHITE: [f32; 3] = [0.91, 0.95, 0.99];
@@ -30,6 +30,7 @@ const ICE_MID: [f32; 3] = [0.54, 0.80, 0.96];
 const ICE_DEEP: [f32; 3] = [0.24, 0.48, 0.78];
 const CRYSTAL_GLOW: [f32; 3] = [0.45, 0.94, 1.0];
 const AURORA_VIOLET: [f32; 3] = [0.68, 0.38, 0.98];
+const ALPINE_BLUE: [f32; 3] = [0.18, 0.46, 0.88];
 
 pub struct AlleySceneMeshes {
     pub world: MeshData,
@@ -50,6 +51,7 @@ pub const RIGHT_SHOULDER: Vec3 = Vec3::new(0.115, 0.40, 0.01);
 pub fn build_alley_scene(alley: AlleyId) -> AlleySceneMeshes {
     let layout = alley.layout();
     let oil_z = alley.oil_profile().oil_end_z;
+    let moguls = alley.moguls();
     match alley {
         AlleyId::PineLodge => AlleySceneMeshes {
             world: build_pine_lodge_world(&layout, oil_z),
@@ -73,6 +75,18 @@ pub fn build_alley_scene(alley: AlleyId) -> AlleySceneMeshes {
             world: build_candy_ramps_world(&layout, oil_z),
             lights: build_candy_ramps_lights(&layout),
             aurora: build_tapered_aurora([1.0, 0.42, 0.74], [0.34, 0.96, 0.78], 5.4),
+            ball: build_bowling_ball(alley),
+        },
+        AlleyId::AlpineMoguls => AlleySceneMeshes {
+            world: build_alpine_moguls_world(&layout, &moguls, oil_z),
+            lights: build_alpine_moguls_lights(&layout),
+            aurora: build_tapered_aurora([1.0, 0.64, 0.36], [0.46, 0.78, 1.0], 6.4),
+            ball: build_bowling_ball(alley),
+        },
+        AlleyId::SkiJump => AlleySceneMeshes {
+            world: build_ski_jump_world(&layout, oil_z),
+            lights: build_ski_jump_lights(&layout),
+            aurora: build_tapered_aurora([0.24, 0.98, 0.74], [1.0, 0.80, 0.30], 7.2),
             ball: build_bowling_ball(alley),
         },
     }
@@ -329,6 +343,8 @@ fn build_bowling_ball(alley: AlleyId) -> MeshData {
         AlleyId::GlacierCavern => ([0.28, 0.86, 1.0], [0.92, 0.98, 1.0], [0.22, 0.16, 0.56]),
         AlleyId::SantasWorkshop => ([0.95, 0.72, 0.20], [0.96, 0.96, 0.96], [0.68, 0.11, 0.16]),
         AlleyId::CandyRamps => ([0.98, 0.34, 0.62], [0.98, 0.98, 0.99], [0.16, 0.76, 0.58]),
+        AlleyId::AlpineMoguls => ([0.94, 0.22, 0.22], [0.98, 0.98, 1.0], [0.14, 0.36, 0.78]),
+        AlleyId::SkiJump => ([0.98, 0.78, 0.18], [0.98, 0.98, 1.0], [0.84, 0.14, 0.24]),
     };
 
     mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
@@ -904,9 +920,503 @@ fn build_candy_ramps_lights(layout: &LaneLayout) -> MeshData {
 }
 
 // ---------------------------------------------------------------------------
-// CURVED MULTI-SEGMENT LANE, GUTTER & CURB GEOMETRY BUILDERS
+// ALLEY 5: ALPINE MOGULS (Long 18.2m Downhill Snow Slope + 3D Moguls!)
+// ---------------------------------------------------------------------------
+fn build_alpine_moguls_world(
+    layout: &LaneLayout,
+    moguls: &[MogulBump],
+    oil_end_z: f32,
+) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let deck_y = layout.deck_y();
+    let valley_y = layout.yonder_floor_y();
+
+    // Sloped snowy alpine mountainside flanking BOTH sides of the downhill run!
+    let hill_segs = 28usize;
+    let z_top = 5.0_f32;
+    let z_bot = layout.deck_end_z;
+    for s in 0..hill_segs {
+        let t0 = (s as f32) / (hill_segs as f32);
+        let t1 = ((s + 1) as f32) / (hill_segs as f32);
+        let z0 = z_top + (z_bot - z_top) * t0;
+        let z1 = z_top + (z_bot - z_top) * t1;
+        let y0 = layout.base_y(z0).unwrap_or(deck_y) - 0.14;
+        let y1 = layout.base_y(z1).unwrap_or(deck_y) - 0.14;
+        let snow_col = if s % 2 == 0 { SNOW_WHITE } else { [0.88, 0.93, 0.99] };
+
+        // Left mountainside rising gently upward away from the chute
+        mb.push_quad(
+            Vec3::new(-28.0, y0 + 2.4, z0),
+            Vec3::new(-1.45, y0, z0),
+            Vec3::new(-1.45, y1, z1),
+            Vec3::new(-28.0, y1 + 2.4, z1),
+            snow_col,
+        );
+        // Right mountainside rising gently upward away from the chute
+        mb.push_quad(
+            Vec3::new(1.45, y0, z0),
+            Vec3::new(28.0, y0 + 2.4, z0),
+            Vec3::new(28.0, y1 + 2.4, z1),
+            Vec3::new(1.45, y1, z1),
+            snow_col,
+        );
+        // Solid snow bed underneath the lane chute
+        mb.push_quad(
+            Vec3::new(-1.6, y0 - 0.05, z0),
+            Vec3::new(1.6, y0 - 0.05, z0),
+            Vec3::new(1.6, y1 - 0.05, z1),
+            Vec3::new(-1.6, y1 - 0.05, z1),
+            SNOW_BLUE,
+        );
+    }
+
+    // Broad open alpine snow valley extending far past the open finish archway!
+    mb.add_box(
+        Vec3::new(0.0, valley_y - 0.16, z_bot - 20.0),
+        Vec3::new(66.0, 0.32, 42.0),
+        SNOW_WHITE,
+    );
+
+    // Towering snow-capped Alpine peaks framing the distant valley
+    for (base, rad, height) in [
+        (Vec3::new(-24.0, valley_y - 0.2, -38.0), 8.2, 11.5),
+        (Vec3::new(-14.5, valley_y - 0.2, -43.0), 7.8, 13.8),
+        (Vec3::new(-4.8, valley_y - 0.2, -46.0), 7.4, 12.2),
+        (Vec3::new(5.5, valley_y - 0.2, -45.5), 7.6, 13.4),
+        (Vec3::new(15.2, valley_y - 0.2, -42.5), 8.0, 14.0),
+        (Vec3::new(24.5, valley_y - 0.2, -37.5), 8.4, 11.2),
+    ] {
+        let lower_h = height * 0.62;
+        let mid_rad = rad * 0.38;
+        mb.add_cylinder(base, rad, mid_rad, lower_h, 5, [0.22, 0.30, 0.48]);
+        mb.add_cylinder(
+            base + Vec3::new(0.0, lower_h - 0.06, 0.0),
+            mid_rad * 1.05,
+            0.0,
+            height - lower_h + 0.06,
+            5,
+            SNOW_WHITE,
+        );
+    }
+
+    // Sculpted downhill groomed corduroy snow run WITH 3D mogul domes!
+    add_sloped_lane_planks(
+        &mut mb,
+        layout,
+        moguls,
+        oil_end_z,
+        [0.80, 0.90, 0.98],
+        [0.72, 0.84, 0.96],
+        [0.86, 0.94, 0.99],
+        [0.77, 0.88, 0.97],
+    );
+    add_curved_gutters(&mut mb, layout, [0.16, 0.28, 0.46]);
+    add_curved_arrows(&mut mb, layout, CANDY_RED, ALPINE_BLUE, oil_end_z);
+    add_curved_striped_rails(&mut mb, layout, CANDY_RED, ALPINE_BLUE);
+
+    // Olympic Slalom Gate Flags lining every mogul zone along the downhill run!
+    for (idx, m) in moguls.iter().enumerate() {
+        let by = layout.base_y(m.z).unwrap_or(0.0) - 0.10;
+        let side = if m.offset_x < 0.0 { -1.0_f32 } else { 1.0_f32 };
+        let col = if idx % 2 == 0 { CANDY_RED } else { ALPINE_BLUE };
+        add_slalom_flag(&mut mb, Vec3::new(side * 1.66, by, m.z), side, col);
+        // Companion marker gate on opposite edge slightly staggered
+        add_slalom_flag(
+            &mut mb,
+            Vec3::new(-side * 1.66, by, m.z - 0.45),
+            -side,
+            if idx % 2 == 0 { ALPINE_BLUE } else { CANDY_RED },
+        );
+    }
+
+    // OPEN Alpine Ski-Chalet Finish Archway at the bottom of the mountain (`deck_y`)!
+    let arch_z = layout.deck_end_z - 0.15;
+    for side in [-1.0_f32, 1.0_f32] {
+        mb.add_box(
+            Vec3::new(side * 1.56, deck_y + 1.18, arch_z),
+            Vec3::new(0.30, 2.52, 0.36),
+            WOOD_DARK,
+        );
+        mb.add_box(
+            Vec3::new(side * 1.56, deck_y + 2.46, arch_z),
+            Vec3::new(0.40, 0.14, 0.44),
+            SNOW_WHITE,
+        );
+    }
+    mb.add_box(
+        Vec3::new(0.0, deck_y + 2.18, arch_z),
+        Vec3::new(3.50, 0.34, 0.32),
+        CANDY_RED,
+    );
+    // Checkered alpine finish stripe across banner beam
+    for i in -3_i32..=3 {
+        if i % 2 != 0 {
+            mb.add_box(
+                Vec3::new((i as f32) * 0.42, deck_y + 2.18, arch_z + 0.17),
+                Vec3::new(0.38, 0.24, 0.04),
+                CANDY_WHITE,
+            );
+        }
+    }
+    mb.add_box_transformed(
+        Mat4::from_translation(Vec3::new(-0.96, deck_y + 2.66, arch_z)) * Mat4::from_rotation_z(0.32),
+        Vec3::new(2.20, 0.22, 0.80),
+        SNOW_WHITE,
+    );
+    mb.add_box_transformed(
+        Mat4::from_translation(Vec3::new(0.96, deck_y + 2.66, arch_z)) * Mat4::from_rotation_z(-0.32),
+        Vec3::new(2.20, 0.22, 0.80),
+        SNOW_WHITE,
+    );
+    mb.add_icosphere(Vec3::new(0.0, deck_y + 2.74, arch_z + 0.32), 0.22, 0, GOLD);
+
+    // Snow-laden evergreens descending both alpine hillsides + valley floor beyond finish
+    for &(px, pz, scale) in &[
+        (-3.6_f32, -2.5_f32, 1.15_f32),
+        (3.8, -3.2, 1.20),
+        (-4.5, -7.2, 1.35),
+        (4.4, -7.8, 1.30),
+        (-4.0, -12.4, 1.45),
+        (4.2, -13.0, 1.50),
+        (-3.8, -17.6, 1.55),
+        (3.9, -18.2, 1.55),
+        (-7.4, -10.0, 1.85),
+        (7.6, -10.8, 1.80),
+        (-5.4, -25.5, 1.95),
+        (5.8, -26.2, 1.90),
+    ] {
+        let base_y = if pz >= z_bot {
+            let slope_y = layout.base_y(pz).unwrap_or(deck_y) - 0.14;
+            let bank_lift = ((px.abs() - 1.45).max(0.0) / 26.55) * 2.4;
+            slope_y + bank_lift
+        } else {
+            valley_y
+        };
+        add_pine_tree(&mut mb, Vec3::new(px, base_y, pz), scale);
+    }
+
+    // Alpine ski-run trail lantern posts following the downhill slope
+    for &pz in &[-2.2_f32, -6.8, -11.4, -16.0, -19.2] {
+        let y = layout.base_y(pz).unwrap_or(deck_y) - 0.12;
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_cylinder(Vec3::new(side * 1.82, y, pz), 0.055, 0.045, 1.65, 6, WOOD_DARK);
+            mb.add_box(Vec3::new(side * 1.82, y + 1.66, pz), Vec3::new(0.14, 0.06, 0.14), GOLD);
+        }
+    }
+
+    mb.build()
+}
+
+fn build_alpine_moguls_lights(layout: &LaneLayout) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let deck_y = layout.deck_y();
+    add_night_sky_stars(&mut mb, Vec3::new(14.0, 10.6, -42.0), [1.0, 0.94, 0.78]);
+
+    let palette = [[1.0, 0.78, 0.28], [1.0, 0.30, 0.28], [0.34, 0.84, 1.0]];
+    let mut idx = 0;
+    for &pz in &[-2.2_f32, -6.8, -11.4, -16.0, -19.2] {
+        let y = layout.base_y(pz).unwrap_or(deck_y) - 0.12;
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_icosphere(
+                Vec3::new(side * 1.82, y + 1.76, pz),
+                0.095,
+                1,
+                palette[idx % palette.len()],
+            );
+            idx += 1;
+        }
+    }
+    let arch_z = layout.deck_end_z - 0.02;
+    for i in 0..7 {
+        let t = (i as f32) / 6.0;
+        let x = -1.32 + t * 2.64;
+        let sag = (t * std::f32::consts::PI).sin() * 0.12;
+        mb.add_icosphere(
+            Vec3::new(x, deck_y + 1.96 - sag, arch_z),
+            0.072,
+            1,
+            palette[i % palette.len()],
+        );
+    }
+    mb.build()
+}
+
+// ---------------------------------------------------------------------------
+// ALLEY 6 (GRAND FINALE): NORTH POLE SKI JUMP (Inrun Tower + 7.8m Chasm + Stadium!)
+// ---------------------------------------------------------------------------
+fn build_ski_jump_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let deck_y = layout.deck_y();
+    let valley_y = layout.yonder_floor_y();
+
+    let (lip_z, lip_y, landing_start_z, landing_top_y) = match layout.elevation {
+        ElevationProfile::SkiJump {
+            lip_z,
+            lip_y,
+            landing_start_z,
+            landing_top_y,
+            ..
+        } => (lip_z, lip_y, landing_start_z, landing_top_y),
+        _ => (-9.4, -1.52, -17.2, -2.65),
+    };
+
+    // Vast deep snowy valley floor beneath the ski jump trestle, chasm, and stadium!
+    mb.add_box(
+        Vec3::new(0.0, valley_y - 0.16, -24.0),
+        Vec3::new(72.0, 0.32, 74.0),
+        [0.86, 0.92, 0.98],
+    );
+
+    // Colossal distant Olympic mountain skyline surrounding the stadium valley
+    for (base, rad, height) in [
+        (Vec3::new(-28.0, valley_y - 0.2, -44.0), 9.4, 14.5),
+        (Vec3::new(-16.5, valley_y - 0.2, -50.0), 9.0, 17.5),
+        (Vec3::new(-5.2, valley_y - 0.2, -53.0), 8.6, 15.8),
+        (Vec3::new(6.0, valley_y - 0.2, -52.5), 8.8, 16.8),
+        (Vec3::new(17.2, valley_y - 0.2, -49.5), 9.2, 17.8),
+        (Vec3::new(28.5, valley_y - 0.2, -43.5), 9.4, 14.2),
+    ] {
+        let lower_h = height * 0.62;
+        let mid_rad = rad * 0.36;
+        mb.add_cylinder(base, rad, mid_rad, lower_h, 5, [0.16, 0.22, 0.42]);
+        mb.add_cylinder(
+            base + Vec3::new(0.0, lower_h - 0.06, 0.0),
+            mid_rad * 1.05,
+            0.0,
+            height - lower_h + 0.06,
+            5,
+            SNOW_BLUE,
+        );
+    }
+
+    // Elevated Ski Jump Inrun + Gap + Lower Landing Hill & Pin Deck!
+    add_sloped_lane_planks(
+        &mut mb,
+        layout,
+        &[],
+        oil_end_z,
+        ICE_PALE,
+        [0.64, 0.86, 0.98],
+        SNOW_WHITE,
+        [0.82, 0.91, 0.98],
+    );
+    add_curved_gutters(&mut mb, layout, [0.12, 0.20, 0.36]);
+    add_curved_arrows(&mut mb, layout, CANDY_RED, GOLD, oil_end_z);
+    add_curved_striped_rails(&mut mb, layout, CANDY_RED, GOLD);
+
+    // Towering cross-braced Ski-Jump Inrun Trestle Piers holding the inrun high over the snowy valley!
+    for &pz in &[1.2_f32, -2.0, -5.2, -8.8] {
+        let top_y = layout.base_y(pz).unwrap_or(0.0) - 0.14;
+        add_ski_jump_trestle_pier(&mut mb, pz, top_y, valley_y);
+    }
+
+    // Twin Olympic Torch Braziers flanking the exact takeoff lip (`lip_z = -9.4`)!
+    for side in [-1.0_f32, 1.0_f32] {
+        add_torch_brazier(&mut mb, Vec3::new(side * 1.72, lip_y - 0.08, lip_z));
+    }
+
+    // Open-Air Chasm Pine Trees far below the flight path (`y = valley_y = -4.15`)!
+    // Keeps peaks safely below y = -2.2 so soaring balls glide dramatically over the treetops!
+    for &(px, pz, scale) in &[
+        (-1.1_f32, -12.6_f32, 0.72_f32),
+        (1.2, -13.8, 0.76),
+        (-0.2, -14.8, 0.68),
+        (-3.2, -11.4, 1.15),
+        (3.4, -12.0, 1.20),
+        (-3.6, -15.4, 1.25),
+        (3.8, -15.8, 1.22),
+        (-6.2, -13.2, 1.65),
+        (6.5, -13.6, 1.60),
+    ] {
+        add_pine_tree(&mut mb, Vec3::new(px, valley_y, pz), scale);
+    }
+
+    // Glowing Stadium Distance Marker Pylons flanking the 7.8m flight chasm!
+    for &(pz, col) in &[(-11.8_f32, ALPINE_BLUE), (-14.8, GOLD)] {
+        for side in [-1.0_f32, 1.0_f32] {
+            let px = side * 3.1;
+            mb.add_box(Vec3::new(px, valley_y + 1.6, pz), Vec3::new(0.24, 3.2, 0.24), WOOD_DARK);
+            mb.add_box(
+                Vec3::new(px - side * 0.35, valley_y + 2.85, pz),
+                Vec3::new(0.75, 0.42, 0.14),
+                col,
+            );
+        }
+    }
+
+    // Sculpted Snow-Bank Landing Hill Sides & Front Apron (`landing_start_z` down to `deck_end_z`)!
+    let land_segs = 14usize;
+    let z_end = layout.deck_end_z;
+    for s in 0..land_segs {
+        let t0 = (s as f32) / (land_segs as f32);
+        let t1 = ((s + 1) as f32) / (land_segs as f32);
+        let z0 = landing_start_z + (z_end - landing_start_z) * t0;
+        let z1 = landing_start_z + (z_end - landing_start_z) * t1;
+        let y0 = layout.base_y(z0).unwrap_or(deck_y) - 0.14;
+        let y1 = layout.base_y(z1).unwrap_or(deck_y) - 0.14;
+        let col = if s % 2 == 0 { SNOW_BLUE } else { SNOW_WHITE };
+
+        // Left snow embankment sloping down from landing rail to valley floor
+        mb.push_quad(
+            Vec3::new(-4.8, valley_y, z0),
+            Vec3::new(-1.46, y0, z0),
+            Vec3::new(-1.46, y1, z1),
+            Vec3::new(-4.8, valley_y, z1),
+            col,
+        );
+        // Right snow embankment sloping down from landing rail to valley floor
+        mb.push_quad(
+            Vec3::new(1.46, y0, z0),
+            Vec3::new(4.8, valley_y, z0),
+            Vec3::new(4.8, valley_y, z1),
+            Vec3::new(1.46, y1, z1),
+            col,
+        );
+    }
+    // Steep snow lip at the front of the landing hill (`landing_start_z`) facing +Z toward the jump!
+    mb.push_quad(
+        Vec3::new(-1.55, valley_y, landing_start_z + 1.15),
+        Vec3::new(1.55, valley_y, landing_start_z + 1.15),
+        Vec3::new(1.48, landing_top_y - 0.06, landing_start_z),
+        Vec3::new(-1.48, landing_top_y - 0.06, landing_start_z),
+        SNOW_BLUE,
+    );
+
+    // Olympic Stadium Floodlight Towers flanking the landing hill!
+    for &pz in &[-18.8_f32, -23.6] {
+        for side in [-1.0_f32, 1.0_f32] {
+            add_stadium_floodlight(&mut mb, Vec3::new(side * 4.2, valley_y, pz), side);
+        }
+    }
+
+    // GRAND FINALE OPEN SKI-JUMP ARCHWAY behind the elves (`deck_y = -3.35`)!
+    let arch_z = layout.deck_end_z - 0.15;
+    for side in [-1.0_f32, 1.0_f32] {
+        for seg in 0..6 {
+            let col = if seg % 2 == 0 { CANDY_RED } else { CANDY_WHITE };
+            mb.add_cylinder(
+                Vec3::new(side * 1.60, deck_y - 0.14 + (seg as f32) * 0.50, arch_z),
+                0.17,
+                0.16,
+                0.505,
+                8,
+                col,
+            );
+        }
+    }
+    mb.add_box(
+        Vec3::new(0.0, deck_y + 2.75, arch_z),
+        Vec3::new(3.85, 0.42, 0.44),
+        CANDY_RED,
+    );
+    mb.add_box(
+        Vec3::new(0.0, deck_y + 3.04, arch_z),
+        Vec3::new(4.05, 0.16, 0.50),
+        GOLD,
+    );
+    mb.add_icosphere(Vec3::new(0.0, deck_y + 3.38, arch_z + 0.12), 0.30, 0, GOLD);
+
+    // Distant pine forest & stadium perimeter trees
+    for &(px, pz, scale) in &[
+        (-7.5_f32, -21.0_f32, 1.75_f32),
+        (7.8, -21.5, 1.70),
+        (-5.8, -32.0, 2.05),
+        (6.2, -32.5, 2.00),
+        (-11.0, -28.0, 2.20),
+        (11.4, -28.5, 2.15),
+    ] {
+        add_pine_tree(&mut mb, Vec3::new(px, valley_y, pz), scale);
+    }
+
+    mb.build()
+}
+
+fn build_ski_jump_lights(layout: &LaneLayout) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let deck_y = layout.deck_y();
+    let valley_y = layout.yonder_floor_y();
+    let (lip_z, lip_y) = match layout.elevation {
+        ElevationProfile::SkiJump { lip_z, lip_y, .. } => (lip_z, lip_y),
+        _ => (-9.4, -1.52),
+    };
+
+    add_night_sky_stars(&mut mb, Vec3::new(-14.5, 11.4, -46.0), [1.0, 0.95, 0.80]);
+
+    // Glowing runway guide beacons descending the ski jump inrun!
+    for &pz in &[-0.6_f32, -3.2, -5.8, -8.2] {
+        let y = layout.base_y(pz).unwrap_or(0.0);
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_icosphere(Vec3::new(side * 1.44, y + 0.30, pz), 0.085, 0, CRYSTAL_GLOW);
+        }
+    }
+
+    // Blazing Olympic Torch Flames at the takeoff lip!
+    for side in [-1.0_f32, 1.0_f32] {
+        mb.add_icosphere(Vec3::new(side * 1.72, lip_y + 1.38, lip_z), 0.17, 0, [1.0, 0.56, 0.16]);
+        mb.add_icosphere(Vec3::new(side * 1.72, lip_y + 1.56, lip_z), 0.11, 0, [1.0, 0.90, 0.36]);
+    }
+
+    // Chasm distance beacon lamps
+    for &(pz, col) in &[(-11.8_f32, CRYSTAL_GLOW), (-14.8, [1.0, 0.84, 0.28])] {
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_icosphere(Vec3::new(side * 3.1, valley_y + 3.32, pz), 0.14, 0, col);
+        }
+    }
+
+    // Stadium floodlight banks
+    for &pz in &[-18.8_f32, -23.6] {
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_box(
+                Vec3::new(side * 3.85, valley_y + 4.90, pz),
+                Vec3::new(0.24, 0.52, 0.95),
+                [1.0, 0.97, 0.86],
+            );
+        }
+    }
+
+    // Grand finale archway string lights
+    let arch_z = layout.deck_end_z - 0.02;
+    let palette = [
+        [1.0, 0.84, 0.26],
+        [1.0, 0.28, 0.30],
+        [0.26, 0.96, 0.72],
+        [0.44, 0.86, 1.0],
+    ];
+    for i in 0..9 {
+        let t = (i as f32) / 8.0;
+        let x = -1.44 + t * 2.88;
+        let sag = (t * std::f32::consts::PI).sin() * 0.14;
+        mb.add_icosphere(
+            Vec3::new(x, deck_y + 2.48 - sag, arch_z),
+            0.082,
+            1,
+            palette[i % 4],
+        );
+    }
+
+    mb.build()
+}
+
+// ---------------------------------------------------------------------------
+// CURVED / SLOPED / MOGUL / SKI-JUMP MULTI-SEGMENT LANE GEOMETRY BUILDERS
 // ---------------------------------------------------------------------------
 const LANE_SEGMENTS: usize = 32;
+
+/// Returns contiguous solid `(z_start, z_end, segments)` ranges along the lane (splitting across the Ski Jump chasm!).
+fn solid_lane_ranges(layout: &LaneLayout, default_segs: usize) -> Vec<(f32, f32, usize)> {
+    match layout.elevation {
+        ElevationProfile::SkiJump {
+            lip_z,
+            landing_start_z,
+            ..
+        } => vec![
+            (3.0, lip_z, 32),
+            (landing_start_z, layout.deck_end_z, 26),
+        ],
+        ElevationProfile::DownhillSlope { .. } => vec![(3.0, layout.deck_end_z, default_segs.max(68))],
+        ElevationProfile::Flat => vec![(3.0, layout.deck_end_z, default_segs)],
+    }
+}
 
 fn add_curved_lane_planks(
     mb: &mut MeshBuilder,
@@ -917,95 +1427,165 @@ fn add_curved_lane_planks(
     dry_a: [f32; 3],
     dry_b: [f32; 3],
 ) {
-    let start_z = 3.0_f32;
-    let end_z = layout.deck_end_z;
-    let planks = 8;
+    add_sloped_lane_planks(mb, layout, &[], oil_end_z, oil_a, oil_b, dry_a, dry_b);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_sloped_lane_planks(
+    mb: &mut MeshBuilder,
+    layout: &LaneLayout,
+    moguls: &[MogulBump],
+    oil_end_z: f32,
+    oil_a: [f32; 3],
+    oil_b: [f32; 3],
+    dry_a: [f32; 3],
+    dry_b: [f32; 3],
+) {
+    let planks = if !moguls.is_empty() { 12usize } else { 8usize };
     let plank_w = (LANE_HALF_WIDTH * 2.0) / (planks as f32);
-    let top_y = 0.0_f32;
-    let bot_y = -0.09_f32;
+    let ranges = solid_lane_ranges(layout, LANE_SEGMENTS);
+    let lip_z_opt = layout.ski_jump_lip_z();
 
-    for s in 0..LANE_SEGMENTS {
-        let t0 = (s as f32) / (LANE_SEGMENTS as f32);
-        let t1 = ((s + 1) as f32) / (LANE_SEGMENTS as f32);
-        let z0 = start_z + (end_z - start_z) * t0;
-        let z1 = start_z + (end_z - start_z) * t1;
-        let cx0 = layout.center_x(z0);
-        let cx1 = layout.center_x(z1);
-        let z_mid = (z0 + z1) * 0.5;
-        let is_dry = z_mid < oil_end_z;
+    for (range_start, range_end, segs) in ranges {
+        for s in 0..segs {
+            let t0 = (s as f32) / (segs as f32);
+            let t1 = ((s + 1) as f32) / (segs as f32);
+            let z0 = range_start + (range_end - range_start) * t0;
+            let z1 = range_start + (range_end - range_start) * t1;
+            let cx0 = layout.center_x(z0);
+            let cx1 = layout.center_x(z1);
+            let by0 = layout.base_y(z0).unwrap_or(0.0);
+            let by1 = layout.base_y(z1).unwrap_or(0.0);
+            let z_mid = (z0 + z1) * 0.5;
+            let is_dry = z_mid < oil_end_z;
 
-        for p in 0..planks {
-            let lx0 = -LANE_HALF_WIDTH + (p as f32) * plank_w + 0.002;
-            let lx1 = -LANE_HALF_WIDTH + ((p + 1) as f32) * plank_w - 0.002;
-            let col = if is_dry {
-                if p % 2 == 0 { dry_a } else { dry_b }
-            } else if p % 2 == 0 {
-                oil_a
-            } else {
-                oil_b
-            };
-            // Top lane surface quad (CCW when viewed from +Y)
+            // Special takeoff lip & K-point painted markers on the Ski Jump!
+            let is_takeoff_lip = lip_z_opt
+                .map(|lz| z_mid >= lz && z_mid <= lz + 0.85)
+                .unwrap_or(false);
+            let is_kpoint_line = layout.is_ski_jump()
+                && ((z_mid - (-19.8)).abs() < 0.24 || (z_mid - (-21.6)).abs() < 0.24);
+
+            for p in 0..planks {
+                let lx0 = -LANE_HALF_WIDTH + (p as f32) * plank_w + 0.002;
+                let lx1 = -LANE_HALF_WIDTH + ((p + 1) as f32) * plank_w - 0.002;
+
+                let y00 = layout
+                    .sample_surface(cx0 + lx0, z0, moguls)
+                    .map(|v| v.0)
+                    .unwrap_or(by0);
+                let y10 = layout
+                    .sample_surface(cx0 + lx1, z0, moguls)
+                    .map(|v| v.0)
+                    .unwrap_or(by0);
+                let y11 = layout
+                    .sample_surface(cx1 + lx1, z1, moguls)
+                    .map(|v| v.0)
+                    .unwrap_or(by1);
+                let y01 = layout
+                    .sample_surface(cx1 + lx0, z1, moguls)
+                    .map(|v| v.0)
+                    .unwrap_or(by1);
+
+                let avg_mogul = ((y00 - by0) + (y10 - by0) + (y11 - by1) + (y01 - by1)) * 0.25;
+
+                let mut col = if is_takeoff_lip {
+                    if p % 2 == 0 { GOLD } else { CANDY_RED }
+                } else if is_kpoint_line {
+                    if (z_mid - (-19.8)).abs() < 0.24 {
+                        [0.24, 0.84, 1.0]
+                    } else {
+                        CANDY_RED
+                    }
+                } else if is_dry {
+                    if p % 2 == 0 { dry_a } else { dry_b }
+                } else if p % 2 == 0 {
+                    oil_a
+                } else {
+                    oil_b
+                };
+
+                // Highlight fresh powder mogul crests so every 3D snow bump reads crisply!
+                if avg_mogul > 0.025 {
+                    let lift = (avg_mogul / 0.16).clamp(0.0, 1.0);
+                    col = [
+                        col[0] + (0.98 - col[0]) * lift * 0.72,
+                        col[1] + (0.99 - col[1]) * lift * 0.72,
+                        col[2] + (1.00 - col[2]) * lift * 0.65,
+                    ];
+                }
+
+                mb.push_quad(
+                    Vec3::new(cx0 + lx0, y00, z0),
+                    Vec3::new(cx0 + lx1, y10, z0),
+                    Vec3::new(cx1 + lx1, y11, z1),
+                    Vec3::new(cx1 + lx0, y01, z1),
+                    col,
+                );
+            }
+
+            // Left & right deck aprons dropping down into the recessed gutters
+            let side_col = oil_b;
+            let bot0 = by0 - 0.09;
+            let bot1 = by1 - 0.09;
             mb.push_quad(
-                Vec3::new(cx0 + lx0, top_y, z0),
-                Vec3::new(cx0 + lx1, top_y, z0),
-                Vec3::new(cx1 + lx1, top_y, z1),
-                Vec3::new(cx1 + lx0, top_y, z1),
-                col,
+                Vec3::new(cx1 - LANE_HALF_WIDTH, bot1, z1),
+                Vec3::new(cx0 - LANE_HALF_WIDTH, bot0, z0),
+                Vec3::new(cx0 - LANE_HALF_WIDTH, by0, z0),
+                Vec3::new(cx1 - LANE_HALF_WIDTH, by1, z1),
+                side_col,
+            );
+            mb.push_quad(
+                Vec3::new(cx0 + LANE_HALF_WIDTH, bot0, z0),
+                Vec3::new(cx1 + LANE_HALF_WIDTH, bot1, z1),
+                Vec3::new(cx1 + LANE_HALF_WIDTH, by1, z1),
+                Vec3::new(cx0 + LANE_HALF_WIDTH, by0, z0),
+                side_col,
             );
         }
 
-        // Left & right deck aprons dropping down into the recessed gutters
-        let side_col = oil_b;
+        // Back vertical end-cap of this solid deck section facing -Z
+        let cx_end = layout.center_x(range_end);
+        let y_end = layout.base_y(range_end).unwrap_or(0.0);
         mb.push_quad(
-            Vec3::new(cx1 - LANE_HALF_WIDTH, bot_y, z1),
-            Vec3::new(cx0 - LANE_HALF_WIDTH, bot_y, z0),
-            Vec3::new(cx0 - LANE_HALF_WIDTH, top_y, z0),
-            Vec3::new(cx1 - LANE_HALF_WIDTH, top_y, z1),
-            side_col,
-        );
-        mb.push_quad(
-            Vec3::new(cx0 + LANE_HALF_WIDTH, bot_y, z0),
-            Vec3::new(cx1 + LANE_HALF_WIDTH, bot_y, z1),
-            Vec3::new(cx1 + LANE_HALF_WIDTH, top_y, z1),
-            Vec3::new(cx0 + LANE_HALF_WIDTH, top_y, z0),
-            side_col,
+            Vec3::new(cx_end + LANE_HALF_WIDTH, y_end - 0.12, range_end),
+            Vec3::new(cx_end - LANE_HALF_WIDTH, y_end - 0.12, range_end),
+            Vec3::new(cx_end - LANE_HALF_WIDTH, y_end, range_end),
+            Vec3::new(cx_end + LANE_HALF_WIDTH, y_end, range_end),
+            if lip_z_opt.map(|lz| (range_end - lz).abs() < 0.05).unwrap_or(false) {
+                CANDY_RED
+            } else {
+                oil_b
+            },
         );
     }
-
-    // Back vertical end-cap of the wooden deck facing -Z into the yonder
-    let cx_end = layout.center_x(end_z);
-    mb.push_quad(
-        Vec3::new(cx_end + LANE_HALF_WIDTH, bot_y, end_z),
-        Vec3::new(cx_end - LANE_HALF_WIDTH, bot_y, end_z),
-        Vec3::new(cx_end - LANE_HALF_WIDTH, top_y, end_z),
-        Vec3::new(cx_end + LANE_HALF_WIDTH, top_y, end_z),
-        oil_b,
-    );
 }
 
 fn add_curved_gutters(mb: &mut MeshBuilder, layout: &LaneLayout, gutter_col: [f32; 3]) {
-    let start_z = 3.0_f32;
-    let end_z = layout.deck_end_z;
-    let gy = -0.06_f32;
     let half_w = 0.21_f32;
+    let ranges = solid_lane_ranges(layout, LANE_SEGMENTS);
 
-    for s in 0..LANE_SEGMENTS {
-        let t0 = (s as f32) / (LANE_SEGMENTS as f32);
-        let t1 = ((s + 1) as f32) / (LANE_SEGMENTS as f32);
-        let z0 = start_z + (end_z - start_z) * t0;
-        let z1 = start_z + (end_z - start_z) * t1;
-        let cx0 = layout.center_x(z0);
-        let cx1 = layout.center_x(z1);
+    for (range_start, range_end, segs) in ranges {
+        for s in 0..segs {
+            let t0 = (s as f32) / (segs as f32);
+            let t1 = ((s + 1) as f32) / (segs as f32);
+            let z0 = range_start + (range_end - range_start) * t0;
+            let z1 = range_start + (range_end - range_start) * t1;
+            let cx0 = layout.center_x(z0);
+            let cx1 = layout.center_x(z1);
+            let gy0 = layout.base_y(z0).unwrap_or(0.0) - 0.06;
+            let gy1 = layout.base_y(z1).unwrap_or(0.0) - 0.06;
 
-        for side in [-1.0_f32, 1.0_f32] {
-            let gc = side * GUTTER_CENTER_X;
-            mb.push_quad(
-                Vec3::new(cx0 + gc - half_w, gy, z0),
-                Vec3::new(cx0 + gc + half_w, gy, z0),
-                Vec3::new(cx1 + gc + half_w, gy, z1),
-                Vec3::new(cx1 + gc - half_w, gy, z1),
-                gutter_col,
-            );
+            for side in [-1.0_f32, 1.0_f32] {
+                let gc = side * GUTTER_CENTER_X;
+                mb.push_quad(
+                    Vec3::new(cx0 + gc - half_w, gy0, z0),
+                    Vec3::new(cx0 + gc + half_w, gy0, z0),
+                    Vec3::new(cx1 + gc + half_w, gy1, z1),
+                    Vec3::new(cx1 + gc - half_w, gy1, z1),
+                    gutter_col,
+                );
+            }
         }
     }
 }
@@ -1016,53 +1596,57 @@ fn add_curved_striped_rails(
     col_a: [f32; 3],
     col_b: [f32; 3],
 ) {
-    let start_z = 3.0_f32;
-    let end_z = layout.deck_end_z;
-    let rail_segs = 24;
     let inner_r = PIT_HALF_WIDTH;
     let outer_r = PIT_HALF_WIDTH + 0.17;
-    let bot_y = -0.14_f32;
-    let top_y = 0.20_f32;
+    let ranges = solid_lane_ranges(layout, 24);
+    let mut stripe_idx = 0usize;
 
-    for s in 0..rail_segs {
-        let t0 = (s as f32) / (rail_segs as f32);
-        let t1 = ((s + 1) as f32) / (rail_segs as f32);
-        let z0 = start_z + (end_z - start_z) * t0;
-        let z1 = start_z + (end_z - start_z) * t1;
-        let cx0 = layout.center_x(z0);
-        let cx1 = layout.center_x(z1);
-        let col = if s % 2 == 0 { col_a } else { col_b };
+    for (range_start, range_end, segs) in ranges {
+        let rail_segs = segs.min(36);
+        for s in 0..rail_segs {
+            let t0 = (s as f32) / (rail_segs as f32);
+            let t1 = ((s + 1) as f32) / (rail_segs as f32);
+            let z0 = range_start + (range_end - range_start) * t0;
+            let z1 = range_start + (range_end - range_start) * t1;
+            let cx0 = layout.center_x(z0);
+            let cx1 = layout.center_x(z1);
+            let by0 = layout.base_y(z0).unwrap_or(0.0);
+            let by1 = layout.base_y(z1).unwrap_or(0.0);
+            let bot0 = by0 - 0.14;
+            let bot1 = by1 - 0.14;
+            let top0 = by0 + 0.20;
+            let top1 = by1 + 0.20;
+            let col = if stripe_idx % 2 == 0 { col_a } else { col_b };
+            stripe_idx += 1;
 
-        for side in [-1.0_f32, 1.0_f32] {
-            let (lx0, lx1) = if side < 0.0 {
-                (-outer_r, -inner_r)
-            } else {
-                (inner_r, outer_r)
-            };
-            // Top face
-            mb.push_quad(
-                Vec3::new(cx0 + lx0, top_y, z0),
-                Vec3::new(cx0 + lx1, top_y, z0),
-                Vec3::new(cx1 + lx1, top_y, z1),
-                Vec3::new(cx1 + lx0, top_y, z1),
-                col,
-            );
-            // Left (-X) face
-            mb.push_quad(
-                Vec3::new(cx1 + lx0, bot_y, z1),
-                Vec3::new(cx0 + lx0, bot_y, z0),
-                Vec3::new(cx0 + lx0, top_y, z0),
-                Vec3::new(cx1 + lx0, top_y, z1),
-                col,
-            );
-            // Right (+X) face
-            mb.push_quad(
-                Vec3::new(cx0 + lx1, bot_y, z0),
-                Vec3::new(cx1 + lx1, bot_y, z1),
-                Vec3::new(cx1 + lx1, top_y, z1),
-                Vec3::new(cx0 + lx1, top_y, z0),
-                col,
-            );
+            for side in [-1.0_f32, 1.0_f32] {
+                let (lx0, lx1) = if side < 0.0 {
+                    (-outer_r, -inner_r)
+                } else {
+                    (inner_r, outer_r)
+                };
+                mb.push_quad(
+                    Vec3::new(cx0 + lx0, top0, z0),
+                    Vec3::new(cx0 + lx1, top0, z0),
+                    Vec3::new(cx1 + lx1, top1, z1),
+                    Vec3::new(cx1 + lx0, top1, z1),
+                    col,
+                );
+                mb.push_quad(
+                    Vec3::new(cx1 + lx0, bot1, z1),
+                    Vec3::new(cx0 + lx0, bot0, z0),
+                    Vec3::new(cx0 + lx0, top0, z0),
+                    Vec3::new(cx1 + lx0, top1, z1),
+                    col,
+                );
+                mb.push_quad(
+                    Vec3::new(cx0 + lx1, bot0, z0),
+                    Vec3::new(cx1 + lx1, bot1, z1),
+                    Vec3::new(cx1 + lx1, top1, z1),
+                    Vec3::new(cx0 + lx1, top0, z0),
+                    col,
+                );
+            }
         }
     }
 }
@@ -1074,30 +1658,85 @@ fn add_curved_arrows(
     arrow_col: [f32; 3],
     oil_end_z: f32,
 ) {
+    let foul_y = layout.base_y(0.0).unwrap_or(0.0) + 0.004;
     mb.add_box(
-        Vec3::new(0.0, 0.004, 0.0),
+        Vec3::new(0.0, foul_y, 0.0),
         Vec3::new(LANE_HALF_WIDTH * 2.0, 0.006, 0.08),
         foul_col,
     );
-    // Oil-breakpoint edge markers following the curved centerline
-    let oil_cx = layout.center_x(oil_end_z);
-    for side in [-1.0_f32, 1.0_f32] {
-        mb.add_box(
-            Vec3::new(oil_cx + side * (LANE_HALF_WIDTH - 0.11), 0.005, oil_end_z),
-            Vec3::new(0.18, 0.005, 0.05),
-            arrow_col,
-        );
+    // Oil-breakpoint edge markers following the curved/sloped centerline (skipped if over a gap)
+    if let Some(oil_y) = layout.base_y(oil_end_z) {
+        let oil_cx = layout.center_x(oil_end_z);
+        for side in [-1.0_f32, 1.0_f32] {
+            mb.add_box(
+                Vec3::new(oil_cx + side * (LANE_HALF_WIDTH - 0.11), oil_y + 0.006, oil_end_z),
+                Vec3::new(0.18, 0.005, 0.05),
+                arrow_col,
+            );
+        }
     }
     for i in -2_i32..=2 {
-        let az = -3.0 - (i.abs() as f32) * 0.25;
-        let ax = layout.center_x(az) + (i as f32) * 0.30;
+        let az = -2.4 - (i.abs() as f32) * 0.25;
+        if let Some(ay) = layout.base_y(az) {
+            let ax = layout.center_x(az) + (i as f32) * 0.30;
+            let slope_pitch = -layout.base_dy_dz(az).atan();
+            mb.add_box_transformed(
+                Mat4::from_translation(Vec3::new(ax, ay + 0.008, az))
+                    * Mat4::from_rotation_x(slope_pitch)
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4),
+                Vec3::new(0.11, 0.006, 0.11),
+                arrow_col,
+            );
+        }
+    }
+}
+
+fn add_slalom_flag(mb: &mut MeshBuilder, base: Vec3, side: f32, flag_col: [f32; 3]) {
+    let tilt = Mat4::from_translation(base) * Mat4::from_rotation_z(-side * 0.12);
+    mb.add_cylinder_transformed(tilt, 0.026, 0.020, 1.25, 5, flag_col);
+    let flag_xform = tilt * Mat4::from_translation(Vec3::new(-side * 0.16, 1.02, 0.0));
+    mb.add_box_transformed(flag_xform, Vec3::new(0.32, 0.24, 0.025), flag_col);
+    let stripe_xform = tilt * Mat4::from_translation(Vec3::new(-side * 0.16, 1.02, 0.015));
+    mb.add_box_transformed(stripe_xform, Vec3::new(0.28, 0.06, 0.015), CANDY_WHITE);
+}
+
+fn add_ski_jump_trestle_pier(mb: &mut MeshBuilder, z: f32, top_y: f32, valley_y: f32) {
+    let h = (top_y - valley_y).max(0.4);
+    let mid_y = valley_y + h * 0.5;
+    for side in [-1.0_f32, 1.0_f32] {
+        mb.add_box(Vec3::new(side * 1.26, mid_y, z), Vec3::new(0.22, h, 0.22), CANDY_RED);
+    }
+    // Horizontal timber crossbeam under the deck + mid-height X-brace
+    mb.add_box(Vec3::new(0.0, top_y - 0.10, z), Vec3::new(2.85, 0.20, 0.26), WOOD_DARK);
+    if h > 1.4 {
+        mb.add_box(Vec3::new(0.0, mid_y, z), Vec3::new(2.45, 0.14, 0.14), WOOD_DARK);
+        let diag_len = (2.45_f32 * 2.45 + (h * 0.65) * (h * 0.65)).sqrt();
+        let ang = (h * 0.65 / 2.45_f32).atan();
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(ax, 0.005, az))
-                * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4),
-            Vec3::new(0.11, 0.006, 0.11),
-            arrow_col,
+            Mat4::from_translation(Vec3::new(0.0, mid_y, z)) * Mat4::from_rotation_z(ang),
+            Vec3::new(diag_len, 0.09, 0.09),
+            GOLD,
+        );
+        mb.add_box_transformed(
+            Mat4::from_translation(Vec3::new(0.0, mid_y, z)) * Mat4::from_rotation_z(-ang),
+            Vec3::new(diag_len, 0.09, 0.09),
+            GOLD,
         );
     }
+}
+
+fn add_torch_brazier(mb: &mut MeshBuilder, base: Vec3) {
+    mb.add_cylinder(base, 0.11, 0.08, 1.15, 6, WOOD_DARK);
+    mb.add_cylinder(base + Vec3::new(0.0, 1.08, 0.0), 0.12, 0.22, 0.22, 7, GOLD);
+}
+
+fn add_stadium_floodlight(mb: &mut MeshBuilder, base: Vec3, side: f32) {
+    mb.add_cylinder(base, 0.16, 0.10, 4.95, 6, [0.22, 0.26, 0.36]);
+    mb.add_box(
+        base + Vec3::new(-side * 0.18, 4.90, 0.0),
+        Vec3::new(0.42, 0.68, 1.12),
+        [0.14, 0.18, 0.26],
+    );
 }
 
 fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
