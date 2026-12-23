@@ -13,32 +13,38 @@ pub enum AimTapResult {
 }
 
 /// Crisp 2-tap arcade catapult controller:
-/// 1) Tap to lock launch elevation angle (15° flat cannonball -> 64° high mortar lob)
-/// 2) Tap to lock catapult tension power (25% -> 100%) and FIRE!
+/// 1) Tap to lock launch elevation angle (14° flat drive -> 66° high mortar lob)
+/// 2) Tap to lock catapult tension power (22% -> 100%) and FIRE!
 #[derive(Clone, Debug)]
 pub struct TwoTapCatapult {
     stage: AimStage,
     phase: f32,
     locked_angle: f32,
     ammo: AmmoKind,
+    speed_scale: f32,
 }
 
 impl TwoTapCatapult {
-    pub const MIN_ANGLE_DEG: f32 = 15.0;
-    pub const MAX_ANGLE_DEG: f32 = 64.0;
+    pub const MIN_ANGLE_DEG: f32 = 14.0;
+    pub const MAX_ANGLE_DEG: f32 = 66.0;
 
     pub fn new() -> Self {
         Self {
             stage: AimStage::Angle,
-            phase: 0.35, // Start sweeping near a natural ~38° arc
+            phase: 0.35,
             locked_angle: 36.0_f32.to_radians(),
             ammo: AmmoKind::Snowball,
+            speed_scale: 1.0,
         }
     }
 
     pub fn reset(&mut self) {
         self.stage = AimStage::Angle;
         self.phase = 0.35;
+    }
+
+    pub fn set_speed_scale(&mut self, scale: f32) {
+        self.speed_scale = scale.clamp(0.8, 1.8);
     }
 
     pub fn stage(&self) -> AimStage {
@@ -53,23 +59,31 @@ impl TwoTapCatapult {
         self.ammo = ammo;
     }
 
-    pub fn toggle_ammo(&mut self) -> AmmoKind {
+    /// Toggle between Snowball and Ornament Bomb, respecting remaining bomb supply.
+    pub fn toggle_ammo(&mut self, bombs_left: u8) -> AmmoKind {
         self.ammo = match self.ammo {
-            AmmoKind::Snowball => AmmoKind::OrnamentBomb,
-            AmmoKind::OrnamentBomb => AmmoKind::Snowball,
+            AmmoKind::Snowball if bombs_left > 0 => AmmoKind::OrnamentBomb,
+            _ => AmmoKind::Snowball,
         };
         self.ammo
     }
 
-    pub fn advance(&mut self, dt: f32) {
-        let speed = match self.stage {
-            AimStage::Angle => 1.55,
-            AimStage::Power => 2.15,
-        };
-        self.phase += dt * speed;
+    /// Ensure ammo falls back to Snowball once Ornament Bombs are depleted.
+    pub fn sync_ammo_availability(&mut self, bombs_left: u8) {
+        if self.ammo == AmmoKind::OrnamentBomb && bombs_left == 0 {
+            self.ammo = AmmoKind::Snowball;
+        }
     }
 
-    /// Smooth triangle-like oscillation in `[0.0, 1.0]`.
+    pub fn advance(&mut self, dt: f32) {
+        let base_speed = match self.stage {
+            AimStage::Angle => 1.72,
+            AimStage::Power => 2.38,
+        };
+        self.phase += dt * base_speed * self.speed_scale;
+    }
+
+    /// Smooth sinusoidal oscillation in `[0.0, 1.0]`.
     pub fn normalized_needle(&self) -> f32 {
         let s = (self.phase * std::f32::consts::FRAC_PI_2).sin();
         (s * 0.5 + 0.5).clamp(0.0, 1.0)
@@ -89,7 +103,7 @@ impl TwoTapCatapult {
     pub fn current_power(&self) -> f32 {
         match self.stage {
             AimStage::Angle => 0.62,
-            AimStage::Power => (0.20 + self.normalized_needle() * 0.80).clamp(0.20, 1.0),
+            AimStage::Power => (0.22 + self.normalized_needle() * 0.78).clamp(0.22, 1.0),
         }
     }
 
@@ -141,6 +155,7 @@ mod tests {
     #[test]
     fn two_taps_lock_angle_then_fire_bounded_command() {
         let mut c = TwoTapCatapult::new();
+        c.set_speed_scale(1.2);
         c.advance(0.4);
         assert_eq!(c.tap(), AimTapResult::LockedAngle);
         assert_eq!(c.stage(), AimStage::Power);
@@ -149,10 +164,19 @@ mod tests {
             AimTapResult::Fire(cmd) => {
                 let deg = cmd.angle_rad.to_degrees();
                 assert!((TwoTapCatapult::MIN_ANGLE_DEG..=TwoTapCatapult::MAX_ANGLE_DEG).contains(&deg));
-                assert!((0.20..=1.0).contains(&cmd.power));
+                assert!((0.22..=1.0).contains(&cmd.power));
             }
             other => panic!("expected Fire, got {other:?}"),
         }
         assert_eq!(c.stage(), AimStage::Angle);
+    }
+
+    #[test]
+    fn cannot_toggle_to_bomb_when_empty() {
+        let mut c = TwoTapCatapult::new();
+        assert_eq!(c.toggle_ammo(0), AmmoKind::Snowball);
+        assert_eq!(c.toggle_ammo(1), AmmoKind::OrnamentBomb);
+        c.sync_ammo_availability(0);
+        assert_eq!(c.ammo(), AmmoKind::Snowball);
     }
 }

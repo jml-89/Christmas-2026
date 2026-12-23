@@ -782,3 +782,108 @@ body {
 .result-card .result-new {
   color: #9ff5c4;
 }
+
+/* --- Minimal HUD Mode (Snowball Siege: clean viewport, zero hovering clutter) --- */
+.toy-minimal-hud .speech-layer {
+  display: none;
+}
+
+.toy-minimal-hud .toy-topbar {
+  top: 0.55rem;
+  left: 0.7rem;
+  right: 0.7rem;
+  gap: 0.45rem;
+}
+
+.toy-minimal-hud .toy-topbar-title {
+  padding: 0.28rem 0.72rem;
+  background: rgba(9, 17, 30, 0.56);
+  border-color: rgba(255, 255, 255, 0.13);
+  gap: 0.4rem;
+}
+
+.toy-minimal-hud .toy-topbar-name {
+  display: none;
+}
+
+.toy-minimal-hud .toy-topbar-sub {
+  font-size: 0.75rem;
+  letter-spacing: 0.01em;
+}
+
+.toy-minimal-hud .pill-btn {
+  padding: 0.30rem 0.66rem;
+  font-size: 0.75rem;
+  background: rgba(9, 17, 30, 0.58);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.toy-minimal-hud .pill-primary {
+  background: color-mix(in srgb, var(--toy-accent, var(--crimson)) 74%, #09111e);
+}
+
+.toy-minimal-hud .pill-ammo-bomb {
+  background: rgba(168, 42, 32, 0.78);
+  border-color: rgba(255, 198, 86, 0.65);
+  color: #fff6d6;
+}
+
+.toy-minimal-hud .pill-ammo-empty {
+  opacity: 0.62;
+}
+
+.toy-minimal-hud .toy-bottom-hud {
+  bottom: 0.60rem;
+  width: min(300px, calc(100vw - 1.6rem));
+  gap: 0.35rem;
+}
+
+.toy-minimal-hud .timing-meter {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.28rem 0.60rem;
+  border-radius: 999px;
+  background: rgba(7, 13, 24, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+
+.toy-minimal-hud .meter-steps,
+.toy-minimal-hud .meter-sweet {
+  display: none;
+}
+
+.toy-minimal-hud .meter-track {
+  flex: 1;
+  height: 10px;
+  border-width: 1px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.toy-minimal-hud .meter-needle {
+  width: 6px;
+  border-width: 1.5px;
+}
+
+.toy-minimal-hud .meter-labels {
+  order: -1;
+  min-width: 5.1rem;
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.toy-minimal-hud .hud-banner {
+  padding: 0.34rem 0.85rem;
+  font-size: 0.78rem;
+  background: rgba(7, 13, 24, 0.72);
+  border-width: 1px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+
+.toy-minimal-hud .hud-banner[hidden] {
+  display: none;
+}
+
