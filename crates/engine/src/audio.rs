@@ -344,6 +344,61 @@ impl SynthAudio {
         }
     }
 
+    /// Dense granite "clack" of two curling stones (or a stone and a snowman) colliding.
+    pub fn play_stone_clack(&mut self, intensity: f32, soft: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_hit_time < 0.03 {
+            return;
+        }
+        self.last_hit_time = now;
+        let k = intensity.clamp(0.0, 1.0);
+        let amp = 0.08 + k * 0.22;
+        if soft {
+            play_tone(ctx, OscillatorType::Sine, 210.0, 70.0, now, 0.12, amp);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 520.0, 0.9, now, 0.12, amp * 0.7);
+            }
+        } else {
+            play_tone(ctx, OscillatorType::Triangle, 880.0 + k * 240.0, 420.0, now, 0.07, amp);
+            play_tone(ctx, OscillatorType::Sine, 196.0, 110.0, now, 0.10, amp * 0.8);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 2600.0, 2.2, now, 0.045, amp * 0.6);
+            }
+        }
+    }
+
+    /// One brisk broom stroke; `stroke` alternates the pitch for a back-and-forth scrub.
+    pub fn play_sweep_scrub(&mut self, stroke: u32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let Some(buf) = &self.noise_buf else { return };
+        let now = ctx.current_time();
+        let freq = if stroke % 2 == 0 { 3400.0 } else { 2500.0 };
+        play_noise_burst(ctx, buf, freq, 1.6, now, 0.09, 0.09);
+    }
+
+    /// Nasal two-note penguin honk; `pitch_offset` is in semitones.
+    pub fn play_penguin_squawk(&mut self, pitch_offset: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_yelp_time < 0.12 {
+            return;
+        }
+        self.last_yelp_time = now;
+        let f = 430.0 * 2.0_f32.powf(pitch_offset / 12.0);
+        play_tone(ctx, OscillatorType::Sawtooth, f, f * 1.5, now, 0.09, 0.06);
+        play_tone(ctx, OscillatorType::Square, f * 1.45, f * 0.9, now + 0.09, 0.14, 0.045);
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;

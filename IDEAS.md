@@ -16,6 +16,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Courses:** Calm Suburbia → Steep Alpine Roofs → Blustery Chimney Alley → Supersonic Reindeer Blitz (procedurally generated streets, 3-star ratings, per-course best scores).
 - **Future ideas:** Hold-to-charge heavy gifts, chimney-hopping cats that swat gifts away, moving targets (carolers with open sacks), and a zen endless-street mode.
 
+### 3. Penguin Curling (`toys/penguin-curling`) — *Live (Vertical 1)*
+- **Interaction:** 2-tap delivery (Aim → Weight) with a live curling path preview, then rapid tapping while the penguin slides to sweep the ice ahead of it. A curl toggle flips the handle left/right.
+- **Simulation:** Belly-sliding penguin "stones" with curl that bites hardest as they slow, elastic multi-stone caroms with spin transfer, and a dynamic ice grid — sweeping polishes a slick lane that cuts friction, straightens the curl, and stays fast for the next few stones before refreezing. Grumpy snowmen guard the house (and squat on the button) in later ends until somebody bowls them out the back.
+- **Modes:** Solo vs a CPU skip (Rookie or Champion) that plans by playing candidate shots out on a fork of the real simulation, or 2-player hot-seat. Four ends of four stones each with proper curling scoring, last-stone hammer, hog line, and an extra end to break ties.
+- **Future ideas:** Sleigh-bell stones with jingling collisions, free-guard-zone rule, sweeping the rival's stone past the tee line, online play, and a skins/tournament ladder.
+
 ---
 
 ## In Progress
@@ -28,10 +34,6 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 ---
 
 ## Backlog
-
-### 3. Penguin / Sleigh-Bell Curling
-- **Interaction:** 2-tap (aim + weight) followed by rapid tapping while sliding to sweep the ice ahead of your stone.
-- **Simulation:** Multi-stone elastic caroms, curl spin, and dynamic ice friction—sweeping melts a slick path right ahead of the stone to extend its glide or straighten its curl, setting up dramatic takeouts knocking rival stones and grumpy snowmen out of the glowing ice house.
 
 ### 4. Overloaded Sleigh (3D Gift Stacker)
 - **Interaction:** 1-tap drop from a gently swinging candy-cane crane.

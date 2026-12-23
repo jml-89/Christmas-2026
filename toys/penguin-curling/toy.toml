@@ -1,0 +1,8 @@
+slug = "penguin-curling"
+crate = "penguin-curling"
+title = "Penguin Curling"
+tagline = "Slide belly-flopping penguins down the ice, sweep a slick path to stretch the glide, and carom rivals and grumpy snowmen out of the glowing house — against a crafty CPU or a friend on the same screen."
+badge = "WebGL2 • 1-2 Players • Sweep!"
+accent = "#4cc9f0"
+controls_hint = "Tap or Space: Aim • Weight • then tap fast to sweep • C: Flip curl • P: Mode"
+order = 4
