@@ -8,71 +8,17 @@ use engine::sim::{FixedTimestep, Rng};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use web_sys::{Element, Event, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
-use crate::ai::{Planner, Skill};
+use crate::ai::Planner;
 use crate::controls::{MeterStage, ThrowMeter};
+use crate::flow::{MatchFlow, Mode};
 use crate::scene::{self, team_color, to_world};
 use crate::sim::{
     BodyKind, CurlEvent, CurlingSim, EndResult, HOG_Y, HOUSE_R, ICE_COLS, ICE_ROWS, IceSheet,
     OutReason, Phase, PreviewOutcome, REGULATION_ENDS, SHEET_HALF_W, STONES_PER_TEAM, STONE_R,
     TEE_Y, Team,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    CpuRookie,
-    CpuChampion,
-    TwoPlayer,
-}
-
-impl Mode {
-    fn next(self) -> Mode {
-        match self {
-            Mode::CpuRookie => Mode::CpuChampion,
-            Mode::CpuChampion => Mode::TwoPlayer,
-            Mode::TwoPlayer => Mode::CpuRookie,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Mode::CpuRookie => "vs Rookie CPU",
-            Mode::CpuChampion => "vs Champion CPU",
-            Mode::TwoPlayer => "2 Players",
-        }
-    }
-
-    fn short_label(self) -> &'static str {
-        match self {
-            Mode::CpuRookie => "Rookie",
-            Mode::CpuChampion => "Champ",
-            Mode::TwoPlayer => "2P",
-        }
-    }
-
-    fn skill(self) -> Option<Skill> {
-        match self {
-            Mode::CpuRookie => Some(Skill::Rookie),
-            Mode::CpuChampion => Some(Skill::Champion),
-            Mode::TwoPlayer => None,
-        }
-    }
-
-    fn storage_tag(self) -> &'static str {
-        match self {
-            Mode::CpuRookie => "rookie",
-            Mode::CpuChampion => "champion",
-            Mode::TwoPlayer => "two-player",
-        }
-    }
-
-    fn from_tag(tag: &str) -> Option<Mode> {
-        [Mode::CpuRookie, Mode::CpuChampion, Mode::TwoPlayer]
-            .into_iter()
-            .find(|m| m.storage_tag() == tag)
-    }
-}
 
 const MODE_KEY: &str = "penguin-curling.mode";
 
@@ -122,11 +68,15 @@ struct HudRefs {
     mute_btn: Option<HtmlElement>,
     reset_btn: Option<HtmlElement>,
     meter: Option<HtmlElement>,
+    meter_team: Option<HtmlElement>,
     meter_track: Option<HtmlElement>,
     meter_needle: Option<HtmlElement>,
     meter_sweet: Option<HtmlElement>,
     steps: [Option<HtmlElement>; 2],
     labels: [Option<HtmlElement>; 3],
+    rim: Option<HtmlElement>,
+    menu: Option<HtmlElement>,
+    handoff: Option<HtmlElement>,
 }
 
 struct Meshes {
@@ -168,6 +118,7 @@ struct AppState {
     sim: CurlingSim,
     meter: ThrowMeter,
     mode: Mode,
+    flow: MatchFlow,
     planner: Option<Planner>,
     think_t: f32,
     plan_seed: u64,
@@ -193,10 +144,17 @@ struct AppState {
 
     last_hud_pins: String,
     last_hud_status: String,
+    last_status_class: String,
     last_board_html: String,
+    last_board_interactive: bool,
     last_popups_html: String,
-    last_meter_key: Option<(bool, MeterStage)>,
+    last_meter_key: Option<(bool, MeterStage, Option<Team>, u8)>,
     last_curl: f32,
+    last_rim_class: String,
+    last_menu_html: String,
+    last_menu_open: bool,
+    last_handoff_html: String,
+    last_handoff_open: bool,
     /// Narrow (phone) layout: shorter top-bar labels so nothing is pushed off-screen.
     compact: bool,
 }
@@ -204,6 +162,28 @@ struct AppState {
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn create_overlay_div(
+    document: &web_sys::Document,
+    id: &str,
+    class: &str,
+    hidden: bool,
+) -> Option<HtmlElement> {
+    if let Some(existing) = document
+        .get_element_by_id(id)
+        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+    {
+        return Some(existing);
+    }
+    let body = document.body()?;
+    let el = document.create_element("div").ok()?;
+    let _ = el.set_attribute("id", id);
+    let _ = el.set_attribute("class", class);
+    let html_el = el.dyn_into::<HtmlElement>().ok()?;
+    html_el.set_hidden(hidden);
+    let _ = body.append_child(&html_el);
+    Some(html_el)
 }
 
 impl AppState {
@@ -231,6 +211,23 @@ impl AppState {
             parent.set_class_name("meter-steps is-two-step");
         }
 
+        // Active-team header bar inside the timing meter (shown in 2-player hot-seat).
+        let mut meter_team = get_el("curling-meter-team");
+        if meter_team.is_none() {
+            if let Some(meter) = get_el("hud-meter") {
+                if let Ok(el) = document.create_element("div") {
+                    let _ = el.set_attribute("id", "curling-meter-team");
+                    let _ = el.set_attribute("class", "curling-meter-team");
+                    if let Ok(html_el) = el.dyn_into::<HtmlElement>() {
+                        html_el.set_hidden(true);
+                        let first = meter.first_child();
+                        let _ = meter.insert_before(&html_el, first.as_ref());
+                        meter_team = Some(html_el);
+                    }
+                }
+            }
+        }
+
         // Curl-handle toggle pill next to the mode switcher.
         let mut curl_btn = get_el("btn-curl");
         if curl_btn.is_none() {
@@ -239,12 +236,32 @@ impl AppState {
                     let _ = btn.set_attribute("id", "btn-curl");
                     let _ = btn.set_attribute("type", "button");
                     let _ = btn.set_attribute("class", "pill-btn");
-                    let _ = btn.set_attribute("title", "Flip which way the stone curls (C or arrow keys)");
+                    let _ = btn.set_attribute(
+                        "title",
+                        "Flip which way the stone curls (C or arrow keys)",
+                    );
                     let _ = btn.set_attribute("style", "white-space:nowrap;");
                     let _ = parent.append_child(&btn);
                     curl_btn = btn.dyn_into::<HtmlElement>().ok();
                 }
             }
+        }
+
+        let rim = create_overlay_div(&document, "curling-rim", "curling-rim", false);
+        if let Some(el) = &rim {
+            let _ = el.set_attribute("aria-hidden", "true");
+        }
+        let menu = create_overlay_div(&document, "curling-menu", "curling-menu-backdrop", false);
+        if let Some(el) = &menu {
+            let _ = el.set_attribute("role", "dialog");
+            let _ = el.set_attribute("aria-modal", "true");
+            let _ = el.set_attribute("aria-label", "Choose Curling Mode");
+        }
+        let handoff =
+            create_overlay_div(&document, "curling-handoff", "curling-handoff-wrap", true);
+        if let Some(el) = &handoff {
+            let _ = el.set_attribute("role", "dialog");
+            let _ = el.set_attribute("aria-label", "Pass the screen");
         }
 
         let hud = HudRefs {
@@ -257,11 +274,19 @@ impl AppState {
             mute_btn: get_el("btn-mute"),
             reset_btn: get_el("btn-reset"),
             meter: get_el("hud-meter"),
+            meter_team,
             meter_track: get_el("meter-track"),
             meter_needle: get_el("meter-needle"),
             meter_sweet: get_el("meter-sweet"),
             steps: [get_el("step-0"), get_el("step-1")],
-            labels: [get_el("meter-left"), get_el("meter-center"), get_el("meter-right")],
+            labels: [
+                get_el("meter-left"),
+                get_el("meter-center"),
+                get_el("meter-right"),
+            ],
+            rim,
+            menu,
+            handoff,
         };
 
         let renderer = Renderer::from_canvas(&canvas)?;
@@ -272,12 +297,24 @@ impl AppState {
             surroundings: up(scene::build_surroundings())?,
             sky: up(scene::build_sky())?,
             aurora: up(scene::build_aurora_strip())?,
-            sliders: [up(scene::build_slider(Team::Red))?, up(scene::build_slider(Team::Blue))?],
-            standing: [
-                up(scene::build_standing_penguin(team_color(Team::Red), Some(Team::Red)))?,
-                up(scene::build_standing_penguin(team_color(Team::Blue), Some(Team::Blue)))?,
+            sliders: [
+                up(scene::build_slider(Team::Red))?,
+                up(scene::build_slider(Team::Blue))?,
             ],
-            brooms: [up(scene::build_broom(Team::Red))?, up(scene::build_broom(Team::Blue))?],
+            standing: [
+                up(scene::build_standing_penguin(
+                    team_color(Team::Red),
+                    Some(Team::Red),
+                ))?,
+                up(scene::build_standing_penguin(
+                    team_color(Team::Blue),
+                    Some(Team::Blue),
+                ))?,
+            ],
+            brooms: [
+                up(scene::build_broom(Team::Red))?,
+                up(scene::build_broom(Team::Blue))?,
+            ],
             snowman: up(scene::build_snowman())?,
             dash: up(scene::build_dash())?,
             ring: up(scene::build_target_ring())?,
@@ -320,6 +357,7 @@ impl AppState {
             sim: CurlingSim::new(),
             meter: ThrowMeter::new(),
             mode,
+            flow: MatchFlow::new(),
             planner: None,
             think_t: 0.0,
             plan_seed: 0x5EED_2026,
@@ -329,8 +367,8 @@ impl AppState {
             last_time_ms: None,
             phase_at_ms: 0.0,
             clock: 0.0,
-            cam_pos: Vec3::new(0.0, 12.0, 0.0),
-            cam_target: Vec3::new(0.0, 0.0, -17.5),
+            cam_pos: Vec3::new(0.0, 10.5, -5.0),
+            cam_target: Vec3::new(0.0, 0.0, -18.5),
             cam_shake: 0.0,
             cheer: [0.0; 2],
             sweep_strokes: 0,
@@ -342,15 +380,29 @@ impl AppState {
             fx_rng: Rng::new(2026_778),
             last_hud_pins: String::new(),
             last_hud_status: String::new(),
+            last_status_class: String::new(),
             last_board_html: String::new(),
+            last_board_interactive: false,
             last_popups_html: String::new(),
             last_meter_key: None,
             last_curl: 0.0,
+            last_rim_class: String::new(),
+            last_menu_html: String::new(),
+            last_menu_open: false,
+            last_handoff_html: String::new(),
+            last_handoff_open: false,
             compact: false,
         };
         state.sim.drain_events();
         state.sync_mode_button();
         Ok(state)
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.window
+            .performance()
+            .map(|p| p.now())
+            .unwrap_or(0.0)
     }
 
     fn is_cpu(&self, team: Team) -> bool {
@@ -365,8 +417,35 @@ impl AppState {
         }
     }
 
-    fn new_game(&mut self) {
-        self.sim = CurlingSim::new();
+    /// Team currently in human control (for 2P hot-seat visual theming).
+    fn active_2p_team(&self) -> Option<Team> {
+        if !self.mode.is_two_player() || self.flow.menu_open || !self.flow.has_started {
+            return None;
+        }
+        if let Some(card) = &self.flow.handoff {
+            return Some(card.team);
+        }
+        match self.sim.phase {
+            Phase::Aiming => Some(self.sim.current),
+            Phase::Sliding | Phase::Settling => self
+                .sim
+                .delivered_body()
+                .and_then(|b| b.team())
+                .or(Some(self.sim.current)),
+            Phase::EndOver | Phase::GameOver => None,
+        }
+    }
+
+    fn start_new_match(&mut self, mode: Mode) {
+        let now_ms = self.now_ms();
+        self.audio.unlock();
+        self.mode = mode;
+        if let Ok(Some(storage)) = self.window.local_storage() {
+            let _ = storage.set_item(MODE_KEY, mode.storage_tag());
+        }
+        self.record = load_record(&self.window, mode);
+        let hammer = self.flow.take_starting_hammer(mode);
+        self.sim = CurlingSim::new_with_hammer(hammer);
         self.sim.drain_events();
         self.meter.reset();
         self.planner = None;
@@ -377,20 +456,33 @@ impl AppState {
         self.cheer = [0.0; 2];
         self.timestep.reset();
         self.audio.set_roll_rumble(0.0, false);
-    }
-
-    fn set_mode(&mut self, mode: Mode) {
-        self.mode = mode;
-        if let Ok(Some(storage)) = self.window.local_storage() {
-            let _ = storage.set_item(MODE_KEY, mode.storage_tag());
-        }
-        self.record = load_record(&self.window, mode);
+        self.last_tap_ms = now_ms;
+        self.flow.start_match(mode, &self.sim, now_ms);
         self.sync_mode_button();
-        self.new_game();
+
+        if mode.is_two_player() {
+            let starter = self.sim.current;
+            self.cheer[starter.index()] = 1.5;
+            self.audio.play_turn_handoff(starter == Team::Blue, false);
+        } else {
+            self.audio.play_meter_lock(0);
+        }
     }
 
-    fn cycle_mode(&mut self) {
-        self.set_mode(self.mode.next());
+    fn new_game(&mut self) {
+        self.start_new_match(self.mode);
+    }
+
+    fn open_mode_menu(&mut self) {
+        self.flow.open_menu();
+        self.audio.set_roll_rumble(0.0, false);
+    }
+
+    fn resume_from_menu(&mut self) {
+        if self.flow.resume_match() {
+            self.last_tap_ms = self.now_ms();
+            self.audio.play_meter_lock(0);
+        }
     }
 
     fn sync_mode_button(&self) {
@@ -398,9 +490,13 @@ impl AppState {
             btn.set_text_content(Some(if self.compact { "New" } else { "New Game" }));
         }
         if let Some(btn) = &self.hud.mode_btn {
-            let label = if self.compact { self.mode.short_label() } else { self.mode.label() };
-            btn.set_text_content(Some(&format!("{label} ▸")));
-            let _ = btn.set_attribute("title", "Switch opponent (P) — starts a new game");
+            let label = if self.compact {
+                self.mode.short_label()
+            } else {
+                self.mode.label()
+            };
+            btn.set_text_content(Some(&format!("{label} ▾")));
+            let _ = btn.set_attribute("title", "Choose 1-Player or 2-Player Hot-Seat (P)");
             let _ = btn.set_attribute("style", "white-space:nowrap;");
         }
     }
@@ -413,7 +509,9 @@ impl AppState {
     }
 
     fn human_aiming(&self) -> bool {
-        self.sim.phase == Phase::Aiming && !self.is_cpu(self.sim.current)
+        self.flow.is_live_play()
+            && self.sim.phase == Phase::Aiming
+            && !self.is_cpu(self.sim.current)
     }
 
     fn flip_curl(&mut self) {
@@ -427,7 +525,35 @@ impl AppState {
         }
     }
 
+    fn dismiss_handoff(&mut self, now_ms: f64) -> bool {
+        let Some(team) = self.flow.try_dismiss_handoff(now_ms) else {
+            return false;
+        };
+        self.last_tap_ms = now_ms;
+        self.meter.reset();
+        self.audio.unlock();
+        self.audio.play_meter_lock(1);
+        self.audio
+            .play_penguin_squawk(if team == Team::Red { 1.5 } else { -2.5 });
+        self.cheer[team.index()] = 1.6;
+        let col = team_color(team);
+        let palette = [col, [1.0, 0.98, 0.92], [1.0, 0.86, 0.36]];
+        let burst_pos = to_world(Vec2::new(
+            if team == Team::Red { -0.9 } else { 0.9 },
+            TEE_Y - 3.6,
+        )) + Vec3::Y * 0.45;
+        self.spawn_sparks(burst_pos, 18, &palette, 3.2, 2.2, 7.5);
+        true
+    }
+
     fn handle_primary_tap(&mut self, now_ms: f64) {
+        if self.flow.menu_open {
+            return;
+        }
+        if self.flow.is_handoff_active() {
+            self.dismiss_handoff(now_ms);
+            return;
+        }
         if now_ms - self.last_tap_ms < 35.0 {
             return;
         }
@@ -464,20 +590,49 @@ impl AppState {
                     self.sim.next_end();
                     self.meter.reset();
                     self.ghosts.clear();
-                    self.audio.play_meter_lock(0);
+                    self.handle_events(now_ms);
+                    if !self.mode.is_two_player() {
+                        self.audio.play_meter_lock(0);
+                    }
                 }
             }
             Phase::GameOver => {
                 if now_ms - self.phase_at_ms > 1400.0 {
                     self.new_game();
-                    self.audio.play_meter_lock(0);
                 }
             }
         }
     }
 
+    fn handle_overlay_action(&mut self, action: &str) {
+        match action {
+            "start-rookie" => self.start_new_match(Mode::CpuRookie),
+            "start-champion" => self.start_new_match(Mode::CpuChampion),
+            "start-2p" => self.start_new_match(Mode::TwoPlayer),
+            "resume" => self.resume_from_menu(),
+            "rematch" => self.new_game(),
+            "open-menu" => self.open_mode_menu(),
+            "ready" => {
+                let now_ms = self.now_ms();
+                self.dismiss_handoff(now_ms);
+            }
+            _ => {}
+        }
+    }
+
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
         if ev.repeat() {
+            return;
+        }
+        if self.flow.menu_open {
+            match ev.key().as_str() {
+                "1" => self.start_new_match(Mode::CpuRookie),
+                "2" => self.start_new_match(Mode::CpuChampion),
+                "3" => self.start_new_match(Mode::TwoPlayer),
+                "Escape" => self.resume_from_menu(),
+                "m" | "M" => self.toggle_mute(),
+                _ => {}
+            }
             return;
         }
         match ev.key().as_str() {
@@ -488,10 +643,10 @@ impl AppState {
             "c" | "C" => self.flip_curl(),
             "ArrowLeft" => self.set_curl(-1.0),
             "ArrowRight" => self.set_curl(1.0),
-            "1" => self.set_mode(Mode::CpuRookie),
-            "2" => self.set_mode(Mode::CpuChampion),
-            "3" => self.set_mode(Mode::TwoPlayer),
-            "p" | "P" => self.cycle_mode(),
+            "1" => self.start_new_match(Mode::CpuRookie),
+            "2" => self.start_new_match(Mode::CpuChampion),
+            "3" => self.start_new_match(Mode::TwoPlayer),
+            "p" | "P" | "Escape" => self.open_mode_menu(),
             "r" | "R" => self.new_game(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -535,16 +690,27 @@ impl AppState {
         if self.popups.len() >= 8 {
             self.popups.remove(0);
         }
-        self.popups.push(Popup { pos, html, class, ttl, max_ttl: ttl });
+        self.popups.push(Popup {
+            pos,
+            html,
+            class,
+            ttl,
+            max_ttl: ttl,
+        });
     }
 
     fn update_cpu(&mut self, dt: f32) {
-        if self.sim.phase != Phase::Aiming || !self.is_cpu(self.sim.current) {
+        if !self.flow.is_live_play()
+            || self.sim.phase != Phase::Aiming
+            || !self.is_cpu(self.sim.current)
+        {
             self.planner = None;
             self.think_t = 0.0;
             return;
         }
-        let Some(skill) = self.mode.skill() else { return };
+        let Some(skill) = self.mode.skill() else {
+            return;
+        };
         if self.planner.is_none() {
             self.plan_seed = self
                 .plan_seed
@@ -568,23 +734,40 @@ impl AppState {
             match ev {
                 CurlEvent::Thrown { team, power } => {
                     self.audio.play_boost_whoosh();
-                    self.audio
-                        .play_penguin_squawk(if team == Team::Red { 0.0 } else { -4.0 } + power * 5.0);
+                    self.audio.play_penguin_squawk(
+                        if team == Team::Red { 0.0 } else { -4.0 } + power * 5.0,
+                    );
                     self.sweep_strokes = 0;
                 }
-                CurlEvent::Collision { pos, intensity, snowman } => {
+                CurlEvent::Collision {
+                    pos,
+                    intensity,
+                    snowman,
+                } => {
                     let k = (intensity / 4.5).clamp(0.05, 1.0);
                     self.audio.play_stone_clack(k, snowman);
                     let p = to_world(pos) + Vec3::Y * 0.15;
                     let n = 4 + (k * 14.0) as usize;
-                    let palette: &[[f32; 3]] = if snowman { &[[1.0, 1.0, 1.0]] } else { &ICE_CHIPS };
+                    let palette: &[[f32; 3]] = if snowman {
+                        &[[1.0, 1.0, 1.0]]
+                    } else {
+                        &ICE_CHIPS
+                    };
                     self.spawn_sparks(p, n, palette, 1.2 + k * 3.0, 0.6 + k, 8.0);
                     if k > 0.45 {
                         self.cam_shake = (self.cam_shake + 0.05 + k * 0.06).min(0.14);
-                        self.audio.play_penguin_squawk(self.fx_rng.range_f32(2.0, 8.0));
+                        self.audio
+                            .play_penguin_squawk(self.fx_rng.range_f32(2.0, 8.0));
                     }
                 }
-                CurlEvent::Out { kind, pos, vel, angle, reason, .. } => {
+                CurlEvent::Out {
+                    kind,
+                    pos,
+                    vel,
+                    angle,
+                    reason,
+                    ..
+                } => {
                     let w = to_world(pos);
                     let (text, class) = match (kind, reason) {
                         (BodyKind::Snowman, _) => ("Snowman evicted!", "score-pop"),
@@ -613,7 +796,12 @@ impl AppState {
                         max_ttl: 0.8,
                     });
                 }
-                CurlEvent::Stopped { team, pos, tee_distance, .. } => {
+                CurlEvent::Stopped {
+                    team,
+                    pos,
+                    tee_distance,
+                    ..
+                } => {
                     if tee_distance <= HOUSE_R + STONE_R {
                         let (text, class) = if tee_distance < 0.3 {
                             ("On the button!", "score-pop tone-big")
@@ -622,22 +810,41 @@ impl AppState {
                         } else {
                             ("In the house", "score-pop tone-miss")
                         };
-                        self.push_popup(to_world(pos) + Vec3::Y * 0.7, text.to_string(), class, 1.4);
+                        self.push_popup(
+                            to_world(pos) + Vec3::Y * 0.7,
+                            text.to_string(),
+                            class,
+                            1.4,
+                        );
                         let streak = (3.0 - tee_distance * 2.0).clamp(0.0, 4.0) as u32;
-                        self.audio.play_chimney_chime(streak, tee_distance < 0.3);
+                        self.audio
+                            .play_chimney_chime(streak, tee_distance < 0.3);
                         if tee_distance < 0.3 {
                             self.cheer[team.index()] = 1.6;
                         }
                     }
                 }
-                CurlEvent::TurnReady { .. } => {
+                CurlEvent::TurnReady { team } => {
                     self.meter.reset();
+                    if self.mode.is_two_player() && self.flow.has_started {
+                        let is_new_end = self.sim.stones_left == [STONES_PER_TEAM; 2];
+                        self.flow.trigger_handoff(&self.sim, is_new_end, now_ms);
+                        let is_hammer_final = self.sim.stones_left[0] as u16
+                            + self.sim.stones_left[1] as u16
+                            == 1
+                            && self.sim.hammer == team;
+                        self.audio
+                            .play_turn_handoff(team == Team::Blue, is_hammer_final);
+                        self.cheer[team.index()] = self.cheer[team.index()].max(1.3);
+                    }
                 }
                 CurlEvent::EndScored { end, result } => {
+                    self.flow.clear_handoff();
                     self.phase_at_ms = now_ms;
                     self.on_end_scored(end, result);
                 }
                 CurlEvent::GameOver { winner } => {
+                    self.flow.clear_handoff();
                     self.phase_at_ms = now_ms;
                     self.on_game_over(winner);
                 }
@@ -652,7 +859,14 @@ impl AppState {
                 self.cheer[team.index()] = 3.0;
                 let col = team_color(team);
                 let palette = [col, [1.0, 0.98, 0.92], [1.0, 0.82, 0.22]];
-                self.spawn_sparks(tee + Vec3::Y * 0.4, 30 + 14 * result.points as usize, &palette, 5.0, 3.6, 8.0);
+                self.spawn_sparks(
+                    tee + Vec3::Y * 0.4,
+                    30 + 14 * result.points as usize,
+                    &palette,
+                    5.0,
+                    3.6,
+                    8.0,
+                );
                 self.audio.play_fanfare(if self.is_cpu(team) {
                     FanfareKind::Gutter
                 } else if result.points >= 2 {
@@ -686,15 +900,14 @@ impl AppState {
     }
 
     fn on_game_over(&mut self, winner: Option<Team>) {
-        if self.mode.skill().is_some() {
-            let slot = match winner {
-                Some(Team::Red) => 0,
-                Some(Team::Blue) => 1,
-                None => 2,
-            };
-            self.record[slot] += 1;
-            save_record(&self.window, self.mode, self.record);
-        }
+        let slot = match winner {
+            Some(Team::Red) => 0,
+            Some(Team::Blue) => 1,
+            None => 2,
+        };
+        self.record[slot] += 1;
+        save_record(&self.window, self.mode, self.record);
+
         let human_won = winner.is_some_and(|t| !self.is_cpu(t));
         if human_won {
             let tee = to_world(Vec2::new(0.0, TEE_Y));
@@ -719,28 +932,32 @@ impl AppState {
         if self.human_aiming() {
             self.meter.update(raw_dt);
         }
-        self.update_cpu(raw_dt);
+        if !self.flow.menu_open {
+            self.update_cpu(raw_dt);
+            let sim = &mut self.sim;
+            self.timestep.advance(raw_dt, |dt| sim.step(dt));
+            self.handle_events(now_ms);
 
-        let sim = &mut self.sim;
-        self.timestep.advance(raw_dt, |dt| sim.step(dt));
-        self.handle_events(now_ms);
-
-        // Ice hiss follows the delivered stone; CPU sweepers scrub audibly on their own.
-        let glide = self.sim.sweepable().map(|b| (b.vel.length(), b.team()));
-        match glide {
-            Some((speed, team)) => {
-                self.audio.set_roll_rumble((speed / 7.0).clamp(0.0, 1.0), true);
-                let cpu = team.is_some_and(|t| self.is_cpu(t));
-                if cpu && self.sim.sweep_level > 0.6 {
-                    self.scrub_clock += raw_dt;
-                    if self.scrub_clock > 0.15 {
-                        self.scrub_clock = 0.0;
-                        self.sweep_strokes += 1;
-                        self.audio.play_sweep_scrub(self.sweep_strokes);
+            // Ice hiss follows the delivered stone; CPU sweepers scrub audibly on their own.
+            let glide = self.sim.sweepable().map(|b| (b.vel.length(), b.team()));
+            match glide {
+                Some((speed, team)) => {
+                    self.audio
+                        .set_roll_rumble((speed / 7.0).clamp(0.0, 1.0), true);
+                    let cpu = team.is_some_and(|t| self.is_cpu(t));
+                    if cpu && self.sim.sweep_level > 0.6 {
+                        self.scrub_clock += raw_dt;
+                        if self.scrub_clock > 0.15 {
+                            self.scrub_clock = 0.0;
+                            self.sweep_strokes += 1;
+                            self.audio.play_sweep_scrub(self.sweep_strokes);
+                        }
                     }
                 }
+                None => self.audio.set_roll_rumble(0.0, false),
             }
-            None => self.audio.set_roll_rumble(0.0, false),
+        } else {
+            self.audio.set_roll_rumble(0.0, false);
         }
 
         self.cam_shake = (self.cam_shake - raw_dt * 0.7).max(0.0);
@@ -782,23 +999,208 @@ impl AppState {
         self.sync_popups(view_proj);
     }
 
+    fn menu_html(&self) -> String {
+        let rookie_rec = load_record(&self.window, Mode::CpuRookie);
+        let champ_rec = load_record(&self.window, Mode::CpuChampion);
+        let two_p_rec = load_record(&self.window, Mode::TwoPlayer);
+
+        let cpu_tag = |rec: [u32; 3], fallback: &str| -> String {
+            if rec[0] + rec[1] + rec[2] > 0 {
+                format!("{}W–{}L", rec[0], rec[1])
+            } else {
+                fallback.to_string()
+            }
+        };
+
+        let solo_selected = !self.mode.is_two_player();
+        let multi_selected = self.mode.is_two_player();
+        let rookie_last = if self.mode == Mode::CpuRookie {
+            " is-last"
+        } else {
+            ""
+        };
+        let champ_last = if self.mode == Mode::CpuChampion {
+            " is-last"
+        } else {
+            ""
+        };
+
+        let series_html = if two_p_rec[0] + two_p_rec[1] + two_p_rec[2] > 0 {
+            format!(
+                "<span class=\"curling-vs-team\" style=\"color:{}\"><span class=\"curling-dot is-red\"></span>Red {}</span>\
+                 <span style=\"color:#89a5c4\">–</span>\
+                 <span class=\"curling-vs-team\" style=\"color:{}\">{} Blue<span class=\"curling-dot is-blue\"></span></span>\
+                 <span class=\"curling-vs-note\">{} gets Hammer next</span>",
+                TEAM_CSS[0],
+                two_p_rec[0],
+                TEAM_CSS[1],
+                two_p_rec[1],
+                self.flow.upcoming_2p_hammer().name()
+            )
+        } else {
+            format!(
+                "<span class=\"curling-vs-team\" style=\"color:{}\"><span class=\"curling-dot is-red\"></span>Red</span>\
+                 <span style=\"color:#89a5c4\">vs</span>\
+                 <span class=\"curling-vs-team\" style=\"color:{}\"><span class=\"curling-dot is-blue\"></span>Blue</span>\
+                 <span class=\"curling-vs-note\">{} gets Hammer in End 1</span>",
+                TEAM_CSS[0],
+                TEAM_CSS[1],
+                self.flow.upcoming_2p_hammer().name()
+            )
+        };
+
+        let resume_btn = if self.flow.has_started {
+            "<button type=\"button\" class=\"curling-menu-resume\" data-action=\"resume\">Resume Match (Esc)</button>"
+        } else {
+            ""
+        };
+
+        format!(
+            "<div class=\"curling-menu\">\
+               <div class=\"curling-menu-head\">\
+                 <div class=\"curling-menu-eyebrow\">North Pole Bonspiel</div>\
+                 <h2 class=\"curling-menu-title\">Penguin Curling</h2>\
+                 <p class=\"curling-menu-sub\">Choose Single Player vs CPU or pass-and-play 2-Player Hot-Seat</p>\
+               </div>\
+               <div class=\"curling-mode-grid\">\
+                 <section class=\"curling-mode-card is-solo{}\">\
+                   <span class=\"curling-mode-badge\">1 Player • vs CPU</span>\
+                   <h3 class=\"curling-mode-name\">Single Player</h3>\
+                   <p class=\"curling-mode-desc\">Play 4 ends against the North Pole skip. Aim, set weight, then tap fast to sweep your penguin onto the button.</p>\
+                   <div class=\"curling-diff-stack\">\
+                     <button type=\"button\" class=\"curling-pick-btn{rookie_last}\" data-action=\"start-rookie\">\
+                       <span>Rookie CPU<span class=\"curling-pick-sub\">Friendly draws &amp; forgiving angles</span></span>\
+                       <span class=\"curling-pick-tag\">{}</span>\
+                     </button>\
+                     <button type=\"button\" class=\"curling-pick-btn{champ_last}\" data-action=\"start-champion\">\
+                       <span>Champion CPU<span class=\"curling-pick-sub\">Sharp guards, takeouts &amp; sweeping</span></span>\
+                       <span class=\"curling-pick-tag\">{}</span>\
+                     </button>\
+                   </div>\
+                 </section>\
+                 <section class=\"curling-mode-card is-multi{}\">\
+                   <span class=\"curling-mode-badge\">2 Players • Hot-Seat</span>\
+                   <h3 class=\"curling-mode-name\">Multiplayer Pass &amp; Play</h3>\
+                   <p class=\"curling-mode-desc\">Go head-to-head on one screen with guarded turn handoffs, live tactical prompts, team lighting, and alternating Hammer.</p>\
+                   <div class=\"curling-vs-strip\">{series_html}</div>\
+                   <button type=\"button\" class=\"curling-pick-btn is-multi-cta\" data-action=\"start-2p\">Play 2-Player Match</button>\
+                 </section>\
+               </div>\
+               <div class=\"curling-menu-footer\">\
+                 <span>Shortcuts: 1 Rookie • 2 Champion • 3 2-Player • C flips curl</span>\
+                 {resume_btn}\
+               </div>\
+             </div>",
+            if solo_selected { " is-selected" } else { "" },
+            cpu_tag(rookie_rec, "Casual"),
+            cpu_tag(champ_rec, "Hard"),
+            if multi_selected { " is-selected" } else { "" },
+        )
+    }
+
+    fn handoff_html(&self, now_ms: f64) -> Option<String> {
+        let card = self.flow.handoff.as_ref()?;
+        let team_cls = if card.team == Team::Red {
+            "is-red"
+        } else {
+            "is-blue"
+        };
+        let team_col = TEAM_CSS[card.team.index()];
+        let thrown_before = card.stone_number.saturating_sub(1) as usize;
+        let remaining = (card.total_stones as usize).saturating_sub(thrown_before);
+        let pips = format!(
+            "<span style=\"color:{team_col}\">{}</span><span style=\"opacity:0.35\">{}</span>",
+            "●".repeat(remaining),
+            "○".repeat(thrown_before)
+        );
+        let hammer_pill = if card.has_hammer {
+            "<span class=\"curling-hammer-pill\">Hammer</span>"
+        } else {
+            ""
+        };
+        let eyebrow_cls = if card.is_final_stone && card.has_hammer {
+            "curling-handoff-eyebrow is-hammer"
+        } else {
+            "curling-handoff-eyebrow"
+        };
+        let ready = self.flow.can_dismiss_handoff(now_ms);
+        let btn_cls = if ready {
+            "curling-handoff-btn is-ready"
+        } else {
+            "curling-handoff-btn is-guarded"
+        };
+        let btn_label = if card.is_final_stone && card.has_hammer {
+            format!("Ready, {} — Throw Hammer!", card.team.name())
+        } else {
+            format!("Ready, {} — Line Up Stone", card.team.name())
+        };
+        let curl_hint = if self.meter.handle > 0.0 {
+            "Curl right ↷"
+        } else {
+            "Curl left ↶"
+        };
+        Some(format!(
+            "<div class=\"curling-handoff-card {team_cls}\" data-action=\"ready\">\
+               <div class=\"{eyebrow_cls}\">{}</div>\
+               <div class=\"curling-handoff-title-row\">\
+                 <span class=\"curling-handoff-puck\"></span>\
+                 <h2 class=\"curling-handoff-title\">{}</h2>\
+                 {hammer_pill}\
+               </div>\
+               <div class=\"curling-handoff-meta\">\
+                 <span>Stone {} of {}</span>\
+                 <span class=\"curling-handoff-pips\">{pips}</span>\
+               </div>\
+               <div class=\"curling-handoff-callout\">{}</div>\
+               <button type=\"button\" class=\"{btn_cls}\" data-action=\"ready\">{btn_label}</button>\
+               <div class=\"curling-handoff-hint\">Tap anywhere or press Space • {curl_hint} (C)</div>\
+             </div>",
+            card.eyebrow, card.headline, card.stone_number, card.total_stones, card.callout,
+        ))
+    }
+
     fn scoreboard_html(&self) -> String {
+        if self.flow.menu_open && !self.flow.has_started {
+            return String::new();
+        }
         if self.sim.phase == Phase::GameOver {
             return self.result_card_html();
         }
         let sim = &self.sim;
+        let active_team = match sim.phase {
+            Phase::Aiming | Phase::Sliding | Phase::Settling => Some(sim.current),
+            Phase::EndOver | Phase::GameOver => None,
+        };
         let mut html = String::new();
-        // Team column: name, hammer flag and stones still to throw.
         let pips = |team: Team| -> String {
             let left = sim.stones_left[team.index()] as usize;
             let total = STONES_PER_TEAM as usize;
             format!("{}{}", "●".repeat(left), "○".repeat(total - left))
         };
         let team_cell = |team: Team| -> String {
-            let hammer = if sim.hammer == team { "<sup title=\"Last stone\">H</sup>" } else { "" };
+            let hammer = if sim.hammer == team {
+                "<sup title=\"Last stone\">H</sup>"
+            } else {
+                ""
+            };
+            let is_active = active_team == Some(team);
+            let row_cls = if is_active && self.mode.is_two_player() {
+                if team == Team::Red {
+                    "sb-total sb-team-row is-active-red"
+                } else {
+                    "sb-total sb-team-row is-active-blue"
+                }
+            } else {
+                "sb-total sb-team-row"
+            };
+            let arrow = if is_active && self.mode.is_two_player() {
+                "▸ "
+            } else {
+                ""
+            };
             format!(
-                "<div class=\"sb-total\" style=\"color:{};justify-content:flex-start;padding:0 6px;gap:5px;white-space:nowrap;\">\
-                 {}{hammer} <span style=\"font-size:0.62rem;letter-spacing:1px;\">{}</span></div>",
+                "<div class=\"{row_cls}\" style=\"color:{};justify-content:flex-start;padding:0 6px;gap:5px;white-space:nowrap;\">\
+                 {arrow}{}{hammer} <span style=\"font-size:0.62rem;letter-spacing:1px;\">{}</span></div>",
                 TEAM_CSS[team.index()],
                 self.team_label(team).to_uppercase(),
                 pips(team)
@@ -823,7 +1225,11 @@ impl AppState {
                     TEAM_CSS[team.index()]
                 )
             };
-            let head = if i >= REGULATION_ENDS { "EX".to_string() } else { (i + 1).to_string() };
+            let head = if i >= REGULATION_ENDS {
+                "EX".to_string()
+            } else {
+                (i + 1).to_string()
+            };
             html.push_str(&format!(
                 "<div class=\"sb-frame{}\" style=\"min-width:30px;\"><div class=\"sb-head\">{head}</div>{}{}</div>",
                 if current { " is-current" } else { "" },
@@ -868,13 +1274,33 @@ impl AppState {
                 self.record[2]
             )
         } else {
-            String::new()
+            format!(
+                "<div>Series: <span style=\"color:{}\">Red {}</span> – <span style=\"color:{}\">{} Blue</span>{}</div>",
+                TEAM_CSS[0],
+                self.record[0],
+                TEAM_CSS[1],
+                self.record[1],
+                if self.record[2] > 0 {
+                    format!(" · {}D", self.record[2])
+                } else {
+                    String::new()
+                }
+            )
+        };
+        let rematch_label = if cpu_mode {
+            "Play Again".to_string()
+        } else {
+            format!("Rematch ({} gets Hammer)", self.flow.upcoming_2p_hammer().name())
         };
         format!(
             "<div class=\"result-card\"><div class=\"result-stars\">{stars}</div>\
              <div>{headline}</div>\
              <div class=\"result-score\"><span style=\"color:{}\">{} {}</span> – <span style=\"color:{}\">{} {}</span></div>\
-             <div>Ends: {}</div>{record_line}</div>",
+             <div>Ends: {}</div>{record_line}\
+             <div class=\"curling-result-actions\">\
+               <button type=\"button\" class=\"curling-action-btn is-primary\" data-action=\"rematch\">{rematch_label}</button>\
+               <button type=\"button\" class=\"curling-action-btn\" data-action=\"open-menu\">Switch Mode</button>\
+             </div></div>",
             TEAM_CSS[0],
             self.team_label(Team::Red),
             sim.totals[0],
@@ -891,18 +1317,96 @@ impl AppState {
             self.compact = compact;
             self.sync_mode_button();
         }
+
+        // Sync Start / Mode Picker modal.
+        let menu_open = self.flow.menu_open;
+        if menu_open != self.last_menu_open {
+            if let Some(el) = &self.hud.menu {
+                el.set_hidden(!menu_open);
+            }
+            self.last_menu_open = menu_open;
+        }
+        if menu_open {
+            let html = self.menu_html();
+            if html != self.last_menu_html {
+                if let Some(el) = &self.hud.menu {
+                    el.set_inner_html(&html);
+                }
+                self.last_menu_html = html;
+            }
+        }
+
+        // Sync 2P Hot-Seat Handoff overlay.
+        let handoff_open = !menu_open && self.flow.is_handoff_active();
+        if handoff_open != self.last_handoff_open {
+            if let Some(el) = &self.hud.handoff {
+                el.set_hidden(!handoff_open);
+            }
+            self.last_handoff_open = handoff_open;
+        }
+        if handoff_open {
+            if let Some(html) = self.handoff_html(now_ms) {
+                if html != self.last_handoff_html {
+                    if let Some(el) = &self.hud.handoff {
+                        el.set_inner_html(&html);
+                    }
+                    self.last_handoff_html = html;
+                }
+            }
+        } else if !self.last_handoff_html.is_empty() {
+            if let Some(el) = &self.hud.handoff {
+                el.set_inner_html("");
+            }
+            self.last_handoff_html.clear();
+        }
+
+        // Sync viewport team rim glow (2-player hot-seat).
+        let active_2p = self.active_2p_team();
+        let sweeping_2p = active_2p.is_some()
+            && self.sim.sweepable().is_some()
+            && self.sim.sweep_level > 0.15;
+        let rim_class = match (active_2p, sweeping_2p) {
+            (Some(Team::Red), true) => "curling-rim is-red is-sweeping",
+            (Some(Team::Red), false) => "curling-rim is-red",
+            (Some(Team::Blue), true) => "curling-rim is-blue is-sweeping",
+            (Some(Team::Blue), false) => "curling-rim is-blue",
+            (None, _) => "curling-rim",
+        };
+        if rim_class != self.last_rim_class {
+            if let Some(el) = &self.hud.rim {
+                el.set_class_name(rim_class);
+            }
+            self.last_rim_class = rim_class.to_string();
+        }
+
         let sim = &self.sim;
         let end_name = if sim.is_extra_end() {
             "Extra end".to_string()
         } else {
             format!("End {}/{}", sim.end_index() + 1, REGULATION_ENDS)
         };
-        let pins_text = format!("{end_name} • Last stone: {}", self.team_label(sim.hammer));
+        let pins_text = if !self.flow.has_started {
+            "Choose Single Player or 2-Player".to_string()
+        } else {
+            format!("{end_name} • Hammer: {}", self.team_label(sim.hammer))
+        };
         if pins_text != self.last_hud_pins {
             if let Some(el) = &self.hud.pins {
                 el.set_text_content(Some(&pins_text));
             }
             self.last_hud_pins = pins_text;
+        }
+
+        let board_interactive = !menu_open && self.sim.phase == Phase::GameOver;
+        if board_interactive != self.last_board_interactive {
+            if let Some(el) = &self.hud.board {
+                el.set_class_name(if board_interactive {
+                    "scoreboard-wrap is-interactive"
+                } else {
+                    "scoreboard-wrap"
+                });
+            }
+            self.last_board_interactive = board_interactive;
         }
 
         let board = self.scoreboard_html();
@@ -924,16 +1428,54 @@ impl AppState {
             self.last_curl = self.meter.handle;
         }
 
-        // Aim / Weight meter (only while a human is lining up a throw).
+        // Aim / Weight meter (only while a human is actively lining up a throw).
         let meter_visible = self.human_aiming();
         let stage = self.meter.stage();
-        if self.last_meter_key != Some((meter_visible, stage)) {
+        let meter_team_opt = if self.mode.is_two_player() {
+            Some(self.sim.current)
+        } else {
+            None
+        };
+        let current_stone =
+            STONES_PER_TEAM.saturating_sub(self.sim.stones_left[self.sim.current.index()]) + 1;
+        let meter_key = (meter_visible, stage, meter_team_opt, current_stone);
+        if self.last_meter_key != Some(meter_key) {
             if let Some(el) = &self.hud.meter {
                 el.set_hidden(!meter_visible);
-                el.set_class_name(match stage {
+                let stage_cls = match stage {
                     MeterStage::Aim => "timing-meter stage-dir",
                     MeterStage::Weight => "timing-meter stage-power",
-                });
+                };
+                let team_suffix = match meter_team_opt {
+                    Some(Team::Red) => " is-team-red",
+                    Some(Team::Blue) => " is-team-blue",
+                    None => "",
+                };
+                el.set_class_name(&format!("{stage_cls}{team_suffix}"));
+            }
+            if let Some(team_el) = &self.hud.meter_team {
+                match meter_team_opt {
+                    Some(team) if meter_visible => {
+                        team_el.set_hidden(false);
+                        team_el.set_class_name(if team == Team::Red {
+                            "curling-meter-team is-red"
+                        } else {
+                            "curling-meter-team is-blue"
+                        });
+                        let hammer_tag = if self.sim.hammer == team {
+                            " • HAMMER"
+                        } else {
+                            ""
+                        };
+                        team_el.set_text_content(Some(&format!(
+                            "● {}'s Throw{hammer_tag} — Stone {current_stone}/{STONES_PER_TEAM}",
+                            team.name()
+                        )));
+                    }
+                    _ => {
+                        team_el.set_hidden(true);
+                    }
+                }
             }
             if let Some(track) = &self.hud.meter_track {
                 track.set_class_name(match stage {
@@ -972,7 +1514,7 @@ impl AppState {
                     el.set_text_content(Some(text));
                 }
             }
-            self.last_meter_key = Some((meter_visible, stage));
+            self.last_meter_key = Some(meter_key);
         }
         if meter_visible {
             if let Some(needle) = &self.hud.meter_needle {
@@ -981,59 +1523,91 @@ impl AppState {
             }
         }
 
+        // Bottom status banner (hidden cleanly while modal overlays are open).
+        let hide_status = menu_open || handoff_open;
+        if let Some(el) = &self.hud.status {
+            el.set_hidden(hide_status);
+        }
+        let status_class = match active_2p {
+            Some(Team::Red) => "hud-banner is-team-red",
+            Some(Team::Blue) => "hud-banner is-team-blue",
+            None => "hud-banner",
+        };
+        if status_class != self.last_status_class {
+            if let Some(el) = &self.hud.status {
+                el.set_class_name(status_class);
+            }
+            self.last_status_class = status_class.to_string();
+        }
+
         let sim = &self.sim;
         let who = self.team_label(sim.current);
-        let status_text = match sim.phase {
-            Phase::Aiming if self.is_cpu(sim.current) => {
-                "The CPU skip is reading the ice…".to_string()
-            }
-            Phase::Aiming => {
-                let stone = STONES_PER_TEAM - sim.stones_left[sim.current.index()] + 1;
-                let lead = if self.mode.skill().is_some() {
-                    format!("Your stone {stone}/{STONES_PER_TEAM}")
-                } else {
-                    format!("{who} stone {stone}/{STONES_PER_TEAM}")
-                };
-                match self.meter.stage() {
-                    MeterStage::Aim if self.compact => format!("{lead} • Tap to lock AIM"),
-                    MeterStage::Aim => format!("{lead} • Tap to lock AIM • C flips curl"),
-                    MeterStage::Weight => format!("{lead} • Tap to set WEIGHT, then sweep!"),
+        let status_text = if hide_status {
+            String::new()
+        } else {
+            match sim.phase {
+                Phase::Aiming if self.is_cpu(sim.current) => {
+                    "The CPU skip is reading the ice…".to_string()
                 }
-            }
-            Phase::Sliding | Phase::Settling => {
-                match sim.sweepable().and_then(|b| b.team()) {
-                    Some(t) if self.is_cpu(t) => "CPU stone on its way…".to_string(),
-                    Some(_) => {
-                        let n = (sim.sweep_level * 5.0).ceil() as usize;
-                        format!(
-                            "TAP FAST TO SWEEP!  {}{}",
-                            "▰".repeat(n.min(5)),
-                            "▱".repeat(5 - n.min(5))
-                        )
+                Phase::Aiming => {
+                    let stone = STONES_PER_TEAM - sim.stones_left[sim.current.index()] + 1;
+                    let lead = if self.mode.skill().is_some() {
+                        format!("Your stone {stone}/{STONES_PER_TEAM}")
+                    } else {
+                        format!("{who} • Stone {stone}/{STONES_PER_TEAM}")
+                    };
+                    match self.meter.stage() {
+                        MeterStage::Aim if self.compact => format!("{lead} • Tap to lock AIM"),
+                        MeterStage::Aim => format!("{lead} • Tap to lock AIM • C flips curl"),
+                        MeterStage::Weight => format!("{lead} • Tap to set WEIGHT, then sweep!"),
                     }
-                    None => "…".to_string(),
                 }
-            }
-            Phase::EndOver => {
-                let scored = match sim.ends.last() {
-                    Some(EndResult { winner: Some(t), points }) => {
-                        let label = self.team_label(*t);
-                        let verb = if label == "You" { "score" } else { "scores" };
-                        format!("{label} {verb} {points}")
+                Phase::Sliding | Phase::Settling => {
+                    match sim.sweepable().and_then(|b| b.team()) {
+                        Some(t) if self.is_cpu(t) => "CPU stone on its way…".to_string(),
+                        Some(t) => {
+                            let n = (sim.sweep_level * 5.0).ceil() as usize;
+                            let prefix = if self.mode.is_two_player() {
+                                format!("{} — TAP FAST TO SWEEP!", t.name().to_uppercase())
+                            } else {
+                                "TAP FAST TO SWEEP!".to_string()
+                            };
+                            format!(
+                                "{prefix}  {}{}",
+                                "▰".repeat(n.min(5)),
+                                "▱".repeat(5 - n.min(5))
+                            )
+                        }
+                        None => "Settling the house…".to_string(),
                     }
-                    _ => "Blank end".to_string(),
-                };
-                if now_ms - self.phase_at_ms > 900.0 {
-                    format!("{scored} • Tap or Space for the next end")
-                } else {
-                    scored
                 }
-            }
-            Phase::GameOver => {
-                if now_ms - self.phase_at_ms > 1400.0 {
-                    "Tap or Space to play again • P switches opponent".to_string()
-                } else {
-                    "Good curling!".to_string()
+                Phase::EndOver => {
+                    let scored = match sim.ends.last() {
+                        Some(EndResult {
+                            winner: Some(t),
+                            points,
+                        }) => {
+                            let label = self.team_label(*t);
+                            let verb = if label == "You" { "score" } else { "scores" };
+                            format!(
+                                "{label} {verb} {points} • {} gets Hammer",
+                                self.team_label(sim.hammer)
+                            )
+                        }
+                        _ => format!("Blank end • {} keeps Hammer", self.team_label(sim.hammer)),
+                    };
+                    if now_ms - self.phase_at_ms > 900.0 {
+                        format!("{scored} • Tap or Space for next end")
+                    } else {
+                        scored
+                    }
+                }
+                Phase::GameOver => {
+                    if now_ms - self.phase_at_ms > 1400.0 {
+                        "Tap or Space for a rematch • P changes mode".to_string()
+                    } else {
+                        "Good curling!".to_string()
+                    }
                 }
             }
         };
@@ -1084,14 +1658,38 @@ impl AppState {
 
     fn desired_camera(&self, aspect: f32) -> (Vec3, Vec3) {
         let portrait = ((1.25 - aspect) / 0.7).clamp(0.0, 1.0);
-        let house_pos = Vec3::new(0.0, 7.6, -7.6).lerp(Vec3::new(0.0, 14.5, -1.5), portrait);
+        if self.flow.menu_open && !self.flow.has_started {
+            let sway = (self.clock * 0.28).sin() * 2.1;
+            let pos = Vec3::new(sway, 8.6 + portrait * 4.0, -7.2 + (self.clock * 0.17).cos() * 1.1);
+            let tgt = Vec3::new(0.0, 0.2, -19.2);
+            return (pos, tgt);
+        }
+        let side_lean = match self.active_2p_team() {
+            Some(Team::Red) if matches!(self.sim.phase, Phase::Aiming) => -0.55,
+            Some(Team::Blue) if matches!(self.sim.phase, Phase::Aiming) => 0.55,
+            _ => 0.0,
+        };
+        let house_pos =
+            Vec3::new(side_lean, 7.6, -7.6).lerp(Vec3::new(side_lean * 0.65, 14.5, -1.5), portrait);
         let house_tgt = Vec3::new(0.0, 0.0, -18.4).lerp(Vec3::new(0.0, 0.0, -17.2), portrait);
+        if self.flow.is_handoff_active() {
+            // Frame the house comfortably in the upper half above the handoff card.
+            return (
+                Vec3::new(side_lean * 1.15, 8.4, -8.4)
+                    .lerp(Vec3::new(side_lean * 0.7, 14.2, -2.2), portrait),
+                Vec3::new(0.0, -0.35, -18.6).lerp(Vec3::new(0.0, -0.5, -17.5), portrait),
+            );
+        }
         match self.sim.phase {
             Phase::Sliding => match self.sim.sweepable() {
                 Some(b) => {
                     let w = to_world(b.pos);
                     let blend = smoothstep(6.0, 13.5, b.pos.y);
-                    let pos = Vec3::new(w.x * 0.5, 2.7 + portrait * 1.6, w.z + 4.8 + portrait * 2.2);
+                    let pos = Vec3::new(
+                        w.x * 0.5,
+                        2.7 + portrait * 1.6,
+                        w.z + 4.8 + portrait * 2.2,
+                    );
                     let tgt = Vec3::new(w.x * 0.7, 0.1, w.z - 4.2);
                     (pos.lerp(house_pos, blend), tgt.lerp(house_tgt, blend))
                 }
@@ -1142,16 +1740,31 @@ impl AppState {
         };
         let cam_pos = self.cam_pos + shake;
         let cam_target = self.cam_target + shake * 0.4;
-        let proj =
-            glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.3, 190.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(
+            50.0_f32.to_radians(),
+            aspect,
+            0.3,
+            190.0,
+        );
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
         let tee = to_world(Vec2::new(0.0, TEE_Y));
         let glow_pulse = 0.5 + 0.5 * (t * 1.6).sin();
+        let active_2p = self.active_2p_team();
         let follow_light = match self.sim.sweepable() {
             Some(b) => (to_world(b.pos) + Vec3::new(0.0, 1.1, -0.6), [0.55, 0.60, 0.70]),
-            None => (Vec3::new(0.0, 2.4, -(TEE_Y + 3.0)), [0.60, 0.42, 0.24]),
+            None => match active_2p {
+                Some(Team::Red) => (
+                    Vec3::new(-1.8, 2.6, -(TEE_Y - 1.5)),
+                    [0.95, 0.34, 0.38],
+                ),
+                Some(Team::Blue) => (
+                    Vec3::new(1.8, 2.6, -(TEE_Y - 1.5)),
+                    [0.30, 0.62, 1.0],
+                ),
+                None => (Vec3::new(0.0, 2.4, -(TEE_Y + 3.0)), [0.60, 0.42, 0.24]),
+            },
         };
         let lx = SHEET_HALF_W + 0.42;
         let env = LightingEnv {
@@ -1168,7 +1781,11 @@ impl AppState {
                 follow_light.0,
             ],
             point_col: [
-                [0.30 + 0.12 * glow_pulse, 0.62 + 0.16 * glow_pulse, 0.74 + 0.16 * glow_pulse],
+                [
+                    0.30 + 0.12 * glow_pulse,
+                    0.62 + 0.16 * glow_pulse,
+                    0.74 + 0.16 * glow_pulse,
+                ],
                 [0.95, 0.68, 0.36],
                 [0.95, 0.68, 0.36],
                 follow_light.1,
@@ -1192,8 +1809,11 @@ impl AppState {
             let f = i as f32 / 29.0;
             let wave = (f * 9.0 + t * 0.35).sin();
             let height = 13.0 + 6.0 * (f * 5.0 - t * 0.22).sin() + 3.0 * wave;
-            let base = Mat4::from_translation(Vec3::new(-52.0 + f * 104.0, 9.0 + 2.5 * wave, -80.0 + 2.0 * wave))
-                * Mat4::from_scale(Vec3::new(3.7, height, 1.0));
+            let base = Mat4::from_translation(Vec3::new(
+                -52.0 + f * 104.0,
+                9.0 + 2.5 * wave,
+                -80.0 + 2.0 * wave,
+            )) * Mat4::from_scale(Vec3::new(3.7, height, 1.0));
             let tint = [
                 0.20 + 0.45 * smoothstep(0.5, 1.0, f),
                 0.95 - 0.35 * smoothstep(0.5, 1.0, f),
@@ -1223,24 +1843,45 @@ impl AppState {
                 );
             }
         }
-        // Soft halo over the house.
+        // Soft halo over the house (subtly tinted toward active team in 2P hot-seat).
+        let halo_tint = match active_2p {
+            Some(Team::Red) => [1.0, 0.44, 0.50],
+            Some(Team::Blue) => [0.38, 0.78, 1.0],
+            None => [0.45, 0.92, 1.0],
+        };
+        let halo_alpha = if active_2p.is_some() {
+            0.09 + 0.06 * glow_pulse
+        } else {
+            0.05 + 0.05 * glow_pulse
+        };
         r.draw_translucent(
             &m.glow,
-            Mat4::from_translation(tee + Vec3::Y * 0.03) * Mat4::from_scale(Vec3::splat(HOUSE_R * 1.22)),
-            [0.45, 0.92, 1.0],
+            Mat4::from_translation(tee + Vec3::Y * 0.03)
+                * Mat4::from_scale(Vec3::splat(HOUSE_R * 1.22)),
+            halo_tint,
             1.0,
-            0.05 + 0.05 * glow_pulse,
+            halo_alpha,
         );
 
         // Fans on the terraces: Red on the left, Blue on the right.
         for (ti, side) in [(0_usize, -1.0_f32), (1, 1.0)] {
+            let team = if ti == 0 { Team::Red } else { Team::Blue };
+            let turn_hype = if active_2p == Some(team) { 0.11 } else { 0.03 };
+            let emissive = if active_2p == Some(team) {
+                0.12 + 0.06 * glow_pulse
+            } else {
+                0.04
+            };
             for k in 0..6 {
                 let y = TEE_Y - 4.9 + k as f32 * 1.45;
                 let phase = t * (7.0 + ti as f32) + k as f32 * 1.9;
-                let hop = phase.sin().abs() * (0.03 + 0.32 * self.cheer[ti].min(1.0));
-                let model = Mat4::from_translation(Vec3::new(side * (SHEET_HALF_W + 1.0), 0.08 + hop, -y))
-                    * Mat4::from_rotation_y(side * FRAC_PI_2 + 0.25 * (phase * 0.5).sin());
-                r.draw_mesh(&m.standing[ti], model, white, 0.25, 0.04);
+                let hop = phase.sin().abs() * (turn_hype + 0.32 * self.cheer[ti].min(1.0));
+                let model = Mat4::from_translation(Vec3::new(
+                    side * (SHEET_HALF_W + 1.0),
+                    0.08 + hop,
+                    -y,
+                )) * Mat4::from_rotation_y(side * FRAC_PI_2 + 0.25 * (phase * 0.5).sin());
+                r.draw_mesh(&m.standing[ti], model, white, 0.25, emissive);
             }
         }
 
@@ -1250,7 +1891,9 @@ impl AppState {
             match b.kind {
                 BodyKind::Stone(team) => {
                     let speed = b.vel.length();
-                    let wobble = Mat4::from_rotation_z((t * 9.0 + b.id as f32).sin() * 0.05 * speed.min(1.0));
+                    let wobble = Mat4::from_rotation_z(
+                        (t * 9.0 + b.id as f32).sin() * 0.05 * speed.min(1.0),
+                    );
                     let model = Self::body_model(b.pos, b.angle) * wobble;
                     let mesh = &m.sliders[team.index()];
                     r.draw_shadow(mesh, model, 0.0);
@@ -1258,7 +1901,11 @@ impl AppState {
                     let counting = shot_team.winner == Some(team)
                         && b.in_house()
                         && !matches!(self.sim.phase, Phase::Sliding);
-                    let emissive = if counting { 0.16 + 0.10 * glow_pulse } else { 0.05 };
+                    let emissive = if counting {
+                        0.16 + 0.10 * glow_pulse
+                    } else {
+                        0.05
+                    };
                     r.draw_mesh(mesh, model, white, 0.5, emissive);
                 }
                 BodyKind::Snowman => {
@@ -1340,7 +1987,8 @@ impl AppState {
             } else {
                 1.0 + 0.06 * (t * 6.0).sin()
             };
-            let model = Mat4::from_translation(to_world(end)) * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
+            let model =
+                Mat4::from_translation(to_world(end)) * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
             r.draw_mesh(&m.ring, model, tint, 0.0, 0.95);
         }
 
@@ -1360,7 +2008,13 @@ impl AppState {
 
         // Gentle snowfall
         for flake in &self.snow {
-            r.draw_mesh(&m.snow, Mat4::from_translation(flake.pos), [0.96, 0.98, 1.0], 0.0, 0.8);
+            r.draw_mesh(
+                &m.snow,
+                Mat4::from_translation(flake.pos),
+                [0.96, 0.98, 1.0],
+                0.0,
+                0.8,
+            );
         }
 
         view_proj
@@ -1393,6 +2047,13 @@ fn save_record(window: &Window, mode: Mode, record: [u32; 3]) {
             &format!("{},{},{}", record[0], record[1], record[2]),
         );
     }
+}
+
+fn extract_data_action(ev: &Event) -> Option<String> {
+    let target = ev.target()?;
+    let el = target.dyn_into::<Element>().ok()?;
+    let action_el = el.closest("[data-action]").ok()??;
+    action_el.get_attribute("data-action")
 }
 
 pub fn run() -> Result<(), String> {
@@ -1429,7 +2090,7 @@ pub fn run() -> Result<(), String> {
     }
 
     {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
             ev.prevent_default();
         });
         canvas
@@ -1450,6 +2111,59 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
+    // Delegated clicks for the Start / Mode Picker modal.
+    if let Some(menu) = document.get_element_by_id("curling-menu") {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            ev.stop_propagation();
+            if let Some(action) = extract_data_action(&ev) {
+                st.borrow_mut().handle_overlay_action(&action);
+            } else if ev
+                .target()
+                .and_then(|t| t.dyn_into::<Element>().ok())
+                .is_some_and(|e| e.id() == "curling-menu")
+            {
+                // Clicking backdrop outside the card resumes if a match is already underway.
+                st.borrow_mut().resume_from_menu();
+            }
+        });
+        menu.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("curling-menu bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    // Click/tap anywhere on the 2P Hot-Seat Handoff overlay to confirm Ready.
+    if let Some(handoff) = document.get_element_by_id("curling-handoff") {
+        let st = Rc::clone(&state);
+        let now_ms = now_ms.clone();
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            ev.prevent_default();
+            ev.stop_propagation();
+            if ev.button() == 0 {
+                st.borrow_mut().dismiss_handoff(now_ms());
+            }
+        });
+        handoff
+            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("curling-handoff bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    // Delegated clicks for Game Over result card actions (Rematch / Switch Mode).
+    if let Some(board) = document.get_element_by_id("hud-scoreboard") {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
+            if let Some(action) = extract_data_action(&ev) {
+                ev.stop_propagation();
+                st.borrow_mut().handle_overlay_action(&action);
+            }
+        });
+        board
+            .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("hud-scoreboard bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
     let bind_button = |id: &str, action: fn(&mut AppState)| -> Result<(), String> {
         if let Some(btn) = document.get_element_by_id(id) {
             let st = Rc::clone(&state);
@@ -1466,7 +2180,7 @@ pub fn run() -> Result<(), String> {
         }
         Ok(())
     };
-    bind_button("btn-alley", AppState::cycle_mode)?;
+    bind_button("btn-alley", AppState::open_mode_menu)?;
     bind_button("btn-curl", AppState::flip_curl)?;
     bind_button("btn-reset", AppState::new_game)?;
     bind_button("btn-mute", AppState::toggle_mute)?;

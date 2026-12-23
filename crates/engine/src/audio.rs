@@ -399,6 +399,31 @@ impl SynthAudio {
         play_tone(ctx, OscillatorType::Square, f * 1.45, f * 0.9, now + 0.09, 0.14, 0.045);
     }
 
+    /// Distinct festive two-note turn handoff chime for hot-seat multiplayer (Red vs Blue),
+    /// with an extra bright bell sparkle when it's the final Hammer stone of an end.
+    pub fn play_turn_handoff(&mut self, is_blue: bool, is_hammer: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let (f0, f1) = if is_blue {
+            (587.33_f32, 880.0_f32) // Cool D5 -> A5
+        } else {
+            (523.25_f32, 783.99_f32) // Warm C5 -> G5
+        };
+        play_tone(ctx, OscillatorType::Triangle, f0, f0, now, 0.16, 0.12);
+        play_tone(ctx, OscillatorType::Triangle, f1, f1, now + 0.075, 0.24, 0.14);
+        play_tone(ctx, OscillatorType::Sine, f1 * 2.0, f1 * 2.0, now + 0.075, 0.20, 0.05);
+        if is_hammer {
+            let f2 = f1 * 1.5;
+            play_tone(ctx, OscillatorType::Sine, f2, f2, now + 0.16, 0.30, 0.10);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 5600.0, 5.2, now + 0.14, 0.18, 0.06);
+            }
+        }
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;

@@ -856,3 +856,669 @@ body {
   display: none;
 }
 
+/* --- Penguin Curling: Start Mode Picker & Hot-Seat Multiplayer UX --- */
+@keyframes curling-pop-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes curling-handoff-in {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes curling-pulse-btn {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.28), 0 8px 22px rgba(0, 0, 0, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(255, 255, 255, 0), 0 10px 26px rgba(0, 0, 0, 0.48);
+  }
+}
+
+.curling-rim {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0;
+  transition: opacity 260ms ease, box-shadow 260ms ease;
+}
+
+.curling-rim.is-red {
+  opacity: 1;
+  box-shadow:
+    inset 0 0 0 3px rgba(255, 92, 108, 0.72),
+    inset 0 0 42px rgba(230, 57, 70, 0.26);
+}
+
+.curling-rim.is-blue {
+  opacity: 1;
+  box-shadow:
+    inset 0 0 0 3px rgba(96, 180, 255, 0.76),
+    inset 0 0 42px rgba(48, 134, 255, 0.28);
+}
+
+.curling-rim.is-sweeping.is-red {
+  box-shadow:
+    inset 0 0 0 4px rgba(255, 118, 132, 0.92),
+    inset 0 0 64px rgba(230, 57, 70, 0.38);
+}
+
+.curling-rim.is-sweeping.is-blue {
+  box-shadow:
+    inset 0 0 0 4px rgba(124, 198, 255, 0.95),
+    inset 0 0 64px rgba(56, 152, 255, 0.40);
+}
+
+/* Mode Selection Modal */
+.curling-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: radial-gradient(circle at 50% 35%, rgba(9, 20, 36, 0.42) 0%, rgba(5, 11, 22, 0.76) 100%);
+  backdrop-filter: blur(5px);
+}
+
+.curling-menu-backdrop[hidden] {
+  display: none;
+}
+
+.curling-menu {
+  width: min(700px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  padding: 1.45rem 1.55rem 1.25rem;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(13, 25, 44, 0.95) 0%, rgba(8, 16, 30, 0.96) 100%);
+  border: 1.5px solid rgba(126, 212, 255, 0.30);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  animation: curling-pop-in 220ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  position: relative;
+}
+
+.curling-menu-head {
+  text-align: center;
+  margin-bottom: 1.15rem;
+}
+
+.curling-menu-eyebrow {
+  font-size: 0.70rem;
+  font-weight: 800;
+  letter-spacing: 0.20em;
+  text-transform: uppercase;
+  color: var(--gold);
+  margin-bottom: 0.25rem;
+}
+
+.curling-menu-title {
+  margin: 0;
+  font-size: clamp(1.55rem, 3.6vw, 2.05rem);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  background: linear-gradient(180deg, #ffffff 15%, #cbe8ff 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.curling-menu-sub {
+  margin: 0.3rem 0 0;
+  font-size: 0.88rem;
+  color: #b7cde4;
+}
+
+.curling-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.curling-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 1.1rem 1.1rem 1.05rem;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  position: relative;
+  overflow: hidden;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.curling-mode-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 4px;
+}
+
+.curling-mode-card.is-solo::before {
+  background: linear-gradient(90deg, #4cc9f0, #2ec486);
+}
+
+.curling-mode-card.is-multi::before {
+  background: linear-gradient(90deg, #ff5964 0%, #ff8a92 46%, #7cc4ff 54%, #3b82f6 100%);
+}
+
+.curling-mode-card.is-selected {
+  border-color: rgba(246, 196, 83, 0.52);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.curling-mode-badge {
+  align-self: flex-start;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.10em;
+  text-transform: uppercase;
+  padding: 0.22rem 0.58rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #d9ecff;
+}
+
+.curling-mode-card.is-multi .curling-mode-badge {
+  background: linear-gradient(90deg, rgba(230, 57, 70, 0.30), rgba(59, 130, 246, 0.32));
+  color: #fff3d2;
+}
+
+.curling-mode-name {
+  margin: 0;
+  font-size: 1.18rem;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.curling-mode-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.42;
+  color: #b4c8df;
+  flex: 1;
+}
+
+.curling-diff-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.curling-pick-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.68rem 0.88rem;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: rgba(16, 36, 62, 0.85);
+  color: #f6fbff;
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.curling-pick-btn:hover,
+.curling-pick-btn:focus-visible {
+  transform: translateY(-2px);
+  border-color: var(--ice);
+  background: rgba(24, 52, 86, 0.96);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.34);
+  outline: none;
+}
+
+.curling-pick-btn.is-last {
+  border-color: rgba(246, 196, 83, 0.62);
+}
+
+.curling-pick-sub {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #a9c4e0;
+  margin-top: 0.08rem;
+}
+
+.curling-pick-tag {
+  flex-shrink: 0;
+  font-size: 0.70rem;
+  font-weight: 800;
+  padding: 0.22rem 0.52rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.10);
+  color: var(--gold);
+  white-space: nowrap;
+}
+
+.curling-vs-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+  padding: 0.48rem 0.65rem;
+  border-radius: 10px;
+  background: rgba(6, 13, 25, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.curling-vs-team {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.curling-vs-note {
+  width: 100%;
+  text-align: center;
+  font-size: 0.71rem;
+  font-weight: 700;
+  color: #9cb5d2;
+}
+
+.curling-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.curling-dot.is-red {
+  background: #ff5964;
+  box-shadow: 0 0 8px rgba(255, 89, 100, 0.8);
+}
+
+.curling-dot.is-blue {
+  background: #5ab4ff;
+  box-shadow: 0 0 8px rgba(90, 180, 255, 0.8);
+}
+
+.curling-pick-btn.is-multi-cta {
+  justify-content: center;
+  text-align: center;
+  padding: 0.82rem 1rem;
+  font-size: 0.94rem;
+  background: linear-gradient(105deg, rgba(224, 52, 68, 0.90) 0%, rgba(164, 54, 148, 0.88) 50%, rgba(40, 122, 232, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 8px 24px rgba(20, 48, 96, 0.45);
+}
+
+.curling-pick-btn.is-multi-cta:hover,
+.curling-pick-btn.is-multi-cta:focus-visible {
+  border-color: #ffffff;
+  filter: brightness(1.08);
+}
+
+.curling-menu-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1.05rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 0.74rem;
+  color: #93acc8;
+  flex-wrap: wrap;
+}
+
+.curling-menu-resume {
+  padding: 0.42rem 0.92rem;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f9ff;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.curling-menu-resume:hover {
+  transform: translateY(-1px);
+  border-color: var(--gold);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* Hot-Seat Turn Handoff Card (below topbar so Mode/Curl/SFX stay clickable, positioned low so 3D house stays visible!) */
+.curling-handoff-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 0.9rem clamp(1.1rem, 4vh, 2.4rem);
+  background: linear-gradient(180deg, rgba(6, 12, 22, 0.04) 0%, rgba(6, 12, 22, 0.18) 54%, rgba(6, 12, 22, 0.68) 100%);
+  cursor: pointer;
+}
+
+.curling-handoff-wrap[hidden] {
+  display: none;
+}
+
+.curling-handoff-card {
+  width: min(460px, calc(100vw - 1.4rem));
+  padding: 1.05rem 1.2rem 1rem;
+  border-radius: 20px;
+  background: rgba(9, 17, 32, 0.94);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.62);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  animation: curling-handoff-in 210ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  position: relative;
+  overflow: hidden;
+}
+
+.curling-handoff-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 5px;
+}
+
+.curling-handoff-card.is-red {
+  border-color: rgba(255, 108, 122, 0.82);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.62), 0 0 34px rgba(230, 57, 70, 0.34);
+}
+
+.curling-handoff-card.is-red::before {
+  background: linear-gradient(90deg, #c81d2b, #ff7a86, #c81d2b);
+}
+
+.curling-handoff-card.is-blue {
+  border-color: rgba(108, 186, 255, 0.85);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.62), 0 0 34px rgba(59, 130, 246, 0.36);
+}
+
+.curling-handoff-card.is-blue::before {
+  background: linear-gradient(90deg, #1d5fd6, #7cc8ff, #1d5fd6);
+}
+
+.curling-handoff-eyebrow {
+  font-size: 0.70rem;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #b7cde4;
+}
+
+.curling-handoff-eyebrow.is-hammer {
+  color: var(--gold);
+}
+
+.curling-handoff-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.curling-handoff-puck {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 255, 255, 0.9);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.curling-handoff-card.is-red .curling-handoff-puck {
+  background: #e63946;
+  box-shadow: 0 0 12px rgba(255, 89, 100, 0.9);
+}
+
+.curling-handoff-card.is-blue .curling-handoff-puck {
+  background: #2b7cff;
+  box-shadow: 0 0 12px rgba(96, 180, 255, 0.9);
+}
+
+.curling-handoff-title {
+  margin: 0;
+  font-size: clamp(1.45rem, 4.5vw, 1.85rem);
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
+}
+
+.curling-handoff-card.is-red .curling-handoff-title {
+  color: #ff9ba3;
+  text-shadow: 0 0 18px rgba(255, 89, 100, 0.35);
+}
+
+.curling-handoff-card.is-blue .curling-handoff-title {
+  color: #9cd1ff;
+  text-shadow: 0 0 18px rgba(96, 180, 255, 0.35);
+}
+
+.curling-hammer-pill {
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.20rem 0.52rem;
+  border-radius: 999px;
+  background: rgba(246, 196, 83, 0.20);
+  border: 1px solid rgba(246, 196, 83, 0.65);
+  color: var(--gold);
+}
+
+.curling-handoff-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  font-size: 0.80rem;
+  font-weight: 800;
+  color: #dce9fa;
+}
+
+.curling-handoff-pips {
+  letter-spacing: 0.16em;
+  font-size: 0.86rem;
+}
+
+.curling-handoff-callout {
+  width: 100%;
+  padding: 0.48rem 0.78rem;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #eef5ff;
+  line-height: 1.35;
+}
+
+.curling-handoff-btn {
+  width: 100%;
+  margin-top: 0.15rem;
+  padding: 0.78rem 1.2rem;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.38);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.96rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: transform 120ms ease, filter 120ms ease, opacity 160ms ease;
+}
+
+.curling-handoff-card.is-red .curling-handoff-btn {
+  background: linear-gradient(180deg, #ef4452 0%, #c81e2c 100%);
+}
+
+.curling-handoff-card.is-blue .curling-handoff-btn {
+  background: linear-gradient(180deg, #3b93ff 0%, #1d5fd6 100%);
+}
+
+.curling-handoff-btn.is-ready {
+  animation: curling-pulse-btn 1.7s ease-in-out infinite;
+}
+
+.curling-handoff-btn.is-guarded {
+  opacity: 0.76;
+}
+
+.curling-handoff-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.curling-handoff-hint {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #9cb5d2;
+}
+
+/* Team-themed Active Meter, Banner & Scoreboard Row (2P) */
+.curling-meter-team {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.24rem 0.62rem;
+  border-radius: 9px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.curling-meter-team[hidden] {
+  display: none;
+}
+
+.curling-meter-team.is-red {
+  background: rgba(230, 57, 70, 0.24);
+  border: 1px solid rgba(255, 114, 126, 0.55);
+  color: #ffb3ba;
+}
+
+.curling-meter-team.is-blue {
+  background: rgba(48, 134, 255, 0.24);
+  border: 1px solid rgba(114, 190, 255, 0.58);
+  color: #b4dcff;
+}
+
+.timing-meter.is-team-red {
+  border-color: rgba(255, 110, 122, 0.72);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56), 0 0 20px rgba(230, 57, 70, 0.26);
+}
+
+.timing-meter.is-team-blue {
+  border-color: rgba(108, 186, 255, 0.75);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56), 0 0 20px rgba(59, 130, 246, 0.28);
+}
+
+.hud-banner.is-team-red {
+  border-color: rgba(255, 110, 122, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 16px rgba(230, 57, 70, 0.24);
+}
+
+.hud-banner.is-team-blue {
+  border-color: rgba(108, 186, 255, 0.75);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 16px rgba(59, 130, 246, 0.26);
+}
+
+.sb-team-row {
+  position: relative;
+  transition: background 180ms ease;
+}
+
+.sb-team-row.is-active-red {
+  background: rgba(230, 57, 70, 0.26);
+  box-shadow: inset 3px 0 0 #ff6470;
+}
+
+.sb-team-row.is-active-blue {
+  background: rgba(48, 134, 255, 0.26);
+  box-shadow: inset 3px 0 0 #68b8ff;
+}
+
+.scoreboard-wrap.is-interactive {
+  pointer-events: auto;
+}
+
+.curling-result-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  margin-top: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.curling-action-btn {
+  padding: 0.46rem 0.95rem;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.10);
+  color: #f4f9ff;
+  font-family: inherit;
+  font-size: 0.80rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.curling-action-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--gold);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.curling-action-btn.is-primary {
+  background: linear-gradient(180deg, #3b93ff 0%, #1d5fd6 100%);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+@media (max-width: 640px) {
+  .curling-menu {
+    padding: 1.15rem 1rem 1rem;
+  }
+  .curling-mode-grid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+  .curling-menu-footer {
+    justify-content: center;
+    text-align: center;
+  }
+}
+
+
