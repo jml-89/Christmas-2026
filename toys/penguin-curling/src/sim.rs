@@ -289,12 +289,16 @@ impl Default for CurlingSim {
 
 impl CurlingSim {
     pub fn new() -> Self {
+        Self::new_with_hammer(Team::Blue)
+    }
+
+    pub fn new_with_hammer(hammer: Team) -> Self {
         let mut sim = Self {
             bodies: Vec::with_capacity(12),
             ice: IceSheet::new(),
             phase: Phase::Aiming,
-            current: Team::Red,
-            hammer: Team::Blue,
+            current: hammer.other(),
+            hammer,
             stones_left: [STONES_PER_TEAM; 2],
             totals: [0, 0],
             ends: Vec::new(),
@@ -310,6 +314,14 @@ impl CurlingSim {
         };
         sim.setup_end();
         sim
+    }
+
+    /// Number of snowmen currently still in play on the sheet.
+    pub fn active_snowmen(&self) -> usize {
+        self.bodies
+            .iter()
+            .filter(|b| b.in_play && b.kind == BodyKind::Snowman)
+            .count()
     }
 
     /// Index of the end currently being played (0-based).

@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod controls;
+pub mod flow;
 pub mod sim;
 
 #[cfg(target_arch = "wasm32")]
