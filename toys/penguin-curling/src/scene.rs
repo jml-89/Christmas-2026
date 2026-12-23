@@ -481,7 +481,7 @@ pub fn build_snowman() -> MeshData {
     mb.build()
 }
 
-/// Unit dash lying on the ice along Z (length 1), for the path preview.
+/// Unit strip lying on the ice along Z (length 1), for the path preview.
 pub fn build_dash() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_box(Vec3::new(0.0, 0.02, 0.0), Vec3::new(0.09, 0.012, 1.0), [1.0, 1.0, 1.0]);

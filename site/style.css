@@ -539,6 +539,54 @@ body {
   width: min(475px, calc(100vw - 1.5rem));
 }
 
+/* Left / right curl pads (Penguin Curling), sat on the outer edges above the meter */
+.curl-pads {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.curl-pads[hidden] {
+  display: none;
+}
+
+.curl-pad {
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  flex: 0 1 46%;
+  min-height: 3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 15px;
+  background: rgba(7, 13, 24, 0.82);
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  color: rgba(255, 255, 255, 0.72);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.curl-pad svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: none;
+}
+
+.curl-pad.is-active {
+  background: var(--gold);
+  border-color: #fff;
+  color: #1a1204;
+}
+
 .timing-meter {
   width: 100%;
   padding: 0.60rem 0.80rem 0.54rem;

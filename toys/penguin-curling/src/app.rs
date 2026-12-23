@@ -117,7 +117,9 @@ struct HudRefs {
     status: Option<HtmlElement>,
     popups: Option<HtmlElement>,
     mode_btn: Option<HtmlElement>,
-    curl_btn: Option<HtmlElement>,
+    curl_pads: Option<HtmlElement>,
+    curl_left: Option<HtmlElement>,
+    curl_right: Option<HtmlElement>,
     board: Option<HtmlElement>,
     mute_btn: Option<HtmlElement>,
     reset_btn: Option<HtmlElement>,
@@ -231,18 +233,25 @@ impl AppState {
             parent.set_class_name("meter-steps is-two-step");
         }
 
-        // Curl-handle toggle pill next to the mode switcher.
-        let mut curl_btn = get_el("btn-curl");
-        if curl_btn.is_none() {
-            if let Some(parent) = get_el("btn-alley").and_then(|b| b.parent_element()) {
-                if let Ok(btn) = document.create_element("button") {
-                    let _ = btn.set_attribute("id", "btn-curl");
-                    let _ = btn.set_attribute("type", "button");
-                    let _ = btn.set_attribute("class", "pill-btn");
-                    let _ = btn.set_attribute("title", "Flip which way the stone curls (C or arrow keys)");
-                    let _ = btn.set_attribute("style", "white-space:nowrap;");
-                    let _ = parent.append_child(&btn);
-                    curl_btn = btn.dyn_into::<HtmlElement>().ok();
+        // Curl pads: two big tap targets above the meter, one per curl direction.
+        let mut curl_pads = get_el("curl-pads");
+        if curl_pads.is_none() {
+            if let Some(parent) = get_el("hud-meter").and_then(|m| m.parent_element()) {
+                if let Ok(row) = document.create_element("div") {
+                    let _ = row.set_attribute("id", "curl-pads");
+                    let _ = row.set_attribute("class", "curl-pads");
+                    let _ = row.set_attribute("role", "group");
+                    let _ = row.set_attribute("aria-label", "Curl direction");
+                    row.set_inner_html(&format!(
+                        "<button id=\"curl-left\" class=\"curl-pad\" type=\"button\" \
+                         title=\"Curl left (Left arrow)\">{}<span>CURL LEFT</span></button>\
+                         <button id=\"curl-right\" class=\"curl-pad\" type=\"button\" \
+                         title=\"Curl right (Right arrow)\"><span>CURL RIGHT</span>{}</button>",
+                        curl_icon(true),
+                        curl_icon(false),
+                    ));
+                    let _ = parent.insert_before(&row, parent.first_child().as_ref());
+                    curl_pads = row.dyn_into::<HtmlElement>().ok();
                 }
             }
         }
@@ -252,7 +261,9 @@ impl AppState {
             status: get_el("hud-status"),
             popups: get_el("hud-bubbles"),
             mode_btn: get_el("btn-alley"),
-            curl_btn,
+            curl_pads,
+            curl_left: get_el("curl-left"),
+            curl_right: get_el("curl-right"),
             board: get_el("hud-scoreboard"),
             mute_btn: get_el("btn-mute"),
             reset_btn: get_el("btn-reset"),
@@ -914,12 +925,12 @@ impl AppState {
         }
 
         if self.meter.handle != self.last_curl {
-            if let Some(btn) = &self.hud.curl_btn {
-                btn.set_text_content(Some(if self.meter.handle > 0.0 {
-                    "Curl ↷"
-                } else {
-                    "Curl ↶"
-                }));
+            let right = self.meter.handle > 0.0;
+            for (pad, on) in [(&self.hud.curl_left, !right), (&self.hud.curl_right, right)] {
+                if let Some(pad) = pad {
+                    pad.set_class_name(if on { "curl-pad is-active" } else { "curl-pad" });
+                    let _ = pad.set_attribute("aria-pressed", if on { "true" } else { "false" });
+                }
             }
             self.last_curl = self.meter.handle;
         }
@@ -928,6 +939,9 @@ impl AppState {
         let meter_visible = self.human_aiming();
         let stage = self.meter.stage();
         if self.last_meter_key != Some((meter_visible, stage)) {
+            if let Some(el) = &self.hud.curl_pads {
+                el.set_hidden(!meter_visible);
+            }
             if let Some(el) = &self.hud.meter {
                 el.set_hidden(!meter_visible);
                 el.set_class_name(match stage {
@@ -995,8 +1009,8 @@ impl AppState {
                     format!("{who} stone {stone}/{STONES_PER_TEAM}")
                 };
                 match self.meter.stage() {
-                    MeterStage::Aim if self.compact => format!("{lead} • Tap to lock AIM"),
-                    MeterStage::Aim => format!("{lead} • Tap to lock AIM • C flips curl"),
+                    MeterStage::Aim if self.compact => format!("{lead} • Tap the ice to lock AIM"),
+                    MeterStage::Aim => format!("{lead} • Tap the ice to lock AIM • ← → pick curl"),
                     MeterStage::Weight => format!("{lead} • Tap to set WEIGHT, then sweep!"),
                 }
             }
@@ -1319,28 +1333,32 @@ impl AppState {
                 PreviewOutcome::Stops if end.y - STONE_R < HOG_Y => [1.0, 0.30, 0.34],
                 PreviewOutcome::Stops => [1.0, 0.86, 0.30],
             };
+            // Solid bright ribbon over a wider dark casing, so it reads on pale ice.
+            let casing = [0.03, 0.07, 0.17];
             let pts = &preview.points;
-            for i in 0..pts.len().saturating_sub(1) {
-                if i % 2 == 1 {
-                    continue;
+            for (width, lift, color) in [(2.6, 0.0, casing), (1.35, 0.008, tint)] {
+                for i in 0..pts.len().saturating_sub(1) {
+                    let (p0, p1) = (to_world(pts[i]), to_world(pts[i + 1]));
+                    let delta = p1 - p0;
+                    let len = delta.length();
+                    if len < 0.005 {
+                        continue;
+                    }
+                    let model = Mat4::from_translation((p0 + p1) * 0.5 + Vec3::Y * lift)
+                        * Mat4::from_rotation_y(delta.x.atan2(delta.z))
+                        * Mat4::from_scale(Vec3::new(width, 1.0, len + 0.04));
+                    r.draw_mesh(&m.dash, model, color, 0.0, 0.95);
                 }
-                let (p0, p1) = (to_world(pts[i]), to_world(pts[i + 1]));
-                let delta = p1 - p0;
-                let len = delta.length();
-                if len < 0.03 {
-                    continue;
-                }
-                let model = Mat4::from_translation((p0 + p1) * 0.5)
-                    * Mat4::from_rotation_y(delta.x.atan2(delta.z))
-                    * Mat4::from_scale(Vec3::new(1.0, 1.0, len.min(0.5)));
-                r.draw_mesh(&m.dash, model, tint, 0.0, 0.95);
             }
             let pulse = if preview.outcome == PreviewOutcome::Hits {
                 1.15 + 0.2 * (t * 13.0).sin()
             } else {
                 1.0 + 0.06 * (t * 6.0).sin()
             };
-            let model = Mat4::from_translation(to_world(end)) * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
+            let at = to_world(end);
+            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(pulse * 1.16, 1.0, pulse * 1.16));
+            r.draw_mesh(&m.ring, model, casing, 0.0, 0.95);
+            let model = Mat4::from_translation(at + Vec3::Y * 0.012) * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
             r.draw_mesh(&m.ring, model, tint, 0.0, 0.95);
         }
 
@@ -1365,6 +1383,16 @@ impl AppState {
 
         view_proj
     }
+}
+
+/// Small path glyph for a curl pad: a stone track that bends left or right at the far end.
+fn curl_icon(left: bool) -> String {
+    let flip = if left { " transform=\"translate(24 0) scale(-1 1)\"" } else { "" };
+    format!(
+        "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><g{flip} fill=\"none\" stroke=\"currentColor\" \
+         stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\
+         <path d=\"M8 21 V12 Q8 5 17 5\"/><path d=\"M13.5 1.5 L17.5 5 L13.5 8.5\"/></g></svg>"
+    )
 }
 
 fn record_key(mode: Mode) -> String {
@@ -1467,7 +1495,8 @@ pub fn run() -> Result<(), String> {
         Ok(())
     };
     bind_button("btn-alley", AppState::cycle_mode)?;
-    bind_button("btn-curl", AppState::flip_curl)?;
+    bind_button("curl-left", |s: &mut AppState| s.set_curl(-1.0))?;
+    bind_button("curl-right", |s: &mut AppState| s.set_curl(1.0))?;
     bind_button("btn-reset", AppState::new_game)?;
     bind_button("btn-mute", AppState::toggle_mute)?;
 

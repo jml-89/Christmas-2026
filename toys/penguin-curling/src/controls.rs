@@ -1,5 +1,5 @@
 //! Two-tap delivery meter: an aim needle that swings across the sheet, then a weight needle
-//! that climbs and falls. The curl handle is a simple toggle chosen before (or between) taps.
+//! that climbs and falls. The curl handle is picked with the on-screen curl pads (or arrow keys) at any point before the throw.
 
 use crate::sim::{AIM_MAX, Shot};
 
