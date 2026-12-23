@@ -65,30 +65,92 @@
     <div id="hud-status" class="hud-banner">{{CONTROLS_HINT}}</div>
   </div>
 
+  <div id="fs-tip" class="fs-tip" role="dialog" aria-label="Fullscreen help" hidden>
+    <div class="fs-tip-head">
+      <strong id="fs-tip-title">Fullscreen Mode</strong>
+      <button id="fs-tip-close" class="fs-tip-close" type="button" aria-label="Close">&times;</button>
+    </div>
+    <p id="fs-tip-body" class="fs-tip-body"></p>
+  </div>
+
   <div id="boot-error" class="boot-error" hidden></div>
 
-  <script type="module">
-    import init from "{{MODULE_JS}}";
-
-    function setupFullscreen() {
+  <script>
+    (function setupFullscreen() {
       const btn = document.getElementById("btn-fullscreen");
+      const tip = document.getElementById("fs-tip");
+      const tipTitle = document.getElementById("fs-tip-title");
+      const tipBody = document.getElementById("fs-tip-body");
+      const tipClose = document.getElementById("fs-tip-close");
       if (!btn) return;
 
-      const root = document.documentElement;
-      const getFsElement = () =>
-        document.fullscreenElement || document.webkitFullscreenElement || null;
-      const canFullscreen = Boolean(
-        (root.requestFullscreen || root.webkitRequestFullscreen) &&
-        (document.fullscreenEnabled ?? document.webkitFullscreenEnabled ?? true)
-      );
-
-      if (!canFullscreen) {
+      // Already launched chrome-free as an installed Home Screen / PWA app.
+      const isStandalone =
+        window.navigator.standalone === true ||
+        (window.matchMedia &&
+          (window.matchMedia("(display-mode: fullscreen)").matches ||
+            window.matchMedia("(display-mode: standalone)").matches));
+      if (isStandalone) {
         btn.hidden = true;
         return;
       }
 
+      const root = document.documentElement;
+      const getFsElement = () =>
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        document.mozFullScreenElement ||
+        null;
+
+      const hasNativeRequest = () =>
+        typeof root.requestFullscreen === "function" ||
+        typeof root.webkitRequestFullscreen === "function" ||
+        typeof root.mozRequestFullScreen === "function";
+
+      const isNativeEnabled = () =>
+        document.fullscreenEnabled === true ||
+        document.webkitFullscreenEnabled === true ||
+        document.mozFullScreenEnabled === true ||
+        (document.fullscreenEnabled === undefined &&
+          document.webkitFullscreenEnabled === undefined &&
+          document.mozFullScreenEnabled === undefined);
+
+      const hideTip = () => {
+        if (tip) tip.hidden = true;
+      };
+
+      const showFallbackTip = () => {
+        if (!tip || !tipTitle || !tipBody) return;
+        const ua = navigator.userAgent || "";
+        const isIOS =
+          /iPhone|iPad|iPod/i.test(ua) ||
+          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        const isIOSChrome = isIOS && /CriOS|FxiOS|EdgiOS/i.test(ua);
+        const isInIframe = window.self !== window.top;
+
+        if (isIOSChrome) {
+          tipTitle.textContent = "Fullscreen on iOS";
+          tipBody.innerHTML =
+            "iOS blocks web fullscreen inside browsers. Open this page in <strong>Safari</strong> and tap <strong>Share &rarr; Add to Home Screen</strong> to play completely fullscreen.";
+        } else if (isIOS) {
+          tipTitle.textContent = "Fullscreen on iOS";
+          tipBody.innerHTML =
+            "iPhone Safari blocks web fullscreen buttons. Tap the <strong>address bar menu &rarr; Hide Toolbar</strong>, or tap <strong>Share &rarr; Add to Home Screen</strong> for true chrome-free fullscreen.";
+        } else if (isInIframe) {
+          tipTitle.textContent = "Fullscreen Blocked Here";
+          tipBody.innerHTML =
+            "This embedded view blocks fullscreen. Open the game in a regular browser tab for one-click fullscreen (or press <strong>F</strong>).";
+        } else {
+          tipTitle.textContent = "Browser Fullscreen";
+          tipBody.innerHTML =
+            "Your browser blocked web fullscreen here. Use your browser's fullscreen shortcut (<strong>F11</strong> on Windows/Linux or <strong>Ctrl+Cmd+F</strong> on Mac) or install this site to your Home Screen.";
+        }
+        tip.hidden = false;
+      };
+
       const syncUi = () => {
         const active = Boolean(getFsElement());
+        if (active) hideTip();
         document.body.classList.toggle("is-fullscreen", active);
         btn.classList.toggle("is-active", active);
         btn.setAttribute("aria-pressed", active ? "true" : "false");
@@ -96,35 +158,104 @@
         btn.title = active ? "Exit fullscreen (F or Esc)" : "Fullscreen (F)";
       };
 
+      const enterNativeFullscreen = () => {
+        if (typeof root.requestFullscreen === "function") {
+          try {
+            const p = root.requestFullscreen({ navigationUI: "hide" });
+            if (p && typeof p.catch === "function") {
+              p.catch(() => {
+                try {
+                  const p2 = root.requestFullscreen();
+                  if (p2 && typeof p2.catch === "function") {
+                    p2.catch(() => showFallbackTip());
+                  }
+                } catch {
+                  showFallbackTip();
+                }
+              });
+            }
+            return true;
+          } catch {
+            try {
+              const p2 = root.requestFullscreen();
+              if (p2 && typeof p2.catch === "function") {
+                p2.catch(() => showFallbackTip());
+              }
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        }
+        if (typeof root.webkitRequestFullscreen === "function") {
+          try {
+            root.webkitRequestFullscreen();
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        if (typeof root.mozRequestFullScreen === "function") {
+          try {
+            root.mozRequestFullScreen();
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      };
+
       const toggleFullscreen = () => {
         if (getFsElement()) {
-          const exit = document.exitFullscreen || document.webkitExitFullscreen;
+          const exit =
+            document.exitFullscreen ||
+            document.webkitExitFullscreen ||
+            document.mozCancelFullScreen;
           if (exit) {
             Promise.resolve(exit.call(document)).catch(() => {});
           }
           return;
         }
-        if (root.requestFullscreen) {
-          try {
-            Promise.resolve(root.requestFullscreen({ navigationUI: "hide" })).catch(() => {
-              Promise.resolve(root.requestFullscreen()).catch(() => {});
-            });
-          } catch {
-            Promise.resolve(root.requestFullscreen()).catch(() => {});
+        if (hasNativeRequest() && isNativeEnabled()) {
+          if (!enterNativeFullscreen()) {
+            showFallbackTip();
           }
-        } else if (root.webkitRequestFullscreen) {
-          try {
-            root.webkitRequestFullscreen();
-          } catch {}
+          return;
+        }
+        if (tip && !tip.hidden) {
+          hideTip();
+        } else {
+          showFallbackTip();
         }
       };
 
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         btn.blur();
         toggleFullscreen();
       });
 
+      if (tipClose) {
+        tipClose.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          hideTip();
+        });
+      }
+
+      document.addEventListener("pointerdown", (ev) => {
+        if (!tip || tip.hidden) return;
+        const t = ev.target;
+        if (t instanceof Node && !tip.contains(t) && !btn.contains(t)) {
+          hideTip();
+        }
+      });
+
       window.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && tip && !tip.hidden) {
+          hideTip();
+          return;
+        }
         if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
         if (ev.key !== "f" && ev.key !== "F") return;
         const target = ev.target;
@@ -143,10 +274,13 @@
 
       document.addEventListener("fullscreenchange", syncUi);
       document.addEventListener("webkitfullscreenchange", syncUi);
+      document.addEventListener("mozfullscreenchange", syncUi);
       syncUi();
-    }
+    })();
+  </script>
 
-    setupFullscreen();
+  <script type="module">
+    import init from "{{MODULE_JS}}";
 
     async function boot() {
       try {
