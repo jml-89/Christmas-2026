@@ -22,6 +22,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Modes:** Solo vs a CPU skip (Rookie or Champion) that plans by playing candidate shots out on a fork of the real simulation, or 2-player hot-seat. Four ends of four stones each with proper curling scoring, last-stone hammer, hog line, and an extra end to break ties.
 - **Future ideas:** Sleigh-bell stones with jingling collisions, free-guard-zone rule, sweeping the rival's stone past the tee line, online play, and a skins/tournament ladder.
 
+### 4. The Great Yeti Heist (`toys/yeti-heist`) — *Live (Vertical 1)*
+- **Interaction:** 1-button rope swing. Tap to lasso the highlighted star lantern, tap again to let go; presents are snatched automatically on contact. Tap from a standstill on a roof to hop.
+- **Simulation:** A yeti on a springy, self-reeling rope with a loot sack on a strap. Every present adds weight: the rope stretches further, the reel-in that pumps each swing slows down, and the fatter, lower sack tugs the yeti about and snags on roofs. Hard roof landings spill presents; the street ends the run.
+- **Loop:** Endless procedural skyline. Small / medium / big presents trade value against weight, getaway sleds bank the sack (with a bonus for bigger hauls) and reset the weight, and the waking town rolls up behind you to punish dawdling. Only banked loot scores.
+- **Future ideas:** Rope-snap when badly overloaded, guard-dog and chimney-smoke hazards, wind gusts, golden "whale" presents, daily seeded skylines, and unlockable thieves.
+
 ---
 
 ## In Progress
