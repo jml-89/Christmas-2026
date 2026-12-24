@@ -633,12 +633,6 @@ impl AppState {
                             self.audio.play_snow_plop();
                             self.wobble_v -= 4.0;
                             self.spawn_sparks(p3, 10, &SNOW_PUFF, 4.0, Vec3::Y * 2.0, 11.0);
-                            self.push_popup(
-                                pos + Vec2::Y * 2.6,
-                                "bump<small>floated into the hill</small>".to_string(),
-                                "score-pop tone-miss",
-                                0.7,
-                            );
                         }
                         Landing::Thud => {
                             self.audio.play_snow_plop();
