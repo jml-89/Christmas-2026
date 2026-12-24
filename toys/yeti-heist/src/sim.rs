@@ -19,7 +19,6 @@ pub const MIN_SPEED: f32 = 9.0;
 /// The scramble floor rises with the avalanche so a stall is a scare, not an instant death.
 const SCRAMBLE_FRACTION: f32 = 0.6;
 /// Sled speed while tumbling out of a wipeout.
-const TUMBLE_SPEED: f32 = 6.0;
 const TUMBLE_TIME: f32 = 0.8;
 pub const MAX_SPEED: f32 = 46.0;
 const GROUND_DRAG: f32 = 0.0042;
@@ -39,7 +38,7 @@ const THUD_IMPACT: f32 = 10.0;
 /// A slick needs a real downslope under the sled.
 pub const SLICK_SLOPE: f32 = -0.06;
 /// Flights shorter than this that land slick are mere hops: speed kept, no multiplier.
-pub const SLICK_MIN_AIR: f32 = 0.6;
+pub const SLICK_MIN_AIR: f32 = 0.45;
 /// Presents within this distance of the yeti are snatched.
 pub const GRAB_RADIUS: f32 = 1.9;
 pub const GIFT_POINTS: u32 = 10;
@@ -57,7 +56,7 @@ const SUBSTEPS: u32 = 2;
 
 /// Avalanche cruising speed during leg `leg` (0 = before the first stash).
 pub fn avalanche_speed(leg: u32) -> f32 {
-    (15.5 + 2.2 * leg as f32).min(33.1) + 0.4 * leg.saturating_sub(8) as f32
+    (16.0 + 2.4 * leg as f32).min(33.2) + 0.4 * leg.saturating_sub(7) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +75,10 @@ pub enum Landing {
     Slick,
     /// Gentle touchdown, nothing gained or lost.
     Soft,
-    /// Belly-flop onto flat or rising snow: loses its vertical speed and a multiplier step.
+    /// Floated into flat or rising snow: sheds some speed, nothing else. Never the player's
+    /// press, so never a penalty beyond the physics.
+    Bump,
+    /// Dived belly-first onto flat snow: loses its vertical speed and a multiplier step.
     Thud,
     /// Dived into an uphill face: speed gone, sack burst, multiplier reset. Only a dive can
     /// cause this — floating into a hill is just a thud.
@@ -175,16 +177,19 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
         return (Landing::Soft, along);
     }
     if diving && slope > WIPEOUT_SLOPE && impact > WIPEOUT_IMPACT {
-        return (Landing::Wipeout, TUMBLE_SPEED);
+        return (Landing::Wipeout, MIN_SPEED * 0.6);
     }
     if diving && slope < SLICK_SLOPE && impact < speed * 0.85 && air_time >= SLICK_MIN_AIR {
         // The longer the flight, the bigger the kick out of a clean landing.
         return (Landing::Slick, speed + 1.5 + 3.0 * air_time.min(1.6));
     }
     if impact > THUD_IMPACT {
-        // A float is forgiving: flopping onto a hill never costs more than 40% of your speed.
-        let kept = if diving { along } else { along.max(speed * 0.6) };
-        (Landing::Thud, kept)
+        if diving {
+            (Landing::Thud, along)
+        } else {
+            // A float is forgiving: bumping a hill never costs more than 40% of your speed.
+            (Landing::Bump, along.max(speed * 0.6))
+        }
     } else {
         (Landing::Soft, along)
     }
@@ -393,7 +398,7 @@ impl HeistSim {
             }
             s += a * h;
             if self.tumble > 0.0 {
-                s = s.min(TUMBLE_SPEED);
+                s = s.min(self.scramble_speed() * 0.6);
             } else {
                 let floor = self.scramble_speed();
                 if s < floor {
@@ -440,6 +445,7 @@ impl HeistSim {
     fn land(&mut self) {
         let slope = self.world.slope(self.pos.x);
         let (kind, after) = classify_landing(self.vel, slope, self.hold, self.air_time);
+        let before = self.vel.length();
         let air_time = self.air_time;
         let skim = air_time < MIN_AIR_TIME;
         self.grounded = true;
@@ -455,9 +461,16 @@ impl HeistSim {
                 self.best_streak = self.best_streak.max(self.streak);
             }
             Landing::Soft => {}
+            Landing::Bump => {
+                // Only a really heavy bump (a quarter of the speed gone) dents the multiplier.
+                if after < before * 0.75 {
+                    self.streak = 0;
+                    self.mult_level = self.mult_level.saturating_sub(1);
+                }
+            }
             Landing::Thud => {
                 self.streak = 0;
-                self.mult_level = self.mult_level.saturating_sub(2);
+                self.mult_level = self.mult_level.saturating_sub(1);
             }
             Landing::Wipeout => {
                 self.streak = 0;
@@ -766,13 +779,13 @@ mod tests {
         let (kind, s) = classify_landing(v, 0.45, true, 1.0);
         assert_eq!(kind, Landing::Wipeout);
         assert!(s < 12.0);
-        assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Thud);
+        assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Bump);
         // A float into a hill is forgiving: at least 60% of the speed survives.
         let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, false, 1.0);
-        assert_eq!(kind, Landing::Thud);
+        assert_eq!(kind, Landing::Bump);
         assert!(s >= Vec2::new(24.0, -14.0).length() * 0.6 - 1e-3);
         // A quick hop onto a downslope is no slick.
-        assert_ne!(classify_landing(v, -0.5, true, 0.4).0, Landing::Slick);
+        assert_ne!(classify_landing(v, -0.5, true, 0.3).0, Landing::Slick);
         // Belly-flop on the flat: thud, horizontal speed survives.
         let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
         assert_eq!(kind, Landing::Thud);

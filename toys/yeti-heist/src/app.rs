@@ -637,6 +637,17 @@ impl AppState {
                                 );
                             }
                         }
+                        Landing::Bump => {
+                            self.audio.play_snow_plop();
+                            self.wobble_v -= 4.0;
+                            self.spawn_sparks(p3, 10, &SNOW_PUFF, 4.0, Vec3::Y * 2.0, 11.0);
+                            self.push_popup(
+                                pos + Vec2::Y * 2.6,
+                                "bump<small>speed lost</small>".to_string(),
+                                "score-pop tone-miss",
+                                0.7,
+                            );
+                        }
                         Landing::Thud => {
                             self.audio.play_snow_plop();
                             self.audio.play_wood_thump(0.35);
@@ -645,7 +656,7 @@ impl AppState {
                             self.spawn_sparks(p3, 14, &SNOW_PUFF, 5.0, Vec3::Y * 2.0, 11.0);
                             self.push_popup(
                                 pos + Vec2::Y * 3.0,
-                                format!("FLOP!<small>speed lost • multiplier ×{mult}</small>"),
+                                format!("BELLY FLOP!<small>dived onto the flat • multiplier ×{mult}</small>"),
                                 "score-pop tone-miss",
                                 0.9,
                             );
@@ -822,9 +833,11 @@ impl AppState {
         if sim.phase != Phase::Playing {
             return "";
         }
-        let learning =
-            self.runs_played <= 3 || (sim.stashes_reached == 0 && sim.slicks < 3);
-        if !learning || sim.stashes_reached >= 2 {
+        // Coach beginners, and anyone who is wiping out more than landing slick.
+        let struggling = sim.wipeouts >= 2 && sim.wipeouts > sim.slicks;
+        let learning = (self.runs_played <= 3 && sim.stashes_reached < 2)
+            || (sim.stashes_reached == 0 && sim.slicks < 3);
+        if !learning && !struggling {
             return "";
         }
         if sim.grounded {
@@ -1689,7 +1702,8 @@ impl AppState {
                 let col = match f.kind {
                     Landing::Slick => [0.30, 1.0, 0.50],
                     Landing::Wipeout => [1.0, 0.25, 0.22],
-                    _ => [1.0, 0.86, 0.45],
+                    Landing::Thud => [1.0, 0.62, 0.20],
+                    _ => [0.92, 0.95, 1.0],
                 };
                 let pulse = 1.0 + 0.12 * (t * 10.0).sin();
                 let edge = cam_x + half_w * 0.9;
