@@ -12,6 +12,7 @@ members = [
     "toys/overloaded-sleigh-fable",
     "toys/elf-star-squad",
     "toys/silent-night",
+    "toys/nutcracker-parade",
 ]
 
 [workspace.package]
