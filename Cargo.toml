@@ -8,6 +8,7 @@ members = [
     "toys/chimney-drop",
     "toys/penguin-curling",
     "toys/yeti-heist",
+    "toys/elf-star-squad",
 ]
 
 [workspace.package]

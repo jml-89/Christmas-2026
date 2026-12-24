@@ -28,6 +28,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Loop:** Non-linear procedural alpine sky spanning Valley, Cloud Deck, High Sky, Aurora, and limitless Starlight bands. Vertical ladders, split highways, cathedral sky arches, diamonds, and aurora spires reward building speed and climbing higher with richer altitude-multiplied present streams that lightly fuel your speed.
 - **Future ideas:** Daily seeded sky constellations, wind-draft rings, trick-flip bonuses on steep vertical launches, and unlockable winter costumes.
 
+### 5. Elf Star Squad (`toys/elf-star-squad`) — *Live (Vertical 1)*
+- **Interaction:** 1-button drop. A balloon sweeps a caped hero elf back and forth over the squad; tap to let go and land on the shoulders below. A landing marker turns green for a Perfect, gold for a wobbly catch, red for a miss.
+- **Simulation:** The elf tower is an inverted pendulum pivoting at the anchor elf's boots — gravity pulls it toward its lopsided centre of mass while the elves below push back with a balancing torque that saturates. Off-centre landings kick it, gusts shove it (and the falling recruit), wide Bakers and tiny Apprentices shift the weight, and Perfect landings settle the squad back toward plumb. Stack a staircase and the whole squad goes TIMBER into the snowbank.
+- **Loop:** Cottage Fir (6 elves) → Village Spruce → Workshop Pine → North Pole Giant (16 elves in a blizzard). Fairy lights switch on as the tower climbs; the final recruit is the Star Bearer who crowns the tree. Three spare elves, Perfect combos, 3-star ratings and per-tree best scores. Append `?demo` to the URL to watch the squad play itself.
+- **Future ideas:** Hold-to-parachute slow falls, reindeer fly-bys that buffet the tower, a co-op "lean left/right" counterbalance button, and an endless how-high-can-you-go mode.
+
 ---
 
 ## In Progress

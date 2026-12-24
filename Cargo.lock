@@ -69,6 +69,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "elf-star-squad"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "engine",
+ "glam",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "engine"
 version = "0.1.0"
 dependencies = [

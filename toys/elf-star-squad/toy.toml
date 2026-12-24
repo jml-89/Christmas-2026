@@ -1,0 +1,8 @@
+slug = "elf-star-squad"
+crate = "elf-star-squad"
+title = "Elf Star Squad"
+tagline = "A blizzard blew the star off the great tree — and only the elves can save Christmas. Parachute hero elves onto each other's shoulders, balance the wobbling elf-tower through the gusts, and hoist the Star Bearer to the very top."
+badge = "WebGL2 • One-Button Balance Physics"
+accent = "#5fe08a"
+controls_hint = "Tap or Space: Drop an elf • 1-4 Switch Tree • R Restart"
+order = 6
