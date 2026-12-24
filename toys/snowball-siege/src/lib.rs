@@ -1,8 +1,12 @@
 pub mod ammo;
+pub mod camera;
 pub mod campaign;
 pub mod chatter;
 pub mod controls;
 pub mod forts;
+pub mod hints;
+pub mod hud;
+pub mod prefs;
 pub mod scoring;
 pub mod sim;
 
