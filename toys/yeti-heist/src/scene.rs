@@ -304,7 +304,25 @@ pub fn build_terrain_chunk(world: &World, index: i32, base_y: f32) -> MeshData {
             world.height(x0 + xb) - base_y,
         );
         let stripe = (index * n + i).rem_euclid(2) == 0;
-        let top = if stripe { SNOW_WHITE } else { [0.86, 0.91, 0.99] };
+        // The snow itself is colour-coded: mint where a dive lands slick (downhill), rose
+        // where a dive wipes out (uphill faces).
+        let slope = world.slope(x0 + (xa + xb) * 0.5);
+        let (top, crust) = if slope < crate::sim::SLICK_SLOPE {
+            (
+                if stripe { [0.80, 1.0, 0.90] } else { [0.70, 0.95, 0.84] },
+                if stripe { [0.42, 1.0, 0.66] } else { [0.34, 0.90, 0.58] },
+            )
+        } else if slope > crate::sim::WIPEOUT_SLOPE {
+            (
+                if stripe { [1.0, 0.88, 0.90] } else { [0.96, 0.80, 0.84] },
+                if stripe { [1.0, 0.50, 0.52] } else { [0.92, 0.42, 0.46] },
+            )
+        } else {
+            (
+                if stripe { SNOW_WHITE } else { [0.86, 0.91, 0.99] },
+                if stripe { [0.97, 0.99, 1.0] } else { [0.88, 0.93, 1.0] },
+            )
+        };
         // Snow surface
         mb.push_quad(
             Vec3::new(xa, ha, FRONT_Z),
@@ -315,8 +333,8 @@ pub fn build_terrain_chunk(world: &World, index: i32, base_y: f32) -> MeshData {
         );
         // Cut face: bright crust, pale ice, deep blue mountain.
         let bands = [
-            (0.0, 0.55, if stripe { [0.97, 0.99, 1.0] } else { [0.88, 0.93, 1.0] }),
-            (0.55, 3.2, [0.56, 0.70, 0.93]),
+            (0.0, 0.7, crust),
+            (0.7, 3.2, [0.56, 0.70, 0.93]),
             (3.2, 9.0, [0.36, 0.50, 0.80]),
             (9.0, 70.0, [0.20, 0.30, 0.58]),
         ];

@@ -625,17 +625,6 @@ impl AppState {
                                 1.0,
                             );
                         }
-                        Landing::Hop => {
-                            self.audio.play_meter_lock(1);
-                            self.spawn_sparks(
-                                p3,
-                                6,
-                                &SNOW_PUFF,
-                                3.0,
-                                Vec3::new(speed * 0.3, 1.0, 0.0),
-                                8.0,
-                            );
-                        }
                         Landing::Soft => {
                             self.audio.play_snow_plop();
                             self.spawn_sparks(p3, 6, &SNOW_PUFF, 3.0, Vec3::Y, 9.0);
@@ -656,7 +645,7 @@ impl AppState {
                             self.spawn_sparks(p3, 14, &SNOW_PUFF, 5.0, Vec3::Y * 2.0, 11.0);
                             self.push_popup(
                                 pos + Vec2::Y * 3.0,
-                                format!("Flop<small>multiplier ×{mult}</small>"),
+                                format!("FLOP!<small>speed lost • multiplier ×{mult}</small>"),
                                 "score-pop tone-miss",
                                 0.9,
                             );
@@ -774,17 +763,6 @@ impl AppState {
                         self.spawn_spill(pos, sack_count, Vec2::new(22.0, 0.0));
                     }
                     self.cam_shake = 0.4;
-                    let detail = if lost > 0 {
-                        format!("<small>{} of loot lost in the snow</small>", fmt_n(lost))
-                    } else {
-                        String::new()
-                    };
-                    self.push_popup(
-                        pos + Vec2::Y * 5.0,
-                        format!("BURIED!{detail}"),
-                        "score-pop tone-miss tone-bad",
-                        1.8,
-                    );
                     self.show_results(lost);
                 }
             }
@@ -818,9 +796,9 @@ impl AppState {
         let tip = if sim.stashes_reached == 0 && sim.slicks == 0 {
             "<div class=\"result-tip\">Tip: HOLD down the slopes, LET GO up the hills.</div>"
         } else if sim.wipeouts >= 3 {
-            "<div class=\"result-tip\">Tip: wipeouts only happen when you dive at a red marker. Let go and float.</div>"
+            "<div class=\"result-tip\">Tip: wipeouts only happen when you dive onto red snow. Aim for the green.</div>"
         } else if sim.slicks < 6 {
-            "<div class=\"result-tip\">Tip: float, then dive when the marker turns green — long flights make big SLICKs.</div>"
+            "<div class=\"result-tip\">Tip: float, then dive so the marker lands on green snow — longer flights, bigger SLICK.</div>"
         } else {
             ""
         };
@@ -860,7 +838,7 @@ impl AppState {
             }
         } else {
             match sim.dive_forecast().map(|f| f.kind) {
-                Some(Landing::Slick) if !sim.hold => "HOLD<small>marker is green — dive!</small>",
+                Some(Landing::Slick) if !sim.hold => "HOLD<small>marker on green snow — dive!</small>",
                 Some(Landing::Wipeout) if sim.hold => "LET GO<small>red marker — don't dive!</small>",
                 _ => "",
             }
@@ -990,7 +968,7 @@ impl AppState {
         let danger = if phase_now == Phase::Ready {
             0.0
         } else {
-            (1.0 - lead / 45.0).clamp(0.0, 1.0)
+            (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0)
         };
         self.ava_spray_timer -= raw_dt;
         if phase_now != Phase::Ready && self.ava_spray_timer <= 0.0 && lead < 70.0 {
@@ -1113,12 +1091,12 @@ impl AppState {
         let danger_pct = if sim.phase == Phase::Ready {
             0.0
         } else {
-            (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0) * 100.0
+            (1.0 - lead / (MAX_LEAD * 1.2)).clamp(0.0, 1.0) * 100.0
         };
         if let Some(el) = &self.hud.danger_fill {
             let _ = el.set_attribute("style", &format!("width:{danger_pct:.1}%"));
         }
-        let close = sim.phase == Phase::Playing && lead < 24.0;
+        let close = sim.phase == Phase::Playing && lead < 16.0;
         if close != self.last_danger_close {
             if let Some(el) = &self.hud.danger {
                 el.set_class_name(if close {
@@ -1188,7 +1166,14 @@ impl AppState {
 
         // The coach and the HUD carry the run; the banner only speaks between runs.
         let status = match sim.phase {
-            Phase::Ready => "HOLD (Space / Click / Touch) to grab the sack and go!".to_string(),
+            Phase::Ready => {
+                if self.canvas.client_width() < self.canvas.client_height() {
+                    "HOLD to grab the sack and go! (turn your phone sideways to see further)"
+                        .to_string()
+                } else {
+                    "HOLD (Space / Click / Touch) to grab the sack and go!".to_string()
+                }
+            }
             Phase::Playing => String::new(),
             Phase::Buried => {
                 if now_ms - self.over_at_ms > RETRY_DELAY_MS {
@@ -1231,7 +1216,8 @@ impl AppState {
             let ndc = clip.truncate() / clip.w;
             let margin_x = if p.html.len() > 40 { (vw * 0.42).min(250.0) } else { (vw * 0.25).min(130.0) };
             let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
-            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(150.0, (vh - 90.0).max(150.0));
+            let top = (vh * 0.3).clamp(120.0, 160.0);
+            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(top, (vh - 90.0).max(top));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
             let pop = 1.0 + 0.45 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
             html.push_str(&format!(
@@ -1333,18 +1319,18 @@ impl AppState {
         let fov = (if portrait { 62.0 } else { 52.0 } + 6.0 * self.cam_zoom + 4.0 * self.fov_kick)
             .to_radians();
         let glance = match phase {
-            Phase::Playing => ((40.0 - lead) / 26.0).clamp(0.0, 1.0),
+            Phase::Playing => ((30.0 - lead) / 20.0).clamp(0.0, 1.0),
             _ => 0.0,
         };
         let (frac, ahead) = match phase {
             Phase::Ready => (0.36, 20.0),
             Phase::Buried => (0.5, 14.0),
             Phase::Playing => {
-                let base = if portrait { 0.2 } else { 0.3 };
+                let base = if portrait { 0.16 } else { 0.3 };
                 (
                     base + (0.5 - base) * glance * 0.85,
-                    if portrait { 25.0 } else { 30.0 }
-                        + if portrait { 9.0 } else { 14.0 } * self.cam_zoom,
+                    if portrait { 19.0 } else { 30.0 }
+                        + if portrait { 8.0 } else { 14.0 } * self.cam_zoom,
                 )
             }
         };
@@ -1359,7 +1345,9 @@ impl AppState {
             Phase::Ready => yeti.y + 3.4,
             Phase::Playing => {
                 let look = self.sim.world.height(yeti.x + self.cam_ahead * 0.6);
-                yeti.y * 0.6 + look * 0.4 + 2.6
+                // Portrait has height to spare: sit the slope in the lower third and leave the
+                // sky for big air.
+                yeti.y * 0.6 + look * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 }
             }
             Phase::Buried => yeti.y + 3.5,
         };
@@ -1568,6 +1556,11 @@ impl AppState {
         }
 
         // Yeti on the stolen sled, sack in tow.
+        let edge_dust = if phase == Phase::Playing {
+            0.12 + 0.88 * (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let angle = self.sled_angle + self.tumble_spin;
         let fwd = Vec2::new(angle.cos(), angle.sin());
         let up = Vec2::new(-fwd.y, fwd.x);
@@ -1666,6 +1659,28 @@ impl AppState {
             );
         }
 
+        // Snow dust boiling in from the left edge: the avalanche is never far behind, and the
+        // thicker the dust, the closer it is.
+        if edge_dust > 0.02 {
+            let left = cam_x - half_w;
+            for k in 0..7 {
+                let kf = k as f32;
+                let y = cam_y - half_h + (kf + 0.5) / 7.0 * 2.0 * half_h;
+                let r = half_h * (0.22 + 0.12 * (t * 1.7 + kf * 2.1).sin().abs());
+                let reach = half_w * (0.02 + 0.30 * edge_dust) + (t * 2.6 + kf).sin() * 1.2;
+                let m = Mat4::from_translation(w(left - r * 0.75 + reach, y, 2.5))
+                    * Mat4::from_rotation_z(-t * 1.3 + kf)
+                    * Mat4::from_scale(Vec3::splat(r));
+                self.renderer.draw_translucent(
+                    &self.boulder_mesh,
+                    m,
+                    [1.0, 1.0, 1.0],
+                    0.9,
+                    0.10 + 0.34 * edge_dust,
+                );
+            }
+        }
+
         // Landing marker: where a dive from this instant comes down, and what it would be.
         // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
         // of the view.
@@ -1674,7 +1689,6 @@ impl AppState {
                 let col = match f.kind {
                     Landing::Slick => [0.30, 1.0, 0.50],
                     Landing::Wipeout => [1.0, 0.25, 0.22],
-                    Landing::Hop => [0.62, 0.90, 1.0],
                     _ => [1.0, 0.86, 0.45],
                 };
                 let pulse = 1.0 + 0.12 * (t * 10.0).sin();

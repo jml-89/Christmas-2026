@@ -16,6 +16,11 @@ pub const GRAVITY: f32 = 20.0;
 pub const DIVE_GRAVITY: f32 = 54.0;
 /// The yeti always paddles back up to at least this speed on the snow.
 pub const MIN_SPEED: f32 = 9.0;
+/// The scramble floor rises with the avalanche so a stall is a scare, not an instant death.
+const SCRAMBLE_FRACTION: f32 = 0.6;
+/// Sled speed while tumbling out of a wipeout.
+const TUMBLE_SPEED: f32 = 6.0;
+const TUMBLE_TIME: f32 = 0.8;
 pub const MAX_SPEED: f32 = 46.0;
 const GROUND_DRAG: f32 = 0.0042;
 /// Constant snow friction: coasting alone is never fast enough to outrun the avalanche.
@@ -29,12 +34,12 @@ const DIG_GRACE: f32 = 0.14;
 const MIN_AIR_TIME: f32 = 0.30;
 /// Impact speed into the snow that turns an uphill landing into a wipeout.
 const WIPEOUT_IMPACT: f32 = 12.0;
-const WIPEOUT_SLOPE: f32 = 0.10;
+pub const WIPEOUT_SLOPE: f32 = 0.10;
 const THUD_IMPACT: f32 = 10.0;
 /// A slick needs a real downslope under the sled.
-const SLICK_SLOPE: f32 = -0.10;
+pub const SLICK_SLOPE: f32 = -0.06;
 /// Flights shorter than this that land slick are mere hops: speed kept, no multiplier.
-pub const SLICK_MIN_AIR: f32 = 0.65;
+pub const SLICK_MIN_AIR: f32 = 0.6;
 /// Presents within this distance of the yeti are snatched.
 pub const GRAB_RADIUS: f32 = 1.9;
 pub const GIFT_POINTS: u32 = 10;
@@ -44,15 +49,15 @@ pub const MAX_MULT: u32 = 5;
 /// Fraction of the sack that bursts out on a wipeout.
 pub const SPILL_FRACTION: f32 = 0.35;
 /// The avalanche never falls further behind than this.
-pub const MAX_LEAD: f32 = 50.0;
-const START_LEAD: f32 = 44.0;
+pub const MAX_LEAD: f32 = 32.0;
+const START_LEAD: f32 = 32.0;
 /// Seconds the avalanche takes to get back up to speed after a stash holds it up.
 const STASH_RESPITE: f32 = 4.5;
 const SUBSTEPS: u32 = 2;
 
 /// Avalanche cruising speed during leg `leg` (0 = before the first stash).
 pub fn avalanche_speed(leg: u32) -> f32 {
-    (15.5 + 1.9 * leg as f32).min(30.5) + 0.35 * leg.saturating_sub(8) as f32
+    (15.5 + 2.2 * leg as f32).min(33.1) + 0.4 * leg.saturating_sub(8) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +74,6 @@ pub enum Landing {
     /// Dived onto a downslope after real air: keeps all its speed, gets a kick and grows the
     /// loot multiplier.
     Slick,
-    /// Dived onto a downslope after a short hop: keeps its speed, nothing more.
-    Hop,
     /// Gentle touchdown, nothing gained or lost.
     Soft,
     /// Belly-flop onto flat or rising snow: loses its vertical speed and a multiplier step.
@@ -172,17 +175,16 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
         return (Landing::Soft, along);
     }
     if diving && slope > WIPEOUT_SLOPE && impact > WIPEOUT_IMPACT {
-        return (Landing::Wipeout, (along * 0.4).max(MIN_SPEED));
+        return (Landing::Wipeout, TUMBLE_SPEED);
     }
-    if diving && slope < SLICK_SLOPE && impact < speed * 0.62 {
-        if air_time < SLICK_MIN_AIR {
-            return (Landing::Hop, speed);
-        }
+    if diving && slope < SLICK_SLOPE && impact < speed * 0.85 && air_time >= SLICK_MIN_AIR {
         // The longer the flight, the bigger the kick out of a clean landing.
-        return (Landing::Slick, speed + 1.0 + 2.2 * air_time.min(1.6));
+        return (Landing::Slick, speed + 1.5 + 3.0 * air_time.min(1.6));
     }
     if impact > THUD_IMPACT {
-        (Landing::Thud, along)
+        // A float is forgiving: flopping onto a hill never costs more than 40% of your speed.
+        let kept = if diving { along } else { along.max(speed * 0.6) };
+        (Landing::Thud, kept)
     } else {
         (Landing::Soft, along)
     }
@@ -279,6 +281,12 @@ impl HeistSim {
 
     /// If airborne: where a dive held from this instant would come down, and how.
     pub fn dive_forecast(&self) -> Option<DiveForecast> {
+        self.dive_forecast_after(0.0)
+    }
+
+    /// Like [`Self::dive_forecast`], for a dive that starts after floating `float_time` more
+    /// seconds — what a player reading the marker's approach is anticipating.
+    pub fn dive_forecast_after(&self, float_time: f32) -> Option<DiveForecast> {
         if self.grounded || self.phase != Phase::Playing {
             return None;
         }
@@ -287,7 +295,8 @@ impl HeistSim {
         let mut vel = self.vel;
         let mut t = 0.0;
         while t < 4.0 {
-            vel.y -= DIVE_GRAVITY * h;
+            let diving = t >= float_time;
+            vel.y -= if diving { DIVE_GRAVITY } else { GRAVITY } * h;
             vel -= vel * (vel.length() * AIR_DRAG * h);
             pos += vel * h;
             t += h;
@@ -296,7 +305,7 @@ impl HeistSim {
                 let (kind, _) = classify_landing(
                     vel,
                     self.world.slope(pos.x),
-                    true,
+                    diving,
                     self.air_time + t,
                 );
                 return Some(DiveForecast {
@@ -318,6 +327,11 @@ impl HeistSim {
         } else {
             matches!(self.dive_forecast(), Some(f) if f.kind == Landing::Slick)
         }
+    }
+
+    /// Slowest the yeti ever scoots on the snow this leg.
+    pub fn scramble_speed(&self) -> f32 {
+        (avalanche_speed(self.stashes_reached) * SCRAMBLE_FRACTION).max(MIN_SPEED)
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -378,9 +392,14 @@ impl HeistSim {
                 self.dig_time = 0.0;
             }
             s += a * h;
-            if s < MIN_SPEED {
-                // Paddle back up to a scoot so a botched hill never strands the yeti.
-                s = (s.max(0.0) + 26.0 * h).min(MIN_SPEED);
+            if self.tumble > 0.0 {
+                s = s.min(TUMBLE_SPEED);
+            } else {
+                let floor = self.scramble_speed();
+                if s < floor {
+                    // Paddle back up to a scoot so a botched hill never strands the yeti.
+                    s = (s.max(0.0) + 30.0 * h).min(floor);
+                }
             }
             s = s.min(MAX_SPEED);
 
@@ -435,16 +454,16 @@ impl HeistSim {
                 self.slicks += 1;
                 self.best_streak = self.best_streak.max(self.streak);
             }
-            Landing::Soft | Landing::Hop => {}
+            Landing::Soft => {}
             Landing::Thud => {
                 self.streak = 0;
-                self.mult_level = self.mult_level.saturating_sub(1);
+                self.mult_level = self.mult_level.saturating_sub(2);
             }
             Landing::Wipeout => {
                 self.streak = 0;
                 self.mult_level = 0;
                 self.wipeouts += 1;
-                self.tumble = 0.8;
+                self.tumble = TUMBLE_TIME;
                 self.spill();
             }
         }
@@ -552,6 +571,9 @@ mod tests {
         Simple(f32),
         /// Follows the landing marker, with a human reaction delay in seconds.
         Marker(f32),
+        /// Anticipates like a person watching the marker approach: timing error of ± this
+        /// many seconds on every press and release.
+        Human(f32),
     }
 
     fn wants_hold(sim: &HeistSim, bot: Bot, rng: &mut Rng, current: bool) -> bool {
@@ -574,6 +596,18 @@ mod tests {
             }
             Bot::Simple(_) => !(sim.grounded && sim.world.slope(sim.pos.x) > 0.0),
             Bot::Marker(_) => sim.autopilot_hold(),
+            Bot::Human(err) => {
+                let off = rng.range_f32(0.0, 2.0 * err);
+                if sim.grounded {
+                    sim.world.slope(sim.pos.x + sim.speed() * off) < -0.03
+                } else {
+                    let slick = |t: f32| {
+                        matches!(sim.dive_forecast_after(t), Some(f) if f.kind == Landing::Slick)
+                    };
+                    // Aim a little inside the green zone, not at its very edge.
+                    slick(off) && (current || slick(off + 0.08))
+                }
+            }
         }
     }
 
@@ -581,7 +615,7 @@ mod tests {
         let mut sim = HeistSim::new(seed);
         let mut rng = Rng::new(seed * 7919 + 13);
         let delay = match bot {
-            Bot::Marker(d) | Bot::Simple(d) => d,
+            Bot::Marker(d) | Bot::Simple(d) | Bot::Human(d) => d,
             Bot::Naive => 0.10,
             _ => 0.0,
         };
@@ -593,7 +627,10 @@ mod tests {
             if want != hold {
                 match pending {
                     Some((w, _)) if w == want => {}
-                    _ => pending = Some((want, delay * rng.range_f32(0.7, 1.4))),
+                    _ => {
+                        let jitter = if matches!(bot, Bot::Human(_)) { 1.0 } else { rng.range_f32(0.7, 1.4) };
+                        pending = Some((want, delay * jitter));
+                    }
                 }
             } else {
                 pending = None;
@@ -730,10 +767,12 @@ mod tests {
         assert_eq!(kind, Landing::Wipeout);
         assert!(s < 12.0);
         assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Thud);
-        // A quick hop keeps its speed but earns no multiplier.
-        let (kind, s) = classify_landing(v, -0.5, true, 0.4);
-        assert_eq!(kind, Landing::Hop);
-        assert!((s - v.length()).abs() < 1e-3);
+        // A float into a hill is forgiving: at least 60% of the speed survives.
+        let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, false, 1.0);
+        assert_eq!(kind, Landing::Thud);
+        assert!(s >= Vec2::new(24.0, -14.0).length() * 0.6 - 1e-3);
+        // A quick hop onto a downslope is no slick.
+        assert_ne!(classify_landing(v, -0.5, true, 0.4).0, Landing::Slick);
         // Belly-flop on the flat: thud, horizontal speed survives.
         let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
         assert_eq!(kind, Landing::Thud);
@@ -878,6 +917,11 @@ mod tests {
         assert!(ace.stashes > human.stashes + 1.0, "skill ceiling too low");
         assert!(ace.banked > mash.banked * 8.0 + 500.0);
         assert!(ace.max_stashes < 40, "every run must end eventually");
+        // Soaring and reading the marker must beat staying low, on survival and on score.
+        let low = stats(Bot::Simple(0.1), seeds.clone(), 600.0);
+        let reader = stats(Bot::Human(0.12), seeds.clone(), 600.0);
+        assert!(reader.stashes > low.stashes + 2.0, "{} vs {}", reader.stashes, low.stashes);
+        assert!(reader.banked > low.banked * 3.0);
     }
 
     #[test]
@@ -889,6 +933,10 @@ mod tests {
             Bot::Mash,
             Bot::Naive,
             Bot::Simple(0.2),
+            Bot::Simple(0.1),
+            Bot::Human(0.12),
+            Bot::Human(0.08),
+            Bot::Human(0.04),
             Bot::Marker(0.30),
             Bot::Marker(0.25),
             Bot::Marker(0.20),

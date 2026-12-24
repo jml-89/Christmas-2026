@@ -1961,3 +1961,16 @@ body {
 .toy-heist-hud .hud-banner[hidden] {
   display: none;
 }
+
+@media (max-height: 480px) {
+  .heist-hud {
+    top: calc(3.3rem + env(safe-area-inset-top, 0px));
+    width: min(340px, calc(100vw - 1.4rem));
+    gap: 3px;
+  }
+  .heist-stat { padding: 0.12rem 0.6rem 0.16rem; flex-direction: row; align-items: baseline; gap: 0.4rem; }
+  .heist-stat b { font-size: 0.95rem; }
+  .heist-mult { font-size: 1rem; min-width: 2.6rem; }
+  .heist-track { height: 0.85rem; }
+  .heist-coach { bottom: calc(2.6rem + env(safe-area-inset-bottom, 0px)); font-size: 1.2rem; }
+}
