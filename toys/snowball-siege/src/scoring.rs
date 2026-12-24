@@ -10,6 +10,15 @@ pub const INDIRECT_KO_BONUS: u32 = 250;
 /// Bonus per additional keg in one shot: the nth keg (n >= 2) pays `KEG_CHAIN_BONUS * (n - 1)`.
 pub const KEG_CHAIN_BONUS: u32 = 200;
 
+/// Points for popping a captain's helmet (so the first solid hit on a captain never reads "+0").
+pub const HELMET_POP_POINTS: u32 = 150;
+
+/// Points for a non-lethal hit of `amount` HP on an elf: 5 per HP, in steps of 5, 25..=200.
+pub fn hurt_points(amount: f32) -> u32 {
+    let pts = amount.max(0.0).round() as u32 * 5;
+    pts.clamp(25, 200)
+}
+
 /// Who or what is dealing damage (single entry points: `SiegeSim::damage_block` / `damage_elf`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DamageSource {

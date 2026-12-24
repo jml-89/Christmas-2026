@@ -1887,6 +1887,8 @@ impl AppState {
                         1.1,
                     );
                 }
+                // Non-lethal hit feedback (sim API added in fix pass 3A; wire up flash / HUD pip here).
+                SiegeEvent::ElfHurt { .. } => {}
                 SiegeEvent::ElfWobbled { elf_id, .. } => {
                     if let Some(elf) = self.sim.elves.get(elf_id) {
                         if self.chatter.trigger_wobble_shout(elf_id, elf.name) {

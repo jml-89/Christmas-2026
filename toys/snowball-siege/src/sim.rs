@@ -24,7 +24,10 @@ use crate::scoring::DAMAGE_SLOTS;
 pub use crate::scoring::{
     Challenge, DamageSource, KoCause, LevelResult, LevelStats, ShotSummary, star_rating,
 };
-use crate::scoring::{UNUSED_SHOT_BONUS, keg_chain_points, keg_chain_tag, ko_points, ko_tag};
+use crate::scoring::{
+    HELMET_POP_POINTS, UNUSED_SHOT_BONUS, hurt_points, keg_chain_points, keg_chain_tag, ko_points,
+    ko_tag,
+};
 
 pub const GRAVITY: f32 = 12.4;
 pub const CATAPULT_PIVOT: Vec2 = Vec2::new(-10.8, 0.95);
@@ -62,10 +65,14 @@ pub const CAPTAIN_HP: f32 = 40.0;
 pub const HELMET_POP_THRESHOLD: f32 = 8.0;
 /// ...and soaks up this much of it.
 pub const HELMET_ABSORB: f32 = 34.0;
+/// Non-lethal hits below this many HP emit no [`SiegeEvent::ElfHurt`] (and score nothing).
+pub const HURT_EVENT_MIN: f32 = 2.0;
 /// Projectile contacts slower than this only shove an elf; they deal no damage.
 pub const MIN_ELF_HIT_SPEED: f32 = 1.5;
 /// Landing slower than this never hurts.
 pub const SAFE_LANDING_SPEED: f32 = 5.0;
+/// Tilt (radians from upright) beyond which an elf has lost its footing and counts as lying down.
+pub const ELF_LYING_ANGLE: f32 = 0.48;
 /// A living elf lying down (and not pinned) starts clambering back up after this long.
 pub const GET_UP_DELAY: f32 = 0.6;
 /// A living elf pinned on its side under rubble for this long is knocked out (crushed).
@@ -163,6 +170,17 @@ pub enum SiegeEvent {
         elf_id: usize,
         pos: Vec2,
     },
+    /// A living elf took `amount` damage and survived (non-lethal hit feedback: flash the elf,
+    /// update its HUD pip). `hp_frac` is its remaining health in `(0, 1]`. Emitted for every
+    /// discrete hit of at least [`HURT_EVENT_MIN`] after the helmet (so a hit fully soaked by a
+    /// helmet only emits [`SiegeEvent::HelmetPopped`]); continuous crushing is not reported.
+    /// A small [`SiegeEvent::ScorePopup`] ("OUCH!") accompanies it so a solid hit never reads "+0".
+    ElfHurt {
+        elf_id: usize,
+        pos: Vec2,
+        amount: f32,
+        hp_frac: f32,
+    },
     /// `combo` is this KO's 1-based index within the current shot.
     ElfKnocked {
         elf_id: usize,
@@ -225,6 +243,38 @@ pub struct FlightPrediction {
     pub flight_time: f32,
     /// True when the first contact is a block or an elf rather than the snow.
     pub hits_fort: bool,
+}
+
+/// Result of [`SiegeSim::predict_landing`]: what the aim UI may show about where a shot lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandingHint {
+    /// Predicted first contact (exact when `spread == 0`, otherwise snapped to a `spread` grid in x).
+    pub point: Vec2,
+    /// Half-width (m) of the uncertainty the UI should draw around `point`; 0 = exact.
+    pub spread: f32,
+    /// True when the first contact is a block or an elf rather than the snow.
+    pub hits_fort: bool,
+    /// Seconds from launch to the contact.
+    pub flight_time: f32,
+}
+
+/// Result of [`SiegeSim::predict_dive_landing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiveLanding {
+    /// First contact of the dive if it were triggered this instant.
+    pub point: Vec2,
+    /// True when that contact is a block or an elf rather than the snow.
+    pub hits_fort: bool,
+    /// Seconds from the tap to the contact.
+    pub time_to_impact: f32,
+}
+
+/// Velocity after a Dive tap: `angle_rad` below the horizon, keeping the horizontal heading, at
+/// least `min_speed`. Shared by the live ability and [`SiegeSim::predict_dive_landing`].
+#[inline]
+pub fn dive_velocity(vel: Vec2, angle_rad: f32, min_speed: f32) -> Vec2 {
+    let sign = if vel.x < 0.0 { -1.0 } else { 1.0 };
+    Vec2::new(angle_rad.cos() * sign, -angle_rad.sin()) * vel.length().max(min_speed)
 }
 
 #[derive(Clone, Debug)]
@@ -619,11 +669,66 @@ impl ElfTarget {
         self.ang_vel = (self.ang_vel + cross2(r, j) * ELF_INV_INERTIA).clamp(-16.0, 16.0);
     }
 
+    /// Remaining health in `[0, 1]` (0 once knocked out).
+    #[inline]
+    pub fn hp_frac(&self) -> f32 {
+        if self.knocked {
+            0.0
+        } else {
+            (self.hp / self.max_hp).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Coarse pose for the HUD: knocked out, alive but off its feet, or standing.
+    pub fn stance(&self) -> ElfStance {
+        if self.knocked {
+            ElfStance::KnockedOut
+        } else if wrap_pi(self.angle).abs() > ELF_LYING_ANGLE {
+            ElfStance::Down
+        } else {
+            ElfStance::Standing
+        }
+    }
+
+    /// Health, helmet and pose in one value for the HUD elf roster.
+    pub fn condition(&self) -> ElfCondition {
+        ElfCondition {
+            hp_frac: self.hp_frac(),
+            helmet: match self.kind {
+                ElfKind::Scout => None,
+                ElfKind::ArmoredCaptain => Some(self.helmet_intact),
+            },
+            stance: self.stance(),
+        }
+    }
+
     fn capsule_aabb(&self, margin: f32) -> (Vec2, Vec2) {
         let (a, b) = self.capsule_endpoints();
         let r = Vec2::splat(self.radius + margin);
         (a.min(b) - r, a.max(b) + r)
     }
+}
+
+/// Coarse pose of an elf for the HUD (see [`ElfTarget::stance`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElfStance {
+    /// Alive and on its feet (or merely wobbling).
+    Standing,
+    /// Alive but knocked off its feet / tumbling (it may yet be knocked out, or get up).
+    Down,
+    /// Knocked out: counts towards victory.
+    KnockedOut,
+}
+
+/// Everything the HUD needs to draw one elf's status pip (see [`ElfTarget::condition`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElfCondition {
+    /// Remaining health in `[0, 1]` (0 when knocked out).
+    pub hp_frac: f32,
+    /// `None` for elves that never wear a helmet (scouts); `Some(true)` while a captain's helmet
+    /// is still on (it soaks one solid hit), `Some(false)` once it has been popped.
+    pub helmet: Option<bool>,
+    pub stance: ElfStance,
 }
 
 #[derive(Clone, Copy)]
@@ -1004,10 +1109,7 @@ impl SiegeSim {
                 angle_rad,
                 min_speed,
             } => {
-                let sign = if vel.x < 0.0 { -1.0 } else { 1.0 };
-                let new_speed = speed.max(min_speed);
-                self.projectiles[idx].vel =
-                    Vec2::new(angle_rad.cos() * sign, -angle_rad.sin()) * new_speed;
+                self.projectiles[idx].vel = dive_velocity(vel, angle_rad, min_speed);
             }
         }
         self.shot.ability_used = true;
@@ -1537,21 +1639,38 @@ impl SiegeSim {
         }
 
         let mut dmg = amount;
+        let mut popped = None;
         if e.helmet_intact && src.helmet_blocks() && amount >= HELMET_POP_THRESHOLD {
             e.helmet_intact = false;
             dmg = (amount - HELMET_ABSORB).max(0.0);
-            let pos = e.head_world_pos();
+            popped = Some(e.head_world_pos());
+        }
+        e.hp -= dmg;
+        e.last_hit = Some((src, 0.0));
+        let (hp, hp_frac, head) = (e.hp, (e.hp / e.max_hp).clamp(0.0, 1.0), e.head_world_pos());
+        if let Some(pos) = popped {
             self.shot.helmets_popped += 1;
             self.activity_timer = 0.0;
             self.events.push(SiegeEvent::HelmetPopped { elf_id, pos });
+            if hp > 0.0 {
+                // (A blow that goes straight through the helmet to a KO just pays the KO.)
+                self.add_score(HELMET_POP_POINTS, Some((pos, "HELMET OFF!")));
+            }
         }
-        let e = &mut self.elves[elf_id];
-        e.hp -= dmg;
-        e.last_hit = Some((src, 0.0));
-        if e.hp <= 0.0 {
+        if hp <= 0.0 {
             self.knock_out(elf_id, KoCause::from_source(src));
             true
         } else {
+            if dmg >= HURT_EVENT_MIN && src != DamageSource::Crush {
+                self.activity_timer = 0.0;
+                self.events.push(SiegeEvent::ElfHurt {
+                    elf_id,
+                    pos: head,
+                    amount: dmg,
+                    hp_frac,
+                });
+                self.add_score(hurt_points(dmg), Some((head, "OUCH!")));
+            }
             false
         }
     }
@@ -2731,36 +2850,40 @@ impl SiegeSim {
         }
     }
 
-    /// Predict the free flight of `cmd` under the currently latched wind, using the very same
-    /// integrator and substep as the live sim, up to its first contact with a block, an elf or
-    /// the snow (as the fort stands right now). Abilities are not predicted.
-    pub fn predict_flight(&self, cmd: LaunchCommand) -> FlightPrediction {
-        let mut p = Projectile::from_launch(cmd);
-        let spec = p.spec();
+    /// Free flight of a projectile of `spec`/`radius` from `pos` with `vel` under the latched wind,
+    /// using the very same integrator and substep as the live sim, up to its first contact with a
+    /// block, an elf or the snow (as the fort stands right now).
+    fn trace_free_flight(
+        &self,
+        mut pos: Vec2,
+        mut vel: Vec2,
+        spec: &AmmoSpec,
+        radius: f32,
+    ) -> FlightPrediction {
         let right_oob = self.fort_max_x + 14.0;
-        let mut points = vec![p.pos];
+        let mut points = vec![pos];
         let mut impact = None;
         let mut hits_fort = false;
         let mut t = 0.0_f32;
         let max_substeps = (9.0 / SUB_DT) as usize;
 
         'flight: for i in 1..=max_substeps {
-            ballistic_advance(&mut p.pos, &mut p.vel, spec, self.wind_x, SUB_DT);
+            ballistic_advance(&mut pos, &mut vel, spec, self.wind_x, SUB_DT);
             t += SUB_DT;
 
-            if p.pos.y < p.radius {
-                impact = Some(Vec2::new(p.pos.x, p.radius));
+            if pos.y < radius {
+                impact = Some(Vec2::new(pos.x, radius));
                 break;
             }
             for b in &self.blocks {
                 if b.destroyed {
                     continue;
                 }
-                let reach = p.radius + b.half.x + b.half.y;
-                if (p.pos - b.pos).length_squared() > reach * reach {
+                let reach = radius + b.half.x + b.half.y;
+                if (pos - b.pos).length_squared() > reach * reach {
                     continue;
                 }
-                if let Some((_, _, contact)) = circle_vs_obb(p.pos, p.radius, b) {
+                if let Some((_, _, contact)) = circle_vs_obb(pos, radius, b) {
                     impact = Some(contact);
                     hits_fort = true;
                     break 'flight;
@@ -2768,24 +2891,24 @@ impl SiegeSim {
             }
             for e in &self.elves {
                 let (foot, head) = e.capsule_endpoints();
-                let cp = closest_point_on_segment(p.pos, foot, head);
-                let min_d = p.radius + e.radius;
-                if cp.distance_squared(p.pos) < min_d * min_d {
+                let cp = closest_point_on_segment(pos, foot, head);
+                let min_d = radius + e.radius;
+                if cp.distance_squared(pos) < min_d * min_d {
                     impact = Some(cp);
                     hits_fort = true;
                     break 'flight;
                 }
             }
-            if p.pos.x > right_oob || p.pos.x < -16.5 {
+            if pos.x > right_oob || pos.x < -16.5 {
                 break;
             }
             if i % PATH_SAMPLE_SUBSTEPS == 0 {
-                points.push(p.pos);
+                points.push(pos);
             }
         }
         match impact {
             Some(pt) => points.push(pt),
-            None => points.push(p.pos),
+            None => points.push(pos),
         }
         FlightPrediction {
             points,
@@ -2793,6 +2916,89 @@ impl SiegeSim {
             flight_time: t,
             hits_fort,
         }
+    }
+
+    /// Predict the free flight of `cmd` under the currently latched wind, using the very same
+    /// integrator and substep as the live sim, up to its first contact with a block, an elf or
+    /// the snow (as the fort stands right now). Abilities are not predicted.
+    pub fn predict_flight(&self, cmd: LaunchCommand) -> FlightPrediction {
+        let p = Projectile::from_launch(cmd);
+        self.trace_free_flight(p.pos, p.vel, p.spec(), p.radius)
+    }
+
+    /// Where the aim UI may show the shot `cmd` coming down: the predicted first contact (block,
+    /// elf or snow; wind-aware; abilities, bounces and piercing are NOT predicted), degraded to
+    /// the fort's allowed information level. With [`FortDef::landing_spread`](crate::forts::FortDef)
+    /// `== 0` the point is exact; otherwise `point` is snapped to a grid of that pitch along the
+    /// flight direction's ground track and `spread` is the half-width the UI should draw (a
+    /// "lands about here" tick rather than a crosshair). `None` when the shot leaves the world.
+    ///
+    /// This is exactly the information the honest test bot is allowed to use.
+    pub fn predict_landing(&self, cmd: LaunchCommand) -> Option<LandingHint> {
+        let pred = self.predict_flight(cmd);
+        let mut point = pred.impact?;
+        let spread = self.fort.def().landing_spread.max(0.0);
+        if spread > 1e-3 {
+            point.x = (point.x / spread).round() * spread;
+        }
+        Some(LandingHint {
+            point,
+            spread,
+            hits_fort: pred.hits_fort,
+            flight_time: pred.flight_time,
+        })
+    }
+
+    /// Where the Icicle currently in flight would first strike if the player tapped Dive right
+    /// now (so the UI can draw a marker under a flying icicle and the player can time the tap).
+    /// `None` unless the primary projectile's unused ability is a Dive. Exact (dives are fast and
+    /// nearly wind-proof); piercing beyond the first contact is not predicted.
+    pub fn predict_dive_landing(&self) -> Option<DiveLanding> {
+        if self.phase != SiegePhase::InFlight {
+            return None;
+        }
+        let p = self.projectiles.iter().find(|p| p.can_use_ability())?;
+        let spec = p.spec();
+        let Ability::Dive {
+            angle_rad,
+            min_speed,
+        } = spec.ability
+        else {
+            return None;
+        };
+        let vel = dive_velocity(p.vel, angle_rad, min_speed);
+        let pred = self.trace_free_flight(p.pos, vel, spec, p.radius);
+        Some(DiveLanding {
+            point: pred.impact?,
+            hits_fort: pred.hits_fort,
+            time_to_impact: pred.flight_time,
+        })
+    }
+
+    /// True while a shot is in progress but nothing meaningful is moving any more: no live
+    /// projectile, no lit fuse or pending blast, and no block or living elf moving faster than a
+    /// slow settle. The UI may fast-forward (or simply not hold the camera) while this is true;
+    /// the sim resolves the shot by itself shortly after (see [`SiegeSim::settle_progress`]).
+    /// Always false while aiming or after the level has ended.
+    pub fn is_quiet(&self) -> bool {
+        matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling)
+            && !self.projectile_live()
+            && self.is_calm()
+    }
+
+    /// How close the current shot is to resolving, in `[0, 1]`: 0 while anything is still
+    /// happening, rising to 1 over the final quiet period just before
+    /// [`SiegeEvent::ShotResolved`]. 0 outside a shot.
+    pub fn settle_progress(&self) -> f32 {
+        if !matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling) {
+            return 0.0;
+        }
+        (self.quiet_timer / SETTLE_QUIET_TIME).clamp(0.0, 1.0)
+    }
+
+    /// A projectile is still doing something (flying, bouncing, rolling fast).
+    fn projectile_live(&self) -> bool {
+        self.projectiles.iter().any(|p| p.active && !p.resting)
     }
 
     /// The aim guide for `cmd`: the predicted flight truncated to the fort's `preview_fraction`

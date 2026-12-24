@@ -2312,3 +2312,153 @@ fn helmet_also_absorbs_a_falling_comrade() {
     assert!(!sim.elves[cap].helmet_intact && !sim.elves[cap].knocked);
     assert_eq!(sim.elves[cap].hp, CAPTAIN_HP - (45.0 - HELMET_ABSORB));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fix pass 3A: HUD/aim-UI facing API
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn elf_condition_reports_health_helmet_and_stance_and_hits_emit_hurt_events_with_points() {
+    let mut sim = empty_sim(301);
+    let scout = add_elf(&mut sim, ElfKind::Scout, 3.0, 0.0);
+    let cap = add_elf(&mut sim, ElfKind::ArmoredCaptain, 6.0, 0.0);
+    sim.drain_events();
+    assert_eq!(
+        sim.elves[scout].condition(),
+        ElfCondition {
+            hp_frac: 1.0,
+            helmet: None,
+            stance: ElfStance::Standing
+        }
+    );
+    assert_eq!(sim.elves[cap].condition().helmet, Some(true));
+
+    // A solid non-lethal hit: ElfHurt + an "OUCH!" popup worth points.
+    let before = sim.score;
+    assert!(!sim.damage_elf(scout, 10.0, DamageSource::Projectile(AmmoKind::Snowball)));
+    let ev = sim.drain_events();
+    let hurt = ev.iter().find_map(|e| match e {
+        SiegeEvent::ElfHurt {
+            elf_id,
+            amount,
+            hp_frac,
+            ..
+        } => Some((*elf_id, *amount, *hp_frac)),
+        _ => None,
+    });
+    let (id, amount, frac) = hurt.expect("non-lethal hit emits ElfHurt");
+    assert_eq!(id, scout);
+    assert!((amount - 10.0).abs() < 1e-4);
+    assert!((frac - (SCOUT_HP - 10.0) / SCOUT_HP).abs() < 1e-4);
+    assert!((sim.elves[scout].hp_frac() - frac).abs() < 1e-6);
+    assert_eq!(sim.score - before, crate::scoring::hurt_points(10.0));
+    assert!(ev.iter().any(|e| matches!(e, SiegeEvent::ScorePopup { tag: "OUCH!", pts, .. } if *pts > 0)));
+
+    // Popping a helmet scores too, and a fully absorbed hit emits no ElfHurt.
+    let before = sim.score;
+    assert!(!sim.damage_elf(cap, 20.0, DamageSource::Projectile(AmmoKind::Snowball)));
+    let ev = sim.drain_events();
+    assert!(ev.iter().any(|e| matches!(e, SiegeEvent::HelmetPopped { .. })));
+    assert!(!ev.iter().any(|e| matches!(e, SiegeEvent::ElfHurt { .. })));
+    assert_eq!(sim.score - before, crate::scoring::HELMET_POP_POINTS);
+    assert_eq!(sim.elves[cap].condition().helmet, Some(false));
+    assert_eq!(sim.elves[cap].condition().hp_frac, 1.0);
+
+    // Tiny scratches are silent.
+    assert!(!sim.damage_elf(cap, 1.0, DamageSource::Fall));
+    assert!(sim.drain_events().is_empty());
+
+    // Stance follows the pose; a KO zeroes the health fraction.
+    sim.elves[cap].angle = 1.4;
+    assert_eq!(sim.elves[cap].stance(), ElfStance::Down);
+    assert!(sim.damage_elf(scout, 100.0, DamageSource::Fall));
+    let c = sim.elves[scout].condition();
+    assert_eq!((c.hp_frac, c.stance), (0.0, ElfStance::KnockedOut));
+}
+
+#[test]
+fn landing_hint_matches_the_real_first_impact_at_the_forts_information_level() {
+    for def in FORTS.iter() {
+        let mut sim = SiegeSim::new(2026);
+        sim.load_fort(def.id);
+        let ammo = def.loadout.first_available().unwrap();
+        for (angle, power) in [(30.0, 0.45), (45.0, 0.6), (58.0, 0.75)] {
+            let mut s = sim.clone();
+            let c = cmd(angle, power, ammo);
+            let Some(hint) = s.predict_landing(c) else {
+                continue;
+            };
+            assert_eq!(hint.spread, def.landing_spread);
+            assert!(s.fire(c));
+            let mut guard = 0;
+            while s.first_impact_pos.is_none() && guard < 2000 {
+                s.step(DT);
+                guard += 1;
+            }
+            let real = s.first_impact_pos.expect("the hint promised a contact");
+            let tol = 0.3 + hint.spread * 0.5;
+            assert!(
+                (real.x - hint.point.x).abs() <= tol && (real.y - hint.point.y).abs() <= 0.3,
+                "{}: hint {:?} vs real {real:?}",
+                def.name,
+                hint.point
+            );
+            if hint.spread > 0.0 {
+                let cells = hint.point.x / hint.spread;
+                assert!((cells - cells.round()).abs() < 1e-3, "coarse hints sit on the grid");
+            }
+        }
+    }
+}
+
+#[test]
+fn dive_landing_prediction_matches_the_dive_that_follows() {
+    let mut sim = empty_sim(302);
+    add_block(&mut sim, 8.0, 0.0, 3.0, 1.0, BlockMaterial::Bedrock);
+    assert!(sim.predict_dive_landing().is_none(), "nothing in flight");
+    sim.ammo_left = Loadout::new(1, 0, 0, 1);
+    assert!(sim.fire(cmd(50.0, 0.6, AmmoKind::Icicle)));
+    run(&mut sim, 90);
+    let hint = sim.predict_dive_landing().expect("an icicle is in flight");
+    assert!(hint.time_to_impact > 0.0);
+    assert!(sim.trigger_ability());
+    assert!(sim.predict_dive_landing().is_none(), "the dive is spent");
+    let mut guard = 0;
+    while sim.first_impact_pos.is_none() && guard < 2000 {
+        sim.step(DT);
+        guard += 1;
+    }
+    let real = sim.first_impact_pos.unwrap();
+    assert!(real.distance(hint.point) < 0.15, "hint {:?} real {real:?}", hint.point);
+
+    // Other ammo has no dive to predict.
+    let mut sim = empty_sim(303);
+    assert!(sim.fire(cmd(50.0, 0.6, AmmoKind::Snowball)));
+    run(&mut sim, 30);
+    assert!(sim.predict_dive_landing().is_none());
+}
+
+#[test]
+fn quiet_signal_is_false_in_flight_and_true_just_before_the_shot_resolves() {
+    let mut sim = SiegeSim::new(2026);
+    assert!(!sim.is_quiet(), "aiming is not 'quiet settling'");
+    assert_eq!(sim.settle_progress(), 0.0);
+    assert!(sim.fire(cmd(70.0, 0.05, AmmoKind::Snowball)));
+    run(&mut sim, 30);
+    assert!(!sim.is_quiet() && sim.settle_progress() == 0.0);
+    let mut saw_quiet = false;
+    let mut last_progress = 0.0;
+    for _ in 0..(20.0 / DT) as usize {
+        sim.step(DT);
+        if sim.phase == SiegePhase::Aiming {
+            break;
+        }
+        if sim.is_quiet() {
+            saw_quiet = true;
+            last_progress = sim.settle_progress();
+        }
+    }
+    assert_eq!(sim.phase, SiegePhase::Aiming);
+    assert!(saw_quiet && last_progress > 0.9, "progress reached {last_progress}");
+    assert!(!sim.is_quiet());
+}

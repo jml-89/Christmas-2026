@@ -35,6 +35,10 @@ pub struct FortDef {
     pub challenge: Option<Challenge>,
     /// Fraction (0..=1) of the predicted flight shown by the aim preview.
     pub preview_fraction: f32,
+    /// Information level of the aim UI's landing marker (see `SiegeSim::predict_landing`):
+    /// 0 = the exact predicted first contact; otherwise the marker is snapped to a grid of this
+    /// pitch (m) and should be drawn as a tick of this half-width.
+    pub landing_spread: f32,
     pub blueprint: fn() -> FortBlueprint,
 }
 
@@ -51,6 +55,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 3,
         challenge: Some(Challenge::KegChain(2)),
         preview_fraction: 1.0,
+        landing_spread: 0.0,
         blueprint: build_gingerbread_gate,
     },
     FortDef {
@@ -64,6 +69,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 4,
         challenge: Some(Challenge::MultiKo(2)),
         preview_fraction: 0.7,
+        landing_spread: 0.0,
         blueprint: build_frosting_tower,
     },
     FortDef {
@@ -77,6 +83,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 3,
         challenge: Some(Challenge::NoBombs),
         preview_fraction: 0.65,
+        landing_spread: 0.0,
         blueprint: build_marshmallow_bastion,
     },
     FortDef {
@@ -90,6 +97,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 4,
         challenge: Some(Challenge::MultiKo(3)),
         preview_fraction: 0.6,
+        landing_spread: 0.5,
         blueprint: build_candy_citadel,
     },
     FortDef {
@@ -103,6 +111,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 4,
         challenge: Some(Challenge::KegChain(2)),
         preview_fraction: 0.55,
+        landing_spread: 0.5,
         blueprint: build_glacial_fortress,
     },
     FortDef {
@@ -116,6 +125,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         par_shots: 5,
         challenge: Some(Challenge::ShotsAtMost(4)),
         preview_fraction: 0.55,
+        landing_spread: 0.5,
         blueprint: build_krampus_keep,
     },
 ];
