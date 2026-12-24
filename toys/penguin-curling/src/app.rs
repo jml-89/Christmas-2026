@@ -11,13 +11,13 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{Element, Event, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::ai::Planner;
-use crate::controls::{MeterStage, ThrowMeter};
+use crate::controls::{DeliveryCeremony, MeterStage, ThrowMeter, hack_ready_pose};
 use crate::flow::{MatchFlow, Mode};
 use crate::scene::{self, team_color, to_world};
 use crate::sim::{
-    BodyKind, CurlEvent, CurlingSim, EndResult, HOG_Y, HOUSE_R, ICE_COLS, ICE_ROWS, IceSheet,
-    OutReason, Phase, PreviewOutcome, REGULATION_ENDS, SHEET_HALF_W, STONES_PER_TEAM, STONE_R,
-    TEE_Y, Team,
+    BACK_Y, BodyKind, CurlEvent, CurlingSim, EndResult, HOG_Y, HOUSE_R, ICE_COLS, ICE_ROWS,
+    IceSheet, OutReason, Phase, PreviewOutcome, REGULATION_ENDS, SHEET_HALF_W, STONES_PER_TEAM,
+    STONE_R, Shot, TEE_Y, Team,
 };
 
 const MODE_KEY: &str = "penguin-curling.mode";
@@ -63,19 +63,13 @@ struct HudRefs {
     status: Option<HtmlElement>,
     popups: Option<HtmlElement>,
     mode_btn: Option<HtmlElement>,
+    cam_btn: Option<HtmlElement>,
     curl_pads: Option<HtmlElement>,
     curl_left: Option<HtmlElement>,
     curl_right: Option<HtmlElement>,
     board: Option<HtmlElement>,
     mute_btn: Option<HtmlElement>,
     reset_btn: Option<HtmlElement>,
-    meter: Option<HtmlElement>,
-    meter_team: Option<HtmlElement>,
-    meter_track: Option<HtmlElement>,
-    meter_needle: Option<HtmlElement>,
-    meter_sweet: Option<HtmlElement>,
-    steps: [Option<HtmlElement>; 2],
-    labels: [Option<HtmlElement>; 3],
     rim: Option<HtmlElement>,
     menu: Option<HtmlElement>,
     handoff: Option<HtmlElement>,
@@ -88,6 +82,7 @@ struct Meshes {
     sky: GpuMesh,
     aurora: GpuMesh,
     sliders: [GpuMesh; 2],
+    curlers: [GpuMesh; 2],
     standing: [GpuMesh; 2],
     brooms: [GpuMesh; 2],
     snowman: GpuMesh,
@@ -119,6 +114,7 @@ struct AppState {
 
     sim: CurlingSim,
     meter: ThrowMeter,
+    ceremony: DeliveryCeremony,
     mode: Mode,
     flow: MatchFlow,
     planner: Option<Planner>,
@@ -135,6 +131,8 @@ struct AppState {
     cam_pos: Vec3,
     cam_target: Vec3,
     cam_shake: f32,
+    house_peek_toggle: bool,
+    house_peek_hold: bool,
     cheer: [f32; 2],
     sweep_strokes: u32,
     scrub_clock: f32,
@@ -150,7 +148,8 @@ struct AppState {
     last_board_html: String,
     last_board_interactive: bool,
     last_popups_html: String,
-    last_meter_key: Option<(bool, MeterStage, Option<Team>, u8)>,
+    last_aiming_ui: Option<bool>,
+    last_cam_btn_state: Option<(bool, bool)>,
     last_curl: f32,
     last_rim_class: String,
     last_menu_html: String,
@@ -199,41 +198,53 @@ impl AppState {
                 .and_then(|e| e.dyn_into::<HtmlElement>().ok())
         };
 
+        if let Some(body) = document.body() {
+            body.set_class_name("toy-page toy-curling-hud");
+        }
         if let Some(board) = get_el("hud-scoreboard") {
             let _ = board.set_attribute("aria-label", "Curling scoreboard");
         }
-        // Repurpose the shared 4-step meter as a 2-step Aim / Weight meter.
-        for id in ["step-2", "step-3"] {
-            if let Some(el) = get_el(id) {
-                el.set_hidden(true);
-                let _ = el.set_attribute("style", "display:none;");
-            }
-        }
-        if let Some(parent) = get_el("step-0").and_then(|e| e.parent_element()) {
-            parent.set_class_name("meter-steps is-two-step");
+        // Penguin Curling uses in-world 3D path & curler body language instead of the floating meter.
+        if let Some(meter) = get_el("hud-meter") {
+            meter.set_hidden(true);
         }
 
-        // Active-team header bar inside the timing meter (shown in 2-player hot-seat).
-        let mut meter_team = get_el("curling-meter-team");
-        if meter_team.is_none() {
-            if let Some(meter) = get_el("hud-meter") {
-                if let Ok(el) = document.create_element("div") {
-                    let _ = el.set_attribute("id", "curling-meter-team");
-                    let _ = el.set_attribute("class", "curling-meter-team");
-                    if let Ok(html_el) = el.dyn_into::<HtmlElement>() {
-                        html_el.set_hidden(true);
-                        let first = meter.first_child();
-                        let _ = meter.insert_before(&html_el, first.as_ref());
-                        meter_team = Some(html_el);
+        // Compact top-bar camera view button (toggles Hack View <-> House View during aiming).
+        let mut cam_btn = get_el("btn-cam-view");
+        if cam_btn.is_none() {
+            if let Some(fs_btn) = get_el("btn-fullscreen") {
+                if let Some(parent) = fs_btn.parent_element() {
+                    if let Ok(btn) = document.create_element("button") {
+                        let _ = btn.set_attribute("id", "btn-cam-view");
+                        let _ = btn.set_attribute("class", "pill-btn pill-icon");
+                        let _ = btn.set_attribute("type", "button");
+                        let _ = btn.set_attribute("aria-label", "Toggle House View");
+                        let _ = btn.set_attribute("aria-pressed", "false");
+                        let _ = btn.set_attribute(
+                            "title",
+                            "Peek at House / Back to Hack (V or right-click)",
+                        );
+                        btn.set_inner_html(
+                            "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" \
+                             stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
+                             aria-hidden=\"true\">\
+                             <path d=\"M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5Z\"/>\
+                             <circle cx=\"10\" cy=\"10\" r=\"2.4\"/></svg>",
+                        );
+                        if let Ok(html_btn) = btn.dyn_into::<HtmlElement>() {
+                            html_btn.set_hidden(true);
+                            let _ = parent.insert_before(&html_btn, Some(&fs_btn));
+                            cam_btn = Some(html_btn);
+                        }
                     }
                 }
             }
         }
 
-        // Curl pads: two big tap targets above the meter, one per curl direction.
+        // Compact curl direction pills sat cleanly above the slim bottom banner.
         let mut curl_pads = get_el("curl-pads");
         if curl_pads.is_none() {
-            if let Some(parent) = get_el("hud-meter").and_then(|m| m.parent_element()) {
+            if let Some(parent) = get_el("hud-status").and_then(|s| s.parent_element()) {
                 if let Ok(row) = document.create_element("div") {
                     let _ = row.set_attribute("id", "curl-pads");
                     let _ = row.set_attribute("class", "curl-pads");
@@ -275,23 +286,13 @@ impl AppState {
             status: get_el("hud-status"),
             popups: get_el("hud-bubbles"),
             mode_btn: get_el("btn-alley"),
+            cam_btn,
             curl_pads,
             curl_left: get_el("curl-left"),
             curl_right: get_el("curl-right"),
             board: get_el("hud-scoreboard"),
             mute_btn: get_el("btn-mute"),
             reset_btn: get_el("btn-reset"),
-            meter: get_el("hud-meter"),
-            meter_team,
-            meter_track: get_el("meter-track"),
-            meter_needle: get_el("meter-needle"),
-            meter_sweet: get_el("meter-sweet"),
-            steps: [get_el("step-0"), get_el("step-1")],
-            labels: [
-                get_el("meter-left"),
-                get_el("meter-center"),
-                get_el("meter-right"),
-            ],
             rim,
             menu,
             handoff,
@@ -308,6 +309,10 @@ impl AppState {
             sliders: [
                 up(scene::build_slider(Team::Red))?,
                 up(scene::build_slider(Team::Blue))?,
+            ],
+            curlers: [
+                up(scene::build_curler_lunge(Team::Red))?,
+                up(scene::build_curler_lunge(Team::Blue))?,
             ],
             standing: [
                 up(scene::build_standing_penguin(
@@ -339,7 +344,7 @@ impl AppState {
                 pos: Vec3::new(
                     snow_rng.range_f32(-9.0, 9.0),
                     snow_rng.range_f32(0.2, 12.0),
-                    snow_rng.range_f32(-30.0, 4.0),
+                    snow_rng.range_f32(-30.0, 7.0),
                 ),
                 fall_speed: snow_rng.range_f32(0.5, 1.3),
                 drift_phase: snow_rng.range_f32(0.0, TAU),
@@ -364,6 +369,7 @@ impl AppState {
             meshes,
             sim: CurlingSim::new(),
             meter: ThrowMeter::new(),
+            ceremony: DeliveryCeremony::new(),
             mode,
             flow: MatchFlow::new(),
             planner: None,
@@ -375,9 +381,11 @@ impl AppState {
             last_time_ms: None,
             phase_at_ms: 0.0,
             clock: 0.0,
-            cam_pos: Vec3::new(0.0, 10.5, -5.0),
-            cam_target: Vec3::new(0.0, 0.0, -18.5),
+            cam_pos: Vec3::new(0.0, 4.8, 6.2),
+            cam_target: Vec3::new(0.0, 0.0, -5.6),
             cam_shake: 0.0,
+            house_peek_toggle: false,
+            house_peek_hold: false,
             cheer: [0.0; 2],
             sweep_strokes: 0,
             scrub_clock: 0.0,
@@ -392,7 +400,8 @@ impl AppState {
             last_board_html: String::new(),
             last_board_interactive: false,
             last_popups_html: String::new(),
-            last_meter_key: None,
+            last_aiming_ui: None,
+            last_cam_btn_state: None,
             last_curl: 0.0,
             last_rim_class: String::new(),
             last_menu_html: String::new(),
@@ -456,6 +465,9 @@ impl AppState {
         self.sim = CurlingSim::new_with_hammer(hammer);
         self.sim.drain_events();
         self.meter.reset();
+        self.ceremony.clear();
+        self.house_peek_toggle = false;
+        self.house_peek_hold = false;
         self.planner = None;
         self.think_t = 0.0;
         self.sparks.clear();
@@ -483,6 +495,7 @@ impl AppState {
 
     fn open_mode_menu(&mut self) {
         self.flow.open_menu();
+        self.house_peek_hold = false;
         self.audio.set_roll_rumble(0.0, false);
     }
 
@@ -520,6 +533,28 @@ impl AppState {
         self.flow.is_live_play()
             && self.sim.phase == Phase::Aiming
             && !self.is_cpu(self.sim.current)
+            && !self.ceremony.is_delivering()
+    }
+
+    fn house_peek_active(&self) -> bool {
+        self.human_aiming() && (self.house_peek_toggle || self.house_peek_hold)
+    }
+
+    fn toggle_camera_view(&mut self) {
+        if !self.human_aiming() {
+            return;
+        }
+        self.house_peek_toggle = !self.house_peek_toggle;
+        self.audio.play_meter_lock(0);
+    }
+
+    fn start_delivery(&mut self, team: Team, shot: Shot, human: bool) {
+        self.house_peek_toggle = false;
+        self.house_peek_hold = false;
+        self.ceremony.start(team, shot);
+        if human {
+            self.audio.play_meter_lock(2);
+        }
     }
 
     fn flip_curl(&mut self) {
@@ -539,6 +574,8 @@ impl AppState {
         };
         self.last_tap_ms = now_ms;
         self.meter.reset();
+        self.house_peek_toggle = false;
+        self.house_peek_hold = false;
         self.audio.unlock();
         self.audio.play_meter_lock(1);
         self.audio
@@ -574,10 +611,22 @@ impl AppState {
                     return;
                 }
                 match self.meter.tap() {
-                    None => self.audio.play_meter_lock(1),
+                    None => {
+                        self.audio.play_meter_lock(1);
+                        let (_, stone_pos, _) =
+                            hack_ready_pose(self.meter.aim(), 0.0, self.meter.handle);
+                        let col = team_color(self.sim.current);
+                        self.spawn_sparks(
+                            to_world(stone_pos) + Vec3::Y * 0.16,
+                            8,
+                            &[col, [1.0, 0.95, 0.72]],
+                            1.5,
+                            0.9,
+                            7.0,
+                        );
+                    }
                     Some(shot) => {
-                        self.audio.play_meter_lock(3);
-                        self.sim.throw(shot);
+                        self.start_delivery(self.sim.current, shot, true);
                     }
                 }
             }
@@ -597,6 +646,9 @@ impl AppState {
                 if now_ms - self.phase_at_ms > 900.0 {
                     self.sim.next_end();
                     self.meter.reset();
+                    self.ceremony.clear();
+                    self.house_peek_toggle = false;
+                    self.house_peek_hold = false;
                     self.ghosts.clear();
                     self.handle_events(now_ms);
                     if !self.mode.is_two_player() {
@@ -649,6 +701,7 @@ impl AppState {
                 self.handle_primary_tap(now_ms);
             }
             "c" | "C" => self.flip_curl(),
+            "v" | "V" => self.toggle_camera_view(),
             "ArrowLeft" => self.set_curl(-1.0),
             "ArrowRight" => self.set_curl(1.0),
             "1" => self.start_new_match(Mode::CpuRookie),
@@ -711,6 +764,7 @@ impl AppState {
         if !self.flow.is_live_play()
             || self.sim.phase != Phase::Aiming
             || !self.is_cpu(self.sim.current)
+            || self.ceremony.is_delivering()
         {
             self.planner = None;
             self.think_t = 0.0;
@@ -728,11 +782,11 @@ impl AppState {
         }
         self.think_t += dt;
         if let Some(planner) = &mut self.planner {
-            if planner.work(3) && self.think_t > 1.4 {
+            if planner.work(3) && self.think_t > 0.85 {
                 let shot = planner.decide();
                 self.planner = None;
                 self.think_t = 0.0;
-                self.sim.throw(shot);
+                self.start_delivery(self.sim.current, shot, false);
             }
         }
     }
@@ -942,6 +996,34 @@ impl AppState {
         }
         if !self.flow.menu_open {
             self.update_cpu(raw_dt);
+            let ceremony_step = self.ceremony.update(raw_dt);
+            if ceremony_step.push_off {
+                self.audio.play_wood_thump(0.32);
+                self.spawn_sparks(
+                    Vec3::new(0.0, 0.06, 1.15),
+                    10,
+                    &ICE_CHIPS,
+                    1.6,
+                    0.75,
+                    7.5,
+                );
+            }
+            if let Some(shot) = ceremony_step.release {
+                let team = self.sim.current;
+                if !self.is_cpu(team) {
+                    self.audio.play_meter_lock(3);
+                }
+                let col = team_color(team);
+                self.spawn_sparks(
+                    to_world(Vec2::ZERO) + Vec3::Y * 0.14,
+                    12,
+                    &[ICE_CHIPS[0], ICE_CHIPS[1], col],
+                    2.1,
+                    0.9,
+                    7.5,
+                );
+                self.sim.throw(shot);
+            }
             let sim = &mut self.sim;
             self.timestep.advance(raw_dt, |dt| sim.step(dt));
             self.handle_events(now_ms);
@@ -1436,102 +1518,36 @@ impl AppState {
             self.last_curl = self.meter.handle;
         }
 
-        // Aim / Weight meter (only while a human is actively lining up a throw).
-        let meter_visible = self.human_aiming();
-        let stage = self.meter.stage();
-        let meter_team_opt = if self.mode.is_two_player() {
-            Some(self.sim.current)
-        } else {
-            None
-        };
-        let current_stone =
-            STONES_PER_TEAM.saturating_sub(self.sim.stones_left[self.sim.current.index()]) + 1;
-        let meter_key = (meter_visible, stage, meter_team_opt, current_stone);
-        if self.last_meter_key != Some(meter_key) {
+        // Compact curl direction pads (only while a human is lining up a throw).
+        let aiming_ui = self.human_aiming();
+        if self.last_aiming_ui != Some(aiming_ui) {
             if let Some(el) = &self.hud.curl_pads {
-                el.set_hidden(!meter_visible);
+                el.set_hidden(!aiming_ui);
             }
-            if let Some(el) = &self.hud.meter {
-                el.set_hidden(!meter_visible);
-                let stage_cls = match stage {
-                    MeterStage::Aim => "timing-meter stage-dir",
-                    MeterStage::Weight => "timing-meter stage-power",
-                };
-                let team_suffix = match meter_team_opt {
-                    Some(Team::Red) => " is-team-red",
-                    Some(Team::Blue) => " is-team-blue",
-                    None => "",
-                };
-                el.set_class_name(&format!("{stage_cls}{team_suffix}"));
-            }
-            if let Some(team_el) = &self.hud.meter_team {
-                match meter_team_opt {
-                    Some(team) if meter_visible => {
-                        team_el.set_hidden(false);
-                        team_el.set_class_name(if team == Team::Red {
-                            "curling-meter-team is-red"
-                        } else {
-                            "curling-meter-team is-blue"
-                        });
-                        let hammer_tag = if self.sim.hammer == team {
-                            " • HAMMER"
-                        } else {
-                            ""
-                        };
-                        team_el.set_text_content(Some(&format!(
-                            "● {}'s Throw{hammer_tag} — Stone {current_stone}/{STONES_PER_TEAM}",
-                            team.name()
-                        )));
-                    }
-                    _ => {
-                        team_el.set_hidden(true);
-                    }
-                }
-            }
-            if let Some(track) = &self.hud.meter_track {
-                track.set_class_name(match stage {
-                    MeterStage::Aim => "meter-track",
-                    MeterStage::Weight => "meter-track mode-power",
+            self.last_aiming_ui = Some(aiming_ui);
+        }
+
+        // Top-bar House View toggle button (shown while human is aiming).
+        let cam_btn_state = (aiming_ui, self.house_peek_active());
+        if self.last_cam_btn_state != Some(cam_btn_state) {
+            if let Some(btn) = &self.hud.cam_btn {
+                btn.set_hidden(!cam_btn_state.0);
+                btn.set_class_name(if cam_btn_state.1 {
+                    "pill-btn pill-icon is-active"
+                } else {
+                    "pill-btn pill-icon"
                 });
-            }
-            if let Some(sweet) = &self.hud.meter_sweet {
-                let _ = sweet.set_attribute(
-                    "style",
-                    match stage {
-                        MeterStage::Aim => "display:none;",
-                        MeterStage::Weight => "left:47%;width:13%;",
+                let _ = btn.set_attribute("aria-pressed", if cam_btn_state.1 { "true" } else { "false" });
+                let _ = btn.set_attribute(
+                    "aria-label",
+                    if cam_btn_state.1 {
+                        "Back to Hack View"
+                    } else {
+                        "Peek at House View"
                     },
                 );
             }
-            let step_text = ["1 AIM", "2 WEIGHT"];
-            for (i, el) in self.hud.steps.iter().enumerate() {
-                let Some(el) = el else { continue };
-                el.set_text_content(Some(step_text[i]));
-                let active = (i == 0) == (stage == MeterStage::Aim);
-                el.set_class_name(if active {
-                    "meter-step is-active"
-                } else if i == 0 {
-                    "meter-step is-done"
-                } else {
-                    "meter-step"
-                });
-            }
-            let label_text = match stage {
-                MeterStage::Aim => ["LEFT", "CENTRE", "RIGHT"],
-                MeterStage::Weight => ["GUARD", "DRAW", "TAKEOUT"],
-            };
-            for (el, text) in self.hud.labels.iter().zip(label_text) {
-                if let Some(el) = el {
-                    el.set_text_content(Some(text));
-                }
-            }
-            self.last_meter_key = Some(meter_key);
-        }
-        if meter_visible {
-            if let Some(needle) = &self.hud.meter_needle {
-                let pct = (self.meter.needle() * 100.0).clamp(1.0, 99.0);
-                let _ = needle.set_attribute("style", &format!("left: {pct:.1}%;"));
-            }
+            self.last_cam_btn_state = Some(cam_btn_state);
         }
 
         // Bottom status banner (hidden cleanly while modal overlays are open).
@@ -1555,6 +1571,12 @@ impl AppState {
         let who = self.team_label(sim.current);
         let status_text = if hide_status {
             String::new()
+        } else if self.ceremony.is_delivering() {
+            if self.is_cpu(sim.current) {
+                "CPU delivering from the hack…".to_string()
+            } else {
+                "Out of the hack — get ready to sweep!".to_string()
+            }
         } else {
             match sim.phase {
                 Phase::Aiming if self.is_cpu(sim.current) => {
@@ -1562,15 +1584,20 @@ impl AppState {
                 }
                 Phase::Aiming => {
                     let stone = STONES_PER_TEAM - sim.stones_left[sim.current.index()] + 1;
-                    let lead = if self.mode.skill().is_some() {
-                        format!("Your stone {stone}/{STONES_PER_TEAM}")
+                    let hammer_tag = if self.mode.is_two_player() && sim.hammer == sim.current {
+                        " ★"
                     } else {
-                        format!("{who} • Stone {stone}/{STONES_PER_TEAM}")
+                        ""
+                    };
+                    let lead = if self.mode.skill().is_some() {
+                        format!("Stone {stone}/{STONES_PER_TEAM}")
+                    } else {
+                        format!("{who}{hammer_tag} • Stone {stone}/{STONES_PER_TEAM}")
                     };
                     match self.meter.stage() {
-                        MeterStage::Aim if self.compact => format!("{lead} • Tap the ice to lock AIM"),
-                        MeterStage::Aim => format!("{lead} • Tap the ice to lock AIM • ← → pick curl"),
-                        MeterStage::Weight => format!("{lead} • Tap to set WEIGHT, then sweep!"),
+                        MeterStage::Aim if self.compact => format!("{lead} • Tap to lock AIM"),
+                        MeterStage::Aim => format!("{lead} • Tap to lock AIM • V peeks house"),
+                        MeterStage::Weight => format!("{lead} • Tap to release!"),
                     }
                 }
                 Phase::Sliding | Phase::Settling => {
@@ -1691,17 +1718,62 @@ impl AppState {
                 Vec3::new(0.0, -0.35, -18.6).lerp(Vec3::new(0.0, -0.5, -17.5), portrait),
             );
         }
+
+        // Low, over-the-shoulder curling ceremony camera while lunging out of the hack.
+        if let Some(pose) = self.ceremony.pose() {
+            if pose.pre_release {
+                let p = pose.release_progress;
+                let side = -pose.shot.handle.signum() * 0.68 * (1.0 - 0.35 * p);
+                let land_pos = Vec3::new(side, 2.15 + 0.28 * p, 5.65 - 1.10 * p);
+                let land_tgt = Vec3::new(pose.shot.aim * 3.6, 0.22, -2.5 - 2.0 * p);
+                let port_pos = Vec3::new(side * 0.55, 3.10 + 0.32 * p, 6.90 - 1.15 * p);
+                let port_tgt = Vec3::new(pose.shot.aim * 2.4, 0.22, -2.5 - 2.0 * p);
+                return (land_pos.lerp(port_pos, portrait), land_tgt.lerp(port_tgt, portrait));
+            }
+        }
+
         match self.sim.phase {
+            Phase::Aiming => {
+                if self.house_peek_active() {
+                    return (house_pos, house_tgt);
+                }
+                // Behind-the-hack view: frames the entire poised curler, hack & saucer cleanly
+                // above the compact bottom controls with the full sheet and house ahead.
+                let aim_lean = if self.human_aiming() {
+                    self.meter.aim()
+                } else {
+                    0.0
+                };
+                let weight_lift = if self.human_aiming() && self.meter.stage() == MeterStage::Weight
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+                let land_pos = Vec3::new(
+                    side_lean * 0.45 + aim_lean * 1.4,
+                    4.50 + 0.60 * weight_lift,
+                    7.65 + 0.25 * weight_lift,
+                );
+                let land_tgt = Vec3::new(aim_lean * 3.8, 0.04, -3.4 - 0.30 * weight_lift);
+                let port_pos = Vec3::new(
+                    side_lean * 0.35 + aim_lean * 0.9,
+                    5.60 + 0.70 * weight_lift,
+                    8.90 + 0.30 * weight_lift,
+                );
+                let port_tgt = Vec3::new(aim_lean * 2.5, 0.04, -3.6 - 0.40 * weight_lift);
+                (land_pos.lerp(port_pos, portrait), land_tgt.lerp(port_tgt, portrait))
+            }
             Phase::Sliding => match self.sim.sweepable() {
                 Some(b) => {
                     let w = to_world(b.pos);
-                    let blend = smoothstep(6.0, 13.5, b.pos.y);
+                    let blend = smoothstep(6.5, 14.0, b.pos.y);
                     let pos = Vec3::new(
                         w.x * 0.5,
-                        2.7 + portrait * 1.6,
-                        w.z + 4.8 + portrait * 2.2,
+                        2.55 + portrait * 1.5,
+                        w.z + 4.4 + portrait * 1.9,
                     );
-                    let tgt = Vec3::new(w.x * 0.7, 0.1, w.z - 4.2);
+                    let tgt = Vec3::new(w.x * 0.7, 0.12, w.z - 4.4);
                     (pos.lerp(house_pos, blend), tgt.lerp(house_tgt, blend))
                 }
                 None => (house_pos, house_tgt),
@@ -1737,7 +1809,14 @@ impl AppState {
         let t = self.clock;
 
         let (want_pos, want_tgt) = self.desired_camera(aspect);
-        let k = (1.0 - (-3.4 * raw_dt).exp()).clamp(0.0, 1.0);
+        let cam_rate = if self.ceremony.is_delivering() {
+            6.2
+        } else if self.sim.phase == Phase::Sliding {
+            5.0
+        } else {
+            4.2
+        };
+        let k = (1.0 - (-cam_rate * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_pos += (want_pos - self.cam_pos) * k;
         self.cam_target += (want_tgt - self.cam_target) * k;
         let shake = if self.cam_shake > 0.002 {
@@ -1763,9 +1842,22 @@ impl AppState {
         let tee = to_world(Vec2::new(0.0, TEE_Y));
         let glow_pulse = 0.5 + 0.5 * (t * 1.6).sin();
         let active_2p = self.active_2p_team();
-        let follow_light = match self.sim.sweepable() {
-            Some(b) => (to_world(b.pos) + Vec3::new(0.0, 1.1, -0.6), [0.55, 0.60, 0.70]),
-            None => match active_2p {
+        let at_hack_view = self.ceremony.is_delivering()
+            || (self.sim.phase == Phase::Aiming
+                && !self.house_peek_active()
+                && !self.flow.is_handoff_active()
+                && (!self.flow.menu_open || self.flow.has_started));
+        let follow_light = if let Some(b) = self.sim.sweepable() {
+            (to_world(b.pos) + Vec3::new(0.0, 1.1, -0.6), [0.55, 0.60, 0.70])
+        } else if at_hack_view {
+            let tint = match active_2p {
+                Some(Team::Red) => [1.0, 0.62, 0.58],
+                Some(Team::Blue) => [0.58, 0.82, 1.0],
+                None => [0.95, 0.82, 0.62],
+            };
+            (Vec3::new(0.0, 2.3, 0.9), tint)
+        } else {
+            match active_2p {
                 Some(Team::Red) => (
                     Vec3::new(-1.8, 2.6, -(TEE_Y - 1.5)),
                     [0.95, 0.34, 0.38],
@@ -1775,7 +1867,7 @@ impl AppState {
                     [0.30, 0.62, 1.0],
                 ),
                 None => (Vec3::new(0.0, 2.4, -(TEE_Y + 3.0)), [0.60, 0.42, 0.24]),
-            },
+            }
         };
         let lx = SHEET_HALF_W + 0.42;
         let env = LightingEnv {
@@ -1896,6 +1988,49 @@ impl AppState {
             }
         }
 
+        // Compute the live human preview early so both the skip and the path ribbon can use it.
+        let human_preview = if self.human_aiming() {
+            Some(self.sim.predict(self.meter.current_shot()))
+        } else {
+            None
+        };
+
+        // Team Skip behind the house calling the line with a broom.
+        if !matches!(self.sim.phase, Phase::EndOver | Phase::GameOver)
+            && (!self.flow.menu_open || self.flow.has_started)
+        {
+            let skip_team = self
+                .ceremony
+                .pose()
+                .map(|p| p.team)
+                .or_else(|| self.sim.delivered_body().and_then(|b| b.team()))
+                .unwrap_or(self.sim.current);
+            let skip_x = if let Some(preview) = &human_preview {
+                let end = *preview.points.last().unwrap_or(&Vec2::ZERO);
+                (end.x * 0.55).clamp(-1.45, 1.45)
+            } else {
+                (t * 0.9).sin() * 0.25
+            };
+            let skip_hop = if self.sim.phase == Phase::Sliding {
+                (t * 10.0).sin().abs() * 0.10
+            } else {
+                (t * 3.0).sin().abs() * 0.02
+            };
+            let skip_base = Mat4::from_translation(
+                to_world(Vec2::new(skip_x, BACK_Y + 0.72)) + Vec3::Y * skip_hop,
+            ) * Mat4::from_rotation_y(std::f32::consts::PI);
+            let skip_mesh = &m.standing[skip_team.index()];
+            r.draw_shadow(skip_mesh, skip_base, 0.0);
+            r.draw_mesh(skip_mesh, skip_base, white, 0.25, 0.08);
+            let tap = if self.sim.phase == Phase::Aiming {
+                (t * 5.5).sin().abs() * 0.06
+            } else {
+                0.0
+            };
+            let skip_broom = skip_base * Mat4::from_translation(Vec3::new(0.12, tap, 0.0));
+            r.draw_mesh(&m.brooms[skip_team.index()], skip_broom, white, 0.2, 0.12);
+        }
+
         // Stones (belly-sliding penguins) and snowmen.
         let shot_team = self.sim.house_count();
         for b in self.sim.bodies.iter().filter(|b| b.in_play) {
@@ -1927,6 +2062,71 @@ impl AppState {
             }
         }
 
+        // Delivering curler penguin & poised stone at the hack (aiming, backswing, lunge, release & follow-through).
+        let mut ready_stone_pos: Option<Vec2> = None;
+        if let Some(pose) = self.ceremony.pose() {
+            let ti = pose.team.index();
+            if pose.lunge >= 0.35 {
+                let crouch_y = -0.045 * pose.crouch;
+                let lean = (1.0 - pose.lunge) * 0.16 - 0.08 * pose.crouch;
+                let model = Mat4::from_translation(to_world(pose.thrower_pos) + Vec3::Y * crouch_y)
+                    * Mat4::from_rotation_y(-pose.thrower_yaw)
+                    * Mat4::from_rotation_x(lean);
+                r.draw_shadow(&m.curlers[ti], model, 0.0);
+                r.draw_mesh(&m.curlers[ti], model, white, 0.30, 0.07);
+            } else {
+                let hop = (t * 11.0).sin().abs() * 0.09 * pose.salute;
+                let base = Mat4::from_translation(to_world(pose.thrower_pos) + Vec3::Y * hop)
+                    * Mat4::from_rotation_y(-pose.thrower_yaw);
+                r.draw_shadow(&m.standing[ti], base, 0.0);
+                r.draw_mesh(&m.standing[ti], base, white, 0.25, 0.07);
+                let wave = Mat4::from_rotation_x(0.45 * pose.salute + 0.18 * (t * 12.0).sin() * pose.salute);
+                r.draw_mesh(&m.brooms[ti], base * wave, white, 0.2, 0.10);
+            }
+            if let Some((stone_pos, stone_ang)) = pose.held_stone {
+                let model = Self::body_model(stone_pos, stone_ang);
+                r.draw_shadow(&m.sliders[ti], model, 0.0);
+                r.draw_mesh(&m.sliders[ti], model, white, 0.5, 0.08);
+            }
+        } else if self.sim.phase == Phase::Aiming
+            && self.sim.stones_left[self.sim.current.index()] > 0
+            && (!self.flow.menu_open || self.flow.has_started)
+        {
+            let team = self.sim.current;
+            let ti = team.index();
+            let (aim, backswing, handle) = if self.human_aiming() {
+                let bs = if self.meter.stage() == MeterStage::Weight {
+                    self.meter.power()
+                } else {
+                    0.0
+                };
+                (self.meter.aim(), bs, self.meter.handle)
+            } else if self.is_cpu(team) {
+                let cpu_aim = (t * 2.2).sin() * 0.05;
+                let cpu_bs = smoothstep(0.25, 0.85, self.think_t) * 0.45;
+                (cpu_aim, cpu_bs, 1.0)
+            } else {
+                (0.0, 0.0, self.meter.handle)
+            };
+            let (thrower_pos, stone_pos, stone_ang) = hack_ready_pose(aim, backswing, handle);
+            ready_stone_pos = Some(stone_pos);
+
+            // Curler poised in the hack: gently breathing in Aim, crouching deeper as Weight pulls back.
+            let breathe = (t * 3.4).sin() * 0.015 * (1.0 - backswing);
+            let pitch = 0.22 * (1.0 - backswing) - 0.08 * backswing;
+            let curler_model = Mat4::from_translation(to_world(thrower_pos) + Vec3::Y * breathe)
+                * Mat4::from_rotation_y(-aim)
+                * Mat4::from_rotation_x(pitch);
+            r.draw_shadow(&m.curlers[ti], curler_model, 0.0);
+            r.draw_mesh(&m.curlers[ti], curler_model, white, 0.30, 0.07);
+
+            // Penguin-stone waiting in front of the curler, rocking subtly to hint at its curl handle.
+            let curl_hint_wiggle = (t * 4.4).sin() * 0.045 * handle.signum();
+            let stone_model = Self::body_model(stone_pos, stone_ang + curl_hint_wiggle);
+            r.draw_shadow(&m.sliders[ti], stone_model, 0.0);
+            r.draw_mesh(&m.sliders[ti], stone_model, white, 0.5, 0.09);
+        }
+
         // Stones and snowmen tumbling out of play.
         for g in &self.ghosts {
             let frac = (g.ttl / g.max_ttl).clamp(0.0, 1.0);
@@ -1941,17 +2141,22 @@ impl AppState {
             r.draw_mesh(mesh, model, white, 0.3, 0.0);
         }
 
-        // Sweepers shuffle along just ahead of the gliding stone, scrubbing when told to.
+        // Sweepers: wait poised beside the delivery lane during aim/ceremony, then glide in to scrub.
         if let Some(b) = self.sim.sweepable() {
             if let Some(team) = b.team() {
                 let dir = b.vel.normalize_or_zero();
                 let perp = Vec2::new(dir.y, -dir.x);
                 let level = self.sim.sweep_level;
+                let join = smoothstep(0.0, 2.6, b.pos.y);
                 for (k, side) in [(0, -1.0_f32), (1, 1.0)] {
                     let ahead = 0.86 + k as f32 * 0.3;
-                    let p = b.pos + dir * ahead + perp * (side * 0.44);
+                    let ready_p = Vec2::new(side * 1.18, 2.25 + k as f32 * 0.55);
+                    let escort_p = b.pos + dir * ahead + perp * (side * 0.44);
+                    let p = ready_p.lerp(escort_p, join);
                     let facing = to_world(-perp * side);
-                    let yaw = (-facing.x).atan2(-facing.z);
+                    let escort_yaw = (-facing.x).atan2(-facing.z);
+                    let ready_yaw = side * 1.15;
+                    let yaw = ready_yaw + (escort_yaw - ready_yaw) * join;
                     let bob = (t * 15.0 + k as f32 * 1.6).sin().abs() * 0.035;
                     let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob)
                         * Mat4::from_rotation_y(yaw);
@@ -1963,11 +2168,30 @@ impl AppState {
                     r.draw_mesh(&m.brooms[team.index()], broom, white, 0.2, 0.1);
                 }
             }
+        } else if (self.sim.phase == Phase::Aiming || self.ceremony.is_delivering())
+            && (!self.flow.menu_open || self.flow.has_started)
+            && !self.flow.is_handoff_active()
+        {
+            let team = self
+                .ceremony
+                .pose()
+                .map(|p| p.team)
+                .unwrap_or(self.sim.current);
+            let ti = team.index();
+            let lean_in = if self.ceremony.is_delivering() { 0.14 } else { 0.0 };
+            for (k, side) in [(0, -1.0_f32), (1, 1.0)] {
+                let p = Vec2::new(side * (1.18 - lean_in), 2.25 + k as f32 * 0.55);
+                let bob = (t * 5.0 + k as f32 * 1.8).sin().abs() * 0.02;
+                let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob)
+                    * Mat4::from_rotation_y(side * 1.15);
+                r.draw_shadow(&m.standing[ti], base, 0.0);
+                r.draw_mesh(&m.standing[ti], base, white, 0.25, 0.05);
+                r.draw_mesh(&m.brooms[ti], base, white, 0.2, 0.09);
+            }
         }
 
-        // Live path preview for the human thrower.
-        if self.human_aiming() {
-            let preview = self.sim.predict(self.meter.current_shot());
+        // Live path preview for the human thrower (replaces the old floating 2D timing meter).
+        if let Some(preview) = human_preview {
             let end = *preview.points.last().unwrap_or(&Vec2::ZERO);
             let in_house = end.distance(Vec2::new(0.0, TEE_Y)) <= HOUSE_R + STONE_R;
             let tint = match preview.outcome {
@@ -1977,10 +2201,15 @@ impl AppState {
                 PreviewOutcome::Stops if end.y - STONE_R < HOG_Y => [1.0, 0.30, 0.34],
                 PreviewOutcome::Stops => [1.0, 0.86, 0.30],
             };
-            // Solid bright ribbon over a wider dark casing, so it reads on pale ice.
+            let is_weight = self.meter.stage() == MeterStage::Weight;
+            // Solid bright ribbon over a wider dark casing, emerging directly from the poised stone.
             let casing = [0.03, 0.07, 0.17];
-            let pts = &preview.points;
-            for (width, lift, color) in [(2.6, 0.0, casing), (1.35, 0.008, tint)] {
+            let mut pts = Vec::with_capacity(preview.points.len() + 1);
+            if let Some(sp) = ready_stone_pos {
+                pts.push(sp);
+            }
+            pts.extend_from_slice(&preview.points);
+            for (width, lift, color) in [(2.7, 0.0, casing), (1.45, 0.008, tint)] {
                 for i in 0..pts.len().saturating_sub(1) {
                     let (p0, p1) = (to_world(pts[i]), to_world(pts[i + 1]));
                     let delta = p1 - p0;
@@ -1994,13 +2223,17 @@ impl AppState {
                     r.draw_mesh(&m.dash, model, color, 0.0, 0.95);
                 }
             }
-            let pulse = if preview.outcome == PreviewOutcome::Hits {
-                1.15 + 0.2 * (t * 13.0).sin()
-            } else {
-                1.0 + 0.06 * (t * 6.0).sin()
-            };
+            let base_scale = if is_weight { 1.18 } else { 1.0 };
+            let pulse = base_scale
+                * if preview.outcome == PreviewOutcome::Hits {
+                    1.15 + 0.2 * (t * 13.0).sin()
+                } else if in_house && is_weight {
+                    1.08 + 0.10 * (t * 8.0).sin()
+                } else {
+                    1.0 + 0.06 * (t * 6.0).sin()
+                };
             let at = to_world(end);
-            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(pulse * 1.16, 1.0, pulse * 1.16));
+            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(pulse * 1.18, 1.0, pulse * 1.18));
             r.draw_mesh(&m.ring, model, casing, 0.0, 0.95);
             let model = Mat4::from_translation(at + Vec3::Y * 0.012) * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
             r.draw_mesh(&m.ring, model, tint, 0.0, 0.95);
@@ -2105,11 +2338,40 @@ pub fn run() -> Result<(), String> {
             ev.prevent_default();
             if ev.button() == 0 {
                 st.borrow_mut().handle_primary_tap(now_ms());
+            } else if ev.button() == 2 {
+                let mut s = st.borrow_mut();
+                if s.human_aiming() {
+                    s.house_peek_hold = true;
+                }
             }
         });
         canvas
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            if ev.button() == 2 {
+                st.borrow_mut().house_peek_hold = false;
+            }
+        });
+        window
+            .add_event_listener_with_callback("pointerup", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointerup bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
+            st.borrow_mut().house_peek_hold = false;
+        });
+        window
+            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("blur bind failed: {e:?}"))?;
         cb.forget();
     }
 
@@ -2205,6 +2467,7 @@ pub fn run() -> Result<(), String> {
         Ok(())
     };
     bind_button("btn-alley", AppState::open_mode_menu)?;
+    bind_button("btn-cam-view", AppState::toggle_camera_view)?;
     bind_button("curl-left", |s: &mut AppState| s.set_curl(-1.0))?;
     bind_button("curl-right", |s: &mut AppState| s.set_curl(1.0))?;
     bind_button("btn-reset", AppState::new_game)?;

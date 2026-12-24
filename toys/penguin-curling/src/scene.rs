@@ -155,21 +155,27 @@ pub fn build_markings() -> MeshData {
 
     let line = [0.16, 0.30, 0.56];
     let w = SHEET_HALF_W * 2.0;
-    // Tee, back and centre lines.
+    // Tee, back, hack, release and centre lines.
     mb.add_box(Vec3::new(0.0, 0.008, -TEE_Y), Vec3::new(w, 0.002, 0.035), line);
     mb.add_box(Vec3::new(0.0, 0.008, -BACK_Y), Vec3::new(w, 0.002, 0.05), line);
+    let hack_z = 1.12;
+    let center_len = BACK_Y + hack_z;
     mb.add_box(
-        Vec3::new(0.0, 0.008, -(BACK_Y * 0.5)),
-        Vec3::new(0.03, 0.002, BACK_Y),
+        Vec3::new(0.0, 0.008, -(BACK_Y - hack_z) * 0.5),
+        Vec3::new(0.03, 0.002, center_len),
         line,
     );
+    // Subtle release line at y = 0 where the curler twists and lets go of the stone.
+    mb.add_box(Vec3::new(0.0, 0.008, 0.0), Vec3::new(w, 0.002, 0.055), [0.34, 0.62, 0.88]);
+    // Hack line behind the release point.
+    mb.add_box(Vec3::new(0.0, 0.008, hack_z), Vec3::new(w, 0.002, 0.04), line);
     // Hog line: bold candy red, stones must fully cross it.
     mb.add_box(Vec3::new(0.0, 0.008, -HOG_Y), Vec3::new(w, 0.002, 0.14), CANDY_RED);
-    // Hack marks at the release point.
+    // Hack footholds where the delivering penguin pushes off.
     for side in [-1.0_f32, 1.0] {
         mb.add_box(
-            Vec3::new(side * 0.22, 0.02, 0.55),
-            Vec3::new(0.18, 0.04, 0.3),
+            Vec3::new(side * 0.24, 0.025, hack_z),
+            Vec3::new(0.18, 0.05, 0.32),
             COAL,
         );
     }
@@ -265,12 +271,14 @@ pub fn build_surroundings() -> MeshData {
     mb.add_box(igloo + Vec3::new(0.0, 0.5, 2.2), Vec3::new(1.2, 1.0, 1.0), SNOW_WHITE);
     mb.add_box(igloo + Vec3::new(0.0, 0.42, 2.72), Vec3::new(0.7, 0.84, 0.05), [1.0, 0.78, 0.36]);
 
-    // Lantern posts flanking the house, strung with fairy lights.
+    // Lantern posts flanking the house and the hack delivery zone, strung with fairy lights.
     for (x, z) in [
         (-(SHEET_HALF_W + 0.42), -(TEE_Y - 3.4)),
         (SHEET_HALF_W + 0.42, -(TEE_Y - 3.4)),
         (-(SHEET_HALF_W + 0.42), -(TEE_Y + 2.6)),
         (SHEET_HALF_W + 0.42, -(TEE_Y + 2.6)),
+        (-(SHEET_HALF_W + 0.42), 1.15),
+        (SHEET_HALF_W + 0.42, 1.15),
     ] {
         let base = Vec3::new(x, 0.0, z);
         for k in 0..6 {
@@ -431,6 +439,79 @@ pub fn build_standing_penguin(scarf: [f32; 3], hat: Option<Team>) -> MeshData {
     if let Some(team) = hat {
         add_team_hat(&mut mb, head, 0.125, team);
     }
+    mb.build()
+}
+
+/// Delivering penguin in the classic low one-leg curling lunge: front foot sliding, back foot
+/// trailed behind, right flipper reaching forward to guide/twist the saucer, left flipper
+/// holding a stabilizer broom gliding along the ice. Faces -Z, origin on the ice under center.
+pub fn build_curler_lunge(team: Team) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let scarf = team_color(team);
+
+    // Forward-pitched torso in a low curling glide.
+    let mut torso = MeshBuilder::new();
+    torso.add_icosphere_colored(Vec3::ZERO, 1.0, 1, |d| {
+        if d.z < -0.22 && d.y < 0.55 {
+            PENGUIN_BELLY
+        } else {
+            PENGUIN_DARK
+        }
+    });
+    let torso_xf = Mat4::from_translation(Vec3::new(0.0, 0.24, 0.04))
+        * Mat4::from_rotation_x(-0.62)
+        * Mat4::from_scale(Vec3::new(0.175, 0.25, 0.165));
+    mb.add_mesh(&torso.build(), torso_xf);
+
+    // Front sliding foot planted flat on the ice.
+    mb.add_box(Vec3::new(-0.07, 0.024, -0.10), Vec3::new(0.095, 0.045, 0.16), BEAK);
+    // Trailing hack leg & foot stretched sleekly behind.
+    let trail_leg = Mat4::from_translation(Vec3::new(0.07, 0.11, 0.28))
+        * Mat4::from_rotation_x(-1.12);
+    mb.add_box_transformed(trail_leg, Vec3::new(0.085, 0.26, 0.09), PENGUIN_DARK);
+    let trail_foot = Mat4::from_translation(Vec3::new(0.07, 0.036, 0.45))
+        * Mat4::from_rotation_x(-0.22);
+    mb.add_box_transformed(trail_foot, Vec3::new(0.095, 0.042, 0.15), BEAK);
+
+    // Right flipper extended forward to push & twist the curling saucer.
+    let push_flipper = Mat4::from_translation(Vec3::new(0.12, 0.22, -0.22))
+        * Mat4::from_rotation_x(-1.18)
+        * Mat4::from_rotation_y(-0.24);
+    mb.add_box_transformed(push_flipper, Vec3::new(0.055, 0.26, 0.10), PENGUIN_DARK);
+
+    // Left flipper braced out to the side on a curling stabilizer broom.
+    let brace_flipper = Mat4::from_translation(Vec3::new(-0.22, 0.24, -0.04))
+        * Mat4::from_rotation_z(-0.78)
+        * Mat4::from_rotation_x(-0.25);
+    mb.add_box_transformed(brace_flipper, Vec3::new(0.05, 0.24, 0.10), PENGUIN_DARK);
+
+    // Stabilizer broom held in the left flipper, trailing lightly on the ice.
+    let from = Vec3::new(-0.26, 0.26, -0.12);
+    let to = Vec3::new(-0.46, 0.045, 0.46);
+    let dir = to - from;
+    let len = dir.length();
+    let yaw = (-dir.x).atan2(-dir.z);
+    let horiz = (dir.x * dir.x + dir.z * dir.z).sqrt();
+    let pitch = dir.y.atan2(horiz);
+    let shaft_xf = Mat4::from_translation((from + to) * 0.5)
+        * Mat4::from_rotation_y(yaw)
+        * Mat4::from_rotation_x(pitch);
+    mb.add_box_transformed(shaft_xf, Vec3::new(0.028, 0.028, len), [0.78, 0.60, 0.36]);
+    mb.add_box(Vec3::new(-0.47, 0.036, 0.48), Vec3::new(0.22, 0.06, 0.09), scarf);
+    mb.add_box(Vec3::new(-0.47, 0.010, 0.48), Vec3::new(0.20, 0.016, 0.075), SNOW_WHITE);
+
+    // Scarf collar + trailing scarf tail streaming back over the shoulder.
+    let neck = Mat4::from_translation(Vec3::new(0.0, 0.34, -0.11)) * Mat4::from_rotation_x(-0.45);
+    mb.add_cylinder_transformed(neck, 0.13, 0.12, 0.06, 8, scarf);
+    let tail = Mat4::from_translation(Vec3::new(0.09, 0.35, 0.10))
+        * Mat4::from_rotation_x(-1.25)
+        * Mat4::from_rotation_z(-0.18);
+    mb.add_box_transformed(tail, Vec3::new(0.055, 0.24, 0.032), scarf);
+
+    // Head lifted forward, eyes fixed on the house.
+    let head = Vec3::new(0.0, 0.47, -0.20);
+    add_penguin_head(&mut mb, head, 0.125);
+    add_team_hat(&mut mb, head, 0.125, team);
     mb.build()
 }
 

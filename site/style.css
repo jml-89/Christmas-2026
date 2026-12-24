@@ -1698,4 +1698,61 @@ body {
   }
 }
 
+/* --- Penguin Curling: Decluttered Bottom HUD (in-world 3D path & curler replace floating meter) --- */
+.toy-curling-hud .timing-meter {
+  display: none !important;
+}
 
+.toy-curling-hud .toy-bottom-hud {
+  bottom: calc(0.65rem + env(safe-area-inset-bottom, 0px));
+  width: min(380px, calc(100vw - 1.4rem));
+  gap: 0.38rem;
+}
+
+.toy-curling-hud .curl-pads {
+  width: auto;
+  justify-content: center;
+  gap: 0.42rem;
+}
+
+.toy-curling-hud .curl-pad {
+  flex: 0 0 auto;
+  min-height: 2.25rem;
+  padding: 0.28rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  gap: 0.34rem;
+  background: rgba(8, 16, 29, 0.76);
+  border: 1.5px solid rgba(255, 255, 255, 0.20);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.36);
+}
+
+.toy-curling-hud .curl-pad.is-active {
+  background: var(--gold);
+  border-color: #ffffff;
+  color: #1a1204;
+  box-shadow: 0 0 14px rgba(246, 196, 83, 0.55), 0 6px 16px rgba(0, 0, 0, 0.36);
+}
+
+.toy-curling-hud .curl-pad svg {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.toy-curling-hud .hud-banner {
+  padding: 0.36rem 0.88rem;
+  font-size: 0.78rem;
+  background: rgba(7, 13, 24, 0.76);
+  border-width: 1px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+
+.toy-curling-hud .hud-banner[hidden] {
+  display: none;
+}
+
+.toy-curling-hud #btn-cam-view.is-active {
+  border-color: rgba(246, 196, 83, 0.65);
+  color: var(--gold);
+  background: rgba(246, 196, 83, 0.16);
+}

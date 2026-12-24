@@ -6,7 +6,7 @@
 use glam::Vec2;
 
 pub const SHEET_HALF_W: f32 = 2.3;
-pub const SHEET_START_Y: f32 = -1.6;
+pub const SHEET_START_Y: f32 = -2.2;
 pub const SHEET_END_Y: f32 = 23.6;
 pub const HOG_Y: f32 = 12.0;
 pub const TEE_Y: f32 = 20.0;
