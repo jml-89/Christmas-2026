@@ -1387,7 +1387,7 @@ impl SiegeSim {
             return;
         }
         self.path_tick += 1;
-        if self.path_tick % PATH_SAMPLE_SUBSTEPS != 0 {
+        if !self.path_tick.is_multiple_of(PATH_SAMPLE_SUBSTEPS) {
             return;
         }
         if let Some(p) = self.projectiles.iter().find(|p| p.active && !p.resting) {
@@ -3731,12 +3731,8 @@ fn sat_obb_obb_manifold(a: &BlockBody, b: &BlockBody) -> Option<ContactManifold>
     let side_c_pos = ref_side_axis.dot(ref_face_center) + ref_extent_s;
     let side_c_neg = -ref_side_axis.dot(ref_face_center) + ref_extent_s;
 
-    let Some(clipped1) = clip_segment_to_plane(inc_seg, ref_side_axis, side_c_pos) else {
-        return None;
-    };
-    let Some(clipped2) = clip_segment_to_plane(clipped1, -ref_side_axis, side_c_neg) else {
-        return None;
-    };
+    let clipped1 = clip_segment_to_plane(inc_seg, ref_side_axis, side_c_pos)?;
+    let clipped2 = clip_segment_to_plane(clipped1, -ref_side_axis, side_c_neg)?;
 
     let mut points = [Vec2::ZERO; 2];
     let mut pens = [0.0_f32; 2];
