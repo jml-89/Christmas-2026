@@ -1,6 +1,7 @@
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec3};
 
+use crate::ammo::{AmmoKind, SPLITTER_FRAGMENT};
 use crate::sim::{BOMB_RADIUS, CATAPULT_PIVOT, SNOWBALL_RADIUS};
 
 const SNOW_WHITE: [f32; 3] = [0.92, 0.96, 1.0];
@@ -10,8 +11,9 @@ const WOOD_MID: [f32; 3] = [0.54, 0.34, 0.18];
 const GINGER: [f32; 3] = [0.70, 0.42, 0.19];
 const GINGER_DARK: [f32; 3] = [0.52, 0.29, 0.12];
 const ICING: [f32; 3] = [0.98, 0.96, 0.94];
-const ICE_PALE: [f32; 3] = [0.64, 0.91, 1.0];
-const ICE_DEEP: [f32; 3] = [0.36, 0.72, 0.95];
+const ICE_PALE: [f32; 3] = [0.42, 0.86, 1.0];
+const ICE_DEEP: [f32; 3] = [0.12, 0.50, 0.92];
+const ICE_GLINT: [f32; 3] = [0.86, 0.98, 1.0];
 const CANDY_RED: [f32; 3] = [0.90, 0.16, 0.22];
 const CANDY_WHITE: [f32; 3] = [0.98, 0.98, 0.99];
 const FRUITCAKE_DARK: [f32; 3] = [0.28, 0.18, 0.24];
@@ -19,8 +21,13 @@ const FRUITCAKE_TRIM: [f32; 3] = [0.38, 0.26, 0.32];
 const GEM_RUBY: [f32; 3] = [0.92, 0.18, 0.32];
 const GEM_EMERALD: [f32; 3] = [0.16, 0.78, 0.46];
 const GEM_AMBER: [f32; 3] = [0.96, 0.70, 0.16];
-const MARSH_CREAM: [f32; 3] = [0.99, 0.93, 0.94];
-const MARSH_BLUSH: [f32; 3] = [0.98, 0.78, 0.84];
+const MARSH_CREAM: [f32; 3] = [1.0, 0.72, 0.82];
+const MARSH_BLUSH: [f32; 3] = [0.96, 0.46, 0.66];
+const MARSH_SUGAR: [f32; 3] = [1.0, 0.93, 0.95];
+const ROCK_DARK: [f32; 3] = [0.26, 0.30, 0.38];
+const ROCK_MID: [f32; 3] = [0.36, 0.41, 0.50];
+const MINT: [f32; 3] = [0.56, 0.94, 0.74];
+const MINT_DEEP: [f32; 3] = [0.22, 0.72, 0.50];
 const PINE_DARK: [f32; 3] = [0.10, 0.36, 0.22];
 const PINE_MID: [f32; 3] = [0.15, 0.48, 0.29];
 const GOLD: [f32; 3] = [0.98, 0.78, 0.22];
@@ -42,6 +49,8 @@ pub fn build_siege_world() -> MeshData {
 
     // Expansive snowy meadow floor covering both close forts and extreme-range alpine keeps (`top y = 0.0`)
     mb.add_box(Vec3::new(9.0, -0.25, -4.0), Vec3::new(96.0, 0.50, 52.0), SNOW_WHITE);
+    // ...and a vast apron beyond it so far-away (portrait) cameras never see the edge of the world.
+    mb.add_box(Vec3::new(9.0, -0.30, 40.0), Vec3::new(900.0, 0.50, 700.0), [0.86, 0.91, 0.98]);
 
     // Subtle frosted cobblestone siege pad under the catapult
     mb.add_box(
@@ -281,8 +290,22 @@ pub fn build_gingerbread_unit_block() -> MeshData {
 pub fn build_ice_unit_block() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), ICE_PALE);
-    mb.add_box(Vec3::ZERO, Vec3::new(1.02, 0.84, 0.84), ICE_DEEP);
-    mb.add_box(Vec3::new(0.0, 0.44, 0.0), Vec3::new(1.02, 0.11, 1.02), SNOW_WHITE);
+    // Deep-blue core showing through the faces, with a diagonal glint so it reads as glassy ice
+    // rather than as a pale snow or frosting block.
+    mb.add_box(Vec3::ZERO, Vec3::new(1.02, 0.80, 0.80), ICE_DEEP);
+    mb.add_box(Vec3::ZERO, Vec3::new(0.80, 1.02, 0.80), ICE_DEEP);
+    for &z in &[0.515_f32, -0.515] {
+        mb.add_box_transformed(
+            Mat4::from_translation(Vec3::new(-0.16, 0.14, z)) * Mat4::from_rotation_z(0.78),
+            Vec3::new(0.50, 0.07, 0.02),
+            ICE_GLINT,
+        );
+        mb.add_box_transformed(
+            Mat4::from_translation(Vec3::new(0.14, -0.12, z)) * Mat4::from_rotation_z(0.78),
+            Vec3::new(0.26, 0.05, 0.02),
+            ICE_GLINT,
+        );
+    }
     mb.build()
 }
 
@@ -323,10 +346,12 @@ pub fn build_fruitcake_stone_unit_block() -> MeshData {
 /// Unit `1×1×1` Plump bouncy Marshmallow cushion block!
 pub fn build_marshmallow_unit_block() -> MeshData {
     let mut mb = MeshBuilder::new();
+    // Unmistakably pink and pillowy, dusted with sugar on top.
     mb.add_box(Vec3::ZERO, Vec3::new(0.96, 0.94, 0.96), MARSH_CREAM);
     mb.add_box(Vec3::ZERO, Vec3::new(1.02, 0.72, 0.86), MARSH_CREAM);
     mb.add_box(Vec3::ZERO, Vec3::new(0.84, 1.00, 0.86), MARSH_CREAM);
-    mb.add_box(Vec3::ZERO, Vec3::new(1.03, 0.24, 0.90), MARSH_BLUSH);
+    mb.add_box(Vec3::ZERO, Vec3::new(1.03, 0.26, 0.90), MARSH_BLUSH);
+    mb.add_box(Vec3::new(0.0, 0.46, 0.0), Vec3::new(0.70, 0.10, 0.72), MARSH_SUGAR);
     mb.build()
 }
 
@@ -541,4 +566,131 @@ fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
         6,
         SNOW_WHITE,
     );
+}
+
+/// Unit `1×1×1` snow-capped bedrock: static terrain that must read as unbreakable.
+pub fn build_bedrock_unit_block() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -0.06, 0.0), Vec3::new(1.0, 0.88, 1.0), ROCK_DARK);
+    // Chunky strata ledges so it looks like layered rock, not masonry.
+    mb.add_box(Vec3::new(0.0, -0.28, 0.0), Vec3::new(1.05, 0.16, 1.06), ROCK_MID);
+    mb.add_box(Vec3::new(-0.08, 0.06, 0.0), Vec3::new(1.04, 0.12, 1.04), ROCK_MID);
+    mb.add_box(Vec3::new(0.22, 0.20, 0.50), Vec3::new(0.30, 0.22, 0.06), ROCK_MID);
+    mb.add_box(Vec3::new(-0.26, -0.10, 0.50), Vec3::new(0.26, 0.18, 0.06), [0.20, 0.23, 0.30]);
+    // Thick drift of snow on top, slumping over the edges.
+    mb.add_box(Vec3::new(0.0, 0.42, 0.0), Vec3::new(1.06, 0.18, 1.08), SNOW_WHITE);
+    mb.add_box(Vec3::new(-0.30, 0.30, 0.0), Vec3::new(0.30, 0.10, 1.10), SNOW_WHITE);
+    mb.add_box(Vec3::new(0.34, 0.31, 0.0), Vec3::new(0.22, 0.08, 1.10), SNOW_BLUE);
+    mb.build()
+}
+
+/// Icicle projectile: a long faceted crystal pointing along `+X` (the app aligns it to velocity).
+pub fn build_icicle_projectile() -> MeshData {
+    let r = AmmoKind::Icicle.spec().radius;
+    let mut mb = MeshBuilder::new();
+    let along_x = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    // Long tapering point.
+    mb.add_cylinder_transformed(
+        Mat4::from_translation(Vec3::new(-r * 0.9, 0.0, 0.0)) * along_x,
+        r * 0.92,
+        0.0,
+        r * 4.4,
+        6,
+        ICE_PALE,
+    );
+    // Stubby faceted butt end.
+    mb.add_cylinder_transformed(
+        Mat4::from_translation(Vec3::new(-r * 0.9, 0.0, 0.0)) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        r * 0.92,
+        r * 0.42,
+        r * 1.1,
+        6,
+        ICE_DEEP,
+    );
+    // Bright core glint along the spine.
+    mb.add_box(Vec3::new(r * 0.6, r * 0.34, 0.0), Vec3::new(r * 2.2, r * 0.14, r * 0.14), ICE_GLINT);
+    mb.build()
+}
+
+/// Splitter projectile: three mint snowballs frozen together with a ribbon band.
+pub fn build_splitter_projectile() -> MeshData {
+    let r = AmmoKind::Splitter.spec().radius;
+    let lobe = r * 0.62;
+    let mut mb = MeshBuilder::new();
+    for i in 0..3 {
+        let a = std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 3.0;
+        let c = Vec3::new(a.cos() * r * 0.46, a.sin() * r * 0.46, 0.0);
+        mb.add_icosphere_colored(c, lobe, 1, |dir| if dir.y > 0.2 { [0.82, 1.0, 0.90] } else { MINT });
+    }
+    // Candy ribbon holding the cluster together.
+    mb.add_box(Vec3::ZERO, Vec3::new(r * 1.9, r * 0.22, r * 0.5), MINT_DEEP);
+    mb.add_box(Vec3::ZERO, Vec3::new(r * 0.22, r * 1.9, r * 0.5), MINT_DEEP);
+    mb.add_icosphere(Vec3::new(0.0, 0.0, r * 0.3), r * 0.2, 0, GOLD);
+    mb.build()
+}
+
+/// One shard of a split Splitter.
+pub fn build_splitter_fragment() -> MeshData {
+    let r = SPLITTER_FRAGMENT.radius;
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere_colored(Vec3::ZERO, r, 1, |dir| if dir.y > 0.2 { [0.82, 1.0, 0.90] } else { MINT });
+    mb.add_box(Vec3::ZERO, Vec3::new(r * 2.02, r * 0.3, r * 0.6), MINT_DEEP);
+    mb.build()
+}
+
+/// Soft unit puff (radius 1) for translucent snow bursts, trails and KO poofs.
+pub fn build_puff() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::ZERO, 1.0, 1, [1.0, 1.0, 1.0]);
+    mb.build()
+}
+
+/// Unit-radius impact crater lying on the snow: a shadowed dish with a ragged raised rim.
+pub fn build_crater_decal() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_cylinder(Vec3::new(0.0, 0.004, 0.0), 0.72, 0.62, 0.02, 10, [0.60, 0.70, 0.86]);
+    mb.add_cylinder(Vec3::new(0.0, 0.006, 0.0), 0.40, 0.34, 0.025, 8, [0.48, 0.59, 0.78]);
+    for i in 0..9 {
+        let a = (i as f32) * std::f32::consts::TAU / 9.0 + 0.2;
+        let rr = if i % 2 == 0 { 0.92 } else { 0.84 };
+        let s = if i % 3 == 0 { 0.20 } else { 0.14 };
+        mb.add_icosphere(Vec3::new(a.cos() * rr, 0.02, a.sin() * rr * 0.9), s, 0, SNOW_WHITE);
+    }
+    mb.build()
+}
+
+/// Landing marker: a little candy-striped flag planted where the last miss came down.
+pub fn build_landing_flag() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.05, 0.04, 1.5, 6, CANDY_WHITE);
+    mb.add_cylinder(Vec3::new(0.0, 0.35, 0.0), 0.055, 0.055, 0.22, 6, CANDY_RED);
+    mb.add_cylinder(Vec3::new(0.0, 0.85, 0.0), 0.055, 0.055, 0.22, 6, CANDY_RED);
+    mb.push_triangle(
+        Vec3::new(0.04, 1.50, 0.0),
+        Vec3::new(0.04, 1.02, 0.0),
+        Vec3::new(0.78, 1.26, 0.0),
+        GOLD,
+    );
+    mb.push_triangle(
+        Vec3::new(0.04, 1.02, 0.0),
+        Vec3::new(0.04, 1.50, 0.0),
+        Vec3::new(0.78, 1.26, 0.0),
+        GOLD,
+    );
+    mb.add_icosphere(Vec3::new(0.0, 1.56, 0.0), 0.08, 0, GOLD);
+    mb.build()
+}
+
+/// Flat unit-radius ring lying on the snow (landing marker halo).
+pub fn build_ground_ring() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let segs = 20usize;
+    for i in 0..segs {
+        let ang = (i as f32 + 0.5) * (std::f32::consts::TAU / segs as f32);
+        let seg_len = std::f32::consts::TAU / segs as f32 * 1.1;
+        let xform = Mat4::from_translation(Vec3::new(ang.cos(), 0.03, ang.sin()))
+            * Mat4::from_rotation_y(-ang);
+        mb.add_box_transformed(xform, Vec3::new(0.10, 0.03, seg_len), [1.0, 0.86, 0.32]);
+    }
+    mb.build()
 }

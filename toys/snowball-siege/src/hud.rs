@@ -610,7 +610,7 @@ pub fn fort_select_html(campaign: &Campaign, current: FortId) -> String {
     }
     format!(
         "<div class=\"siege-backdrop\" data-act=\"close\">\
-           <div class=\"siege-card siege-forts\" role=\"dialog\" aria-label=\"Choose a fort\">\
+           <div class=\"siege-card siege-forts\" data-act=\"noop\" role=\"dialog\" aria-label=\"Choose a fort\">\
              <div class=\"siege-forts-head\">\
                <h2>Choose a fort</h2>\
                <div class=\"siege-total\"><span class=\"siege-star is-on\">\u{2605}</span>{stars} / {max}</div>\
@@ -618,12 +618,19 @@ pub fn fort_select_html(campaign: &Campaign, current: FortId) -> String {
              <div class=\"siege-fort-grid\">{grid}</div>\
              <div class=\"siege-btns\">\
                <button type=\"button\" class=\"siege-btn\" data-act=\"tips\">Replay tips</button>\
+               {summary}\
                <button type=\"button\" class=\"siege-btn is-primary\" data-act=\"close\">Back to the siege</button>\
              </div>\
            </div>\
          </div>",
         stars = campaign.total_stars(),
         max = Campaign::max_stars(),
+        // Once every fort has fallen the campaign summary can be reopened from here.
+        summary = if FORTS.iter().all(|d| campaign.is_cleared(d.id)) {
+            "<button type=\"button\" class=\"siege-btn\" data-act=\"summary\">Campaign summary</button>"
+        } else {
+            ""
+        },
     )
 }
 

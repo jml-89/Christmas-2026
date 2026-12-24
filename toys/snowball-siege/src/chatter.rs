@@ -1,6 +1,7 @@
 use engine::sim::Rng;
 
-use crate::forts::ElfKind;
+use crate::ammo::AmmoKind;
+use crate::forts::{BlockMaterial, ElfKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BubbleTone {
@@ -38,16 +39,36 @@ pub fn voice_pitch_for(elf_id: usize) -> f32 {
 const IDLE_QUIPS: &[&str] = &[
     "Is that a catapult or a giant pretzel?",
     "Bet you a candy cane you come up short!",
-    "Gingerbread walls—100% Santa-certified!",
     "Nice aim... for a melted snowman!",
     "Careful—my hat's dry-clean only!",
     "Hope you packed extra snowballs!",
     "My cocoa's getting cold waiting for you!",
     "We built this fort to North Pole code!",
-    "Try denting the fruitcake stone! Go ahead!",
     "You call THAT a siege engine?!",
     "I've seen faster lobs from a sleepy reindeer!",
     "Pull it back harder, butterfingers!",
+];
+
+/// Idle boasts that only make sense when the fort really contains that material.
+const GINGERBREAD_QUIPS: &[&str] = &[
+    "Gingerbread walls—100% Santa-certified!",
+    "Fresh-baked ramparts! Still warm!",
+];
+const STONE_QUIPS: &[&str] = &[
+    "Try denting the fruitcake stone! Go ahead!",
+    "Fruitcake stone: nobody's ever finished one!",
+];
+const ICE_QUIPS: &[&str] = &[
+    "Careful, the ice floor's freshly polished!",
+    "Solid ice! What could possibly go wrong?",
+];
+const MARSHMALLOW_QUIPS: &[&str] = &[
+    "Marshmallow ramparts! Bounce THAT, snowball!",
+    "Squishiest wall in the North Pole, pal!",
+];
+const KEG_QUIPS: &[&str] = &[
+    "Nobody sneeze near the ornament kegs...",
+    "Who stacked the kegs next to MY post?!",
 ];
 
 const CAPTAIN_QUIPS: &[&str] = &[
@@ -95,20 +116,44 @@ const BOMB_ARMED_QUIPS: &[&str] = &[
 
 const PANIC_SHOUTS: &[&str] = &[
     "WHOA—INCOMING!!",
-    "NOT THE ICING ROOF!!",
-    "BRACE THE GINGERBREAD!!",
     "LOOK OUT BELOW!!",
     "WAIT, I JUST MOPPED THIS PARAPET!!",
     "DUCK!! IT'S HEADED RIGHT FOR US!!",
     "EVERY ELF FOR THEMSELVES!!",
 ];
 
+/// Incoming-shot shouts gated on what the fort is actually built from.
+const GINGERBREAD_PANIC_SHOUTS: &[&str] = &["NOT THE ICING ROOF!!", "BRACE THE GINGERBREAD!!"];
+const ICE_PANIC_SHOUTS: &[&str] = &["MIND THE ICE!! IT'LL SHATTER!!"];
+
 const BOMB_PANIC_SHOUTS: &[&str] = &[
     "IT'S GOT A LIT FUSE!! RUN!!",
     "ORNAMENT BOMB!! TAKE COVER!!",
-    "NOT THE POWDER KEG!!",
     "WHOA—ABANDON THE BATTLEMENT!!",
 ];
+
+const ICICLE_PANIC_SHOUTS: &[&str] = &[
+    "THAT ONE'S POINTY!! SCATTER!!",
+    "ICICLE!! IT GOES RIGHT THROUGH!!",
+];
+
+const SPLITTER_PANIC_SHOUTS: &[&str] = &[
+    "THERE'S THREE OF THEM NOW?!",
+    "IT'S SPLITTING!! EVERYBODY DOWN!!",
+];
+
+/// Only when a keg has really been primed.
+const KEG_PRIMED_SHOUTS: &[&str] = &[
+    "NOT THE POWDER KEG!!",
+    "THE KEG'S LIT!! RUN!!",
+    "WHO STORES FIREWORKS IN A FORT?!",
+];
+
+/// Reactions to a block of that material really breaking (at most one per shot).
+const ICE_BREAK_SHOUTS: &[&str] = &["THE ICE!! IT JUST SHATTERED!!", "THERE GOES THE ICE WALL!!"];
+const STONE_BREAK_SHOUTS: &[&str] = &["THEY CRACKED THE FRUITCAKE?!", "THAT STONE WAS LOAD-BEARING!!"];
+const CANDY_BREAK_SHOUTS: &[&str] = &["SNAPPED THE CANDY BEAM!!", "THAT BEAM HELD UP THE ROOF!!"];
+const GINGERBREAD_BREAK_SHOUTS: &[&str] = &["MY GINGERBREAD!! CRUMBS EVERYWHERE!!"];
 
 const WOBBLE_SHOUTS: &[&str] = &[
     "WHOA—MY BOOTS!!",
@@ -164,9 +209,22 @@ pub struct SiegeChatterDirector {
     wobble_triggered_this_shot: bool,
     boing_triggered_this_shot: bool,
     hit_bubbles_this_shot: u8,
+    keg_triggered_this_shot: bool,
+    break_triggered_this_shot: bool,
     last_quip_text: Option<&'static str>,
+    /// Bitmask of `BlockMaterial::index()` standing in the current fort.
+    materials: u32,
+    /// True while a shot is landing / rubble is settling: one bubble at a time, slower pace.
+    action_mode: bool,
+    /// Seconds since the last bubble appeared (global rate limit).
+    since_last_bubble: f32,
     rng: Rng,
 }
+
+/// Minimum gap between two new bubbles.
+const MIN_BUBBLE_GAP: f32 = 0.45;
+/// ...and while a collapse is in progress.
+const MIN_BUBBLE_GAP_ACTION: f32 = 0.9;
 
 impl SiegeChatterDirector {
     pub fn new(seed: u64) -> Self {
@@ -181,9 +239,36 @@ impl SiegeChatterDirector {
             wobble_triggered_this_shot: false,
             boing_triggered_this_shot: false,
             hit_bubbles_this_shot: 0,
+            keg_triggered_this_shot: false,
+            break_triggered_this_shot: false,
             last_quip_text: None,
+            materials: 0,
+            action_mode: false,
+            since_last_bubble: 10.0,
             rng,
         }
+    }
+
+    /// Tell the director what the fort is built from so material lines stay truthful.
+    pub fn set_fort_materials(&mut self, materials: &[BlockMaterial]) {
+        self.materials = materials.iter().fold(0, |m, mat| m | (1u32 << (mat.index() as u32).min(31)));
+    }
+
+    fn has_material(&self, m: BlockMaterial) -> bool {
+        self.materials & (1u32 << (m.index() as u32).min(31)) != 0
+    }
+
+    /// While a shot is landing or rubble is settling only one bubble may be up at a time.
+    pub fn set_action_mode(&mut self, active: bool) {
+        self.action_mode = active;
+        if active && self.bubbles.len() > 1 {
+            let keep_from = self.bubbles.len() - 1;
+            self.bubbles.drain(..keep_from);
+        }
+    }
+
+    fn max_bubbles(&self) -> usize {
+        if self.action_mode { 1 } else { 2 }
     }
 
     pub fn bubbles(&self) -> &[SpeechBubble] {
@@ -195,6 +280,8 @@ impl SiegeChatterDirector {
         self.wobble_triggered_this_shot = false;
         self.boing_triggered_this_shot = false;
         self.hit_bubbles_this_shot = 0;
+        self.keg_triggered_this_shot = false;
+        self.break_triggered_this_shot = false;
         self.idle_cooldown = self.rng.range_f32(1.1, 2.0);
     }
 
@@ -210,10 +297,17 @@ impl SiegeChatterDirector {
         }
         self.bubbles.retain(|b| b.ttl > 0.0);
         self.idle_cooldown = (self.idle_cooldown - dt).max(0.0);
+        self.since_last_bubble = (self.since_last_bubble + dt).min(60.0);
     }
 
     fn pick_index(&mut self, len: usize) -> usize {
         ((self.rng.next_u64() >> 24) as usize) % len.max(1)
+    }
+
+    /// Pick from the concatenation of several pools without repeating the previous line.
+    fn pick_from_pools(&mut self, pools: &[&'static [&'static str]]) -> &'static str {
+        let all: Vec<&'static str> = pools.iter().flat_map(|p| p.iter().copied()).collect();
+        self.pick_non_repeating(&all)
     }
 
     fn pick_non_repeating(&mut self, pool: &[&'static str]) -> &'static str {
@@ -261,8 +355,27 @@ impl SiegeChatterDirector {
             (IDLE_QUIPS, BubbleTone::Quip)
         };
 
-        let text = self.pick_non_repeating(pool);
-        self.push_bubble(chosen.id, chosen.name, text, tone, 2.8);
+        let text = if std::ptr::eq(pool, IDLE_QUIPS) {
+            // Mix in boasts about what this fort is really made of.
+            let mut pools: Vec<&'static [&'static str]> = vec![IDLE_QUIPS];
+            for (mat, lines) in [
+                (BlockMaterial::Gingerbread, GINGERBREAD_QUIPS),
+                (BlockMaterial::FruitcakeStone, STONE_QUIPS),
+                (BlockMaterial::Ice, ICE_QUIPS),
+                (BlockMaterial::Marshmallow, MARSHMALLOW_QUIPS),
+                (BlockMaterial::OrnamentKeg, KEG_QUIPS),
+            ] {
+                if self.has_material(mat) {
+                    pools.push(lines);
+                }
+            }
+            self.pick_from_pools(&pools)
+        } else {
+            self.pick_non_repeating(pool)
+        };
+        if !self.push_bubble(chosen.id, chosen.name, text, tone, 2.8) {
+            return None;
+        }
         self.idle_cooldown = self.rng.range_f32(3.4, 5.1);
         Some(chosen.id)
     }
@@ -275,8 +388,7 @@ impl SiegeChatterDirector {
         }
         let chosen = standing[self.pick_index(standing.len())];
         let text = self.pick_non_repeating(BOMB_ARMED_QUIPS);
-        self.bubbles.clear();
-        self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 2.1);
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 2.1);
         self.idle_cooldown = 2.6;
         Some(chosen.id)
     }
@@ -285,7 +397,8 @@ impl SiegeChatterDirector {
     pub fn trigger_panic(
         &mut self,
         elves: &[ElfChatterInfo],
-        is_bomb: bool,
+        ammo: AmmoKind,
+        split: bool,
         proj_x: f32,
     ) -> Option<usize> {
         if self.panic_triggered_this_shot {
@@ -302,14 +415,74 @@ impl SiegeChatterDirector {
                     .unwrap_or(std::cmp::Ordering::Equal)
             })?;
         self.panic_triggered_this_shot = true;
-        let pool = if is_bomb {
-            BOMB_PANIC_SHOUTS
-        } else {
-            PANIC_SHOUTS
+        // The line matches what is really flying at them and what the fort is really made of.
+        let mut pools: Vec<&'static [&'static str]> = Vec::with_capacity(4);
+        match ammo {
+            AmmoKind::OrnamentBomb => pools.push(BOMB_PANIC_SHOUTS),
+            AmmoKind::Icicle => pools.push(ICICLE_PANIC_SHOUTS),
+            AmmoKind::Splitter if split => pools.push(SPLITTER_PANIC_SHOUTS),
+            _ => {
+                pools.push(PANIC_SHOUTS);
+                if self.has_material(BlockMaterial::Gingerbread) {
+                    pools.push(GINGERBREAD_PANIC_SHOUTS);
+                }
+                if self.has_material(BlockMaterial::Ice) {
+                    pools.push(ICE_PANIC_SHOUTS);
+                }
+            }
+        }
+        let text = self.pick_from_pools(&pools);
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.45);
+        Some(chosen.id)
+    }
+
+    /// A keg's fuse was really lit: the nearest standing elf loses it (once per shot).
+    pub fn trigger_keg_primed(&mut self, elves: &[ElfChatterInfo], keg_x: f32) -> Option<usize> {
+        if self.keg_triggered_this_shot {
+            return None;
+        }
+        let chosen = elves
+            .iter()
+            .copied()
+            .filter(|e| !e.knocked)
+            .min_by(|a, b| {
+                (a.x - keg_x)
+                    .abs()
+                    .partial_cmp(&(b.x - keg_x).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })?;
+        self.keg_triggered_this_shot = true;
+        let text = self.pick_non_repeating(KEG_PRIMED_SHOUTS);
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.3);
+        Some(chosen.id)
+    }
+
+    /// A block of `material` really broke: one dismayed reaction per shot, from a standing elf.
+    pub fn trigger_block_broken(
+        &mut self,
+        elves: &[ElfChatterInfo],
+        material: BlockMaterial,
+    ) -> Option<usize> {
+        if self.break_triggered_this_shot || self.hit_bubbles_this_shot > 0 {
+            return None;
+        }
+        let pool: &'static [&'static str] = match material {
+            BlockMaterial::Ice => ICE_BREAK_SHOUTS,
+            BlockMaterial::FruitcakeStone => STONE_BREAK_SHOUTS,
+            BlockMaterial::CandyBeam => CANDY_BREAK_SHOUTS,
+            BlockMaterial::Gingerbread => GINGERBREAD_BREAK_SHOUTS,
+            _ => return None,
         };
+        let standing: Vec<ElfChatterInfo> = elves.iter().copied().filter(|e| !e.knocked).collect();
+        if standing.is_empty() {
+            return None;
+        }
+        let chosen = standing[self.pick_index(standing.len())];
         let text = self.pick_non_repeating(pool);
-        self.bubbles.clear();
-        self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.45);
+        if !self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.5) {
+            return None;
+        }
+        self.break_triggered_this_shot = true;
         Some(chosen.id)
     }
 
@@ -318,16 +491,18 @@ impl SiegeChatterDirector {
         if self.wobble_triggered_this_shot || self.hit_bubbles_this_shot > 0 {
             return false;
         }
-        self.wobble_triggered_this_shot = true;
         let text = self.pick_non_repeating(WOBBLE_SHOUTS);
-        self.push_bubble(elf_id, name, text, BubbleTone::Panic, 1.35);
+        if !self.push_bubble(elf_id, name, text, BubbleTone::Panic, 1.35) {
+            return false;
+        }
+        self.wobble_triggered_this_shot = true;
         true
     }
 
     /// Comical CLANG yelp when an Armored Captain's kettle helmet pops off!
     pub fn trigger_helmet_popped(&mut self, elf_id: usize, name: &'static str) {
         let text = self.pick_non_repeating(HELMET_POP_YELPS);
-        self.push_bubble(elf_id, name, text, BubbleTone::Captain, 1.75);
+        self.force_bubble(elf_id, name, text, BubbleTone::Captain, 1.75);
     }
 
     /// Trigger up to 2 comical flying yelps during a fort collapse!
@@ -335,9 +510,14 @@ impl SiegeChatterDirector {
         if self.hit_bubbles_this_shot >= 2 {
             return;
         }
-        self.hit_bubbles_this_shot += 1;
         let text = self.pick_non_repeating(HIT_YELPS);
-        self.push_bubble(elf_id, name, text, BubbleTone::Hit, 1.85);
+        // The first KO of a shot always gets its yelp; a second only if there is room to read it.
+        if self.hit_bubbles_this_shot == 0 {
+            self.force_bubble(elf_id, name, text, BubbleTone::Hit, 1.85);
+        } else if !self.push_bubble(elf_id, name, text, BubbleTone::Hit, 1.85) {
+            return;
+        }
+        self.hit_bubbles_this_shot += 1;
     }
 
     /// Cheeky boast when a snowball bounces right off a Marshmallow cushion!
@@ -349,10 +529,12 @@ impl SiegeChatterDirector {
         if standing.is_empty() {
             return None;
         }
-        self.boing_triggered_this_shot = true;
         let chosen = standing[self.pick_index(standing.len())];
         let text = self.pick_non_repeating(MARSHMALLOW_TAUNTS);
-        self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, 1.8);
+        if !self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, 1.8) {
+            return None;
+        }
+        self.boing_triggered_this_shot = true;
         Some(chosen.id)
     }
 
@@ -373,13 +555,13 @@ impl SiegeChatterDirector {
             MISS_TAUNTS
         };
         let text = self.pick_non_repeating(pool);
-        self.bubbles.clear();
-        self.push_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, 2.9);
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, 2.9);
         self.idle_cooldown = 3.2;
         Some(chosen.id)
     }
 
-    fn push_bubble(
+    /// Replace whatever is on screen with this line (important beats: panic, KO, taunts).
+    fn force_bubble(
         &mut self,
         elf_id: usize,
         speaker: &'static str,
@@ -387,8 +569,31 @@ impl SiegeChatterDirector {
         tone: BubbleTone,
         ttl: f32,
     ) {
+        self.bubbles.clear();
+        self.since_last_bubble = 60.0;
+        let _ = self.push_bubble(elf_id, speaker, text, tone, ttl);
+    }
+
+    /// Add a line if the rate limit allows it. Returns whether it was shown.
+    fn push_bubble(
+        &mut self,
+        elf_id: usize,
+        speaker: &'static str,
+        text: &'static str,
+        tone: BubbleTone,
+        ttl: f32,
+    ) -> bool {
+        let gap = if self.action_mode {
+            MIN_BUBBLE_GAP_ACTION
+        } else {
+            MIN_BUBBLE_GAP
+        };
+        if self.since_last_bubble < gap {
+            return false;
+        }
+        self.since_last_bubble = 0.0;
         self.bubbles.retain(|b| b.elf_id != elf_id);
-        if self.bubbles.len() >= 2 {
+        while self.bubbles.len() >= self.max_bubbles() {
             self.bubbles.remove(0);
         }
         self.bubbles.push(SpeechBubble {
@@ -398,6 +603,7 @@ impl SiegeChatterDirector {
             tone,
             ttl,
         });
+        true
     }
 }
 
@@ -430,7 +636,11 @@ mod tests {
     fn bubbles_respect_cap_and_expire_cleanly() {
         let mut dir = SiegeChatterDirector::new(42);
         dir.trigger_hit_yelp(0, "Crumb");
+        dir.trigger_hit_yelp(1, "Tinsel"); // too soon after the first: rate limited
+        assert_eq!(dir.bubbles().len(), 1);
+        dir.tick(0.6);
         dir.trigger_hit_yelp(1, "Tinsel");
+        dir.tick(0.6);
         dir.trigger_hit_yelp(2, "Pip"); // capped at 2 per shot
         assert_eq!(dir.bubbles().len(), 2);
 
@@ -459,8 +669,88 @@ mod tests {
     fn panic_picks_closest_standing_elf_once_per_shot() {
         let mut dir = SiegeChatterDirector::new(99);
         let elves = sample_elves();
-        assert_eq!(dir.trigger_panic(&elves, true, 10.5), Some(1));
+        assert_eq!(dir.trigger_panic(&elves, AmmoKind::OrnamentBomb, false, 10.5), Some(1));
         assert!(BOMB_PANIC_SHOUTS.contains(&dir.bubbles()[0].text));
-        assert_eq!(dir.trigger_panic(&elves, true, 8.0), None);
+        assert_eq!(dir.trigger_panic(&elves, AmmoKind::OrnamentBomb, false, 8.0), None);
+    }
+
+    #[test]
+    fn keg_and_material_lines_only_fire_for_real_kegs_and_materials() {
+        // A bomb on a fort with no kegs never mentions a powder keg, whatever the seed.
+        for seed in 0..200 {
+            let mut dir = SiegeChatterDirector::new(seed);
+            dir.set_fort_materials(&[BlockMaterial::FruitcakeStone]);
+            let elves = sample_elves();
+            dir.trigger_panic(&elves, AmmoKind::OrnamentBomb, false, 9.0);
+            let text = dir.bubbles()[0].text;
+            assert!(!text.contains("KEG"), "seed {seed}: {text}");
+
+            // A plain snowball at a stone fort never mentions gingerbread, icing or ice.
+            dir.reset_for_new_shot();
+            dir.trigger_panic(&elves, AmmoKind::Snowball, false, 9.0);
+            let text = dir.bubbles()[0].text;
+            assert!(
+                !text.contains("GINGERBREAD") && !text.contains("ICING") && !text.contains("ICE"),
+                "seed {seed}: {text}"
+            );
+
+            // Idle boasts likewise.
+            let mut idle = SiegeChatterDirector::new(seed);
+            idle.set_fort_materials(&[BlockMaterial::FruitcakeStone]);
+            let crowd: Vec<ElfChatterInfo> = (0..4)
+                .map(|i| ElfChatterInfo {
+                    id: i,
+                    name: "Scout",
+                    kind: ElfKind::Scout,
+                    helmet_intact: false,
+                    x: 8.0 + i as f32,
+                    knocked: false,
+                })
+                .collect();
+            idle.tick(2.0);
+            if idle.maybe_idle_quip(&crowd, 0.0, 18.0, false).is_some() {
+                let text = idle.bubbles()[0].text;
+                assert!(
+                    !GINGERBREAD_QUIPS.contains(&text)
+                        && !ICE_QUIPS.contains(&text)
+                        && !MARSHMALLOW_QUIPS.contains(&text)
+                        && !KEG_QUIPS.contains(&text),
+                    "seed {seed}: {text}"
+                );
+            }
+        }
+
+        // The keg line belongs to a real KegPrimed event, once per shot.
+        let mut dir = SiegeChatterDirector::new(5);
+        let elves = sample_elves();
+        assert_eq!(dir.trigger_keg_primed(&elves, 10.9), Some(1));
+        assert!(KEG_PRIMED_SHOUTS.contains(&dir.bubbles()[0].text));
+        assert_eq!(dir.trigger_keg_primed(&elves, 10.9), None);
+    }
+
+    #[test]
+    fn action_mode_shows_one_bubble_and_rate_limits() {
+        let mut dir = SiegeChatterDirector::new(11);
+        let elves = sample_elves();
+        dir.trigger_hit_yelp(0, "Crumb");
+        dir.tick(0.6);
+        dir.trigger_hit_yelp(1, "Capt. Pip");
+        assert_eq!(dir.bubbles().len(), 2);
+        // Impact begins: only the newest bubble survives.
+        dir.set_action_mode(true);
+        assert_eq!(dir.bubbles().len(), 1);
+        assert_eq!(dir.bubbles()[0].elf_id, 1);
+        // Nothing else squeezes in for most of a second, and never a second bubble.
+        dir.tick(0.5);
+        assert_eq!(dir.trigger_block_broken(&elves, BlockMaterial::Ice), None);
+        dir.reset_for_new_shot();
+        dir.tick(0.5);
+        assert!(dir.trigger_block_broken(&elves, BlockMaterial::Ice).is_some());
+        assert_eq!(dir.bubbles().len(), 1);
+        assert!(ICE_BREAK_SHOUTS.contains(&dir.bubbles()[0].text));
+        // Materials with no line stay silent.
+        dir.reset_for_new_shot();
+        dir.tick(2.0);
+        assert_eq!(dir.trigger_block_broken(&elves, BlockMaterial::Marshmallow), None);
     }
 }

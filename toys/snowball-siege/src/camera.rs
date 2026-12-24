@@ -233,6 +233,9 @@ pub struct DirectorInput<'a> {
     /// Extra gameplay-plane points to keep visible while aiming (preview arc, landing marker).
     pub extra: &'a [Vec2],
     pub shots: &'a [TrackedShot],
+    /// Points that must stay visible during flight and impact whatever happens (a mid-air
+    /// ability trigger, an explosion, where a miss came down).
+    pub keep: &'a [Vec2],
     /// Weighted centre of the destruction, for the impact close-up.
     pub focus: Vec2,
 }
@@ -287,8 +290,7 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
             spec.yaw = 0.24 * wide + 0.06;
             spec.pitch = 0.10;
             spec.fov_y_deg = 44.0;
-            // Leave room for the intro card above the fort.
-            spec.margins.top = spec.margins.top.max(0.34);
+            // The caller's margins already leave room for the briefing card.
             fit_points(&pts, &spec)
         }
         CameraBeat::Flight => {
@@ -299,6 +301,11 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
                 pts.push(Vec3::new(here.x - 1.2, (here.y - 1.0).max(0.0), 0.0));
                 pts.push(Vec3::new(here.x + 1.2, here.y + 1.4, 0.0));
                 pts.push(Vec3::new(lead.x, lead.y + 0.8, 0.0));
+            }
+            for k in d.keep {
+                let c = clamp_track(*k, d);
+                pts.push(Vec3::new(c.x, c.y + 0.9, 0.0));
+                pts.push(Vec3::new(c.x, (c.y - 0.9).max(0.0), 0.0));
             }
             let mut spec = FitSpec::side_on(aspect, margins);
             spec.yaw = 0.16 * wide;
@@ -320,6 +327,10 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
                 if (c.x - cx).abs() < half_w + 6.0 {
                     pts.push(Vec3::new(c.x, c.y + 0.6, 0.0));
                 }
+            }
+            for k in d.keep {
+                let c = clamp_track(*k, d);
+                pts.push(Vec3::new(c.x, c.y + 0.9, 0.0));
             }
             let mut spec = FitSpec::side_on(aspect, margins);
             spec.yaw = 0.27 * wide + 0.05;
@@ -441,6 +452,7 @@ mod tests {
             fort_max: Vec2::new(21.0, 10.5),
             extra,
             shots,
+            keep: &[],
             focus: Vec2::new(14.0, 4.0),
         }
     }
@@ -530,6 +542,23 @@ mod tests {
             let m = ViewMargins::uniform(0.0);
             assert_inside(&pose, aspect, m, Vec3::new(14.0, 4.0, 0.0), "impact focus");
             assert_inside(&pose, aspect, m, Vec3::new(14.0, 0.0, 0.0), "impact ground");
+        }
+    }
+
+    #[test]
+    fn mid_air_triggers_and_miss_landings_stay_on_screen() {
+        for &aspect in &ASPECTS {
+            for beat in [CameraBeat::Flight, CameraBeat::Impact] {
+                // A bomb detonated half way there, and a snowball that fell well short.
+                let keep = [Vec2::new(-1.0, 9.0), Vec2::new(-3.5, 0.4)];
+                let mut d = director(beat, aspect, &[], &[]);
+                d.keep = &keep;
+                let pose = director_pose(&d);
+                let m = ViewMargins::uniform(0.0);
+                for k in keep {
+                    assert_inside(&pose, aspect, m, Vec3::new(k.x, k.y, 0.0), "kept point");
+                }
+            }
         }
     }
 
