@@ -26,12 +26,15 @@ const COAL: [f32; 3] = [0.08, 0.08, 0.10];
 const CARROT: [f32; 3] = [0.98, 0.52, 0.12];
 const WARM_WINDOW: [f32; 3] = [1.0, 0.80, 0.38];
 
-const WALL_PALETTE: [([f32; 3], [f32; 3]); 5] = [
+const WALL_PALETTE: [([f32; 3], [f32; 3]); 7] = [
     ([0.90, 0.82, 0.66], [0.42, 0.20, 0.14]), // cream + oxblood trim
     ([0.70, 0.28, 0.24], [0.94, 0.92, 0.88]), // brick red + white trim
     ([0.30, 0.52, 0.62], [0.95, 0.93, 0.86]), // teal + cream trim
     ([0.48, 0.60, 0.42], [0.30, 0.18, 0.12]), // sage + walnut trim
     ([0.62, 0.56, 0.74], [0.24, 0.20, 0.36]), // lavender + plum trim
+    // Elf depot huts (see `courses::DEPOT_STYLE_BASE`)
+    ([0.80, 0.16, 0.18], [0.96, 0.94, 0.88]), // candy red + white trim
+    ([0.12, 0.50, 0.30], [0.98, 0.80, 0.26]), // elf green + gold trim
 ];
 
 const BULB_COLORS: [[f32; 3]; 4] = [

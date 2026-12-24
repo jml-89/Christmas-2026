@@ -844,6 +844,45 @@ body {
   text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95);
 }
 
+/* Perk signs over the elf depot chimneys (Santa's Chimney Drop night route) */
+.perk-tag {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  width: max-content;
+  max-width: min(9.5rem, 30vw);
+  padding: 0.3rem 0.55rem 0.36rem;
+  border-radius: 10px;
+  background: rgba(10, 19, 32, 0.9);
+  border: 1px solid rgba(246, 196, 83, 0.7);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  color: #fff6d8;
+  font-size: 0.8rem;
+  line-height: 1.25;
+  text-align: center;
+  pointer-events: none;
+}
+
+.perk-tag b {
+  display: block;
+  font-weight: 900;
+}
+
+.perk-tag small {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #b9cdf0;
+}
+
+.perk-tag.is-chosen {
+  border-color: #9ff5c4;
+  box-shadow: 0 0 18px rgba(159, 245, 196, 0.7);
+}
+
+.perk-tag.is-passed {
+  opacity: 0.35;
+}
+
 .result-card {
   padding: 0.55rem 1.4rem 0.65rem;
   text-align: center;

@@ -217,11 +217,49 @@ pub struct Course {
     pub awnings: Vec<Awning>,
     /// Street spans `0.0..length`.
     pub length: f32,
+    /// Elf depot: every chimney stands for a perk rather than a household.
+    pub depot: bool,
 }
+
+/// Wall palette slots reserved for the candy-striped elf depot huts.
+pub const DEPOT_STYLE_BASE: u8 = 5;
 
 impl Course {
     pub fn generate(id: CourseId) -> Self {
-        let spec = id.spec();
+        Self::from_spec(id, id.spec())
+    }
+
+    /// Three squat workshop huts in still air: one chimney per perk on offer.
+    pub fn depot(seed: u64) -> Self {
+        let spec = CourseSpec {
+            name: "Elf Depot",
+            subtitle: "Drop a gift down a chimney to choose a perk",
+            seed,
+            houses: 3,
+            spare_gifts: 0,
+            sleigh_speed: 4.4,
+            wind_base: 0.0,
+            wind_gust: 0.0,
+            half_w: (1.75, 1.95),
+            wall_h: (2.2, 2.7),
+            roof_h: (1.2, 1.6),
+            chimney_w: 2.3,
+            chimney_rise: (1.2, 1.5),
+            gap: (3.4, 4.0),
+            snowman_chance: 0.0,
+            awning_chance: 0.0,
+        };
+        let mut course = Self::from_spec(CourseId::CalmSuburbia, spec);
+        for (i, h) in course.houses.iter_mut().enumerate() {
+            h.style = DEPOT_STYLE_BASE + (i % 2) as u8;
+            h.has_vane = false;
+        }
+        course.depot = true;
+        course
+    }
+
+    /// Builds a street from an arbitrary spec; `id` names the archetype it is based on.
+    pub fn from_spec(id: CourseId, spec: CourseSpec) -> Self {
         let mut rng = Rng::new(spec.seed);
         let mut houses = Vec::with_capacity(spec.houses);
         let mut snowmen = Vec::new();
@@ -284,6 +322,7 @@ impl Course {
             snowmen,
             awnings,
             length,
+            depot: false,
         }
     }
 }
