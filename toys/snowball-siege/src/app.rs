@@ -10,12 +10,23 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::chatter::{BubbleTone, ElfChatterInfo, SiegeChatterDirector, voice_pitch_for};
-use crate::controls::{AimStage, AimTapResult, TwoTapCatapult};
+use crate::campaign::Campaign;
+use crate::controls::{AimRelease, DirectAim};
 use crate::forts::{BlockMaterial, FortId};
 use crate::scene;
 use crate::sim::{
-    AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, LAUNCH_ORIGIN, SiegeEvent, SiegePhase, SiegeSim,
+    AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, LaunchCommand, SiegeEvent, SiegePhase, SiegeSim,
 };
+
+/// End-of-level banners ignore taps for this long so a stray tap cannot skip them.
+const RESULT_MIN_DISPLAY_MS: f64 = 900.0;
+
+/// Floating "+500 BONK!" text spawned from `SiegeEvent::ScorePopup`.
+struct ScorePopupFx {
+    pos: Vec2,
+    text: String,
+    ttl: f32,
+}
 
 struct SnowParticle {
     pos: Vec3,
@@ -101,12 +112,15 @@ struct AppState {
 
     // Game state
     sim: SiegeSim,
-    catapult: TwoTapCatapult,
+    aim: DirectAim,
+    campaign: Campaign,
     chatter: SiegeChatterDirector,
-    best_scores: [Option<u32>; 6],
     timestep: FixedTimestep,
     last_tap_ms: f64,
     last_time_ms: Option<f64>,
+    /// When the current Victory / OutOfAmmo banner appeared (for the minimum display time).
+    result_since_ms: Option<f64>,
+    popups: Vec<ScorePopupFx>,
 
     // Cinematic camera & particles
     cam_pos: Vec3,
@@ -172,7 +186,7 @@ impl AppState {
                         let _ = btn.set_attribute("id", "btn-ammo");
                         let _ = btn.set_attribute("type", "button");
                         let _ = btn.set_attribute("class", "pill-btn");
-                        let _ = btn.set_attribute("title", "Swap ammo (Q)");
+                        let _ = btn.set_attribute("title", "Next ammo (Q, or 1-4)");
                         let _ = parent.append_child(&btn);
                         ammo_btn = btn.dyn_into::<HtmlElement>().ok();
                     }
@@ -243,18 +257,9 @@ impl AppState {
             });
         }
 
-        let best_scores = [
-            load_best(&window, FortId::GingerbreadGate),
-            load_best(&window, FortId::FrostingTower),
-            load_best(&window, FortId::MarshmallowBastion),
-            load_best(&window, FortId::CandyCitadel),
-            load_best(&window, FortId::GlacialFortress),
-            load_best(&window, FortId::KrampusKeep),
-        ];
-
+        let campaign = load_campaign(&window);
         let sim = SiegeSim::new(2026);
-        let mut catapult = TwoTapCatapult::new();
-        catapult.set_speed_scale(sim.fort.meter_speed_scale());
+        let aim = DirectAim::new();
         let fort_cx = sim.fort_center_x();
         let (aim_pos, aim_target) = Self::aiming_camera_for(&sim);
 
@@ -289,12 +294,14 @@ impl AppState {
             snow_mesh,
             debris_mesh,
             sim,
-            catapult,
+            aim,
+            campaign,
             chatter: SiegeChatterDirector::new(2026_1225),
-            best_scores,
-            timestep: FixedTimestep::new(1.0 / 120.0),
+            timestep: FixedTimestep::new(crate::sim::STEP_DT),
             last_tap_ms: -1000.0,
             last_time_ms: None,
+            result_since_ms: None,
+            popups: Vec::new(),
             cam_pos: aim_pos,
             cam_target: aim_target,
             cam_fov_deg: 46.0,
@@ -350,10 +357,16 @@ impl AppState {
     }
 
     fn select_fort(&mut self, fort: FortId) {
+        // Locked forts cannot be selected (fort n+1 unlocks when fort n is cleared).
+        if !self.campaign.is_unlocked(fort) {
+            return;
+        }
         self.sim.load_fort(fort);
-        self.catapult.reset();
-        self.catapult.set_ammo(AmmoKind::Snowball);
-        self.catapult.set_speed_scale(fort.meter_speed_scale());
+        self.aim.cancel_drag();
+        self.aim.set_ammo(AmmoKind::Snowball);
+        self.aim.sync_ammo(&self.sim.ammo_left);
+        self.result_since_ms = None;
+        self.popups.clear();
         self.chatter.clear();
         self.debris.clear();
         self.flying_helmets.clear();
@@ -378,24 +391,99 @@ impl AppState {
         self.sync_fort_button();
     }
 
+    /// Fort button: step through the unlocked forts (wrapping back to the first).
     fn cycle_fort(&mut self) {
-        self.select_fort(self.sim.fort.next());
+        let next = self
+            .campaign
+            .next_unlocked(self.sim.fort)
+            .unwrap_or(FortId::ALL[0]);
+        self.select_fort(next);
+    }
+
+    fn prev_fort(&mut self) {
+        if let Some(prev) = self.sim.fort.prev() {
+            self.select_fort(prev);
+        }
+    }
+
+    fn next_fort(&mut self) {
+        if let Some(next) = self.campaign.next_unlocked(self.sim.fort) {
+            self.select_fort(next);
+        }
     }
 
     fn reset_fort(&mut self) {
         self.select_fort(self.sim.fort);
     }
 
-    fn toggle_ammo(&mut self) {
-        if self.sim.phase == SiegePhase::Aiming {
-            let new_ammo = self.catapult.toggle_ammo(self.sim.bombs_left);
-            self.audio.play_meter_lock(0);
-            if new_ammo == AmmoKind::OrnamentBomb {
-                let info = self.elf_chatter_snapshot();
-                if let Some(elf_id) = self.chatter.trigger_bomb_selected(&info) {
-                    self.audio.play_elf_panic(voice_pitch_for(elf_id));
-                }
+    fn after_ammo_change(&mut self, changed_to: AmmoKind) {
+        self.audio.play_meter_lock(0);
+        if changed_to == AmmoKind::OrnamentBomb {
+            let info = self.elf_chatter_snapshot();
+            if let Some(elf_id) = self.chatter.trigger_bomb_selected(&info) {
+                self.audio.play_elf_panic(voice_pitch_for(elf_id));
             }
+        }
+    }
+
+    /// Q / ammo button: cycle to the next ammo kind that still has shots.
+    fn cycle_ammo(&mut self) {
+        if self.sim.phase == SiegePhase::Aiming {
+            let before = self.aim.ammo();
+            let now = self.aim.cycle_ammo(&self.sim.ammo_left);
+            if now != before {
+                self.after_ammo_change(now);
+            }
+        }
+    }
+
+    /// 1-4: pick an ammo kind directly (ignored if that slot is empty).
+    fn select_ammo(&mut self, kind: AmmoKind) {
+        if self.sim.phase == SiegePhase::Aiming
+            && kind != self.aim.ammo()
+            && self.aim.select_ammo(kind, &self.sim.ammo_left)
+        {
+            self.after_ammo_change(kind);
+        }
+    }
+
+    fn try_fire(&mut self, cmd: LaunchCommand) {
+        if self.sim.fire(cmd) {
+            self.flight_elapsed = 0.0;
+            self.slowmo_timer = 0.0;
+            self.action_focus = Vec2::new(self.sim.fort_center_x(), 2.8);
+            self.chatter.reset_for_new_shot();
+        }
+    }
+
+    fn use_ability(&mut self) {
+        if self.sim.trigger_ability() {
+            self.audio.play_meter_lock(2);
+        }
+    }
+
+    /// Tap / Space on an end-of-level banner (after its minimum display time).
+    fn advance_from_result(&mut self, now_ms: f64) {
+        let shown_long_enough = self
+            .result_since_ms
+            .is_some_and(|t| now_ms - t >= RESULT_MIN_DISPLAY_MS);
+        if !shown_long_enough {
+            return;
+        }
+        match self.sim.phase {
+            SiegePhase::Victory => {
+                // Next unlocked fort; after the last fort there is no wrap-around: replay it.
+                match self.campaign.next_unlocked(self.sim.fort) {
+                    Some(next) => self.select_fort(next),
+                    None => self.reset_fort(),
+                }
+                self.audio.play_meter_lock(0);
+            }
+            SiegePhase::OutOfAmmo => {
+                self.reset_fort();
+                self.audio.play_meter_lock(0);
+            }
+            _ => {}
         }
     }
 
@@ -403,11 +491,16 @@ impl AppState {
         if let Some(btn) = &self.hud.fort_btn {
             let num = (self.sim.fort as usize) + 1;
             let total = FortId::ALL.len();
-            btn.set_text_content(Some(&format!("{num}/{total} {} ▸", self.sim.fort.name())));
+            let stars = self.campaign.best_stars(self.sim.fort);
+            let star_str: String = (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect();
+            btn.set_text_content(Some(&format!(
+                "{num}/{total} {} {star_str} ▸",
+                self.sim.fort.name()
+            )));
             let _ = btn.set_attribute(
                 "title",
                 &format!(
-                    "{} — Click or press 1-{total} to switch fort",
+                    "{} — Click or press [ / ] to switch between unlocked forts",
                     self.sim.fort.subtitle()
                 ),
             );
@@ -421,78 +514,118 @@ impl AppState {
         }
     }
 
-    fn handle_primary_tap(&mut self, now_ms: f64) {
-        if now_ms - self.last_tap_ms < 85.0 {
-            return;
-        }
-        self.last_tap_ms = now_ms;
-        self.audio.unlock();
-        self.intro_sweep_timer = 0.0;
-
-        match self.sim.phase {
-            SiegePhase::Aiming => match self.catapult.tap() {
-                AimTapResult::LockedAngle => {
-                    self.audio.play_meter_lock(1);
-                }
-                AimTapResult::Fire(cmd) => {
-                    if self.sim.fire(cmd) {
-                        self.flight_elapsed = 0.0;
-                        self.slowmo_timer = 0.0;
-                        self.action_focus = Vec2::new(self.sim.fort_center_x(), 2.8);
-                        self.chatter.reset_for_new_shot();
-                        self.catapult.sync_ammo_availability(self.sim.bombs_left);
-                    }
-                }
-            },
-            SiegePhase::InFlight => {
-                let _ = self.sim.detonate_active_bomb();
-            }
-            SiegePhase::Settling => {}
-            SiegePhase::Victory => {
-                self.cycle_fort();
-                self.audio.play_meter_lock(0);
-            }
-            SiegePhase::OutOfAmmo => {
-                self.reset_fort();
-                self.audio.play_meter_lock(0);
-            }
-        }
+    fn full_pull_px(&self) -> f32 {
+        let w = self.canvas.client_width().max(1) as f32;
+        let h = self.canvas.client_height().max(1) as f32;
+        (w.min(h) * 0.32).clamp(90.0, 320.0)
     }
 
     fn on_pointer_down(&mut self, ev: &PointerEvent, now_ms: f64) {
-        if ev.button() == 2 {
-            if self.sim.phase == SiegePhase::Aiming {
-                self.catapult.step_back();
-            }
+        // Only the primary pointer aims; extra fingers are ignored.
+        if !ev.is_primary() {
             return;
         }
-        self.handle_primary_tap(now_ms);
+        if ev.button() == 2 {
+            self.aim.cancel_drag();
+            return;
+        }
+        self.audio.unlock();
+        self.intro_sweep_timer = 0.0;
+        match self.sim.phase {
+            SiegePhase::Aiming => {
+                let pos = Vec2::new(ev.client_x() as f32, ev.client_y() as f32);
+                let full = self.full_pull_px();
+                self.aim.begin_drag(pos, full);
+                let _ = self.canvas.set_pointer_capture(ev.pointer_id());
+            }
+            SiegePhase::InFlight => {
+                if now_ms - self.last_tap_ms >= 85.0 {
+                    self.use_ability();
+                }
+            }
+            SiegePhase::Settling => {}
+            SiegePhase::Victory | SiegePhase::OutOfAmmo => self.advance_from_result(now_ms),
+        }
+        self.last_tap_ms = now_ms;
+    }
+
+    fn on_pointer_move(&mut self, ev: &PointerEvent) {
+        if ev.is_primary() && self.aim.is_dragging() {
+            self.aim
+                .drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+        }
+    }
+
+    fn on_pointer_up(&mut self, ev: &PointerEvent) {
+        if !ev.is_primary() || !self.aim.is_dragging() {
+            return;
+        }
+        self.aim
+            .drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+        if self.sim.phase != SiegePhase::Aiming {
+            self.aim.cancel_drag();
+            return;
+        }
+        if let AimRelease::Fire(cmd) = self.aim.end_drag() {
+            self.try_fire(cmd);
+        }
+    }
+
+    fn on_pointer_cancel(&mut self) {
+        self.aim.cancel_drag();
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
+        // Never hijack browser / OS shortcuts.
+        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+            return;
+        }
+        let key = ev.key();
+        let coarse = ev.shift_key();
+        let aiming = self.sim.phase == SiegePhase::Aiming;
+        // Arrow keys auto-repeat for smooth fine adjustment; everything else is edge-triggered.
+        match key.as_str() {
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => {
+                ev.prevent_default();
+                if aiming {
+                    match key.as_str() {
+                        "ArrowUp" => self.aim.nudge_angle(1, coarse),
+                        "ArrowDown" => self.aim.nudge_angle(-1, coarse),
+                        "ArrowRight" => self.aim.nudge_power(1, coarse),
+                        _ => self.aim.nudge_power(-1, coarse),
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
         if ev.repeat() {
             return;
         }
-        match ev.key().as_str() {
+        match key.as_str() {
             " " | "Enter" => {
                 ev.prevent_default();
-                self.handle_primary_tap(now_ms);
-            }
-            "Escape" | "Backspace" => {
-                if self.sim.phase == SiegePhase::Aiming {
-                    self.catapult.step_back();
+                self.audio.unlock();
+                self.intro_sweep_timer = 0.0;
+                match self.sim.phase {
+                    SiegePhase::Aiming => {
+                        self.aim.cancel_drag();
+                        let cmd = self.aim.command();
+                        self.try_fire(cmd);
+                    }
+                    SiegePhase::InFlight => self.use_ability(),
+                    SiegePhase::Settling => {}
+                    SiegePhase::Victory | SiegePhase::OutOfAmmo => self.advance_from_result(now_ms),
                 }
             }
-            "q" | "Q" | "Tab" => {
-                ev.prevent_default();
-                self.toggle_ammo();
-            }
-            "1" => self.select_fort(FortId::GingerbreadGate),
-            "2" => self.select_fort(FortId::FrostingTower),
-            "3" => self.select_fort(FortId::MarshmallowBastion),
-            "4" => self.select_fort(FortId::CandyCitadel),
-            "5" => self.select_fort(FortId::GlacialFortress),
-            "6" => self.select_fort(FortId::KrampusKeep),
+            "Escape" => self.aim.cancel_drag(),
+            "q" | "Q" => self.cycle_ammo(),
+            "1" => self.select_ammo(AmmoKind::Snowball),
+            "2" => self.select_ammo(AmmoKind::Splitter),
+            "3" => self.select_ammo(AmmoKind::OrnamentBomb),
+            "4" => self.select_ammo(AmmoKind::Icicle),
+            "[" | "," => self.prev_fort(),
+            "]" | "." => self.next_fort(),
             "r" | "R" => self.reset_fort(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -541,6 +674,30 @@ impl AppState {
             ],
             BlockMaterial::Marshmallow => &[[0.99, 0.93, 0.94], [0.98, 0.78, 0.84]],
             BlockMaterial::OrnamentKeg => &[[1.0, 0.76, 0.16], [1.0, 0.26, 0.20]],
+            BlockMaterial::Bedrock => &[[0.80, 0.86, 0.96], [0.52, 0.58, 0.72]],
+        }
+    }
+
+    /// Placeholder visuals per ammo kind: (mesh, tint, non-uniform scale, emissive).
+    fn ammo_visual(&self, ammo: AmmoKind, fragment: bool, t: f32) -> (&GpuMesh, [f32; 3], Vec3, f32) {
+        match ammo {
+            AmmoKind::Snowball => (&self.snowball_mesh, [1.0, 1.0, 1.0], Vec3::ONE, 0.05),
+            AmmoKind::Splitter => {
+                let s = if fragment { 0.58 } else { 0.86 };
+                (&self.snowball_mesh, [0.62, 1.0, 0.72], Vec3::splat(s), 0.16)
+            }
+            AmmoKind::OrnamentBomb => (
+                &self.bomb_mesh,
+                [1.0, 1.0, 1.0],
+                Vec3::ONE,
+                0.28 + 0.10 * (t * 14.0).sin().abs(),
+            ),
+            AmmoKind::Icicle => (
+                &self.snowball_mesh,
+                [0.55, 0.86, 1.25],
+                Vec3::new(1.45, 0.42, 0.42),
+                0.22,
+            ),
         }
     }
 
@@ -613,8 +770,7 @@ impl AppState {
         };
 
         if self.sim.phase == SiegePhase::Aiming {
-            self.catapult.sync_ammo_availability(self.sim.bombs_left);
-            self.catapult.advance(raw_dt);
+            self.aim.sync_ammo(&self.sim.ammo_left);
         } else if matches!(self.sim.phase, SiegePhase::InFlight | SiegePhase::Settling) {
             self.flight_elapsed += raw_dt;
         }
@@ -629,12 +785,12 @@ impl AppState {
             SiegePhase::Aiming => {
                 let wind = self.sim.current_wind_x();
                 let dist = self.sim.fort_distance();
-                let bomb_armed = self.catapult.ammo() == AmmoKind::OrnamentBomb;
+                let bomb_armed = self.aim.ammo() == AmmoKind::OrnamentBomb;
                 self.chatter
                     .maybe_idle_quip(&chatter_info, wind, dist, bomb_armed);
             }
             SiegePhase::InFlight => {
-                if let Some(proj) = &self.sim.projectile {
+                if let Some(proj) = self.sim.primary_projectile() {
                     if proj.active
                         && !proj.impacted
                         && proj.pos.x > self.sim.fort_min_x - 8.5
@@ -652,15 +808,15 @@ impl AppState {
             _ => {}
         }
 
-        // If a shot finished settling with zero elves knocked and we're back to Aiming, let survivors taunt!
-        if prev_phase == SiegePhase::Settling
-            && self.sim.phase == SiegePhase::Aiming
-            && self.sim.elves_knocked_this_shot == 0
-        {
-            if let Some(elf_id) = self.chatter.trigger_miss_taunt(&chatter_info, false) {
-                self.audio.play_elf_giggle(voice_pitch_for(elf_id));
+        if matches!(self.sim.phase, SiegePhase::Victory | SiegePhase::OutOfAmmo) {
+            if self.result_since_ms.is_none() {
+                self.result_since_ms = Some(now_ms);
             }
+            self.aim.cancel_drag();
+        } else {
+            self.result_since_ms = None;
         }
+        let _ = prev_phase;
 
         // Emit sizzling sparks from any primed Ornament Kegs!
         let primed_positions: Vec<Vec2> = self
@@ -726,7 +882,7 @@ impl AppState {
                     self.audio.play_meter_lock(2);
                     self.spawn_debris(pos, 10, &[[1.0, 0.86, 0.24], [1.0, 0.35, 0.12]], 0.9);
                 }
-                SiegeEvent::Explosion { pos, radius } => {
+                SiegeEvent::Explosion { pos, radius, .. } => {
                     self.audio.play_explosion();
                     self.trigger_impact_slowmo(0.24);
                     self.blast_rings.push(BlastRing {
@@ -780,7 +936,7 @@ impl AppState {
                         }
                     }
                 }
-                SiegeEvent::ElfKnocked { elf_id, pos } => {
+                SiegeEvent::ElfKnocked { elf_id, pos, .. } => {
                     let pitch = voice_pitch_for(elf_id);
                     self.audio.play_pin_hit(0.88, pitch, true);
                     self.trigger_impact_slowmo(0.18);
@@ -794,14 +950,34 @@ impl AppState {
                         1.05,
                     );
                 }
-                SiegeEvent::Victory { .. } => {
-                    self.audio.play_fanfare(FanfareKind::Strike);
-                    let idx = self.sim.fort as usize;
-                    let score = self.sim.score;
-                    if self.best_scores[idx].map(|b| score > b).unwrap_or(true) {
-                        self.best_scores[idx] = Some(score);
-                        save_best(&self.window, self.sim.fort, score);
+                SiegeEvent::AbilityTriggered { pos, .. } => {
+                    self.spawn_debris(pos, 8, &[[0.92, 0.98, 1.0], [0.60, 0.88, 1.0]], 0.9);
+                }
+                SiegeEvent::ScorePopup { pos, pts, tag } => {
+                    if self.popups.len() >= 8 {
+                        self.popups.remove(0);
                     }
+                    self.popups.push(ScorePopupFx {
+                        pos,
+                        text: format!("+{pts} {tag}"),
+                        ttl: 1.6,
+                    });
+                }
+                SiegeEvent::WindChanged { .. } => {}
+                SiegeEvent::ShotResolved { summary } => {
+                    // A shot that knocked nobody out earns a taunt from the survivors.
+                    if summary.kos == 0 && self.sim.phase == SiegePhase::Aiming {
+                        let info = self.elf_chatter_snapshot();
+                        if let Some(elf_id) = self.chatter.trigger_miss_taunt(&info, false) {
+                            self.audio.play_elf_giggle(voice_pitch_for(elf_id));
+                        }
+                    }
+                }
+                SiegeEvent::Victory { result } => {
+                    self.audio.play_fanfare(FanfareKind::Strike);
+                    self.campaign.record(self.sim.fort, result.score, result.stars);
+                    save_campaign(&self.window, &self.campaign);
+                    self.sync_fort_button();
                     self.spawn_debris(
                         Vec2::new(self.sim.fort_center_x(), self.sim.fort_max_y.max(4.5)),
                         42,
@@ -814,7 +990,7 @@ impl AppState {
                         1.35,
                     );
                 }
-                SiegeEvent::OutOfAmmo => {
+                SiegeEvent::OutOfAmmo { .. } => {
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     let info = self.elf_chatter_snapshot();
                     if let Some(elf_id) = self.chatter.trigger_miss_taunt(&info, true) {
@@ -869,6 +1045,12 @@ impl AppState {
         }
         self.flying_helmets.retain(|h| h.ttl > 0.0);
 
+        for p in &mut self.popups {
+            p.ttl -= raw_dt;
+            p.pos.y += raw_dt * 0.9;
+        }
+        self.popups.retain(|p| p.ttl > 0.0);
+
         for r in &mut self.blast_rings {
             r.ttl -= sim_dt;
         }
@@ -920,7 +1102,7 @@ impl AppState {
                 }
             }
             SiegePhase::InFlight => {
-                if let Some(proj) = &self.sim.projectile {
+                if let Some(proj) = self.sim.primary_projectile() {
                     if proj.impacted {
                         // Dramatic 3/4 impact close-up tracking active mayhem!
                         let f = self.action_focus;
@@ -1019,18 +1201,23 @@ impl AppState {
     }
 
     fn sync_hud(&mut self) {
-        // 1. Compact clickable Ammo pill
-        let (ammo_label, ammo_cls) = match (self.catapult.ammo(), self.sim.bombs_left) {
-            (AmmoKind::OrnamentBomb, n) if n > 0 => (
-                format!("Bomb ×{n} [Q]"),
-                "pill-btn pill-ammo-bomb".to_string(),
-            ),
-            (_, 0) => ("Snowball".to_string(), "pill-btn pill-ammo-empty".to_string()),
-            (_, n) => (format!("Snowball · {n}B [Q]"), "pill-btn".to_string()),
+        // 1. Compact clickable Ammo pill: selected kind and how many are left
+        let sel = self.aim.ammo();
+        let sel_spec = sel.spec();
+        let sel_count = self.sim.ammo_count(sel);
+        let ammo_label = format!("{} ×{sel_count} [Q]", sel_spec.name);
+        let ammo_cls = match (sel, sel_count) {
+            (_, 0) => "pill-btn pill-ammo-empty".to_string(),
+            (AmmoKind::OrnamentBomb, _) => "pill-btn pill-ammo-bomb".to_string(),
+            _ => "pill-btn".to_string(),
         };
         if ammo_label != self.last_ammo_label {
             if let Some(btn) = &self.hud.ammo_btn {
                 btn.set_text_content(Some(&ammo_label));
+                let _ = btn.set_attribute(
+                    "title",
+                    &format!("{} — tap in flight: {}", sel_spec.role, sel_spec.ability_name),
+                );
             }
             self.last_ammo_label = ammo_label;
         }
@@ -1041,7 +1228,7 @@ impl AppState {
             self.last_ammo_class = ammo_cls;
         }
 
-        // 2. Slim single-line top stat strip (includes fort range in meters!)
+        // 2. Slim single-line top stat strip: elves, full loadout, latched wind, score
         let wind = self.sim.current_wind_x();
         let wind_str = if wind.abs() < 0.12 {
             "Calm".to_string()
@@ -1050,16 +1237,22 @@ impl AppState {
         } else {
             format!("Wind ← {:.1}", -wind)
         };
-        let dist_m = self.sim.fort_distance().round() as u32;
-        let best_suffix = self.best_scores[self.sim.fort as usize]
-            .map(|b| format!(" ({b})"))
+        let loadout: Vec<String> = AmmoKind::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| self.sim.fort.def().loadout.count(**k) > 0)
+            .map(|(i, k)| format!("{}:{}×{}", i + 1, k.spec().short_name, self.sim.ammo_count(*k)))
+            .collect();
+        let best_suffix = self
+            .campaign
+            .best_score(self.sim.fort)
+            .map(|b| format!(" (best {b})"))
             .unwrap_or_default();
         let pins_text = format!(
-            "Elves {}/{} • Shots {} • {}m • {} • {}{}",
+            "Elves {}/{} • {} • {} • {}{}",
             self.sim.remaining_elves(),
             self.sim.elves.len(),
-            self.sim.shots_left,
-            dist_m,
+            loadout.join(" "),
             wind_str,
             self.sim.score,
             best_suffix
@@ -1071,19 +1264,72 @@ impl AppState {
             self.last_hud_pins = pins_text;
         }
 
-        // 3. NO floating UI for power or angle! Bottom banner only appears on Victory / OutOfAmmo.
+        // 3. Bottom banner: aim readout, in-flight ability prompt, and the level result.
         let (status_visible, status_text) = match self.sim.phase {
-            SiegePhase::Victory => (
-                true,
-                format!(
-                    "FORT CLEARED • {} pts — Tap/Space for next fort",
-                    self.sim.score
-                ),
-            ),
+            SiegePhase::Aiming => {
+                let hint = if self.sim.shots_fired == 0 && !self.aim.is_dragging() {
+                    format!(" — {}", self.sim.fort.def().intro)
+                } else if self.aim.is_dragging() && !self.aim.drag_armed() {
+                    " — release to cancel".to_string()
+                } else {
+                    String::new()
+                };
+                (
+                    true,
+                    format!(
+                        "{:.1}° • {:.0}% power{hint}",
+                        self.aim.angle_deg(),
+                        self.aim.power() * 100.0
+                    ),
+                )
+            }
+            SiegePhase::InFlight if self.sim.ability_ready() => {
+                let name = self
+                    .sim
+                    .primary_projectile()
+                    .map(|p| p.spec().ability_name)
+                    .unwrap_or("");
+                (true, format!("TAP / SPACE: {name}"))
+            }
+            SiegePhase::Victory => {
+                let r = self.sim.result;
+                let stars = r.map(|r| r.stars).unwrap_or(1);
+                let star_str: String = (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect();
+                let detail = r
+                    .map(|r| {
+                        let challenge = r
+                            .challenge
+                            .map(|c| {
+                                format!(
+                                    " • {} {}",
+                                    c.describe(),
+                                    if r.challenge_met { "✓" } else { "✗" }
+                                )
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "{} shots (par {}){challenge}",
+                            r.shots_used, r.par_shots
+                        )
+                    })
+                    .unwrap_or_default();
+                let next = if self.campaign.next_unlocked(self.sim.fort).is_some() {
+                    "Tap/Space for next fort"
+                } else {
+                    "Campaign complete! Tap/Space to replay"
+                };
+                (
+                    true,
+                    format!(
+                        "FORT CLEARED {star_str} • {} pts • {detail} — {next}",
+                        self.sim.score
+                    ),
+                )
+            }
             SiegePhase::OutOfAmmo => (
                 true,
                 format!(
-                    "{} elf(s) left — Tap/Space to retry",
+                    "OUT OF AMMO • {} elf(s) left — Tap/Space to retry",
                     self.sim.remaining_elves()
                 ),
             ),
@@ -1109,7 +1355,7 @@ impl AppState {
             return;
         };
         let bubbles = self.chatter.bubbles();
-        if bubbles.is_empty() {
+        if bubbles.is_empty() && self.popups.is_empty() {
             if !self.last_bubbles_html.is_empty() {
                 layer.set_inner_html("");
                 self.last_bubbles_html.clear();
@@ -1146,6 +1392,22 @@ impl AppState {
             html.push_str(&format!(
                 r#"<div class="elf-bubble {tone_cls}" style="left:{px:.1}px;top:{py:.1}px;"><span class="elf-bubble-name">{}:</span>{}</div>"#,
                 b.speaker, b.text
+            ));
+        }
+
+        // Minimal score popups (KOs, combos, keg chains) reusing the bubble layer.
+        for p in &self.popups {
+            let clip = view_proj * Vec4::new(p.pos.x, p.pos.y, 0.0, 1.0);
+            if clip.w <= 0.1 {
+                continue;
+            }
+            let ndc = clip.truncate() / clip.w;
+            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(60.0, (vw - 60.0).max(60.0));
+            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(60.0, (vh - 60.0).max(60.0));
+            let alpha = (p.ttl / 0.5).clamp(0.0, 1.0);
+            html.push_str(&format!(
+                r#"<div class="elf-bubble tone-hit" style="left:{px:.0}px;top:{py:.0}px;opacity:{alpha:.2};font-weight:800;">{}</div>"#,
+                p.text
             ));
         }
 
@@ -1278,9 +1540,9 @@ impl AppState {
         let arm_angle = if self.sim.catapult_arm_anim > 0.0 {
             let f = self.sim.catapult_arm_anim;
             -1.20 * f + 0.24 * (1.0 - f)
-        } else if self.sim.phase == SiegePhase::Aiming && self.catapult.stage() == AimStage::Power {
-            // Pulls dramatically further back as power rises so catapult tension reads visually!
-            0.14 + self.catapult.current_power() * 0.52
+        } else if self.sim.phase == SiegePhase::Aiming {
+            // Pulls further back as power rises so catapult tension reads visually!
+            0.14 + self.aim.power() * 0.52
         } else {
             0.24
         };
@@ -1293,13 +1555,9 @@ impl AppState {
         // Loaded projectile sitting in the catapult scoop while aiming
         if self.sim.phase == SiegePhase::Aiming {
             let cup_world = arm_m.transform_point3(Vec3::new(-1.82, 0.48, 0.0));
-            let (ammo_mesh, emissive) = match self.catapult.ammo() {
-                AmmoKind::Snowball => (&self.snowball_mesh, 0.05),
-                AmmoKind::OrnamentBomb => (&self.bomb_mesh, 0.28 + 0.10 * (t * 14.0).sin().abs()),
-            };
-            let load_m = Mat4::from_translation(cup_world);
-            self.renderer
-                .draw_mesh(ammo_mesh, load_m, [1.0, 1.0, 1.0], 0.42, emissive);
+            let (ammo_mesh, tint, shape, emissive) = self.ammo_visual(self.aim.ammo(), false, t);
+            let load_m = Mat4::from_translation(cup_world) * Mat4::from_scale(shape);
+            self.renderer.draw_mesh(ammo_mesh, load_m, tint, 0.42, emissive);
         }
 
         // Destructible Fort Blocks (6 materials + structural crack overlays + fusing keg glow!)
@@ -1323,6 +1581,8 @@ impl AppState {
                 BlockMaterial::Ice => (&self.ice_mesh, 0.84, 0.14),
                 BlockMaterial::CandyBeam => (&self.candy_beam_mesh, 0.30, 0.04),
                 BlockMaterial::FruitcakeStone => (&self.fruitcake_mesh, 0.24, 0.02),
+                // Static terrain: placeholder look (snow-dusted stone) until it gets its own mesh.
+                BlockMaterial::Bedrock => (&self.fruitcake_mesh, 0.10, 0.0),
                 BlockMaterial::Marshmallow => (&self.marshmallow_mesh, 0.10, 0.06),
                 BlockMaterial::OrnamentKeg => {
                     let glow = if b.fuse_timer.is_some() {
@@ -1336,6 +1596,8 @@ impl AppState {
             let dmg = b.damage_ratio();
             let tint = if b.fuse_timer.is_some() {
                 [1.25, 0.92, 0.58]
+            } else if b.material == BlockMaterial::Bedrock {
+                [0.62, 0.72, 0.92]
             } else {
                 [1.0 - dmg * 0.22, 1.0 - dmg * 0.28, 1.0 - dmg * 0.28]
             };
@@ -1407,93 +1669,81 @@ impl AppState {
                 .draw_mesh(&self.helmet_mesh, hm, [1.0, 1.0, 1.0], 0.76, 0.18);
         }
 
-        // Active flying / rolling projectile (scaled dynamically as snowball sheds snow!)
-        if let Some(proj) = &self.sim.projectile {
-            if proj.active {
-                let mesh = match proj.ammo {
-                    AmmoKind::Snowball => &self.snowball_mesh,
-                    AmmoKind::OrnamentBomb => &self.bomb_mesh,
-                };
-                let scale = (proj.radius / proj.base_radius).clamp(0.75, 1.0);
-                let m = Mat4::from_translation(Vec3::new(proj.pos.x, proj.pos.y, 0.0))
-                    * Mat4::from_rotation_z(proj.angle)
-                    * Mat4::from_scale(Vec3::splat(scale));
-                self.renderer.draw_shadow(mesh, m, 0.0);
-                let emissive = if proj.ammo == AmmoKind::OrnamentBomb {
-                    0.26 + 0.14 * (t * 16.0).sin().abs()
-                } else {
-                    0.04
-                };
-                self.renderer
-                    .draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.45, emissive);
+        // Active flying / rolling projectiles (one, or three after a Split)
+        for proj in &self.sim.projectiles {
+            if !proj.active {
+                continue;
             }
+            let (mesh, tint, shape, emissive) = self.ammo_visual(proj.ammo, proj.is_fragment, t);
+            let scale = (proj.radius / proj.base_radius).clamp(0.75, 1.0);
+            // Icicles point along their velocity; everything else tumbles.
+            let rot = if proj.ammo == AmmoKind::Icicle && proj.vel.length_squared() > 0.5 {
+                proj.vel.y.atan2(proj.vel.x)
+            } else {
+                proj.angle
+            };
+            let m = Mat4::from_translation(Vec3::new(proj.pos.x, proj.pos.y, 0.0))
+                * Mat4::from_rotation_z(rot)
+                * Mat4::from_scale(shape * scale);
+            self.renderer.draw_shadow(mesh, m, 0.0);
+            self.renderer.draw_mesh(mesh, m, tint, 0.45, emissive);
         }
 
-        // Diegetic 3D Drawing Trajectory Line (sole angle & power communicator — zero floating meter UI!)
+        // Aim guide: wind-aware preview from the sim's own integrator + the real path of the last shot.
         if self.sim.phase == SiegePhase::Aiming {
-            // Subtle faded previous-shot reference dots for wind & range adjustment
-            if let Some(prev) = self.sim.last_shot {
-                let prev_pts = SiegeSim::predict_trajectory_guide(prev, true, 12);
-                for pt in prev_pts.iter().skip(1) {
-                    let dm = Mat4::from_translation(*pt + Vec3::new(0.0, 0.0, -0.08));
-                    self.renderer.draw_translucent(
-                        &self.guides.ghost_dot,
-                        dm,
-                        [0.72, 0.88, 1.0],
-                        0.85,
-                        0.42,
-                    );
-                }
+            // Ghost trail: the path the previous shot actually flew, and where it first landed.
+            for pt in self.sim.last_flight_path.iter().skip(2).step_by(3) {
+                let dm = Mat4::from_translation(Vec3::new(pt.x, pt.y, -0.08));
+                self.renderer.draw_translucent(
+                    &self.guides.ghost_dot,
+                    dm,
+                    [0.72, 0.88, 1.0],
+                    0.85,
+                    0.42,
+                );
+            }
+            if let (Some(hit), false) = (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty()) {
+                let dm = Mat4::from_translation(Vec3::new(hit.x, hit.y, -0.06))
+                    * Mat4::from_scale(Vec3::splat(2.2));
+                self.renderer.draw_translucent(
+                    &self.guides.ghost_dot,
+                    dm,
+                    [1.0, 0.86, 0.50],
+                    0.85,
+                    0.55,
+                );
             }
 
-            let cmd = self.catapult.preview_command();
-            let stage = self.catapult.stage();
-            let is_power = stage == AimStage::Power;
-
-            // Subtle min/max elevation reference ticks near the catapult during Angle stage
-            if !is_power {
-                for &deg in &[TwoTapCatapult::MIN_ANGLE_DEG, TwoTapCatapult::MAX_ANGLE_DEG] {
-                    let rad = deg.to_radians();
-                    let dir = Vec3::new(rad.cos(), rad.sin(), 0.0);
-                    let pos = Vec3::new(LAUNCH_ORIGIN.x, LAUNCH_ORIGIN.y, -0.05) + dir * 2.6;
-                    let tm = Mat4::from_translation(pos)
-                        * Mat4::from_rotation_z(rad)
-                        * Mat4::from_scale(Vec3::new(0.55, 0.55, 0.55));
-                    self.renderer.draw_translucent(
-                        &self.guides.dash_inner,
-                        tm,
-                        [0.75, 0.88, 1.0],
-                        0.8,
-                        0.38,
-                    );
+            let cmd = self.aim.command();
+            let path = self.sim.preview_path(cmd);
+            // Decimate the 40 Hz path into dashes.
+            let mut pts: Vec<Vec3> = path
+                .iter()
+                .step_by(3)
+                .map(|p| Vec3::new(p.x, p.y, 0.0))
+                .collect();
+            if let Some(last) = path.last() {
+                let last3 = Vec3::new(last.x, last.y, 0.0);
+                if pts.last().is_none_or(|p| p.distance(last3) > 0.05) {
+                    pts.push(last3);
                 }
             }
-
-            let max_pts = if is_power { 22 } else { 11 };
-            let pts = SiegeSim::predict_trajectory_guide(cmd, is_power, max_pts);
-            let tint = if !is_power {
-                // Crisp bright gold-cyan beam while sweeping launch angle
-                [1.0, 0.88, 0.24]
+            // Heat ramp communicating power on the arc: frosty cyan -> gold -> fiery orange.
+            // Greyed out while a drag is inside the dead-zone (release = cancel).
+            let p = cmd.power.clamp(0.0, 1.0);
+            let tint = if self.aim.is_dragging() && !self.aim.drag_armed() {
+                [0.6, 0.66, 0.74]
+            } else if p < 0.5 {
+                let k = p * 2.0;
+                [0.24 + 0.76 * k, 0.94 - 0.08 * k, 0.96 - 0.80 * k]
             } else {
-                // Vivid heat ramp communicating power directly on the growing arc:
-                // low power = frosty cyan -> mid power = bright gold -> max power = fiery crimson-orange!
-                let p = ((cmd.power - 0.20) / 0.80).clamp(0.0, 1.0);
-                if p < 0.5 {
-                    let k = p * 2.0;
-                    [0.24 + 0.76 * k, 0.94 - 0.08 * k, 0.96 - 0.80 * k]
-                } else {
-                    let k = (p - 0.5) * 2.0;
-                    [1.0, 0.86 - 0.62 * k, 0.16 - 0.08 * k]
-                }
+                let k = (p - 0.5) * 2.0;
+                [1.0, 0.86 - 0.62 * k, 0.16 - 0.08 * k]
             };
 
             if pts.len() >= 2 {
                 let seg_total = (pts.len() - 1) as f32;
-                let thickness = if is_power {
-                    0.92 + cmd.power * 0.36
-                } else {
-                    0.96
-                };
+                let thickness = 0.92 + cmd.power * 0.30;
 
                 for i in 0..(pts.len() - 1) {
                     let p0 = pts[i];
@@ -1569,14 +1819,18 @@ impl AppState {
     }
 }
 
-fn load_best(window: &Window, fort: FortId) -> Option<u32> {
-    let storage = window.local_storage().ok()??;
-    storage.get_item(fort.storage_key()).ok()??.parse::<u32>().ok()
+fn load_campaign(window: &Window) -> Campaign {
+    let text = window
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|storage| storage.get_item(Campaign::STORAGE_KEY).ok().flatten());
+    Campaign::decode_or_new(text.as_deref())
 }
 
-fn save_best(window: &Window, fort: FortId, score: u32) {
+fn save_campaign(window: &Window, campaign: &Campaign) {
     if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(fort.storage_key(), &score.to_string());
+        let _ = storage.set_item(Campaign::STORAGE_KEY, &campaign.encode());
     }
 }
 
@@ -1608,6 +1862,39 @@ pub fn run() -> Result<(), String> {
         canvas
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            st.borrow_mut().on_pointer_move(&ev);
+        });
+        canvas
+            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            st.borrow_mut().on_pointer_up(&ev);
+        });
+        canvas
+            .add_event_listener_with_callback("pointerup", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointerup bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
+            st.borrow_mut().on_pointer_cancel();
+        });
+        canvas
+            .add_event_listener_with_callback("pointercancel", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointercancel bind failed: {e:?}"))?;
         cb.forget();
     }
 
@@ -1654,7 +1941,7 @@ pub fn run() -> Result<(), String> {
             if let Some(el) = &btn_el {
                 let _ = el.blur();
             }
-            st.borrow_mut().toggle_ammo();
+            st.borrow_mut().cycle_ammo();
         });
         btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("ammo button bind failed: {e:?}"))?;

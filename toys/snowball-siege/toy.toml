@@ -1,8 +1,8 @@
 slug = "snowball-siege"
 crate = "snowball-siege"
 title = "Snowball Siege"
-tagline = "Master wind, varying ranges, bouncy marshmallows, fruitcake stone, brittle ice, and rowdy garrison elves across 6 towering North Pole forts."
+tagline = "Slingshot four kinds of ammo through wind at six North Pole forts: crack ice, drop roofs, chain kegs and out-think the garrison elves."
 badge = "WebGL2 • 6 Forts"
 accent = "#2ec486"
-controls_hint = "Tap/Space: Aim Trajectory • Q: Swap Bomb • 1-6: Switch Fort"
+controls_hint = "Drag back & release to fire (or Arrows + Space) • Tap in flight: ability • Q / 1-4: ammo • [ ]: fort"
 order = 2

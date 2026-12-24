@@ -1,3 +1,9 @@
+//! Fort level data: one [`FortDef`] per fort (name, wind, loadout, par, challenge, preview fraction,
+//! intro line and blueprint builder), block materials and blueprints. Pure data, no physics.
+
+use crate::ammo::Loadout;
+use crate::scoring::Challenge;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FortId {
     GingerbreadGate = 0,
@@ -8,8 +14,116 @@ pub enum FortId {
     KrampusKeep = 5,
 }
 
+/// Everything that defines a fort level. Add a fort by adding a `FortId` variant and one entry to
+/// [`FORTS`]; nothing else in the crate matches on `FortId`.
+#[derive(Clone, Copy, Debug)]
+pub struct FortDef {
+    pub id: FortId,
+    pub name: &'static str,
+    pub subtitle: &'static str,
+    /// One-line briefing shown when the fort loads.
+    pub intro: &'static str,
+    /// Per-shot wind (horizontal acceleration, m/s²) is latched uniformly from this range.
+    /// Negative = headwind (pushes shots short), positive = tailwind.
+    pub wind_min: f32,
+    pub wind_max: f32,
+    /// Explicit ammunition for the fort.
+    pub loadout: Loadout,
+    /// Clearing in this many shots or fewer earns the second star.
+    pub par_shots: u8,
+    /// Optional challenge for the third star.
+    pub challenge: Option<Challenge>,
+    /// Fraction (0..=1) of the predicted flight shown by the aim preview.
+    pub preview_fraction: f32,
+    pub blueprint: fn() -> FortBlueprint,
+}
+
+/// The single fort table, in campaign order.
+pub static FORTS: [FortDef; FortId::COUNT] = [
+    FortDef {
+        id: FortId::GingerbreadGate,
+        name: "Gingerbread Gate",
+        subtitle: "Close Range • Twin Arch & Belfry • Calm Air",
+        intro: "Drag back to aim. Crack the ice, drop the roof on them!",
+        wind_min: 0.0,
+        wind_max: 0.0,
+        loadout: Loadout::new(4, 0, 1, 0),
+        par_shots: 3,
+        challenge: Some(Challenge::NoBombs),
+        preview_fraction: 1.0,
+        blueprint: build_gingerbread_gate,
+    },
+    FortDef {
+        id: FortId::FrostingTower,
+        name: "Frosting Spire",
+        subtitle: "Mid Range • 4-Story Spire • Light Headwind",
+        intro: "Splitters shred ice galleries. Tap in flight to split!",
+        wind_min: -0.85,
+        wind_max: -0.45,
+        loadout: Loadout::new(3, 2, 1, 0),
+        par_shots: 4,
+        challenge: Some(Challenge::MultiKo(2)),
+        preview_fraction: 0.6,
+        blueprint: build_frosting_tower,
+    },
+    FortDef {
+        id: FortId::MarshmallowBastion,
+        name: "Marshmallow Bastion",
+        subtitle: "Close-Mid • Bouncy Rampart • Tailwind",
+        intro: "Marshmallow bounces snowballs. Icicles punch straight through.",
+        wind_min: 0.55,
+        wind_max: 1.05,
+        loadout: Loadout::new(2, 1, 1, 2),
+        par_shots: 4,
+        challenge: Some(Challenge::KegChain(2)),
+        preview_fraction: 0.6,
+        blueprint: build_marshmallow_bastion,
+    },
+    FortDef {
+        id: FortId::CandyCitadel,
+        name: "Candy Citadel",
+        subtitle: "Long Range • 3-Wing Citadel • Strong Headwind",
+        intro: "Three wings, two kegs. Stone roofs need an Icicle dive.",
+        wind_min: -1.25,
+        wind_max: -0.75,
+        loadout: Loadout::new(3, 1, 2, 2),
+        par_shots: 5,
+        challenge: Some(Challenge::KegChain(2)),
+        preview_fraction: 0.6,
+        blueprint: build_candy_citadel,
+    },
+    FortDef {
+        id: FortId::GlacialFortress,
+        name: "Glacial Fortress",
+        subtitle: "Far Range • Alpine Ice Vaults • Shifting Tailwind",
+        intro: "Ice everywhere and a shifting tailwind. Watch the pennant each shot.",
+        wind_min: 0.6,
+        wind_max: 1.45,
+        loadout: Loadout::new(3, 2, 2, 1),
+        par_shots: 5,
+        challenge: Some(Challenge::MultiKo(3)),
+        preview_fraction: 0.55,
+        blueprint: build_glacial_fortress,
+    },
+    FortDef {
+        id: FortId::KrampusKeep,
+        name: "Krampus Keep",
+        subtitle: "Extreme Range • 4-Story Mega-Keep • Alpine Gale",
+        intro: "The gale swings every shot. Make every tap count.",
+        wind_min: -1.5,
+        wind_max: -0.7,
+        loadout: Loadout::new(3, 2, 2, 2),
+        par_shots: 6,
+        challenge: Some(Challenge::ShotsAtMost(5)),
+        preview_fraction: 0.55,
+        blueprint: build_krampus_keep,
+    },
+];
+
 impl FortId {
-    pub const ALL: [FortId; 6] = [
+    pub const COUNT: usize = 6;
+
+    pub const ALL: [FortId; FortId::COUNT] = [
         FortId::GingerbreadGate,
         FortId::FrostingTower,
         FortId::MarshmallowBastion,
@@ -18,127 +132,54 @@ impl FortId {
         FortId::KrampusKeep,
     ];
 
-    pub fn from_index(idx: usize) -> Self {
-        Self::ALL[idx % Self::ALL.len()]
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
     }
 
-    pub fn next(self) -> Self {
-        Self::from_index((self as usize) + 1)
+    /// `None` past the last fort (no wrapping).
+    pub fn from_index(idx: usize) -> Option<Self> {
+        Self::ALL.get(idx).copied()
+    }
+
+    /// The next fort in the campaign, or `None` after the last one.
+    pub fn next(self) -> Option<Self> {
+        Self::from_index(self.index() + 1)
+    }
+
+    pub fn prev(self) -> Option<Self> {
+        self.index().checked_sub(1).and_then(Self::from_index)
+    }
+
+    /// The fort's full definition.
+    pub fn def(self) -> &'static FortDef {
+        &FORTS[self.index()]
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            FortId::GingerbreadGate => "Gingerbread Gate",
-            FortId::FrostingTower => "Frosting Spire",
-            FortId::MarshmallowBastion => "Marshmallow Bastion",
-            FortId::CandyCitadel => "Candy Citadel",
-            FortId::GlacialFortress => "Glacial Fortress",
-            FortId::KrampusKeep => "Krampus Keep",
-        }
+        self.def().name
     }
 
     pub fn subtitle(self) -> &'static str {
-        match self {
-            FortId::GingerbreadGate => "Close Range • Twin Arch & Belfry • Calm Air",
-            FortId::FrostingTower => "Mid Range • 4-Story Spire • Headwind",
-            FortId::MarshmallowBastion => "Close-Mid • Bouncy Rampart • Tailwind",
-            FortId::CandyCitadel => "Long Range • 3-Wing Citadel • Strong Headwind",
-            FortId::GlacialFortress => "Far Range • Alpine Ice Vaults • Gusty Tailwind",
-            FortId::KrampusKeep => "Extreme Range • 4-Story Mega-Keep • Alpine Gale",
-        }
-    }
-
-    pub fn storage_key(self) -> &'static str {
-        match self {
-            FortId::GingerbreadGate => "snowball_siege_v3_gatehouse",
-            FortId::FrostingTower => "snowball_siege_v3_watchtower",
-            FortId::MarshmallowBastion => "snowball_siege_v3_bastion",
-            FortId::CandyCitadel => "snowball_siege_v3_citadel",
-            FortId::GlacialFortress => "snowball_siege_v3_glacial",
-            FortId::KrampusKeep => "snowball_siege_v3_krampus",
-        }
-    }
-
-    pub fn shot_limit(self) -> u8 {
-        match self {
-            FortId::GingerbreadGate => 4,
-            FortId::FrostingTower => 4,
-            FortId::MarshmallowBastion => 4,
-            FortId::CandyCitadel => 5,
-            FortId::GlacialFortress => 5,
-            FortId::KrampusKeep => 6,
-        }
-    }
-
-    /// Tactical Ornament Bombs included within the shot limit.
-    pub fn bomb_limit(self) -> u8 {
-        match self {
-            FortId::GingerbreadGate => 1,
-            FortId::FrostingTower => 1,
-            FortId::MarshmallowBastion => 2,
-            FortId::CandyCitadel => 2,
-            FortId::GlacialFortress => 2,
-            FortId::KrampusKeep => 2,
-        }
-    }
-
-    /// Horizontal arctic wind acceleration (m/s^2) pushing projectiles in flight.
-    /// Negative = headwind (pushes left/short), Positive = tailwind (carries right/long).
-    pub fn base_wind_x(self) -> f32 {
-        match self {
-            FortId::GingerbreadGate => 0.0,
-            FortId::FrostingTower => -0.70,
-            FortId::MarshmallowBastion => 0.85,
-            FortId::CandyCitadel => -1.05,
-            FortId::GlacialFortress => 1.15,
-            FortId::KrampusKeep => -1.20,
-        }
-    }
-
-    /// Subtle gust amplitude oscillating around `base_wind_x`.
-    pub fn wind_gust_amp(self) -> f32 {
-        match self {
-            FortId::GingerbreadGate => 0.0,
-            FortId::FrostingTower => 0.16,
-            FortId::MarshmallowBastion => 0.18,
-            FortId::CandyCitadel => 0.22,
-            FortId::GlacialFortress => 0.26,
-            FortId::KrampusKeep => 0.28,
-        }
-    }
-
-    /// Timing sweep speed multiplier (brisker on tougher forts).
-    pub fn meter_speed_scale(self) -> f32 {
-        match self {
-            FortId::GingerbreadGate => 0.96,
-            FortId::FrostingTower => 1.05,
-            FortId::MarshmallowBastion => 1.12,
-            FortId::CandyCitadel => 1.18,
-            FortId::GlacialFortress => 1.24,
-            FortId::KrampusKeep => 1.32,
-        }
+        self.def().subtitle
     }
 
     pub fn blueprint(self) -> FortBlueprint {
-        match self {
-            FortId::GingerbreadGate => build_gingerbread_gate(),
-            FortId::FrostingTower => build_frosting_tower(),
-            FortId::MarshmallowBastion => build_marshmallow_bastion(),
-            FortId::CandyCitadel => build_candy_citadel(),
-            FortId::GlacialFortress => build_glacial_fortress(),
-            FortId::KrampusKeep => build_krampus_keep(),
-        }
+        (self.def().blueprint)()
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockMaterial {
-    Gingerbread,
-    Ice,
-    CandyBeam,
-    FruitcakeStone,
-    Marshmallow,
-    OrnamentKeg,
+    Gingerbread = 0,
+    Ice = 1,
+    CandyBeam = 2,
+    FruitcakeStone = 3,
+    Marshmallow = 4,
+    OrnamentKeg = 5,
+    /// Static terrain: infinite mass, never moves, never sleeps or wakes, immune to all damage,
+    /// and ignored when computing the fort's bounds.
+    Bedrock = 6,
 }
 
 /// Physical & structural material properties driving rigid-body contact, friction,
@@ -150,7 +191,6 @@ pub struct MaterialProps {
     pub dynamic_friction: f32,
     pub restitution: f32,
     pub base_hp: f32,
-    pub snowball_dmg_mult: f32,
     pub blast_dmg_mult: f32,
     pub impact_dmg_mult: f32,
     pub crush_threshold: f32,
@@ -159,6 +199,19 @@ pub struct MaterialProps {
 }
 
 impl BlockMaterial {
+    pub const COUNT: usize = 7;
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Static terrain never moves and cannot be damaged.
+    #[inline]
+    pub const fn is_static(self) -> bool {
+        matches!(self, BlockMaterial::Bedrock)
+    }
+
     pub const fn props(self) -> MaterialProps {
         match self {
             // Crumbly baked masonry: heavy friction, ductile shock absorption, fractures into chunks
@@ -168,7 +221,6 @@ impl BlockMaterial {
                 dynamic_friction: 0.56,
                 restitution: 0.08,
                 base_hp: 82.0,
-                snowball_dmg_mult: 1.02,
                 blast_dmg_mult: 1.05,
                 impact_dmg_mult: 1.00,
                 crush_threshold: 32.0,
@@ -182,7 +234,6 @@ impl BlockMaterial {
                 dynamic_friction: 0.05,
                 restitution: 0.20,
                 base_hp: 26.0,
-                snowball_dmg_mult: 1.95,
                 blast_dmg_mult: 1.35,
                 impact_dmg_mult: 1.50,
                 crush_threshold: 16.0,
@@ -196,7 +247,6 @@ impl BlockMaterial {
                 dynamic_friction: 0.36,
                 restitution: 0.30,
                 base_hp: 58.0,
-                snowball_dmg_mult: 1.00,
                 blast_dmg_mult: 1.15,
                 impact_dmg_mult: 1.20,
                 crush_threshold: 26.0,
@@ -210,7 +260,6 @@ impl BlockMaterial {
                 dynamic_friction: 0.66,
                 restitution: 0.05,
                 base_hp: 150.0,
-                snowball_dmg_mult: 0.34,
                 blast_dmg_mult: 1.65,
                 impact_dmg_mult: 0.70,
                 crush_threshold: 58.0,
@@ -224,7 +273,6 @@ impl BlockMaterial {
                 dynamic_friction: 0.42,
                 restitution: 0.80,
                 base_hp: 46.0,
-                snowball_dmg_mult: 0.15,
                 blast_dmg_mult: 2.40,
                 impact_dmg_mult: 0.28,
                 crush_threshold: 46.0,
@@ -238,12 +286,24 @@ impl BlockMaterial {
                 dynamic_friction: 0.40,
                 restitution: 0.14,
                 base_hp: 13.0,
-                snowball_dmg_mult: 1.45,
                 blast_dmg_mult: 2.10,
                 impact_dmg_mult: 1.60,
                 crush_threshold: 10.0,
                 fracturable: false,
                 break_score: 300,
+            },
+            // Frozen bedrock / packed-snow terrain: static, indestructible, grippy
+            BlockMaterial::Bedrock => MaterialProps {
+                density: 4.0,
+                static_friction: 0.78,
+                dynamic_friction: 0.62,
+                restitution: 0.05,
+                base_hp: 1.0e9,
+                blast_dmg_mult: 0.0,
+                impact_dmg_mult: 0.0,
+                crush_threshold: 1.0e9,
+                fracturable: false,
+                break_score: 0,
             },
         }
     }
@@ -281,12 +341,16 @@ pub struct FortBlueprint {
 }
 
 impl FortBlueprint {
-    /// Returns `(min_x, max_x, max_y)` enclosing every block and elf in the fort.
+    /// Returns `(min_x, max_x, max_y)` enclosing every dynamic block and elf in the fort
+    /// (static Bedrock terrain is ignored).
     pub fn bounds(&self) -> (f32, f32, f32) {
         let mut min_x = f32::MAX;
         let mut max_x = f32::MIN;
         let mut max_y = 0.0_f32;
         for b in &self.blocks {
+            if b.material.is_static() {
+                continue;
+            }
             min_x = min_x.min(b.x - b.w * 0.5);
             max_x = max_x.max(b.x + b.w * 0.5);
             max_y = max_y.max(b.y + b.h * 0.5);
@@ -866,4 +930,28 @@ fn build_krampus_keep() -> FortBlueprint {
     ];
 
     FortBlueprint { blocks: b, elves }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fort_table_is_in_campaign_order_and_every_def_is_sane() {
+        for (i, def) in FORTS.iter().enumerate() {
+            assert_eq!(def.id.index(), i, "FORTS must be ordered by FortId");
+            assert_eq!(FortId::from_index(i), Some(def.id));
+            assert!(def.wind_min <= def.wind_max);
+            assert!(def.preview_fraction > 0.3 && def.preview_fraction <= 1.0);
+            assert!(def.par_shots >= 1 && (def.par_shots as u32) <= def.loadout.total());
+            assert!(!def.name.is_empty() && !def.intro.is_empty());
+            let bp = def.id.blueprint();
+            assert!(!bp.blocks.is_empty() && !bp.elves.is_empty());
+        }
+        assert_eq!(FORTS[0].preview_fraction, 1.0, "fort 1 shows the full arc");
+        assert_eq!(FortId::KrampusKeep.next(), None, "no wrap from the last fort to the first");
+        assert_eq!(FortId::GingerbreadGate.prev(), None);
+        assert_eq!(FortId::from_index(FortId::COUNT), None);
+        assert_eq!(FortId::GingerbreadGate.next(), Some(FortId::FrostingTower));
+    }
 }

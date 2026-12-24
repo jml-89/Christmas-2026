@@ -1,6 +1,9 @@
+pub mod ammo;
+pub mod campaign;
 pub mod chatter;
 pub mod controls;
 pub mod forts;
+pub mod scoring;
 pub mod sim;
 
 #[cfg(target_arch = "wasm32")]
