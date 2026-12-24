@@ -41,6 +41,12 @@ An independent second take on the same backlog idea, kept alongside toy 5 for co
 - **Modes:** Classic (calm, then gusty), Blizzard (gusts and ice from the first gift) and Heavy Haul (fruitcakes and crates on a faster crane). Three spills end the run; per-mode best scores. Press **A** for a cautious demo autopilot.
 - **Future ideas:** True rigid-body tumbling between neighbouring gifts, a bungee-strap power-up that pins a layer down, and elves that shove the pile back upright.
 
+### 7. Elf Star Squad (`toys/elf-star-squad`) — *Live (Vertical 1)*
+- **Interaction:** 1-button drop. A balloon sweeps a caped hero elf back and forth over the squad; tap to let go and land on the shoulders below. A landing marker turns green for a Perfect, gold for a wobbly catch, red for a miss.
+- **Simulation:** The elf tower is an inverted pendulum pivoting at the anchor elf's boots — gravity pulls it toward its lopsided centre of mass while the elves below push back with a balancing torque that saturates. Off-centre landings kick it, gusts shove it (and the falling recruit), wide Bakers and tiny Apprentices shift the weight, and Perfect landings settle the squad back toward plumb. Stack a staircase and the whole squad goes TIMBER into the snowbank.
+- **Loop:** Cottage Fir (6 elves) → Village Spruce → Workshop Pine → North Pole Giant (16 elves in a blizzard). Fairy lights switch on as the tower climbs; the final recruit is the Star Bearer who crowns the tree. Three spare elves, Perfect combos, 3-star ratings and per-tree best scores. Append `?demo` to the URL to watch the squad play itself.
+- **Future ideas:** Hold-to-parachute slow falls, reindeer fly-bys that buffet the tower, a co-op "lean left/right" counterbalance button, and an endless how-high-can-you-go mode.
+
 ---
 
 ## In Progress

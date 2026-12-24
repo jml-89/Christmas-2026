@@ -10,6 +10,7 @@ members = [
     "toys/yeti-heist",
     "toys/overloaded-sleigh",
     "toys/overloaded-sleigh-fable",
+    "toys/elf-star-squad",
 ]
 
 [workspace.package]
