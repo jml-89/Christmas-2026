@@ -107,9 +107,12 @@ const SNOWBALL: AmmoSpec = AmmoSpec {
     short_name: "Snow",
     role: "Generalist: cracks ice and gingerbread, bonks elves.",
     ability_name: "Boost",
-    ability: Ability::Boost { mult: 1.35, max_speed: 30.0 },
+    ability: Ability::Boost {
+        mult: 1.35,
+        max_speed: 30.0,
+    },
     radius: 0.42,
-    mass: 3.0,
+    mass: 1.3,
     block_dmg_per_mps: 3.2,
     elf_dmg_per_mps: 2.6,
     vs_material: VS_SNOWBALL,
@@ -128,9 +131,12 @@ const SPLITTER: AmmoSpec = AmmoSpec {
     short_name: "Split",
     role: "Tap to split into three: shreds ice and exposed elves, useless on stone.",
     ability_name: "Split",
-    ability: Ability::Split { count: 3, fan_rad: 0.20 },
+    ability: Ability::Split {
+        count: 3,
+        fan_rad: 0.20,
+    },
     radius: 0.36,
-    mass: 2.4,
+    mass: 1.1,
     block_dmg_per_mps: 2.4,
     elf_dmg_per_mps: 2.2,
     vs_material: VS_SPLITTER,
@@ -150,9 +156,12 @@ pub const SPLITTER_FRAGMENT: AmmoSpec = AmmoSpec {
     short_name: "Shard",
     role: "",
     ability_name: "",
-    ability: Ability::Split { count: 0, fan_rad: 0.0 },
+    ability: Ability::Split {
+        count: 0,
+        fan_rad: 0.0,
+    },
     radius: 0.24,
-    mass: 0.9,
+    mass: 0.4,
     block_dmg_per_mps: 1.5,
     elf_dmg_per_mps: 2.3,
     vs_material: VS_FRAGMENT,
@@ -173,7 +182,7 @@ const ORNAMENT_BOMB: AmmoSpec = AmmoSpec {
     ability_name: "Detonate",
     ability: Ability::Detonate,
     radius: 0.37,
-    mass: 2.6,
+    mass: 1.2,
     block_dmg_per_mps: 0.0,
     elf_dmg_per_mps: 0.0,
     vs_material: VS_BOMB,
@@ -192,9 +201,12 @@ const ICICLE: AmmoSpec = AmmoSpec {
     short_name: "Icicle",
     role: "Heavy piercer: breaks stone roofs and candy beams, punches through marshmallow.",
     ability_name: "Dive",
-    ability: Ability::Dive { angle_rad: 1.26, min_speed: 17.0 },
+    ability: Ability::Dive {
+        angle_rad: 1.26,
+        min_speed: 17.0,
+    },
     radius: 0.27,
-    mass: 5.0,
+    mass: 2.4,
     block_dmg_per_mps: 5.0,
     elf_dmg_per_mps: 3.4,
     vs_material: VS_ICICLE,
@@ -314,7 +326,13 @@ mod tests {
         assert!(3.0 * dmg(&SPLITTER_FRAGMENT, ice) > dmg(AmmoKind::Snowball.spec(), ice));
         // Only the bomb explodes; only the icicle keeps most of its momentum through a shatter.
         assert!(AmmoKind::OrnamentBomb.spec().blast.is_some());
-        assert!(AmmoKind::ALL.iter().filter(|k| k.spec().blast.is_some()).count() == 1);
+        assert!(
+            AmmoKind::ALL
+                .iter()
+                .filter(|k| k.spec().blast.is_some())
+                .count()
+                == 1
+        );
         assert!(AmmoKind::Icicle.spec().shatter_keep > 0.7);
         assert!(AmmoKind::Snowball.spec().shatter_keep < 0.4);
         // The plain snowball is no longer heavier than the masonry it hits.
@@ -326,12 +344,21 @@ mod tests {
         let mut l = Loadout::new(1, 0, 1, 0);
         assert_eq!(l.total(), 2);
         assert!(!l.take(AmmoKind::Splitter));
-        assert_eq!(l.next_available(AmmoKind::Snowball), Some(AmmoKind::OrnamentBomb));
-        assert_eq!(l.next_available(AmmoKind::OrnamentBomb), Some(AmmoKind::Snowball));
+        assert_eq!(
+            l.next_available(AmmoKind::Snowball),
+            Some(AmmoKind::OrnamentBomb)
+        );
+        assert_eq!(
+            l.next_available(AmmoKind::OrnamentBomb),
+            Some(AmmoKind::Snowball)
+        );
         assert!(l.take(AmmoKind::Snowball));
         assert!(!l.take(AmmoKind::Snowball));
         assert_eq!(l.first_available(), Some(AmmoKind::OrnamentBomb));
-        assert_eq!(l.next_available(AmmoKind::OrnamentBomb), Some(AmmoKind::OrnamentBomb));
+        assert_eq!(
+            l.next_available(AmmoKind::OrnamentBomb),
+            Some(AmmoKind::OrnamentBomb)
+        );
         assert!(l.take(AmmoKind::OrnamentBomb));
         assert!(l.is_empty());
         assert_eq!(l.next_available(AmmoKind::Snowball), None);

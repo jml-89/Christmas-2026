@@ -33,8 +33,14 @@ fn add_block(sim: &mut SiegeSim, x: f32, bottom: f32, w: f32, h: f32, m: BlockMa
 
 fn add_elf(sim: &mut SiegeSim, kind: ElfKind, x: f32, feet_y: f32) -> usize {
     let id = sim.elves.len();
-    sim.elves
-        .push(ElfTarget::spawn(id, "Testy", 0, kind, Vec2::new(x, feet_y), 0.0));
+    sim.elves.push(ElfTarget::spawn(
+        id,
+        "Testy",
+        0,
+        kind,
+        Vec2::new(x, feet_y),
+        0.0,
+    ));
     id
 }
 
@@ -114,7 +120,11 @@ fn all_forts_have_zero_initial_overlap_and_stay_stable_even_when_awake() {
         sim.wake_all();
         run(&mut sim, 240);
         for (b, init) in sim.blocks.iter().zip(initial_positions.iter()) {
-            assert!(!b.destroyed, "fort {fort:?} block {} broke while standing!", b.id);
+            assert!(
+                !b.destroyed,
+                "fort {fort:?} block {} broke while standing!",
+                b.id
+            );
             let drift = b.pos.distance(*init);
             assert!(
                 drift < 0.10,
@@ -162,13 +172,20 @@ fn woken_pristine_forts_do_not_creep_over_a_minute() {
             creep = creep.max(b.pos.distance(*s));
             total = total.max(b.pos.distance(*i));
         }
-        assert!(creep < 0.08, "fort {fort:?} crept {creep:.3} m between t=2s and t=60s");
+        assert!(
+            creep < 0.08,
+            "fort {fort:?} crept {creep:.3} m between t=2s and t=60s"
+        );
         assert!(total < 0.12, "fort {fort:?} moved {total:.3} m in 60 s");
         assert!(
             sim.blocks.iter().all(|b| !b.awake),
             "fort {fort:?} never went back to sleep"
         );
-        assert_eq!(sim.remaining_elves(), sim.elves.len(), "fort {fort:?} lost an elf idling");
+        assert_eq!(
+            sim.remaining_elves(),
+            sim.elves.len(),
+            "fort {fort:?} lost an elf idling"
+        );
     }
 }
 
@@ -194,7 +211,12 @@ fn ice_slides_much_further_than_gingerbread_due_to_low_friction() {
 fn marshmallow_absorbs_snowball_damage_while_ice_shatters_into_shards() {
     let mut marsh = empty_sim(2);
     let m = add_block(&mut marsh, 0.0, 0.0, 0.8, 2.0, BlockMaterial::Marshmallow);
-    inject(&mut marsh, AmmoKind::Snowball, Vec2::new(-1.2, 1.0), Vec2::new(12.0, 0.0));
+    inject(
+        &mut marsh,
+        AmmoKind::Snowball,
+        Vec2::new(-1.2, 1.0),
+        Vec2::new(12.0, 0.0),
+    );
     run(&mut marsh, 30);
     assert!(
         !marsh.blocks[m].destroyed && marsh.blocks[m].hp > marsh.blocks[m].max_hp * 0.7,
@@ -205,13 +227,31 @@ fn marshmallow_absorbs_snowball_damage_while_ice_shatters_into_shards() {
 
     let mut ice = empty_sim(3);
     let i = add_block(&mut ice, 0.0, 0.0, 0.5, 2.0, BlockMaterial::Ice);
-    inject(&mut ice, AmmoKind::Snowball, Vec2::new(-1.2, 1.0), Vec2::new(14.0, 0.0));
+    inject(
+        &mut ice,
+        AmmoKind::Snowball,
+        Vec2::new(-1.2, 1.0),
+        Vec2::new(14.0, 0.0),
+    );
     run(&mut ice, 30);
-    assert!(ice.blocks[i].destroyed, "ice pillar should shatter on fast snowball hit");
+    assert!(
+        ice.blocks[i].destroyed,
+        "ice pillar should shatter on fast snowball hit"
+    );
     let spawned = ice.blocks.iter().filter(|b| b.is_shard).count();
-    let alive = ice.blocks.iter().filter(|b| b.is_shard && !b.destroyed).count();
-    assert_eq!(spawned, 2, "shattering tall ice pillar should fracture into 2 physical shards");
-    assert!(alive >= 1, "at least one ice shard should still be tumbling after 0.25s");
+    let alive = ice
+        .blocks
+        .iter()
+        .filter(|b| b.is_shard && !b.destroyed)
+        .count();
+    assert_eq!(
+        spawned, 2,
+        "shattering tall ice pillar should fracture into 2 physical shards"
+    );
+    assert!(
+        alive >= 1,
+        "at least one ice shard should still be tumbling after 0.25s"
+    );
 }
 
 #[test]
@@ -227,8 +267,14 @@ fn fruitcake_stone_resists_snowball_far_better_than_bomb_or_icicle() {
     let bomb = dmg_from(AmmoKind::OrnamentBomb);
     let icicle = dmg_from(AmmoKind::Icicle);
     assert!(sb > 0.0);
-    assert!(bomb > sb * 2.5, "bomb ({bomb:.1}) should vastly outperform snowball ({sb:.1}) vs stone");
-    assert!(icicle > sb * 4.0, "icicle ({icicle:.1}) should vastly outperform snowball ({sb:.1}) vs stone");
+    assert!(
+        bomb > sb * 2.5,
+        "bomb ({bomb:.1}) should vastly outperform snowball ({sb:.1}) vs stone"
+    );
+    assert!(
+        icicle > sb * 4.0,
+        "icicle ({icicle:.1}) should vastly outperform snowball ({sb:.1}) vs stone"
+    );
 }
 
 #[test]
@@ -262,7 +308,10 @@ fn ornament_kegs_detonate_in_delayed_chain_reaction_with_a_chain_bonus() {
         explosion_ticks[1] > explosion_ticks[0] + 6,
         "second keg should detonate after a fuse delay, ticks={explosion_ticks:?}"
     );
-    assert_eq!(chain_popups, vec![(crate::scoring::KEG_CHAIN_BONUS, "CHAIN x2")]);
+    assert_eq!(
+        chain_popups,
+        vec![(crate::scoring::KEG_CHAIN_BONUS, "CHAIN x2")]
+    );
     assert_eq!(sim.shot_summary().kegs, 2);
     assert_eq!(sim.stats.best_keg_chain, 2);
     let keg_pts = BlockMaterial::OrnamentKeg.props().break_score;
@@ -278,7 +327,10 @@ fn kegs_are_tamed_smaller_radius_than_the_bomb_and_far_kegs_do_not_chain() {
     sim.damage_block(k0, 1000.0, DamageSource::BlockImpact);
     run(&mut sim, 120);
     assert!(sim.blocks[k0].destroyed);
-    assert!(!sim.blocks[k1].destroyed, "a keg 3.6 m away used to chain (old radius 3.95)");
+    assert!(
+        !sim.blocks[k1].destroyed,
+        "a keg 3.6 m away used to chain (old radius 3.95)"
+    );
 }
 
 #[test]
@@ -293,7 +345,10 @@ fn falling_fruitcake_stone_crushes_brittle_ice_below() {
         "falling heavy FruitcakeStone should crush/shatter the Ice block below, hp={:.1}",
         sim.blocks[ice].hp
     );
-    assert!(!sim.blocks[stone].destroyed, "heavy FruitcakeStone should survive crushing Ice");
+    assert!(
+        !sim.blocks[stone].destroyed,
+        "heavy FruitcakeStone should survive crushing Ice"
+    );
 }
 
 #[test]
@@ -310,9 +365,15 @@ fn marshmallow_bounces_snowball_backwards_for_bank_shots_but_not_the_icicle() {
         sim.projectiles[0].vel.x
     };
     let vx = rebound(AmmoKind::Snowball);
-    assert!(vx < -4.0, "snowball should rebound sharply off marshmallow wall, got vx={vx:.2}");
+    assert!(
+        vx < -4.0,
+        "snowball should rebound sharply off marshmallow wall, got vx={vx:.2}"
+    );
     let vx_icicle = rebound(AmmoKind::Icicle);
-    assert!(vx_icicle > -1.5, "icicle must not trampoline off marshmallow, got vx={vx_icicle:.2}");
+    assert!(
+        vx_icicle > -1.5,
+        "icicle must not trampoline off marshmallow, got vx={vx_icicle:.2}"
+    );
 }
 
 #[test]
@@ -341,9 +402,19 @@ fn real_siege_bomb_demolishes_part_of_gingerbread_gate_and_triggers_the_keg() {
         .iter()
         .filter(|e| matches!(e, SiegeEvent::Explosion { .. }))
         .count();
-    assert!(explosions >= 2, "expected the bomb and the keg to explode, got {explosions}");
-    assert!(events.iter().any(|e| matches!(e, SiegeEvent::BlockBroken { .. })));
-    assert!(sim.remaining_elves() < sim.elves.len(), "expected at least one elf knocked out");
+    assert!(
+        explosions >= 2,
+        "expected the bomb and the keg to explode, got {explosions}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SiegeEvent::BlockBroken { .. }))
+    );
+    assert!(
+        sim.remaining_elves() < sim.elves.len(),
+        "expected at least one elf knocked out"
+    );
     assert_eq!(sim.ammo_count(AmmoKind::OrnamentBomb), bombs_before - 1);
     assert_eq!(sim.stats.bombs_used, 1);
 }
@@ -376,8 +447,14 @@ fn forts_vary_distance_from_catapult_and_all_are_reachable_under_their_worst_win
             );
         }
     }
-    assert!(max_dist - min_dist > 12.0, "fort distances should vary by >12m, got {min_dist:.1}..{max_dist:.1}");
-    assert!(max_blocks >= 28, "expected large forts with 28+ blocks, got max={max_blocks}");
+    assert!(
+        max_dist - min_dist > 12.0,
+        "fort distances should vary by >12m, got {min_dist:.1}..{max_dist:.1}"
+    );
+    assert!(
+        max_blocks >= 28,
+        "expected large forts with 28+ blocks, got max={max_blocks}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -402,7 +479,10 @@ fn elf_capsule_headshot_flips_backwards_and_settles_flat_on_snow() {
     let elf = &sim.elves[e];
     assert!(elf.knocked, "direct snowball headshot should KO Scout elf");
     assert_eq!(elf.ko_cause, Some(KoCause::Direct));
-    assert!(min_ang_vel < -4.0, "headshot should spin the elf backwards, got {min_ang_vel:.2}");
+    assert!(
+        min_ang_vel < -4.0,
+        "headshot should spin the elf backwards, got {min_ang_vel:.2}"
+    );
     assert!(
         elf.pos.y >= ELF_RADIUS - 0.03 && elf.pos.y <= ELF_RADIUS + 0.10,
         "fallen capsule elf should settle flat on the snow (y={:.3})",
@@ -434,12 +514,20 @@ fn gentle_nudge_from_a_slow_projectile_does_not_ko_or_even_hurt() {
         let mut sim = empty_sim(23);
         let e = add_elf(&mut sim, ElfKind::Scout, 2.0, 0.0);
         let r = AmmoKind::Snowball.spec().radius;
-        inject(&mut sim, AmmoKind::Snowball, Vec2::new(2.0 - r - ELF_RADIUS - 0.05, r), Vec2::new(speed, 0.0));
+        inject(
+            &mut sim,
+            AmmoKind::Snowball,
+            Vec2::new(2.0 - r - ELF_RADIUS - 0.05, r),
+            Vec2::new(speed, 0.0),
+        );
         run(&mut sim, 360);
         let elf = &sim.elves[e];
         assert!(!elf.knocked, "a {speed} m/s nudge must not KO");
         assert_eq!(elf.hp, elf.max_hp, "a {speed} m/s nudge must not hurt");
-        assert!(elf.pos.distance(elf.home_pos) < 1.0, "a nudge must not hurl the elf");
+        assert!(
+            elf.pos.distance(elf.home_pos) < 1.0,
+            "a nudge must not hurl the elf"
+        );
     }
 }
 
@@ -451,13 +539,21 @@ fn projectile_damage_scales_with_speed_and_applies_once_per_contact() {
         sim.elves[e].helmet_intact = false;
         sim.elves[e].hp = 1000.0;
         sim.elves[e].max_hp = 1000.0;
-        inject(&mut sim, AmmoKind::Snowball, Vec2::new(1.2, 0.47), Vec2::new(speed, 0.4));
+        inject(
+            &mut sim,
+            AmmoKind::Snowball,
+            Vec2::new(1.2, 0.47),
+            Vec2::new(speed, 0.4),
+        );
         run(&mut sim, 60);
         1000.0 - sim.elves[e].hp
     };
     let slow = hp_after(4.0);
     let fast = hp_after(16.0);
-    assert!(slow > 0.0 && fast > slow * 3.0, "damage should scale with speed: {slow:.1} vs {fast:.1}");
+    assert!(
+        slow > 0.0 && fast > slow * 3.0,
+        "damage should scale with speed: {slow:.1} vs {fast:.1}"
+    );
     let per_mps = AmmoKind::Snowball.spec().elf_dmg_per_mps;
     assert!(
         fast < 16.0 * per_mps * 1.6,
@@ -474,7 +570,12 @@ fn captain_helmet_matters_against_a_real_projectile_contact() {
         let e = add_elf(&mut sim, kind, 2.0, 0.0);
         // A second elf far away keeps the level from ending.
         add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
-        inject(&mut sim, AmmoKind::Snowball, Vec2::new(1.2, 0.47), Vec2::new(13.0, 0.4));
+        inject(
+            &mut sim,
+            AmmoKind::Snowball,
+            Vec2::new(1.2, 0.47),
+            Vec2::new(13.0, 0.4),
+        );
         let mut popped = false;
         for _ in 0..600 {
             sim.step(DT);
@@ -489,9 +590,16 @@ fn captain_helmet_matters_against_a_real_projectile_contact() {
     assert!(scout.knocked, "a 13 m/s snowball to the body KOs a Scout");
     let (captain, popped) = shoot(ElfKind::ArmoredCaptain);
     assert!(popped && !captain.helmet_intact, "the helmet should pop");
-    assert!(!captain.knocked, "the helmet should save the Captain from the first snowball");
+    assert!(
+        !captain.knocked,
+        "the helmet should save the Captain from the first snowball"
+    );
     assert!(captain.hp > 0.0 && captain.hp < captain.max_hp + 0.01);
-    assert!(captain.angle.abs() < 0.3, "the surviving Captain should be back on his feet, angle {:.2}", captain.angle);
+    assert!(
+        captain.angle.abs() < 0.3,
+        "the surviving Captain should be back on his feet, angle {:.2}",
+        captain.angle
+    );
 }
 
 #[test]
@@ -514,9 +622,17 @@ fn armored_captain_helmet_absorbs_first_moderate_hit_via_damage_elf() {
     // First moderate hit pops helmet without instant KO.
     assert!(!sim.damage_elf(cap, 18.0, DamageSource::Projectile(AmmoKind::Snowball)));
     assert!(!sim.elves[cap].helmet_intact && !sim.elves[cap].knocked);
-    assert_eq!(sim.elves[cap].hp, CAPTAIN_HP - 3.0, "an 18 dmg hit is fully absorbed");
+    assert_eq!(
+        sim.elves[cap].hp,
+        CAPTAIN_HP - 3.0,
+        "an 18 dmg hit is fully absorbed"
+    );
     let events = sim.drain_events();
-    assert!(events.iter().any(|e| matches!(e, SiegeEvent::HelmetPopped { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SiegeEvent::HelmetPopped { .. }))
+    );
 
     // Follow-up heavy hit knocks the unhelmeted captain out.
     assert!(sim.damage_elf(cap, 50.0, DamageSource::Projectile(AmmoKind::Snowball)));
@@ -529,7 +645,10 @@ fn armored_captain_helmet_absorbs_first_moderate_hit_via_damage_elf() {
         .position(|e| e.kind == ElfKind::ArmoredCaptain && !e.knocked)
         .unwrap();
     assert!(sim.damage_elf(cap2, 60.0, DamageSource::Fall));
-    assert!(sim.elves[cap2].helmet_intact, "falls bypass (and keep) the helmet");
+    assert!(
+        sim.elves[cap2].helmet_intact,
+        "falls bypass (and keep) the helmet"
+    );
 }
 
 #[test]
@@ -543,7 +662,10 @@ fn damage_cooldowns_are_per_source() {
     assert_eq!(sim.elves[e].hp, CAPTAIN_HP - 5.0);
     sim.damage_elf(e, 5.0, DamageSource::BlockImpact); // other source: applies
     assert_eq!(sim.elves[e].hp, CAPTAIN_HP - 10.0);
-    run(&mut sim, (DamageSource::Fall.elf_cooldown() / DT) as usize + 2);
+    run(
+        &mut sim,
+        (DamageSource::Fall.elf_cooldown() / DT) as usize + 2,
+    );
     sim.damage_elf(e, 5.0, DamageSource::Fall);
     assert_eq!(sim.elves[e].hp, CAPTAIN_HP - 15.0);
 }
@@ -573,7 +695,10 @@ fn flung_elf_takes_fall_damage_once_on_landing_scaled_by_impact_speed() {
     }
     assert_eq!(airborne_dmg, 0.0, "no damage while flying");
     let low = 1000.0 - sim.elves[e].hp;
-    assert!(low > 5.0 && low < 80.0, "one landing's worth of damage, got {low:.1}");
+    assert!(
+        low > 5.0 && low < 80.0,
+        "one landing's worth of damage, got {low:.1}"
+    );
 
     // A much harder landing hurts more; a hop hurts not at all.
     let landing_dmg = |vy: f32| {
@@ -611,7 +736,10 @@ fn long_fall_knocks_out_a_scout_as_an_indirect_ko() {
         SiegeEvent::ScorePopup { pts, tag, .. } => Some((*pts, *tag)),
         _ => None,
     });
-    assert_eq!(pts, Some((500 + crate::scoring::INDIRECT_KO_BONUS, "LONG FALL!")));
+    assert_eq!(
+        pts,
+        Some((500 + crate::scoring::INDIRECT_KO_BONUS, "LONG FALL!"))
+    );
     assert_eq!(sim.shot_summary().indirect_kos, 1);
 }
 
@@ -628,10 +756,21 @@ fn bowled_over_living_elf_gets_back_up() {
         max_tilt = max_tilt.max(sim.elves[e].angle.abs());
     }
     let elf = &sim.elves[e];
-    assert!(max_tilt > 1.0, "the shove should have toppled the elf (max tilt {max_tilt:.2})");
+    assert!(
+        max_tilt > 1.0,
+        "the shove should have toppled the elf (max tilt {max_tilt:.2})"
+    );
     assert!(!elf.knocked && elf.hp == elf.max_hp);
-    assert!(elf.angle.abs() < 0.15, "the elf should be standing again, angle {:.2}", elf.angle);
-    assert!((elf.pos.y - ELF_COM_Y).abs() < 0.05, "standing height, got {:.3}", elf.pos.y);
+    assert!(
+        elf.angle.abs() < 0.15,
+        "the elf should be standing again, angle {:.2}",
+        elf.angle
+    );
+    assert!(
+        (elf.pos.y - ELF_COM_Y).abs() < 0.05,
+        "standing height, got {:.3}",
+        elf.pos.y
+    );
 }
 
 #[test]
@@ -642,9 +781,15 @@ fn elf_pinned_under_a_heavy_slab_is_crushed() {
     let slab = add_block(&mut sim, 0.0, 0.9, 1.6, 0.6, BlockMaterial::FruitcakeStone);
     sim.blocks[slab].wake();
     run(&mut sim, 480);
-    assert!(sim.elves[e].knocked, "a stone slab landing on an elf should KO it");
     assert!(
-        matches!(sim.elves[e].ko_cause, Some(KoCause::Crushed | KoCause::Clobbered)),
+        sim.elves[e].knocked,
+        "a stone slab landing on an elf should KO it"
+    );
+    assert!(
+        matches!(
+            sim.elves[e].ko_cause,
+            Some(KoCause::Crushed | KoCause::Clobbered)
+        ),
         "cause {:?}",
         sim.elves[e].ko_cause
     );
@@ -677,8 +822,15 @@ fn falling_block_collides_with_a_sleeping_elf_instead_of_passing_through() {
         }
     }
     assert!(woke, "the sleeping elf must wake when a block lands on it");
-    assert!(min_gap > -0.12, "block sank {:.3} m into a sleeping elf", -min_gap);
-    assert!(sim.elves[e].hp < 1.0e6, "the elf should have felt the block");
+    assert!(
+        min_gap > -0.12,
+        "block sank {:.3} m into a sleeping elf",
+        -min_gap
+    );
+    assert!(
+        sim.elves[e].hp < 1.0e6,
+        "the elf should have felt the block"
+    );
 }
 
 #[test]
@@ -692,13 +844,20 @@ fn sleepers_do_not_float_when_their_supporter_slides_away() {
     add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
     sim.elves[e].hp = 1.0e6;
     run(&mut sim, 30);
-    assert!(!sim.blocks[rider].awake && !sim.elves[e].awake, "everything starts asleep");
+    assert!(
+        !sim.blocks[rider].awake && !sim.elves[e].awake,
+        "everything starts asleep"
+    );
 
     sim.blocks[slab].wake();
     sim.blocks[slab].vel = Vec2::new(9.0, 0.0);
     run(&mut sim, 360);
-    assert!(sim.blocks[slab].pos.x > 2.5, "the slab should have slid away");
-    let rider_bottom = sim.blocks[rider].pos.y - sim.blocks[rider].half.y.min(sim.blocks[rider].half.x);
+    assert!(
+        sim.blocks[slab].pos.x > 2.5,
+        "the slab should have slid away"
+    );
+    let rider_bottom =
+        sim.blocks[rider].pos.y - sim.blocks[rider].half.y.min(sim.blocks[rider].half.x);
     assert!(
         rider_bottom < 0.12 || (sim.blocks[rider].pos.x - sim.blocks[slab].pos.x).abs() < 1.2,
         "rider block left floating at y={:.2}",
@@ -743,7 +902,10 @@ fn block_restitution_actually_bounces() {
     let marsh = bounce_height(BlockMaterial::Marshmallow); // e = 0.80
     let stone = bounce_height(BlockMaterial::FruitcakeStone); // e = 0.05
     // Ideal rebound height is e^2 * h = 0.64 * 1.5 = 0.96 m for marshmallow.
-    assert!(marsh > 0.55 && marsh < 1.1, "marshmallow block should bounce ~0.9 m, got {marsh:.3}");
+    assert!(
+        marsh > 0.55 && marsh < 1.1,
+        "marshmallow block should bounce ~0.9 m, got {marsh:.3}"
+    );
     assert!(stone < 0.05, "fruitcake stone should thud, got {stone:.3}");
 }
 
@@ -764,15 +926,24 @@ fn blast_velocity_is_capped_for_light_blocks_and_uses_closest_point_distance() {
     });
     sim.step(DT);
     let v = sim.blocks[light].vel.length();
-    assert!(v > 3.0 && v <= MAX_BLAST_DV + 0.6, "light block blast speed {v:.1} must be capped");
-    assert!(sim.blocks[beam].hp < beam_hp, "the blast must reach the near end of a long beam");
+    assert!(
+        v > 3.0 && v <= MAX_BLAST_DV + 0.6,
+        "light block blast speed {v:.1} must be capped"
+    );
+    assert!(
+        sim.blocks[beam].hp < beam_hp,
+        "the blast must reach the near end of a long beam"
+    );
 
     // Elves are capped too.
     let mut sim = empty_sim(41);
     let e = add_elf(&mut sim, ElfKind::Scout, 0.3, 0.0);
     sim.pending_blasts.push(PendingBlast {
         pos: Vec2::new(0.0, 0.3),
-        spec: BlastSpec { force: 500.0, ..BOMB_BLAST },
+        spec: BlastSpec {
+            force: 500.0,
+            ..BOMB_BLAST
+        },
         keg: false,
     });
     sim.step(DT);
@@ -786,7 +957,12 @@ fn ground_rolling_friction_is_time_based_not_per_microstep() {
     let ratio_after = |v0: f32| {
         let mut sim = empty_sim(42);
         let r = AmmoKind::Snowball.spec().radius;
-        inject(&mut sim, AmmoKind::Snowball, Vec2::new(0.0, r), Vec2::new(v0, 0.0));
+        inject(
+            &mut sim,
+            AmmoKind::Snowball,
+            Vec2::new(0.0, r),
+            Vec2::new(v0, 0.0),
+        );
         sim.wind_x = 0.0;
         run(&mut sim, 12);
         sim.projectiles[0].vel.x / v0
@@ -794,7 +970,10 @@ fn ground_rolling_friction_is_time_based_not_per_microstep() {
     let slow = ratio_after(2.0);
     let fast = ratio_after(20.0);
     assert!(slow < 0.95, "rolling should slow the ball, ratio {slow:.3}");
-    assert!((slow - fast).abs() < 0.02, "decay must not depend on micro-step count: {slow:.3} vs {fast:.3}");
+    assert!(
+        (slow - fast).abs() < 0.02,
+        "decay must not depend on micro-step count: {slow:.3} vs {fast:.3}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -822,7 +1001,12 @@ fn bedrock_is_static_indestructible_and_supports_things() {
         keg: false,
     });
     assert!(!sim.damage_block(ledge, 1.0e9, DamageSource::Blast { keg: false }));
-    inject(&mut sim, AmmoKind::Icicle, Vec2::new(2.0, 2.25), Vec2::new(22.0, 0.0));
+    inject(
+        &mut sim,
+        AmmoKind::Icicle,
+        Vec2::new(2.0, 2.25),
+        Vec2::new(22.0, 0.0),
+    );
     run(&mut sim, 600);
 
     let l = &sim.blocks[ledge];
@@ -833,7 +1017,11 @@ fn bedrock_is_static_indestructible_and_supports_things() {
     let c = &sim.blocks[crate_];
     assert!(!c.destroyed);
     if (c.pos.x - 5.0).abs() < 1.5 {
-        assert!(c.pos.y > 2.5, "crate fell through bedrock: y={:.2}", c.pos.y);
+        assert!(
+            c.pos.y > 2.5,
+            "crate fell through bedrock: y={:.2}",
+            c.pos.y
+        );
     }
     // The elf standing on it was supported until the blast threw it around; never below ground.
     assert!(sim.elves[e].pos.y > 0.0);
@@ -846,10 +1034,28 @@ fn bedrock_is_excluded_from_fort_bounds() {
     use crate::forts::{ElfSpawn, FortBlueprint};
     let bp = FortBlueprint {
         blocks: vec![
-            BlockSpec { x: -5.0, y: 1.0, w: 30.0, h: 2.0, material: BlockMaterial::Bedrock },
-            BlockSpec { x: 6.0, y: 2.5, w: 1.0, h: 1.0, material: BlockMaterial::Ice },
+            BlockSpec {
+                x: -5.0,
+                y: 1.0,
+                w: 30.0,
+                h: 2.0,
+                material: BlockMaterial::Bedrock,
+            },
+            BlockSpec {
+                x: 6.0,
+                y: 2.5,
+                w: 1.0,
+                h: 1.0,
+                material: BlockMaterial::Ice,
+            },
         ],
-        elves: vec![ElfSpawn { x: 6.0, y: 3.0, name: "A", archetype: 0, kind: ElfKind::Scout }],
+        elves: vec![ElfSpawn {
+            x: 6.0,
+            y: 3.0,
+            name: "A",
+            archetype: 0,
+            kind: ElfKind::Scout,
+        }],
     };
     let (min_x, max_x, max_y) = bp.bounds();
     assert!((min_x - 5.5).abs() < 1e-4 && (max_x - 6.5).abs() < 1e-4 && (max_y - 4.0).abs() < 1e-4);
@@ -867,10 +1073,20 @@ fn reset_is_fully_reproducible() {
         let winds = [sim.current_wind_x()];
         assert!(sim.fire(cmd(41.0, 0.93, AmmoKind::Snowball)));
         run_until_resolved(sim);
-        let blocks: Vec<(Vec2, f32, bool)> =
-            sim.blocks.iter().map(|b| (b.pos, b.angle, b.destroyed)).collect();
+        let blocks: Vec<(Vec2, f32, bool)> = sim
+            .blocks
+            .iter()
+            .map(|b| (b.pos, b.angle, b.destroyed))
+            .collect();
         let elves: Vec<(Vec2, bool)> = sim.elves.iter().map(|e| (e.pos, e.knocked)).collect();
-        (winds, blocks, elves, sim.score, sim.last_flight_path.clone(), sim.current_wind_x())
+        (
+            winds,
+            blocks,
+            elves,
+            sim.score,
+            sim.last_flight_path.clone(),
+            sim.current_wind_x(),
+        )
     };
     let mut sim = SiegeSim::new(2026);
     // Dirty the state first: idle for a while on another fort, fire something.
@@ -881,11 +1097,17 @@ fn reset_is_fully_reproducible() {
     let first = play(&mut sim);
     run(&mut sim, 777);
     let second = play(&mut sim);
-    assert_eq!(first, second, "same fort + same inputs must replay identically after a reset");
+    assert_eq!(
+        first, second,
+        "same fort + same inputs must replay identically after a reset"
+    );
 
     let mut fresh = SiegeSim::new(2026);
     let third = play(&mut fresh);
-    assert_eq!(first, third, "a fresh sim with the same seed must match too");
+    assert_eq!(
+        first, third,
+        "a fresh sim with the same seed must match too"
+    );
 }
 
 #[test]
@@ -926,7 +1148,10 @@ fn wind_is_latched_per_shot_constant_in_flight_and_within_the_fort_range() {
             }
         }
         if def.wind_max - def.wind_min > 0.1 && winds.len() >= 2 {
-            assert!(winds.windows(2).any(|w| w[0] != w[1]), "{fort:?} wind never varied: {winds:?}");
+            assert!(
+                winds.windows(2).any(|w| w[0] != w[1]),
+                "{fort:?} wind never varied: {winds:?}"
+            );
         }
     }
     // Calm fort is exactly calm.
@@ -957,7 +1182,10 @@ fn headwind_shortens_and_tailwind_lengthens_identical_shots() {
         let mut sim = empty_sim(1);
         sim.fort_max_x = 40.0;
         sim.wind_x = wind;
-        sim.predict_flight(cmd(42.0, 0.65, AmmoKind::Snowball)).impact.unwrap().x
+        sim.predict_flight(cmd(42.0, 0.65, AmmoKind::Snowball))
+            .impact
+            .unwrap()
+            .x
     };
     assert!(land(-1.0) < land(0.0) - 0.8);
     assert!(land(1.0) > land(0.0) + 0.8);
@@ -966,7 +1194,10 @@ fn headwind_shortens_and_tailwind_lengthens_identical_shots() {
         let mut sim = empty_sim(1);
         sim.fort_max_x = 40.0;
         sim.wind_x = wind;
-        sim.predict_flight(cmd(42.0, 0.65, AmmoKind::Icicle)).impact.unwrap().x
+        sim.predict_flight(cmd(42.0, 0.65, AmmoKind::Icicle))
+            .impact
+            .unwrap()
+            .x
     };
     assert!((land_icicle(-1.0) - land_icicle(0.0)).abs() < (land(-1.0) - land(0.0)).abs());
 }
@@ -974,7 +1205,11 @@ fn headwind_shortens_and_tailwind_lengthens_identical_shots() {
 #[test]
 fn preview_matches_real_flight_within_30cm_under_wind_for_every_ammo() {
     // B8: the preview ignored wind (2-4.4 m landing error). Now it shares the integrator.
-    for fort in [FortId::CandyCitadel, FortId::GlacialFortress, FortId::KrampusKeep] {
+    for fort in [
+        FortId::CandyCitadel,
+        FortId::GlacialFortress,
+        FortId::KrampusKeep,
+    ] {
         for ammo in AmmoKind::ALL {
             for (angle, power) in [(28.0, 0.9), (45.0, 0.75), (62.0, 1.0)] {
                 let mut sim = SiegeSim::new(404);
@@ -1019,9 +1254,16 @@ fn preview_covers_the_whole_arc_on_fort_one_and_a_fraction_later() {
     let c = cmd(42.0, 0.6, AmmoKind::Snowball);
     let mut sim = SiegeSim::new(8);
     let pred = sim.predict_flight(c);
-    assert_eq!(sim.preview_path(c), pred.points, "fort 1 shows the full arc incl. the impact point");
+    assert_eq!(
+        sim.preview_path(c),
+        pred.points,
+        "fort 1 shows the full arc incl. the impact point"
+    );
     assert_eq!(pred.points.last().copied(), pred.impact);
-    assert!((pred.flight_time - (pred.points.len() - 1) as f32 * PATH_SAMPLE_DT).abs() < 2.0 * PATH_SAMPLE_DT);
+    assert!(
+        (pred.flight_time - (pred.points.len() - 1) as f32 * PATH_SAMPLE_DT).abs()
+            < 2.0 * PATH_SAMPLE_DT
+    );
 
     for def in FORTS.iter().skip(1) {
         sim.load_fort(def.id);
@@ -1034,8 +1276,15 @@ fn preview_covers_the_whole_arc_on_fort_one_and_a_fraction_later() {
             def.id,
             def.preview_fraction
         );
-        assert!(frac >= 0.5 && frac < 0.75, "later forts show most, not all, of the arc");
-        assert_eq!(shown[..], pred.points[..shown.len()], "the shown part is the true path");
+        assert!(
+            frac >= 0.5 && frac < 0.75,
+            "later forts show most, not all, of the arc"
+        );
+        assert_eq!(
+            shown[..],
+            pred.points[..shown.len()],
+            "the shown part is the true path"
+        );
     }
 }
 
@@ -1047,7 +1296,12 @@ fn predicted_range_grows_with_power() {
         let pred = sim.predict_flight(cmd(38.0, p, AmmoKind::Snowball));
         pred.impact.unwrap().x - LAUNCH_ORIGIN.x
     };
-    assert!(span(0.96) > span(0.22) * 2.4, "{} vs {}", span(0.96), span(0.22));
+    assert!(
+        span(0.96) > span(0.22) * 2.4,
+        "{} vs {}",
+        span(0.96),
+        span(0.22)
+    );
 }
 
 #[test]
@@ -1064,8 +1318,14 @@ fn last_flight_path_records_the_real_flown_path_and_first_impact() {
     assert!(impact.y < 0.5 && impact.x > LAUNCH_ORIGIN.x + 3.0 && impact.x < sim.fort_min_x);
     // The path passes through the impact point and continues beyond it (the real bounce/roll).
     assert!(path.iter().any(|p| p.distance(impact) < 0.6));
-    assert!(path.last().unwrap().x > impact.x + 0.2, "ghost should include the roll-out");
-    assert!(path.windows(2).all(|w| w[0].distance(w[1]) < 1.0), "no gaps in the trail");
+    assert!(
+        path.last().unwrap().x > impact.x + 0.2,
+        "ghost should include the roll-out"
+    );
+    assert!(
+        path.windows(2).all(|w| w[0].distance(w[1]) < 1.0),
+        "no gaps in the trail"
+    );
     // Kept while aiming the next shot, replaced by the next fire.
     assert_eq!(sim.phase, SiegePhase::Aiming);
     assert_eq!(sim.last_flight_path, path);
@@ -1084,17 +1344,29 @@ fn firing_an_empty_slot_is_refused_with_no_silent_substitution() {
     assert_eq!(sim.ammo_left, FortId::GingerbreadGate.def().loadout);
     assert_eq!(sim.ammo_count(AmmoKind::Icicle), 0);
     let shots = sim.shots_left();
-    assert!(!sim.fire(cmd(40.0, 0.5, AmmoKind::Icicle)), "no icicles on fort 1");
+    assert!(
+        !sim.fire(cmd(40.0, 0.5, AmmoKind::Icicle)),
+        "no icicles on fort 1"
+    );
     assert_eq!(sim.phase, SiegePhase::Aiming);
     assert_eq!((sim.shots_left(), sim.shots_fired), (shots, 0));
     assert!(sim.projectiles.is_empty());
 
     assert!(sim.fire(cmd(40.0, 0.2, AmmoKind::OrnamentBomb)));
-    assert_eq!(sim.primary_projectile().unwrap().ammo, AmmoKind::OrnamentBomb);
-    assert!(!sim.fire(cmd(40.0, 0.2, AmmoKind::Snowball)), "cannot fire mid-flight");
+    assert_eq!(
+        sim.primary_projectile().unwrap().ammo,
+        AmmoKind::OrnamentBomb
+    );
+    assert!(
+        !sim.fire(cmd(40.0, 0.2, AmmoKind::Snowball)),
+        "cannot fire mid-flight"
+    );
     run_until_resolved(&mut sim);
     assert_eq!(sim.ammo_count(AmmoKind::OrnamentBomb), 0);
-    assert!(!sim.fire(cmd(40.0, 0.2, AmmoKind::OrnamentBomb)), "bombs are spent: refused");
+    assert!(
+        !sim.fire(cmd(40.0, 0.2, AmmoKind::OrnamentBomb)),
+        "bombs are spent: refused"
+    );
     assert_eq!(sim.shots_left(), shots - 1);
 }
 
@@ -1102,7 +1374,12 @@ fn firing_an_empty_slot_is_refused_with_no_silent_substitution() {
 fn snowball_ability_is_a_single_speed_boost() {
     let mut sim = empty_sim(60);
     assert!(!sim.trigger_ability(), "nothing in flight");
-    inject(&mut sim, AmmoKind::Snowball, Vec2::new(0.0, 6.0), Vec2::new(10.0, 2.0));
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(0.0, 6.0),
+        Vec2::new(10.0, 2.0),
+    );
     assert!(sim.ability_ready());
     let before = sim.projectiles[0].vel;
     assert!(sim.trigger_ability());
@@ -1111,22 +1388,33 @@ fn snowball_ability_is_a_single_speed_boost() {
         panic!("snowball ability should be Boost");
     };
     assert!((after.length() / before.length() - mult).abs() < 1e-3);
-    assert!(after.normalize().dot(before.normalize()) > 0.9999, "boost keeps the heading");
+    assert!(
+        after.normalize().dot(before.normalize()) > 0.9999,
+        "boost keeps the heading"
+    );
     assert!(!sim.ability_ready());
     assert!(!sim.trigger_ability(), "once per shot");
     assert_eq!(sim.projectiles[0].vel, after);
     assert!(sim.shot_summary().ability_used);
-    assert!(sim
-        .drain_events()
-        .iter()
-        .any(|e| matches!(e, SiegeEvent::AbilityTriggered { ammo: AmmoKind::Snowball, .. })));
+    assert!(sim.drain_events().iter().any(|e| matches!(
+        e,
+        SiegeEvent::AbilityTriggered {
+            ammo: AmmoKind::Snowball,
+            ..
+        }
+    )));
 }
 
 #[test]
 fn abilities_are_unavailable_after_first_contact() {
     let mut sim = empty_sim(61);
     let r = AmmoKind::Snowball.spec().radius;
-    inject(&mut sim, AmmoKind::Snowball, Vec2::new(0.0, r + 0.05), Vec2::new(6.0, -3.0));
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(0.0, r + 0.05),
+        Vec2::new(6.0, -3.0),
+    );
     run(&mut sim, 10);
     assert!(sim.projectiles[0].impacted);
     assert!(!sim.ability_ready() && !sim.trigger_ability());
@@ -1135,13 +1423,22 @@ fn abilities_are_unavailable_after_first_contact() {
 #[test]
 fn splitter_ability_splits_into_three_fanned_fragments() {
     let mut sim = empty_sim(62);
-    inject(&mut sim, AmmoKind::Splitter, Vec2::new(0.0, 6.0), Vec2::new(12.0, 0.0));
+    inject(
+        &mut sim,
+        AmmoKind::Splitter,
+        Vec2::new(0.0, 6.0),
+        Vec2::new(12.0, 0.0),
+    );
     assert!(sim.trigger_ability());
     assert_eq!(sim.projectiles.len(), 3);
     let Ability::Split { fan_rad, .. } = AmmoKind::Splitter.spec().ability else {
         panic!();
     };
-    let mut headings: Vec<f32> = sim.projectiles.iter().map(|p| p.vel.y.atan2(p.vel.x)).collect();
+    let mut headings: Vec<f32> = sim
+        .projectiles
+        .iter()
+        .map(|p| p.vel.y.atan2(p.vel.x))
+        .collect();
     // The primary (first) projectile is the middle fragment, flying straight on.
     assert!(headings[0].abs() < 1e-4);
     headings.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -1170,30 +1467,55 @@ fn splitter_fragments_shred_ice_and_exposed_elves_but_not_stone() {
         sim.blocks[i].inv_inertia = 0.0;
     }
     sim.wind_x = 0.0;
-    inject(&mut sim, AmmoKind::Splitter, Vec2::new(0.0, 2.2), Vec2::new(18.0, 2.0));
+    inject(
+        &mut sim,
+        AmmoKind::Splitter,
+        Vec2::new(0.0, 2.2),
+        Vec2::new(18.0, 2.0),
+    );
     assert!(sim.trigger_ability());
     run(&mut sim, 120);
     let broken = sim.blocks.iter().take(3).filter(|b| b.destroyed).count();
-    assert!(broken >= 2, "fragments should shatter several ice blocks, broke {broken}");
+    assert!(
+        broken >= 2,
+        "fragments should shatter several ice blocks, broke {broken}"
+    );
 
     // The same volley against stone barely scratches it.
     let mut sim = empty_sim(63);
     let s = add_block(&mut sim, 6.0, 0.0, 0.6, 4.0, BlockMaterial::FruitcakeStone);
     sim.wind_x = 0.0;
-    inject(&mut sim, AmmoKind::Splitter, Vec2::new(0.0, 2.2), Vec2::new(18.0, 2.0));
+    inject(
+        &mut sim,
+        AmmoKind::Splitter,
+        Vec2::new(0.0, 2.2),
+        Vec2::new(18.0, 2.0),
+    );
     assert!(sim.trigger_ability());
     run(&mut sim, 120);
-    assert!(sim.blocks[s].damage_ratio() < 0.1, "stone took {:.2}", sim.blocks[s].damage_ratio());
+    assert!(
+        sim.blocks[s].damage_ratio() < 0.1,
+        "stone took {:.2}",
+        sim.blocks[s].damage_ratio()
+    );
 
     // A fragment still knocks out an exposed Scout.
     let mut sim = empty_sim(63);
     let e = add_elf(&mut sim, ElfKind::Scout, 3.0, 0.0);
     add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
     sim.wind_x = 0.0;
-    inject(&mut sim, AmmoKind::Splitter, Vec2::new(0.0, ELF_COM_Y + 0.1), Vec2::new(16.0, 0.6));
+    inject(
+        &mut sim,
+        AmmoKind::Splitter,
+        Vec2::new(0.0, ELF_COM_Y + 0.1),
+        Vec2::new(16.0, 0.6),
+    );
     assert!(sim.trigger_ability());
     run(&mut sim, 120);
-    assert!(sim.elves[e].knocked, "a fragment at 16 m/s should KO an exposed Scout");
+    assert!(
+        sim.elves[e].knocked,
+        "a fragment at 16 m/s should KO an exposed Scout"
+    );
 }
 
 #[test]
@@ -1201,7 +1523,12 @@ fn bomb_explodes_on_contact_and_on_tap() {
     // Contact with a block.
     let mut sim = empty_sim(64);
     let wall = add_block(&mut sim, 3.0, 0.0, 0.6, 2.0, BlockMaterial::Marshmallow);
-    inject(&mut sim, AmmoKind::OrnamentBomb, Vec2::new(1.0, 1.0), Vec2::new(10.0, 0.0));
+    inject(
+        &mut sim,
+        AmmoKind::OrnamentBomb,
+        Vec2::new(1.0, 1.0),
+        Vec2::new(10.0, 0.0),
+    );
     let mut explosions = Vec::new();
     for _ in 0..60 {
         sim.step(DT);
@@ -1213,13 +1540,21 @@ fn bomb_explodes_on_contact_and_on_tap() {
     }
     assert_eq!(explosions.len(), 1);
     assert!(explosions[0].0.x < 3.0 && explosions[0].0.x > 2.2);
-    assert_eq!((explosions[0].1, explosions[0].2), (BOMB_BLAST.radius, false));
+    assert_eq!(
+        (explosions[0].1, explosions[0].2),
+        (BOMB_BLAST.radius, false)
+    );
     assert!(sim.blocks[wall].destroyed, "blasts roast marshmallow");
     assert!(sim.primary_projectile().is_none());
 
     // Tap: mid-air detonation exactly where it is.
     let mut sim = empty_sim(64);
-    inject(&mut sim, AmmoKind::OrnamentBomb, Vec2::new(0.0, 8.0), Vec2::new(5.0, 0.0));
+    inject(
+        &mut sim,
+        AmmoKind::OrnamentBomb,
+        Vec2::new(0.0, 8.0),
+        Vec2::new(5.0, 0.0),
+    );
     run(&mut sim, 12);
     let at = sim.projectiles[0].pos;
     assert!(sim.trigger_ability());
@@ -1266,13 +1601,25 @@ fn bomb_is_never_silently_wasted() {
 #[test]
 fn icicle_dive_redirects_steeply_downward() {
     let mut sim = empty_sim(66);
-    inject(&mut sim, AmmoKind::Icicle, Vec2::new(0.0, 9.0), Vec2::new(11.0, 1.0));
+    inject(
+        &mut sim,
+        AmmoKind::Icicle,
+        Vec2::new(0.0, 9.0),
+        Vec2::new(11.0, 1.0),
+    );
     assert!(sim.trigger_ability());
     let v = sim.projectiles[0].vel;
-    let Ability::Dive { angle_rad, min_speed } = AmmoKind::Icicle.spec().ability else {
+    let Ability::Dive {
+        angle_rad,
+        min_speed,
+    } = AmmoKind::Icicle.spec().ability
+    else {
         panic!();
     };
-    assert!(v.x > 0.0 && v.y < 0.0, "keeps heading, now descending: {v:?}");
+    assert!(
+        v.x > 0.0 && v.y < 0.0,
+        "keeps heading, now descending: {v:?}"
+    );
     assert!(((-v.y).atan2(v.x) - angle_rad).abs() < 1e-3);
     assert!(angle_rad.to_degrees() > 60.0, "a dive is steep");
     assert!(v.length() >= min_speed - 1e-3);
@@ -1295,10 +1642,16 @@ fn icicle_dive_breaks_a_stone_roof_that_shrugs_off_a_snowball() {
         (sim.blocks[roof].destroyed, sim.elves[e].knocked)
     };
     let (roof_broken, elf_out) = drop_on_roof(AmmoKind::Icicle);
-    assert!(roof_broken, "a diving icicle should break a fruitcake roof slab");
+    assert!(
+        roof_broken,
+        "a diving icicle should break a fruitcake roof slab"
+    );
     assert!(elf_out, "...and get the elf sheltering under it");
     let (roof_broken, elf_out) = drop_on_roof(AmmoKind::Snowball);
-    assert!(!roof_broken && !elf_out, "a snowball must not break a stone roof");
+    assert!(
+        !roof_broken && !elf_out,
+        "a snowball must not break a stone roof"
+    );
 }
 
 #[test]
@@ -1332,8 +1685,14 @@ fn snowball_loses_most_momentum_shattering_a_block_but_the_icicle_punches_throug
     };
     let (snow_n, snow_v, snow_x) = walls_broken(AmmoKind::Snowball);
     assert!(snow_n >= 1, "a snowball shatters the first ice wall");
-    assert!(snow_v < 19.0 * 0.4, "snowball kept {snow_v:.1} m/s of 19 after a shatter");
-    assert!(snow_x < 7.5, "...and never gets past the second wall (reached x={snow_x:.1})");
+    assert!(
+        snow_v < 19.0 * 0.4,
+        "snowball kept {snow_v:.1} m/s of 19 after a shatter"
+    );
+    assert!(
+        snow_x < 7.5,
+        "...and never gets past the second wall (reached x={snow_x:.1})"
+    );
     let (icicle_n, icicle_v, icicle_x) = walls_broken(AmmoKind::Icicle);
     assert_eq!(icicle_n, 3, "the icicle pierces all three");
     assert!(icicle_v > 19.0 * 0.7);
@@ -1356,8 +1715,16 @@ fn icicle_punches_through_marshmallow_that_stops_a_snowball() {
         run(&mut sim, 240);
         (sim.blocks[wall].destroyed, sim.elves[e].knocked)
     };
-    assert_eq!(through(AmmoKind::Icicle), (true, true), "icicle goes through marshmallow into the elf");
-    assert_eq!(through(AmmoKind::Snowball), (false, false), "snowball bounces off marshmallow");
+    assert_eq!(
+        through(AmmoKind::Icicle),
+        (true, true),
+        "icicle goes through marshmallow into the elf"
+    );
+    assert_eq!(
+        through(AmmoKind::Snowball),
+        (false, false),
+        "snowball bounces off marshmallow"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1378,7 +1745,10 @@ fn combo_scoring_multiplies_within_a_shot_and_resets_on_the_next() {
     assert!(sim.damage_elf(0, 100.0, src));
     assert!(sim.damage_elf(1, 100.0, src));
     assert!(sim.damage_elf(2, 100.0, DamageSource::Fall));
-    assert_eq!(sim.score, 500 + 1000 + 1500 + crate::scoring::INDIRECT_KO_BONUS);
+    assert_eq!(
+        sim.score,
+        500 + 1000 + 1500 + crate::scoring::INDIRECT_KO_BONUS
+    );
     let ev = sim.drain_events();
     let popups: Vec<(u32, &str)> = ev
         .iter()
@@ -1387,7 +1757,10 @@ fn combo_scoring_multiplies_within_a_shot_and_resets_on_the_next() {
             _ => None,
         })
         .collect();
-    assert_eq!(popups, vec![(500, "BONK!"), (1000, "COMBO x2"), (1750, "COMBO x3")]);
+    assert_eq!(
+        popups,
+        vec![(500, "BONK!"), (1000, "COMBO x2"), (1750, "COMBO x3")]
+    );
     let combos: Vec<u32> = ev
         .iter()
         .filter_map(|e| match e {
@@ -1403,19 +1776,32 @@ fn combo_scoring_multiplies_within_a_shot_and_resets_on_the_next() {
     // Resolve, then the next shot starts a fresh combo.
     sim.ammo_left = Loadout::new(2, 0, 0, 0);
     let events = run_until_resolved(&mut sim);
-    assert!(events.iter().any(|e| matches!(e, SiegeEvent::ShotResolved { summary } if summary.kos == 3)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SiegeEvent::ShotResolved { summary } if summary.kos == 3))
+    );
     assert_eq!(sim.last_shot_summary.unwrap().kos, 3);
     assert!(sim.fire(cmd(70.0, 0.0, AmmoKind::Snowball)));
     assert_eq!(sim.shot_summary().kos, 0);
     let before = sim.score;
     assert!(sim.damage_elf(3, 1000.0, DamageSource::Blast { keg: true }));
-    assert_eq!(sim.score - before, 750 + crate::scoring::INDIRECT_KO_BONUS, "captain, first KO of the shot, keg blast");
+    assert_eq!(
+        sim.score - before,
+        750 + crate::scoring::INDIRECT_KO_BONUS,
+        "captain, first KO of the shot, keg blast"
+    );
     assert_eq!(sim.stats.best_multi_ko, 3, "best multi-KO is kept");
 }
 
 #[test]
 fn victory_is_detected_the_moment_the_last_elf_goes_down_in_any_phase() {
-    for phase in [SiegePhase::Aiming, SiegePhase::InFlight, SiegePhase::Settling, SiegePhase::OutOfAmmo] {
+    for phase in [
+        SiegePhase::Aiming,
+        SiegePhase::InFlight,
+        SiegePhase::Settling,
+        SiegePhase::OutOfAmmo,
+    ] {
         let mut sim = SiegeSim::new(71);
         sim.load_fort(FortId::GingerbreadGate);
         sim.drain_events();
@@ -1444,7 +1830,11 @@ fn victory_is_detected_the_moment_the_last_elf_goes_down_in_any_phase() {
         assert_eq!(result.shots_used, 2);
         // Exactly once.
         run(&mut sim, 240);
-        assert!(!sim.drain_events().iter().any(|e| matches!(e, SiegeEvent::Victory { .. })));
+        assert!(
+            !sim.drain_events()
+                .iter()
+                .any(|e| matches!(e, SiegeEvent::Victory { .. }))
+        );
         assert_eq!(sim.phase, SiegePhase::Victory);
     }
 }
@@ -1482,7 +1872,11 @@ fn late_ko_after_out_of_ammo_still_wins() {
         }
     }
     assert!(sim.elves[e].knocked);
-    assert_eq!(sim.phase, SiegePhase::Victory, "a late KO must convert the loss into a win");
+    assert_eq!(
+        sim.phase,
+        SiegePhase::Victory,
+        "a late KO must convert the loss into a win"
+    );
     let won = won.expect("Victory event after OutOfAmmo");
     assert!(won.victory && won.stars >= 1 && won.ammo_bonus == 0);
     assert_eq!(sim.result, Some(won));
@@ -1499,11 +1893,23 @@ fn shot_does_not_resolve_while_the_fort_is_still_collapsing() {
     for k in 1..=n {
         let t = k as f32;
         let h = 0.5 * GRAVITY * t * t; // lands after ~k seconds
-        let i = add_block(&mut sim, k as f32 * 1.5, h, 0.6, 0.6, BlockMaterial::FruitcakeStone);
+        let i = add_block(
+            &mut sim,
+            k as f32 * 1.5,
+            h,
+            0.6,
+            0.6,
+            BlockMaterial::FruitcakeStone,
+        );
         sim.blocks[i].hp = 1.0e6;
         sim.blocks[i].wake();
     }
-    inject(&mut sim, AmmoKind::Snowball, Vec2::new(-12.0, 0.5), Vec2::new(0.0, 0.0));
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(-12.0, 0.5),
+        Vec2::new(0.0, 0.0),
+    );
     let mut resolved_at = None;
     let mut last_landed_at = None;
     for step in 0..(40.0 / DT) as usize {
@@ -1519,9 +1925,18 @@ fn shot_does_not_resolve_while_the_fort_is_still_collapsing() {
     }
     let resolved = resolved_at.expect("the shot should resolve eventually");
     let landed = last_landed_at.expect("resolved while the last block was still in the air");
-    assert!(landed > 9.5, "test needs a long collapse, took {landed:.1}s");
-    assert!(resolved > landed, "resolved at {resolved:.1}s but rubble fell until {landed:.1}s");
-    assert!(resolved < landed + 4.0, "should resolve promptly once calm ({resolved:.1}s vs {landed:.1}s)");
+    assert!(
+        landed > 9.5,
+        "test needs a long collapse, took {landed:.1}s"
+    );
+    assert!(
+        resolved > landed,
+        "resolved at {resolved:.1}s but rubble fell until {landed:.1}s"
+    );
+    assert!(
+        resolved < landed + 4.0,
+        "should resolve promptly once calm ({resolved:.1}s vs {landed:.1}s)"
+    );
 }
 
 #[test]
@@ -1598,4 +2013,3 @@ fn out_of_ammo_only_after_the_last_shot_has_fully_resolved() {
     assert_eq!(order, vec!["resolved", "out"]);
     assert!(!sim.fire(cmd(40.0, 0.5, AmmoKind::Snowball)));
 }
-

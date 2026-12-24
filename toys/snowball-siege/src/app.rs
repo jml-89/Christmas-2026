@@ -492,7 +492,7 @@ impl AppState {
             let num = (self.sim.fort as usize) + 1;
             let total = FortId::ALL.len();
             let stars = self.campaign.best_stars(self.sim.fort);
-            let star_str: String = (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect();
+            let star_str = format!("★{stars}/3");
             btn.set_text_content(Some(&format!(
                 "{num}/{total} {} {star_str} ▸",
                 self.sim.fort.name()
@@ -1294,7 +1294,7 @@ impl AppState {
             SiegePhase::Victory => {
                 let r = self.sim.result;
                 let stars = r.map(|r| r.stars).unwrap_or(1);
-                let star_str: String = (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect();
+                let star_str = format!("★{stars}/3");
                 let detail = r
                     .map(|r| {
                         let challenge = r

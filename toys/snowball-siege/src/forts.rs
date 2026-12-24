@@ -47,7 +47,7 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         intro: "Drag back to aim. Crack the ice, drop the roof on them!",
         wind_min: 0.0,
         wind_max: 0.0,
-        loadout: Loadout::new(4, 0, 1, 0),
+        loadout: Loadout::new(5, 0, 1, 0),
         par_shots: 3,
         challenge: Some(Challenge::NoBombs),
         preview_fraction: 1.0,
@@ -379,6 +379,28 @@ fn block_on(x: f32, bottom_y: f32, w: f32, h: f32, material: BlockMaterial) -> B
     }
 }
 
+/// A lone sentry dug in behind a waist-high Bedrock drift, a few metres behind the main works.
+///
+/// Flat shots and rubble sliding out of a collapsing fort stop at the drift, so the sentry has
+/// to be dealt with deliberately (lob over the top, or drop a bomb next to the post). This is
+/// what keeps one lucky shot from clearing a whole fort.
+fn rear_sentry(
+    blocks: &mut Vec<BlockSpec>,
+    elves: &mut Vec<ElfSpawn>,
+    x: f32,
+    name: &'static str,
+    archetype: u8,
+) {
+    blocks.push(block_on(x - 1.25, 0.0, 0.70, 1.45, BlockMaterial::Bedrock));
+    elves.push(ElfSpawn {
+        x,
+        y: 0.0,
+        name,
+        archetype,
+        kind: ElfKind::Scout,
+    });
+}
+
 /// Fort 1: Gingerbread Gatehouse — Close range (`x = 3.25..11.4`), double arch + lookout belfry,
 /// Fruitcake keystone counterweight, rear marshmallow catch-wall, calm air.
 fn build_gingerbread_gate() -> FortBlueprint {
@@ -495,7 +517,7 @@ fn build_frosting_tower() -> FortBlueprint {
     b.push(block_on(15.90, 2.26, 0.44, 1.50, Ice));
     b.push(block_on(15.10, 3.76, 2.16, 0.34, Marshmallow));
 
-    let elves = vec![
+    let mut elves = vec![
         ElfSpawn {
             x: 11.40,
             y: 2.51,
@@ -532,6 +554,9 @@ fn build_frosting_tower() -> FortBlueprint {
             kind: ElfKind::ArmoredCaptain,
         },
     ];
+
+    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
+    rear_sentry(&mut b, &mut elves, rear + 5.0, "Pip", 1);
 
     FortBlueprint { blocks: b, elves }
 }
@@ -583,7 +608,7 @@ fn build_marshmallow_bastion() -> FortBlueprint {
     b.push(block_on(15.35, 2.51, 0.44, 1.50, Gingerbread));
     b.push(block_on(14.70, 4.01, 1.84, 0.34, Marshmallow));
 
-    let elves = vec![
+    let mut elves = vec![
         ElfSpawn {
             x: 11.66,
             y: 0.0,
@@ -620,6 +645,10 @@ fn build_marshmallow_bastion() -> FortBlueprint {
             kind: ElfKind::ArmoredCaptain,
         },
     ];
+
+    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
+    // Two kegs throw rubble a long way here: the sentry post sits further back.
+    rear_sentry(&mut b, &mut elves, rear + 7.5, "Figgy", 2);
 
     FortBlueprint { blocks: b, elves }
 }
@@ -669,7 +698,7 @@ fn build_candy_citadel() -> FortBlueprint {
     b.push(block_on(20.60, 6.22, 2.30, 0.36, FruitcakeStone));
     b.push(block_on(20.60, 6.58, 0.80, 0.80, Ice));
 
-    let elves = vec![
+    let mut elves = vec![
         ElfSpawn {
             x: 12.80,
             y: 2.51,
@@ -713,6 +742,9 @@ fn build_candy_citadel() -> FortBlueprint {
             kind: ElfKind::Scout,
         },
     ];
+
+    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
+    rear_sentry(&mut b, &mut elves, rear + 5.0, "Tinsel", 3);
 
     FortBlueprint { blocks: b, elves }
 }
@@ -765,7 +797,7 @@ fn build_glacial_fortress() -> FortBlueprint {
     b.push(block_on(25.15, 4.72, 0.42, 1.50, Ice));
     b.push(block_on(24.40, 6.22, 2.04, 0.36, FruitcakeStone));
 
-    let elves = vec![
+    let mut elves = vec![
         ElfSpawn {
             x: 17.50,
             y: 2.51,
@@ -816,6 +848,9 @@ fn build_glacial_fortress() -> FortBlueprint {
             kind: ElfKind::ArmoredCaptain,
         },
     ];
+
+    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
+    rear_sentry(&mut b, &mut elves, rear + 5.0, "Mittens", 4);
 
     FortBlueprint { blocks: b, elves }
 }
@@ -870,7 +905,7 @@ fn build_krampus_keep() -> FortBlueprint {
     // Rear Stone Buttress
     b.push(block_on(28.45, 0.0, 0.62, 2.40, FruitcakeStone));
 
-    let elves = vec![
+    let mut elves = vec![
         ElfSpawn {
             x: 17.30,
             y: 0.0,
@@ -928,6 +963,9 @@ fn build_krampus_keep() -> FortBlueprint {
             kind: ElfKind::ArmoredCaptain,
         },
     ];
+
+    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
+    rear_sentry(&mut b, &mut elves, rear + 5.0, "Yule", 0);
 
     FortBlueprint { blocks: b, elves }
 }

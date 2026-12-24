@@ -122,7 +122,11 @@ pub fn elf_base_points(kind: ElfKind) -> u32 {
 /// Points for the `nth` elf (1-based) knocked out within one shot: base × n, plus the indirect bonus.
 pub fn ko_points(kind: ElfKind, nth_in_shot: u32, cause: KoCause) -> u32 {
     let combo = nth_in_shot.max(1);
-    let bonus = if cause.is_indirect() { INDIRECT_KO_BONUS } else { 0 };
+    let bonus = if cause.is_indirect() {
+        INDIRECT_KO_BONUS
+    } else {
+        0
+    };
     elf_base_points(kind) * combo + bonus
 }
 
@@ -267,8 +271,14 @@ mod tests {
         assert_eq!(ko_points(ElfKind::Scout, 1, KoCause::Direct), 500);
         assert_eq!(ko_points(ElfKind::Scout, 2, KoCause::Direct), 1000);
         assert_eq!(ko_points(ElfKind::ArmoredCaptain, 3, KoCause::Bombed), 2250);
-        assert_eq!(ko_points(ElfKind::Scout, 1, KoCause::Crushed), 500 + INDIRECT_KO_BONUS);
-        assert_eq!(ko_points(ElfKind::Scout, 2, KoCause::Fall), 1000 + INDIRECT_KO_BONUS);
+        assert_eq!(
+            ko_points(ElfKind::Scout, 1, KoCause::Crushed),
+            500 + INDIRECT_KO_BONUS
+        );
+        assert_eq!(
+            ko_points(ElfKind::Scout, 2, KoCause::Fall),
+            1000 + INDIRECT_KO_BONUS
+        );
         assert!(KoCause::KegBlast.is_indirect() && !KoCause::Bombed.is_indirect());
         assert_eq!(ko_tag(1, KoCause::Crushed), "CRUSHED!");
         assert_eq!(ko_tag(3, KoCause::Crushed), "COMBO x3");
@@ -284,7 +294,10 @@ mod tests {
         };
         assert_eq!(star_rating(false, 2, 3, Some(Challenge::NoBombs), &base), 0);
         // Over par, challenge failed.
-        let bombs = LevelStats { bombs_used: 1, ..base };
+        let bombs = LevelStats {
+            bombs_used: 1,
+            ..base
+        };
         assert_eq!(star_rating(true, 4, 3, Some(Challenge::NoBombs), &bombs), 1);
         // Over par, challenge met.
         assert_eq!(star_rating(true, 4, 3, Some(Challenge::NoBombs), &base), 2);
