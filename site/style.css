@@ -4089,8 +4089,42 @@ body {
   transform: translate(-50%, 0) scale(1.18);
 }
 
+.parade-tag.is-hp {
+  padding: 0 0.26rem;
+  font-size: 0.62rem;
+  line-height: 1.25;
+  background: rgba(8, 13, 26, 0.6);
+  border-color: transparent;
+}
+
 .toy-parade .score-pop {
   text-align: center;
+}
+
+@media (min-width: 1500px) and (min-height: 800px) {
+  .toy-parade .scoreboard-wrap {
+    max-width: 620px;
+  }
+  .parade-card {
+    font-size: 1.05rem;
+  }
+  .parade-name,
+  .parade-title {
+    font-size: 1.4rem;
+  }
+  .parade-wave,
+  .parade-foe {
+    font-size: 0.9rem;
+  }
+  .parade-tag {
+    font-size: 0.92rem;
+  }
+  .parade-tag.is-hp {
+    font-size: 0.8rem;
+  }
+  .toy-parade .hud-banner {
+    font-size: 1.05rem;
+  }
 }
 
 .toy-parade .score-pop.tone-heal {

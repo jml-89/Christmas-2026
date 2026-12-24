@@ -107,6 +107,7 @@ fn the_drum_is_worth_learning_but_not_required() {
     let ace = survey(120, Drafter::Sensible, Drummer::Skilled(0.9));
     let masher = survey(120, Drafter::Sensible, Drummer::Masher);
     assert!(ace.crown_rate > silent.crown_rate + 0.15, "ace {} silent {}", ace.crown_rate, silent.crown_rate);
+    assert!(silent.crown_rate >= 0.25, "a careful planner can topple the King without the drum: {}", silent.crown_rate);
     assert!(ace.crown_rate >= 0.6, "a good player should usually topple the King: {}", ace.crown_rate);
     assert!(silent.mean_cleared >= 5.0, "a planner who ignores the drum still gets somewhere: {}", silent.mean_cleared);
     assert!(masher.crown_rate < ace.crown_rate - 0.1, "mashing {} should not match timing {}", masher.crown_rate, ace.crown_rate);

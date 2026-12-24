@@ -18,6 +18,8 @@ pub const LEAD_IN: u32 = 3;
 /// From this fighting beat on, the candle gutters and everybody starts taking damage.
 pub const FATIGUE_BEAT: u32 = 44;
 /// The mouse line never grows past this (the King stops whistling).
+/// Beats the King will stand at the front before whistling for a bodyguard.
+pub const KING_WHISTLE: i32 = 4;
 pub const MOUSE_CAP: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +185,6 @@ pub struct Battle {
     pub beat: u32,
     /// Beats until the drum can roll again.
     pub cooldown: u8,
-    drum_cooldown: u8,
     pending: Option<Grade>,
     pub outcome: Option<bool>,
     pub stats: DrumStats,
@@ -234,12 +235,7 @@ fn mouse_unit(id: u32, mouse: Mouse) -> Unit {
 
 /// Drum rolls are this many beats apart for a given line.
 pub fn drum_cooldown_for(toys: &[Toy]) -> u8 {
-    let best = toys.iter().filter(|t| t.kind == ToyKind::Drummer).map(|t| t.star()).max();
-    match best {
-        Some(3) => 2,
-        Some(_) => 3,
-        None => 4,
-    }
+    if toys.iter().any(|t| t.kind == ToyKind::Drummer) { 2 } else { 3 }
 }
 
 impl Battle {
@@ -259,7 +255,6 @@ impl Battle {
             clock: 0.0,
             beat: 0,
             cooldown: 0,
-            drum_cooldown: drum_cooldown_for(toys),
             pending: None,
             outcome: None,
             stats: DrumStats::default(),
@@ -319,8 +314,9 @@ impl Battle {
         self.cooldown == 0 && self.pending.is_none() && self.outcome.is_none()
     }
 
+    /// Beats between drum rolls: a Drummer Boy on his feet keeps the drum lively.
     pub fn drum_interval(&self) -> u8 {
-        self.drum_cooldown
+        if self.toys.iter().any(|u| u.is(ToyKind::Drummer)) { 2 } else { 3 }
     }
 
     /// The roll already banked for the coming beat, if any.
@@ -475,7 +471,8 @@ impl Battle {
         } else if self.cooldown > 0 || self.pending.is_some() {
             Roll::NotReady
         } else if grade == Grade::Fumble {
-            self.cooldown = 2;
+            // A fumbled roll costs more than a clean one.
+            self.cooldown = self.drum_interval() + 1;
             self.stats.fumble += 1;
             Roll::Fumble
         } else {
@@ -513,7 +510,8 @@ impl Battle {
 
     fn boosted(amount: i32, grade: Option<Grade>) -> i32 {
         match grade {
-            Some(g) => (amount as f32 * g.mult()).round() as i32,
+            // Halves round down, so a Good roll never quite matches a Perfect one.
+            Some(g) => (amount as f32 * g.mult()).floor() as i32,
             None => amount,
         }
     }
@@ -637,34 +635,34 @@ impl Battle {
         // 4. The fallen topple (Jack goes BOING, which can topple more).
         self.sweep_dead(grade);
 
-        // 5. The King whistles up a trooper to hide behind.
-        if let Some(king) = self.mice.iter_mut().find(|u| u.kind == UnitKind::Mouse(MouseKind::King)) {
-            king.ramp += 1;
+        // 5. Left at the front for four beats, the King whistles up a trooper to hide behind:
+        //    the front rank always gets a few good swings at him first.
+        if let Some(at) = self.mice.iter().position(|u| u.kind == UnitKind::Mouse(MouseKind::King)) {
+            let room = self.mice.len() < MOUSE_CAP && !self.toys.is_empty();
+            let king = &mut self.mice[at];
+            king.ramp = if at == 0 { king.ramp + 1 } else { 0 };
             let tier = king.tier;
-            if king.ramp >= 5 && !self.toys.is_empty() {
+            if king.ramp >= KING_WHISTLE && room {
                 king.ramp = 0;
-                if self.mice.len() < MOUSE_CAP {
-                    let id = self.next_id;
-                    self.next_id += 1;
-                    let mut unit = mouse_unit(id, Mouse::new(MouseKind::Mouse, tier));
-                    unit.timer = unit.cadence;
-                    self.mice.insert(0, unit);
-                    self.events.push(BattleEvent::Summoned { id });
-                }
+                let id = self.next_id;
+                self.next_id += 1;
+                let mut unit = mouse_unit(id, Mouse::new(MouseKind::Mouse, tier));
+                unit.timer = unit.cadence;
+                self.mice.insert(0, unit);
+                self.events.push(BattleEvent::Summoned { id });
             }
         }
 
         // 6. The drum.
         if let Some(g) = grade {
+            // A roll with nobody swinging is wasted: it scores nothing.
             match g {
+                _ if toy_base == 0 => self.stats.wasted += 1,
                 Grade::Perfect => self.stats.perfect += 1,
                 _ => self.stats.good += 1,
             }
-            if toy_base == 0 {
-                self.stats.wasted += 1;
-            }
             self.stats.bonus += toy_total - toy_base;
-            self.cooldown = self.drum_cooldown;
+            self.cooldown = self.drum_interval();
         }
         let was_cooling = self.cooldown > 0;
         self.cooldown = self.cooldown.saturating_sub(1);
@@ -846,12 +844,13 @@ mod tests {
         assert_eq!(b.stats.perfect, 1);
         assert_eq!(b.stats.bonus, 2);
         assert!(!b.drum_ready());
-        // Four beats between rolls without a drummer.
-        b.force_beat(Some(Grade::Perfect));
+        // Three beats between rolls without a drummer.
         b.force_beat(Some(Grade::Perfect));
         b.force_beat(Some(Grade::Perfect));
         assert_eq!(b.stats.perfect, 1);
         assert!(b.drum_ready());
+        // Hold it for the soldier's next volley rather than an empty beat.
+        b.force_beat(None);
         b.force_beat(Some(Grade::Perfect));
         assert_eq!(b.stats.perfect, 2);
     }
@@ -890,9 +889,12 @@ mod tests {
         b.step(0.15);
         assert_eq!(b.tap(0.0), Roll::Fumble);
         assert!(!b.drum_ready());
+        for _ in 0..3 {
+            b.step(0.6);
+            assert!(!b.drum_ready(), "a fumble rests the drum longer than a clean roll");
+        }
         b.step(0.6);
-        b.step(0.6);
-        assert!(b.drum_ready(), "a fumble only costs two beats");
+        assert!(b.drum_ready());
     }
 
     #[test]
@@ -988,7 +990,7 @@ mod tests {
     fn drummer_lifts_his_neighbours_and_speeds_the_drum() {
         let with = toys(&[ToyKind::Soldier, ToyKind::Drummer, ToyKind::Soldier]);
         let mut b = Battle::new(&with, &mice(&[MouseKind::Brute]), 0.6);
-        assert_eq!(b.drum_interval(), 3);
+        assert_eq!(b.drum_interval(), 2);
         skip_lead_in(&mut b);
         let hp = b.mice[0].hp;
         b.force_beat(None);
@@ -996,7 +998,10 @@ mod tests {
         // Front soldier 2+1; the rear soldier is out of reach (slot 3 of reach 2).
         assert_eq!(b.mice[0].hp, hp - 3);
         assert_eq!(drum_cooldown_for(&[Toy { kind: ToyKind::Drummer, copies: 4 }]), 2);
-        assert_eq!(drum_cooldown_for(&toys(&[ToyKind::Soldier])), 4);
+        assert_eq!(drum_cooldown_for(&toys(&[ToyKind::Soldier])), 3);
+        // The drum slows again the moment the Drummer Boy falls.
+        b.toys.retain(|u| !u.is(ToyKind::Drummer));
+        assert_eq!(b.drum_interval(), 3);
     }
 
     #[test]

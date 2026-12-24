@@ -517,15 +517,15 @@ pub fn toy_height(kind: ToyKind) -> f32 {
     match kind {
         ToyKind::Nutcracker => 1.95,
         ToyKind::Jack => 1.8,
-        ToyKind::Soldier => 1.6,
-        ToyKind::Cannon => 1.0,
+        ToyKind::Soldier => 1.5,
+        ToyKind::Cannon => 0.8,
         ToyKind::Ballerina => 1.5,
         _ => 1.4,
     }
 }
 
 pub fn mouse_height(kind: MouseKind) -> f32 {
-    1.2 * mouse_scale(kind) + 0.1
+    0.98 * mouse_scale(kind) + 0.05
 }
 
 // --- The room -------------------------------------------------------------------------------

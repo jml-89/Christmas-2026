@@ -16,10 +16,14 @@ pub const KING_WAVE: u32 = 10;
 /// Picks before the first wave, and between waves after that.
 pub const FIRST_PICKS: u8 = 3;
 pub const WAVE_PICKS: u8 = 2;
+/// A lost wave is replayed with a bigger haul, so a line that hit a wall can be rebuilt.
+pub const RETRY_PICKS: u8 = 3;
+/// Taps this soon after the claw starts a new sweep are ignored (they were meant for the last screen).
+pub const TAP_GUARD: f32 = 0.3;
 /// Seconds the claw takes to lift a toy off the shelf / set it down on the line.
 pub const GRAB_TIME: f32 = 0.55;
 pub const DROP_TIME: f32 = 0.5;
-pub const MARCH_TIME: f32 = 1.3;
+pub const MARCH_TIME: f32 = 1.0;
 /// A tap is ignored for this long after a wave ends so a late drum roll can't skip the result.
 pub const AFTERMATH_GUARD: f32 = 1.0;
 
@@ -181,6 +185,8 @@ pub struct Run {
     pub last: Option<WaveReport>,
     pub elapsed: f32,
     last_index: usize,
+    /// Seconds since the claw began its current sweep.
+    sweep_age: f32,
     events: Vec<RunEvent>,
 }
 
@@ -191,7 +197,7 @@ pub fn beat_period(wave: u32) -> f32 {
 
 /// How long the claw rests on each stop.
 pub fn claw_dwell(wave: u32) -> f32 {
-    (0.66 - 0.03 * wave.saturating_sub(1) as f32).max(0.34)
+    (0.68 - 0.015 * wave.saturating_sub(1) as f32).max(0.54)
 }
 
 /// The toys the workshop has unpacked by a given wave.
@@ -211,17 +217,17 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
     match wave {
         0 | 1 => build(0, &[Mouse, Mouse, Mouse]),
         2 => build(0, &[Mouse, Pip, Pip, Pip, Mouse]),
-        3 => build(0, &[Shield, Mouse, Mouse, Slinger]),
-        4 => build(0, &[Shield, Shield, Pip, Pip, Slinger, Slinger]),
-        5 => build(1, &[Mouse, Brute, Mouse, Slinger]),
-        6 => build(1, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
-        7 => build(2, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
-        8 => build(2, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
-        9 => build(3, &[Shield, Shield, Brute, Mouse, Slinger, Slinger]),
-        10 => build(3, &[Shield, Mouse, King, Slinger, Slinger]),
+        3 => build(1, &[Shield, Mouse, Mouse, Slinger]),
+        4 => build(2, &[Shield, Shield, Pip, Pip, Slinger, Slinger]),
+        5 => build(3, &[Mouse, Brute, Mouse, Slinger]),
+        6 => build(4, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
+        7 => build(5, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
+        8 => build(5, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
+        9 => build(6, &[Shield, Shield, Brute, Mouse, Slinger, Slinger]),
+        10 => build(6, &[Shield, Mouse, King, Slinger, Slinger]),
         _ => {
             // The endless parade: the same shapes come round again, tougher every lap.
-            let tier = (4 + (wave - 11) / 2).min(60) as u8;
+            let tier = (7 + (wave - 11)).min(60) as u8;
             match (wave - 11) % 5 {
                 0 => build(tier, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
                 1 => build(tier, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
@@ -293,6 +299,7 @@ impl Run {
             last: None,
             elapsed: 0.0,
             last_index: 0,
+            sweep_age: 0.0,
             events: Vec::new(),
         }
     }
@@ -343,7 +350,7 @@ impl Run {
         if !owned.is_empty() && !offers.iter().any(|o| owned.contains(&o.kind)) {
             let kind = owned[(self.rng.next_u64() % owned.len() as u64) as usize];
             let slot = (self.rng.next_u64() % SHELF as u64) as usize;
-            offers[slot].kind = kind;
+            offers[slot] = Offer { kind, copies: 1 };
         }
         for (slot, offer) in offers.into_iter().enumerate() {
             self.shelf[slot] = Some(offer);
@@ -364,6 +371,7 @@ impl Run {
         self.phase = Phase::Browse;
         self.sweep = Sweep::new(self.shelf_stops().len(), claw_dwell(self.wave));
         self.last_index = 0;
+        self.sweep_age = 0.0;
     }
 
     /// Grab the toy in a shelf slot (the tap does this with whatever the claw is over).
@@ -417,12 +425,12 @@ impl Run {
             Phase::Title => {
                 self.open_draft(FIRST_PICKS);
             }
-            Phase::Browse => {
+            Phase::Browse if self.sweep_age >= TAP_GUARD => {
                 if let Some(shelf) = self.selected_shelf() {
                     self.grab(shelf);
                 }
             }
-            Phase::Place => {
+            Phase::Place if self.sweep_age >= TAP_GUARD => {
                 self.place(self.sweep.index());
             }
             Phase::Battle => {
@@ -488,7 +496,7 @@ impl Run {
             self.events.push(RunEvent::GameOver);
             return;
         }
-        self.open_draft(WAVE_PICKS);
+        self.open_draft(if won { WAVE_PICKS } else { RETRY_PICKS });
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -497,6 +505,7 @@ impl Run {
             Phase::Title => {}
             Phase::Browse | Phase::Place => {
                 self.sweep.t += dt;
+                self.sweep_age += dt;
                 let idx = self.sweep.index();
                 if idx != self.last_index {
                     self.last_index = idx;
@@ -515,6 +524,7 @@ impl Run {
                             self.sweep.t = (self.sweep.n - 1) as f32 * (self.sweep.dwell + self.sweep.travel);
                         }
                         self.last_index = self.sweep.index();
+                        self.sweep_age = 0.0;
                     }
                 }
             }
@@ -574,7 +584,12 @@ mod tests {
 
     fn settle(run: &mut Run) {
         for _ in 0..400 {
-            if matches!(run.phase, Phase::Browse | Phase::Place | Phase::Battle | Phase::Title | Phase::GameOver { .. }) {
+            let waiting = match run.phase {
+                Phase::Browse | Phase::Place => run.sweep_age >= TAP_GUARD,
+                Phase::Battle | Phase::Title | Phase::GameOver { .. } => true,
+                _ => false,
+            };
+            if waiting {
                 return;
             }
             run.step(0.05);
@@ -626,6 +641,10 @@ mod tests {
     fn taps_during_claw_animations_are_ignored() {
         let mut run = Run::new(3);
         run.tap(0.0);
+        // A double tap on the title must not also grab the first toy on the shelf.
+        run.tap(0.0);
+        assert_eq!((run.phase, run.picks_left), (Phase::Browse, FIRST_PICKS));
+        settle(&mut run);
         run.tap(0.0);
         assert!(matches!(run.phase, Phase::Grab { .. }));
         let picks = run.picks_left;
@@ -708,7 +727,9 @@ mod tests {
         run.tap(0.0);
         assert_eq!(run.phase, Phase::Browse);
         assert_eq!(run.wave, 5);
-        assert_eq!(run.picks_left, WAVE_PICKS);
+        assert_eq!(run.enemy, wave_mice(5));
+        assert_eq!(run.line, vec![Toy::new(ToyKind::Drummer)]);
+        assert_eq!(run.picks_left, RETRY_PICKS, "a lost wave is replayed with a bigger haul");
     }
 
     #[test]

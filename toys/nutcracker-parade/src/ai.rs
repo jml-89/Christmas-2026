@@ -10,9 +10,9 @@ use crate::units::{LINE_CAP, MAX_COPIES, MouseKind, Toy, ToyKind};
 /// Where a toy likes to stand: low numbers at the front.
 fn rank(kind: ToyKind) -> u8 {
     match kind {
-        ToyKind::Jack => 0,
-        ToyKind::Teddy => 1,
-        ToyKind::Nutcracker => 2,
+        ToyKind::Teddy => 0,
+        ToyKind::Nutcracker => 1,
+        ToyKind::Jack => 2,
         ToyKind::Ballerina => 3,
         ToyKind::Soldier => 4,
         ToyKind::Drummer => 5,
@@ -182,9 +182,8 @@ pub fn advance(run: &mut Run, drafter: Drafter, drummer: Drummer, rng: &mut Rng)
                     };
                     match roll {
                         Some(Grade::Fumble) => {
-                            // A fumble costs the drum two beats.
-                            battle.force_beat(None);
-                            if battle.outcome.is_none() {
+                            // A fumble rests the drum a beat longer than a clean roll.
+                            for _ in 0..=battle.drum_interval() {
                                 battle.force_beat(None);
                             }
                         }
