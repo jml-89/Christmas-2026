@@ -56,8 +56,9 @@ impl DirectAim {
 
     pub fn new() -> Self {
         Self {
+            // A deliberately short lob: it must not happen to solve a fort untouched.
             angle_deg: 40.0,
-            power: 0.55,
+            power: 0.38,
             ammo: AmmoKind::Snowball,
             drag: None,
         }

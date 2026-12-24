@@ -76,6 +76,24 @@ pub fn wind_view(wind_x: f32) -> WindView {
     WindView { dir, bars, label }
 }
 
+/// Smallest wind change (m/s²) worth telling the player about.
+pub const WIND_CHANGE_MIN: f32 = 0.12;
+
+/// What to call the change from the last shot's wind to the next one's, or `None` when it is
+/// too small to matter (constant-wind forts never get a note).
+pub fn wind_change_label(before: f32, after: f32) -> Option<&'static str> {
+    if !before.is_finite() || !after.is_finite() || (after - before).abs() <= WIND_CHANGE_MIN {
+        return None;
+    }
+    Some(if before * after < 0.0 {
+        "WIND TURNED"
+    } else if after.abs() > before.abs() {
+        "WIND PICKED UP"
+    } else {
+        "WIND EASED"
+    })
+}
+
 pub fn wind_html(w: WindView) -> String {
     let mut bars = String::new();
     for i in 0..WIND_BARS {
@@ -783,9 +801,11 @@ impl Popup {
         0.6 + 0.55 * grow - 0.15 * ((t - 0.14) / 0.12).clamp(0.0, 1.0)
     }
 
-    /// Text under the number: the tag, with a hit count once several scores have merged.
+    /// Text under the number: the tag, with a hit count once several damage ticks have merged.
     pub fn label(&self) -> String {
-        if self.hits > 1 && !self.tag.contains(" x") {
+        // Only repeated damage ticks get a count: a KO tag with "3 HITS" would read as three KOs
+        // (several KOs arrive as their own "COMBO xN" tag).
+        if self.hits > 1 && self.tag.contains("OUCH") {
             format!("{} \u{00b7} {} HITS", self.tag, self.hits)
         } else {
             self.tag.to_string()
@@ -999,6 +1019,16 @@ pub fn arc_visible_points(n: usize, fraction: f32, min_fraction: f32) -> usize {
 mod tests {
     use super::*;
     use crate::scoring::LevelStats;
+
+    #[test]
+    fn wind_change_is_only_called_out_when_it_matters() {
+        assert_eq!(wind_change_label(-0.6, -0.6), None);
+        assert_eq!(wind_change_label(-0.6, -0.55), None);
+        assert_eq!(wind_change_label(-0.5, -0.9), Some("WIND PICKED UP"));
+        assert_eq!(wind_change_label(1.0, 0.5), Some("WIND EASED"));
+        assert_eq!(wind_change_label(-0.3, 0.3), Some("WIND TURNED"));
+        assert_eq!(wind_change_label(f32::NAN, 0.3), None);
+    }
 
     #[test]
     fn numbers_and_escaping() {

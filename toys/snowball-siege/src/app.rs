@@ -21,7 +21,8 @@ use crate::hints::{HintContext, HintDirector, HintId, hint_text};
 use crate::hud::{self, AimMarker, CountUp, ElfHead, Landing, PopupBoard, Rect, ResultsView};
 use crate::prefs::Prefs;
 use crate::scene;
-use crate::scoring::LevelResult;
+use crate::ammo::DIVE_SHATTER;
+use crate::scoring::{KoCause, LevelResult};
 use crate::sim::{
     Ability, AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, ElfStance, LaunchCommand, SiegeEvent, SiegePhase, SiegeSim,
 };
@@ -38,6 +39,8 @@ const LOSS_CARD_DELAY_MS: f64 = 1100.0;
 /// Sim speed while fast-forwarding a collapse (held / SKIP), and while nothing is moving at all.
 const FAST_FORWARD: u32 = 3;
 const QUIET_FAST_FORWARD: u32 = 5;
+/// A shot with nothing worth watching for this long (s) fast-forwards itself.
+const IDLE_FAST_FORWARD_AFTER: f32 = 0.6;
 /// How long an elf flashes after taking a hit.
 const ELF_FLASH_TIME: f32 = 0.45;
 /// Screens at least this much taller than wide get the fort "scout" inset while aiming.
@@ -104,6 +107,8 @@ struct FlyingHelmet {
 }
 
 struct BlastRing {
+    /// Frosty (ability / ice shatter) rather than fiery.
+    icy: bool,
     pos: Vec2,
     max_radius: f32,
     ttl: f32,
@@ -345,7 +350,7 @@ const UI_SKELETON: &str = r#"
   <circle id="siege-sling-knob" class="siege-sling-knob" cx="0" cy="0" r="13"></circle>
 </svg>
 <div class="siege-aim" id="siege-aim">
-  <div class="siege-aim-nums"><span><b id="siege-aim-angle">40&deg;</b><small>angle</small></span><span><b id="siege-aim-power">55%</b><small>power</small></span></div>
+  <div class="siege-aim-nums"><span><b id="siege-aim-angle">40&deg;</b><small>angle</small></span><span><b id="siege-aim-power">38%</b><small>power</small></span></div>
   <div class="siege-gauge"><i id="siege-aim-fill"></i></div>
   <div class="siege-aim-note" id="siege-aim-note"></div>
 </div>
@@ -465,6 +470,12 @@ struct AppState {
     popups: PopupBoard,
     /// The current shot hurt an elf (damage, helmet pop or KO): no "missed!" taunt for it.
     shot_hurt: bool,
+    /// A dived Icicle shattered during the current shot (its KOs are shard KOs, not bomb KOs).
+    shot_shatter: bool,
+    /// Wind the last shot flew in (its ghost trail is only a fair reference in the same wind).
+    shot_wind: f32,
+    /// "The wind just changed" note for the HUD chip: label and seconds left.
+    wind_note: Option<(&'static str, f32)>,
     elf_flash: Vec<f32>,
     /// Fort footprint when the current shot was fired (for the short / long callout).
     shot_bounds: (f32, f32),
@@ -475,6 +486,9 @@ struct AppState {
     shot_hit_fort: bool,
     post_shot_hold: f32,
     settling_for: f32,
+    /// Seconds since anything worth watching happened in the current shot (after its first
+    /// impact): a spent ball rolling away is fast-forwarded without being asked.
+    idle_for: f32,
     ff_hold: bool,
     ff_key: bool,
     ff_latch: bool,
@@ -798,6 +812,9 @@ impl AppState {
             hint_rect: None,
             popups: PopupBoard::new(),
             shot_hurt: false,
+            shot_shatter: false,
+            shot_wind: 0.0,
+            wind_note: None,
             elf_flash: Vec::new(),
             shot_bounds: (0.0, 0.0),
             landing: None,
@@ -806,6 +823,7 @@ impl AppState {
             shot_hit_fort: false,
             post_shot_hold: 0.0,
             settling_for: 0.0,
+            idle_for: 0.0,
             ff_hold: false,
             ff_key: false,
             ff_latch: false,
@@ -1056,6 +1074,9 @@ impl AppState {
         }
         self.aim.sync_ammo(&self.sim.ammo_left);
         self.shot_hurt = false;
+        self.shot_shatter = false;
+        self.shot_wind = self.sim.current_wind_x();
+        self.wind_note = None;
         self.ff_key = false;
         self.elf_flash = vec![0.0; self.sim.elves.len()];
         self.aim_path.clear();
@@ -1311,7 +1332,11 @@ impl AppState {
 
     fn try_fire(&mut self, cmd: LaunchCommand) {
         let bounds = (self.sim.fort_min_x, self.sim.fort_max_x);
+        let wind = self.sim.current_wind_x();
         if self.sim.fire(cmd) {
+            self.shot_wind = wind;
+            self.shot_shatter = false;
+            self.wind_note = None;
             self.launch_ms = self.now_ms;
             self.slowmo_timer = 0.0;
             self.shot_bounds = bounds;
@@ -1321,6 +1346,7 @@ impl AppState {
             self.keep_points.clear();
             self.post_shot_hold = 0.0;
             self.settling_for = 0.0;
+            self.idle_for = 0.0;
             self.ff_latch = false;
             self.ff_hold = false;
             self.ff_key = false;
@@ -1888,7 +1914,16 @@ impl AppState {
         let in_shot = settling || self.sim.phase == SiegePhase::InFlight;
         // Nothing meaningful is moving: skip the dead air without being asked.
         let quiet = in_shot && self.sim.is_quiet();
-        let asked = in_shot && (self.ff_key || self.ff_latch || (settling && self.ff_hold));
+        self.idle_for = if in_shot && self.saw_first_impact && !self.shot_is_lively() {
+            self.idle_for + raw_dt
+        } else {
+            0.0
+        };
+        let asked = in_shot
+            && (self.ff_key
+                || self.ff_latch
+                || (settling && self.ff_hold)
+                || self.idle_for > IDLE_FAST_FORWARD_AFTER);
         if settling {
             self.settling_for += raw_dt;
         } else {
@@ -1927,6 +1962,15 @@ impl AppState {
             self.post_shot_hold = if self.shot_hit_fort { 1.1 } else { 0.0 };
         }
         self.post_shot_hold = (self.post_shot_hold - raw_dt).max(0.0);
+        if let Some((_, ttl)) = &mut self.wind_note {
+            // The note waits for the player to be back at the catapult before it counts down.
+            if self.sim.phase == SiegePhase::Aiming && self.card == Card::None {
+                *ttl -= raw_dt;
+            }
+            if *ttl <= 0.0 {
+                self.wind_note = None;
+            }
+        }
         // After the events: a shot that has just resolved must not be heckled the same frame.
         self.tick_chatter(raw_dt);
 
@@ -1959,6 +2003,27 @@ impl AppState {
 
     /// Predict the current aim once per frame: the arc to draw, where it lands (at the fort's
     /// information level) and, for an Icicle in flight, where a Dive tapped now would strike.
+    /// Something in the current shot is still worth watching at normal speed: a ball that has
+    /// not landed or can still use its ability, a lit fuse, or a block or living elf on the move.
+    fn shot_is_lively(&self) -> bool {
+        let sim = &self.sim;
+        sim.ability_ready()
+            || sim.projectiles.iter().any(|p| {
+                // In the air, a live bomb, or still bowling through the fort at speed.
+                p.active
+                    && !p.resting
+                    && (!p.impacted
+                        || p.spec().blast.is_some()
+                        || (p.vel.length_squared() > 3.0 * 3.0 && p.pos.x < sim.fort_max_x + 1.0))
+            })
+            || sim.blocks.iter().any(|b| {
+                !b.destroyed
+                    && !b.is_static()
+                    && (b.fuse_timer.is_some() || (b.awake && b.vel.length_squared() > 0.8 * 0.8))
+            })
+            || sim.elves.iter().any(|e| !e.knocked && e.awake && e.vel.length_squared() > 0.8 * 0.8)
+    }
+
     fn update_aim_prediction(&mut self) {
         self.dive_marker = None;
         if self.sim.phase == SiegePhase::Aiming {
@@ -2061,6 +2126,18 @@ impl AppState {
     fn process_events(&mut self) {
         let events = self.sim.drain_events();
         for ev in events {
+            if matches!(
+                ev,
+                SiegeEvent::BlockBroken { .. }
+                    | SiegeEvent::KegPrimed { .. }
+                    | SiegeEvent::Explosion { .. }
+                    | SiegeEvent::HelmetPopped { .. }
+                    | SiegeEvent::ElfHurt { .. }
+                    | SiegeEvent::ElfKnocked { .. }
+                    | SiegeEvent::AbilityTriggered { .. }
+            ) {
+                self.idle_for = 0.0;
+            }
             match ev {
                 SiegeEvent::CatapultFired { ammo } => {
                     self.audio.play_catapult_launch();
@@ -2082,7 +2159,9 @@ impl AppState {
                     match material {
                         BlockMaterial::Marshmallow => {
                             self.audio.play_bumper_boing(intensity);
-                            if intensity > 0.35 {
+                            // An Icicle goes straight through: nothing to gloat about.
+                            let pierced = self.sim.projectiles.iter().any(|p| p.ammo == AmmoKind::Icicle);
+                            if intensity > 0.35 && !pierced {
                                 let info = self.elf_chatter_snapshot();
                                 if let Some(elf_id) = self.chatter.trigger_marshmallow_boing(&info) {
                                     self.audio.play_elf_giggle(voice_pitch_for(elf_id));
@@ -2140,6 +2219,34 @@ impl AppState {
                         self.audio.play_elf_panic(voice_pitch_for(elf_id));
                     }
                 }
+                // A dived Icicle bursting into shards: ice, not fire.
+                SiegeEvent::Explosion { pos, radius, keg: false }
+                    if radius <= DIVE_SHATTER.radius + 0.01 =>
+                {
+                    self.shot_shatter = true;
+                    self.audio.play_block_crack(1.0, true);
+                    self.audio.play_stone_clack(0.8, true);
+                    self.trigger_impact_slowmo(0.18);
+                    self.blast_rings.push(BlastRing {
+                        pos,
+                        max_radius: radius * 0.9,
+                        ttl: 0.32,
+                        max_ttl: 0.32,
+                        icy: true,
+                    });
+                    let style = Self::debris_style(BlockMaterial::Ice);
+                    self.spawn_debris_styled(pos, &style, 16, 1.35);
+                    self.spawn_sparks(
+                        pos,
+                        22,
+                        &[[0.92, 0.98, 1.0], [0.56, 0.86, 1.0], [0.74, 0.94, 1.0]],
+                        1.35,
+                    );
+                    self.spawn_puffs(pos, 7, [0.90, 0.97, 1.0], 1.3, 0.55);
+                    self.popups.add(pos, 0, "SHATTER!");
+                    self.keep_points.push(pos);
+                    self.cam_shake = 0.24;
+                }
                 SiegeEvent::Explosion { pos, radius, .. } => {
                     self.audio.play_explosion();
                     self.trigger_impact_slowmo(0.24);
@@ -2148,6 +2255,7 @@ impl AppState {
                         max_radius: radius * 0.92,
                         ttl: 0.38,
                         max_ttl: 0.38,
+                        icy: false,
                     });
                     self.spawn_sparks(
                         pos,
@@ -2253,12 +2361,19 @@ impl AppState {
                         max_radius: 1.5,
                         ttl: 0.26,
                         max_ttl: 0.26,
+                        icy: true,
                     });
                     self.popups.add(pos, 0, ammo.spec().ability_name);
                     // Keep the trigger point on screen even if it happened far from the fort.
                     self.keep_points.push(pos);
                 }
                 SiegeEvent::ScorePopup { pos, pts, tag } => {
+                    // Shards from a dived Icicle are not a bomb blast.
+                    let tag = if self.shot_shatter && tag == KoCause::Bombed.tag() {
+                        "SHREDDED!"
+                    } else {
+                        tag
+                    };
                     self.popups.add(pos, pts, tag);
                     self.shot_hit_fort = true;
                 }
@@ -2266,6 +2381,10 @@ impl AppState {
                     if wind_x.abs() > 0.12 {
                         self.audio.play_wind_gust((wind_x.abs() / 1.5).clamp(0.2, 1.0));
                     }
+                    // Between shots on a gusty fort: say so, the last shot's trail no longer holds.
+                    self.wind_note = hud::wind_change_label(self.shot_wind, wind_x)
+                        .filter(|_| self.sim.shots_fired > 0)
+                        .map(|label| (label, 4.0));
                 }
                 SiegeEvent::ShotResolved { summary } => {
                     self.landing = hud::classify_landing(
@@ -2582,9 +2701,17 @@ impl AppState {
         };
         self.ui.best.set_html(&best);
 
-        let wind = hud::wind_view(self.sim.current_wind_x());
+        let mut wind = hud::wind_view(self.sim.current_wind_x());
+        let wind_note = self.wind_note.map(|(label, _)| label).filter(|_| aiming);
+        if let Some(label) = wind_note {
+            wind.label = label;
+        }
         self.ui.wind.set_html(&hud::wind_html(wind));
-        self.ui.wind.set_class(&format!("siege-wind bars-{}", wind.bars));
+        self.ui.wind.set_class(&format!(
+            "siege-wind bars-{}{}",
+            wind.bars,
+            if wind_note.is_some() { " is-changed" } else { "" }
+        ));
         self.ui.goal.set_html(&hud::goal_line_html(def));
 
         // Ammo rack + caption for the selected kind.
@@ -2646,7 +2773,11 @@ impl AppState {
             None
         };
         let quiet = self.sim.is_quiet();
-        let fast = self.ff_key || self.ff_latch || (self.ff_hold && phase == SiegePhase::Settling) || quiet;
+        let fast = self.ff_key
+            || self.ff_latch
+            || (self.ff_hold && phase == SiegePhase::Settling)
+            || quiet
+            || self.idle_for > IDLE_FAST_FORWARD_AFTER;
         let (action_html, action_cls) = match (phase, ability) {
             (SiegePhase::InFlight, Some(name)) if playing => (
                 format!("<b>{}</b><small>{}</small>", hud::esc(&name.to_uppercase()), if self.touch { "TAP" } else { "TAP / SPACE" }),
@@ -2861,7 +2992,11 @@ impl AppState {
         }
 
         // Miss callout planted at the landing spot.
-        let callout = match (self.landing, playing && self.sim.phase == SiegePhase::Aiming) {
+        // (Not while pulling back: the label would sit on top of the new aim's landing marker.)
+        let callout = match (
+            self.landing,
+            playing && self.sim.phase == SiegePhase::Aiming && !self.aim.is_dragging(),
+        ) {
             (Some((landing, pos)), true) => self
                 .to_screen(Vec3::new(pos.x, 1.9, 0.0))
                 .and_then(|(x, y)| hud::place_clear(Rect::above(x, y, 132.0, 34.0), &taken, safe))
@@ -3086,6 +3221,57 @@ impl AppState {
             .draw_translucent(&self.marker_ring_mesh, m(radius * 1.18, MARKER_Z - 0.02), [0.02, 0.04, 0.10], 1.0, alpha * 0.75);
         self.renderer
             .draw_translucent(&self.marker_ring_mesh, m(radius, MARKER_Z), tint, 1.0, alpha);
+    }
+
+    /// How strongly the fort's marked trick blocks are bracketed right now (0 = not at all):
+    /// on the briefing card, and while aiming at a fort that has not been cleared yet (or while
+    /// a coaching hint is up). Fainter once the attempt's first shot has been fired.
+    fn gimmick_glow(&self) -> f32 {
+        match self.card {
+            Card::Intro => 1.0,
+            Card::None if self.sim.phase == SiegePhase::Aiming => {
+                let learning = !self.campaign.is_cleared(self.sim.fort) || self.hints.active().is_some();
+                match (learning, self.sim.shots_fired) {
+                    (false, _) => 0.0,
+                    (true, 0) => 1.0,
+                    (true, _) => 0.6,
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Pulsing gold corner brackets around an axis-aligned box in the gameplay plane.
+    fn draw_target_brackets(&self, pos: Vec2, half: Vec2, z: f32, strength: f32, far: f32, t: f32) {
+        let beat = 0.5 + 0.5 * (t * 3.6).sin();
+        let margin = 0.13 + 0.07 * beat;
+        let alpha = (0.50 + 0.45 * beat) * strength;
+        let th = 0.08 * far;
+        let leg = (half.x.min(half.y) * 0.9).clamp(0.16, 0.36);
+        let (ex, ey) = (half.x + margin, half.y + margin);
+        for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            // Bottom corners never sink into the snow.
+            let corner = Vec2::new(pos.x + sx * ex, (pos.y + sy * ey).max(0.12));
+            let legs = [
+                (Vec2::new(corner.x - sx * leg * 0.5, corner.y), Vec2::new(leg + th, th)),
+                (Vec2::new(corner.x, corner.y - sy * leg * 0.5), Vec2::new(th, leg + th)),
+            ];
+            for (c, size) in legs {
+                let m = |grow: f32, z: f32| {
+                    Mat4::from_translation(Vec3::new(c.x, c.y.max(0.06), z))
+                        * Mat4::from_scale(Vec3::new(size.x + grow, size.y + grow, 0.02))
+                };
+                self.renderer.draw_translucent(
+                    &self.iron_mesh,
+                    m(0.07 * far, z - 0.02),
+                    [0.02, 0.04, 0.10],
+                    1.0,
+                    alpha * 0.6,
+                );
+                self.renderer
+                    .draw_translucent(&self.iron_mesh, m(0.0, z), [5.0, 4.0, 1.3], 1.0, alpha);
+            }
+        }
     }
 
     /// A dark-rimmed dot (ghost trail, dive guide).
@@ -3330,7 +3516,9 @@ impl AppState {
         let incoming_danger = self.sim.phase == SiegePhase::InFlight;
         for (i, elf) in self.sim.elves.iter().enumerate() {
             let mesh = &self.elf_meshes[(elf.archetype as usize) % self.elf_meshes.len()];
-            let (bob, sway) = if !elf.knocked && !elf.awake {
+            // (Between shots the world is held: everyone left standing goes back to fidgeting.)
+            let idling = !elf.awake || (self.sim.world_held() && elf.angle.abs() < 0.3);
+            let (bob, sway) = if !elf.knocked && idling {
                 if incoming_danger {
                     (
                         ((t * 15.0 + elf.idle_phase).sin().abs()) * 0.13,
@@ -3456,12 +3644,18 @@ impl AppState {
         if guides_on {
             // Ghost trail: the path the previous shot actually flew, dark-rimmed so it reads on
             // pale snow and night skies alike, with a marker where it first touched down.
+            // In a different wind the same aim will not fly that path again: the trail is then
+            // thinned and faded and loses its "hit here" marker, so it is not mistaken for a guide.
+            let stale = (wind_x - self.shot_wind).abs() > hud::WIND_CHANGE_MIN;
+            let (ghost_step, ghost_fade) = if stale { (4, 0.4) } else { (2, 1.0) };
             let path_len = self.sim.last_flight_path.len().max(1) as f32;
-            for (i, pt) in self.sim.last_flight_path.iter().enumerate().skip(2).step_by(2) {
+            for (i, pt) in self.sim.last_flight_path.iter().enumerate().skip(2).step_by(ghost_step) {
                 let frac = i as f32 / path_len;
-                self.draw_marker_dot(*pt, 1.25 + 0.25 * frac, sky.ghost, 0.55 + 0.35 * frac);
+                self.draw_marker_dot(*pt, 1.25 + 0.25 * frac, sky.ghost, (0.55 + 0.35 * frac) * ghost_fade);
             }
-            if let (Some(hit), false) = (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty()) {
+            if let (Some(hit), false, false) =
+                (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty(), stale)
+            {
                 // "Last shot hit here": a gold X-in-a-ring.
                 self.draw_marker_ring(hit, 0.34, [1.0, 0.80, 0.30], 0.95);
                 self.draw_marker_dot(hit, 2.2, [1.0, 0.86, 0.40], 0.95);
@@ -3579,9 +3773,21 @@ impl AppState {
                         column,
                         [col[0] * 5.0, col[1] * 4.2, col[2] * 3.6],
                         1.0,
-                        0.13 + 0.05 * pulse,
+                        0.20 + 0.06 * pulse,
                     );
-                    let thick = 0.16 * far.min(2.2);
+                    // Bright edges make the column read as a bracket even against pale ice.
+                    for x in [x0, x1] {
+                        let edge = Mat4::from_translation(Vec3::new(x, 0.5 * col_h, MARKER_Z - 0.04))
+                            * Mat4::from_scale(Vec3::new(0.05 * far.min(2.2), col_h, 0.02));
+                        self.renderer.draw_translucent(
+                            &self.iron_mesh,
+                            edge,
+                            [col[0] * 5.0, col[1] * 4.2, col[2] * 3.6],
+                            1.0,
+                            0.55,
+                        );
+                    }
+                    let thick = 0.26 * far.min(2.2);
                     let bar = |z: f32, grow: f32| {
                         Mat4::from_translation(Vec3::new(0.5 * (x0 + x1), 0.16, z))
                             * Mat4::from_scale(Vec3::new(w + grow, thick + grow, 0.08))
@@ -3596,9 +3802,9 @@ impl AppState {
                         1.0,
                     );
                     // End posts and a centre chevron so it reads as a range bracket.
-                    for (x, hgt) in [(x0, 0.55_f32), (x1, 0.55), (mk.pos.x, 0.34)] {
+                    for (x, hgt) in [(x0, 0.85_f32), (x1, 0.85), (mk.pos.x, 0.5)] {
                         let post = Mat4::from_translation(Vec3::new(x, 0.16 + 0.5 * hgt * pulse, MARKER_Z))
-                            * Mat4::from_scale(Vec3::new(0.09 * far.min(2.2), hgt * pulse, 0.08));
+                            * Mat4::from_scale(Vec3::new(0.13 * far.min(2.2), hgt * pulse, 0.08));
                         self.renderer.draw_mesh(
                             &self.iron_mesh,
                             post,
@@ -3611,6 +3817,35 @@ impl AppState {
             }
         }
 
+        // The fort's trick, bracketed: "hit this" on the briefing and on a first clear.
+        let glow = self.gimmick_glow();
+        if glow > 0.0 {
+            let far = (dist / 26.0).clamp(1.0, 2.0);
+            // Touching targets (a row of bunker lids) share one bracket: (min, max, z).
+            let mut boxes: Vec<(Vec2, Vec2, f32)> = Vec::new();
+            for g in self.sim.gimmick_targets() {
+                // Just in front of the block's own face, so the brackets sit on it from any angle.
+                let z = self.sim.blocks.get(g.block).map_or(0.6, |b| {
+                    if self.rope_blocks.get(g.block).copied().unwrap_or(false) {
+                        0.12
+                    } else {
+                        self.block_visual(b.material, b.half.x).3 * 0.5 + 0.05
+                    }
+                });
+                let (lo, hi) = (g.pos - g.half_extents, g.pos + g.half_extents);
+                let near = |m: &(Vec2, Vec2, f32)| {
+                    lo.x < m.1.x + 0.2 && hi.x > m.0.x - 0.2 && lo.y < m.1.y + 0.2 && hi.y > m.0.y - 0.2
+                };
+                match boxes.iter_mut().find(|m| near(m)) {
+                    Some(m) => *m = (m.0.min(lo), m.1.max(hi), m.2.max(z)),
+                    None => boxes.push((lo, hi, z)),
+                }
+            }
+            for (lo, hi, z) in boxes {
+                self.draw_target_brackets((lo + hi) * 0.5, (hi - lo) * 0.5, z, glow, far, t);
+            }
+        }
+
         // Expanding blast shockwave rings
         for ring in &self.blast_rings {
             let progress = 1.0 - (ring.ttl / ring.max_ttl).clamp(0.0, 1.0);
@@ -3618,8 +3853,9 @@ impl AppState {
             let alpha = (1.0 - progress).powf(1.4) * 0.78;
             let m = Mat4::from_translation(Vec3::new(ring.pos.x, ring.pos.y, 0.0))
                 * Mat4::from_scale(Vec3::new(r, r, 1.0));
+            let tint = if ring.icy { [0.62, 0.90, 1.0] } else { [1.0, 0.78, 0.24] };
             self.renderer
-                .draw_translucent(&self.blast_ring_mesh, m, [1.0, 0.78, 0.24], 0.98, alpha);
+                .draw_translucent(&self.blast_ring_mesh, m, tint, 0.98, alpha);
         }
 
         // Debris chunks & explosion sparks

@@ -2050,6 +2050,22 @@ body {
   letter-spacing: 0.1em;
 }
 
+/* The wind changed between shots: the chip lights up and says so for a few seconds. */
+.siege-wind.is-changed {
+  color: #ffe08a;
+  animation: siege-wind-changed 0.9s ease-out 3;
+}
+
+.siege-wind.is-changed .siege-wind-arrow {
+  background: rgba(255, 224, 138, 0.26);
+  box-shadow: 0 0 0 2px rgba(255, 224, 138, 0.55);
+}
+
+@keyframes siege-wind-changed {
+  0% { transform: scale(1.22); filter: brightness(1.5); }
+  100% { transform: scale(1); filter: none; }
+}
+
 .siege-goal {
   flex: 1 0 100%;
   display: flex;
@@ -2403,6 +2419,12 @@ body {
   .siege-caption small {
     display: inline;
     max-width: 26rem;
+  }
+}
+
+@media (min-width: 1100px) {
+  .siege-caption small {
+    max-width: 38rem;
   }
 }
 
