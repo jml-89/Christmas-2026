@@ -1,0 +1,8 @@
+slug = "silent-night"
+crate = "silent-night"
+title = "Not a Creature Was Stirring"
+tagline = "Santa tiptoes across the living room all by himself — your only move is to make him FREEZE. Strike a pose before the dog's ear twitches, the cat's eyes snap open, or the kid's flashlight sweeps past… and mind the momentum: scurry too fast and the sack bells jingle."
+badge = "WebGL2 • One-Button Stealth"
+accent = "#9d8cff"
+controls_hint = "Tap or Space: Freeze / Tiptoe (or hold to hold still) • 1-4 Switch House • R Restart"
+order = 9
