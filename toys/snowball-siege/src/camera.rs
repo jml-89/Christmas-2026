@@ -242,6 +242,10 @@ pub struct DirectorInput<'a> {
 
 /// Highest thing the camera will chase; steeper lobs leave the top of the frame briefly.
 pub const MAX_TRACK_Y: f32 = 24.0;
+/// Yaw of the three-quarter view used on fully portrait screens (radians).
+pub const TALL_YAW: f32 = 0.74;
+/// ...and the most it swings round for the longest ranges.
+pub const TALL_YAW_MAX: f32 = 0.92;
 /// Fraction of the viewport height reserved for the snow under the scene.
 pub const GROUND_STRIP: f32 = 0.17;
 
@@ -262,6 +266,15 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
     // Portrait screens look square-on (every pixel of width matters); wide screens can afford a
     // touch of 3/4 angle for depth.
     let wide = ((aspect - 0.8) / 0.8).clamp(0.0, 1.0);
+    // Tall screens cannot fit the whole range side-on at a readable size, but they have height
+    // to burn: swing round to a long-lens three-quarter view so the range runs diagonally and
+    // every metre gets more pixels.
+    let tall = ((0.86 - aspect) / 0.36).clamp(0.0, 1.0);
+    // The longer the range, the further round it swings (a far fort needs the pixels most).
+    let span = (d.fort_max.x - d.catapult_min.x).max(1.0);
+    let tall_yaw = (TALL_YAW + (span - 26.0) * 0.016).clamp(TALL_YAW, TALL_YAW_MAX) * tall;
+    let tall_pitch = 0.24 * tall;
+    let tall_fov = 30.0 * tall;
     let mut margins = d.margins;
     margins.bottom = margins.bottom.max(GROUND_STRIP);
     let mut pts: Vec<Vec3> = Vec::with_capacity(48);
@@ -277,7 +290,9 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
                 pts.push(Vec3::new(c.x, c.y + 0.5, 0.0));
             }
             let mut spec = FitSpec::side_on(aspect, margins);
-            spec.yaw = 0.035 * wide;
+            spec.yaw = 0.035 * wide + tall_yaw;
+            spec.pitch += tall_pitch;
+            spec.fov_y_deg -= tall_fov;
             let mut pose = fit_points(&pts, &spec);
             // Subtle living sway, scaled so it never pushes anything off a phone screen.
             let sway = 0.006 * pose.distance() * wide;
@@ -308,9 +323,9 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
                 pts.push(Vec3::new(c.x, (c.y - 0.9).max(0.0), 0.0));
             }
             let mut spec = FitSpec::side_on(aspect, margins);
-            spec.yaw = 0.16 * wide;
-            spec.pitch = 0.09;
-            spec.fov_y_deg = 46.0;
+            spec.yaw = 0.16 * wide + tall_yaw;
+            spec.pitch = 0.09 + tall_pitch;
+            spec.fov_y_deg = 46.0 - tall_fov;
             fit_points(&pts, &spec)
         }
         CameraBeat::Impact => {
@@ -571,6 +586,48 @@ mod tests {
                 assert_inside(&pose, aspect, m, Vec3::new(8.0, 0.0, 0.0), "fort base");
                 assert_inside(&pose, aspect, m, Vec3::new(21.0, 10.5, 0.0), "fort crown");
             }
+        }
+    }
+
+    #[test]
+    fn portrait_three_quarter_view_beats_side_on_for_scale() {
+        // On a phone held upright the diagonal view must show the fort larger than a side-on fit
+        // of the same points would, and still keep catapult and fort on screen.
+        let margins = ViewMargins { left: 0.04, right: 0.05, top: 0.15, bottom: 0.27 };
+        let aspect = 390.0 / 844.0;
+        let input = DirectorInput {
+            beat: CameraBeat::Aiming,
+            aspect,
+            margins,
+            time: 0.0,
+            catapult_min: Vec2::new(-13.4, 0.0),
+            catapult_max: Vec2::new(-9.1, 3.6),
+            fort_min: Vec2::new(24.0, 0.0),
+            fort_max: Vec2::new(34.0, 9.0),
+            extra: &[],
+            shots: &[],
+            keep: &[],
+            focus: Vec2::new(29.0, 3.0),
+        };
+        let pose = director_pose(&input);
+        let px_per_m = |pose: &CameraPose| {
+            let a = pose.project(aspect, Vec3::new(29.0, 0.0, 0.0)).unwrap();
+            let b = pose.project(aspect, Vec3::new(29.0, 1.0, 0.0)).unwrap();
+            (a.y - b.y).abs()
+        };
+        let mut pts = Vec::new();
+        box_points(input.catapult_min, input.catapult_max, &mut pts);
+        box_points(Vec2::new(23.2, 0.0), Vec2::new(34.8, 10.3), &mut pts);
+        let side = fit_points(&pts, &FitSpec::side_on(aspect, margins));
+        assert!(
+            px_per_m(&pose) > px_per_m(&side) * 1.4,
+            "diagonal {} vs side-on {}",
+            px_per_m(&pose),
+            px_per_m(&side)
+        );
+        for p in [Vec3::new(-13.4, 0.0, 0.0), Vec3::new(34.0, 9.0, 0.0), Vec3::new(-9.1, 3.6, 0.0)] {
+            let ndc = pose.project(aspect, p).expect("in front of the camera");
+            assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{p:?} -> {ndc:?}");
         }
     }
 }

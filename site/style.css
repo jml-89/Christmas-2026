@@ -2362,12 +2362,12 @@ body {
   .siege-keys {
     position: fixed;
     z-index: 10;
-    right: calc(0.9rem + env(safe-area-inset-right, 0px));
-    bottom: calc(0.8rem + env(safe-area-inset-bottom, 0px));
-    display: flex;
-    flex-direction: column;
-    gap: 0.22rem;
-    padding: 0.5rem 0.7rem;
+    left: calc(0.7rem + env(safe-area-inset-left, 0px));
+    bottom: calc(0.6rem + env(safe-area-inset-bottom, 0px));
+    display: grid;
+    grid-template-columns: auto auto;
+    gap: 0.22rem 0.9rem;
+    padding: 0.4rem 0.6rem;
     border-radius: 12px;
     background: rgba(9, 17, 30, 0.6);
     border: 1px solid rgba(255, 255, 255, 0.1);
@@ -3344,4 +3344,39 @@ body {
 /* Elf chatter stays readable on bright daytime skies. */
 .toy-siege .elf-bubble {
   max-width: min(300px, 88vw);
+}
+
+/* Phones: elves | score | wind on one grid row (a big garrison wraps inside its own cell). */
+@media (max-width: 699px) {
+  .siege-stat {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0.2rem 0.5rem;
+  }
+
+  .siege-elves {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.24rem;
+  }
+
+  .siege-elf {
+    width: 0.92rem;
+    height: 0.92rem;
+  }
+
+  .siege-wind {
+    justify-self: end;
+  }
+
+  .siege-goal {
+    grid-column: 1 / -1;
+  }
+}
+
+.siege-forts .siege-btns {
+  flex-wrap: wrap;
+}
+
+.siege-forts .siege-btn {
+  flex: 1 1 auto;
 }

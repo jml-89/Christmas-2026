@@ -50,7 +50,7 @@ pub fn build_siege_world() -> MeshData {
     // Expansive snowy meadow floor covering both close forts and extreme-range alpine keeps (`top y = 0.0`)
     mb.add_box(Vec3::new(9.0, -0.25, -4.0), Vec3::new(96.0, 0.50, 52.0), SNOW_WHITE);
     // ...and a vast apron beyond it so far-away (portrait) cameras never see the edge of the world.
-    mb.add_box(Vec3::new(9.0, -0.30, 40.0), Vec3::new(900.0, 0.50, 700.0), [0.86, 0.91, 0.98]);
+    mb.add_box(Vec3::new(9.0, -0.27, 40.0), Vec3::new(900.0, 0.50, 700.0), SNOW_WHITE);
 
     // Subtle frosted cobblestone siege pad under the catapult
     mb.add_box(

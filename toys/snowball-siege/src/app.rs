@@ -2554,7 +2554,11 @@ impl AppState {
 
         // Phones in portrait need the camera a long way back to fit the battlefield. The shader's
         // fog is distance-based, so light the scene as if from a nearer point on the same line.
-        let fog_dist = dist.min(27.0);
+        // When the whole range is in view, sit that point close enough that neither end fogs out.
+        let half_span = 0.5 * (self.sim.fort_max_x - CATAPULT_PIVOT.x + 4.0);
+        let wide_fog = (24.0_f32 * 24.0 - half_span * half_span).max(36.0).sqrt();
+        let far = ((dist - 27.0) / 20.0).clamp(0.0, 1.0);
+        let fog_dist = dist.min(27.0) * (1.0 - far) + wide_fog.min(27.0) * far;
         let fog_cam = cam_target + (cam_pos - cam_target).normalize_or(Vec3::Z) * fog_dist;
 
         let fort_cx = self.sim.fort_center_x();
