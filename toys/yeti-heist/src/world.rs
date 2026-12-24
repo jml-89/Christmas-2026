@@ -7,6 +7,13 @@ use glam::Vec2;
 pub const GIFT_STYLES: u8 = 6;
 pub const BUILDING_STYLES: u8 = 5;
 
+/// Star lanterns hang at least this far above any roof or chimney beneath them.
+pub const ANCHOR_CLEARANCE: f32 = 8.5;
+/// Spacing between lanterns before difficulty stretches it: wide enough that the yeti has
+/// to carry momentum through the air from one to the next.
+pub const ANCHOR_GAP_MIN: f32 = 12.5;
+pub const ANCHOR_GAP_MAX: f32 = 15.5;
+
 /// The opening perch the yeti starts on.
 pub const START_TOP: f32 = 8.0;
 
@@ -84,6 +91,8 @@ pub struct Sled {
     pub id: u32,
     /// Point on the roof surface under the sled.
     pub pos: Vec2,
+    /// Each sled pays out its homecoming once.
+    pub visited: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -102,7 +111,7 @@ pub struct World {
 
 /// 0 at the start of a run, 1 once the skyline is at its meanest.
 pub fn difficulty(x: f32) -> f32 {
-    ((x - 80.0) / 1100.0).clamp(0.0, 1.0)
+    ((x - 120.0) / 1800.0).clamp(0.0, 1.0)
 }
 
 impl World {
@@ -117,7 +126,7 @@ impl World {
             build_cursor: 1.2,
             prev_top: 4.0,
             anchor_cursor: 5.5,
-            next_sled_x: 70.0,
+            next_sled_x: 90.0,
         };
         // Starting perch: a tall tower the first swing drops away from.
         let id = w.id();
@@ -218,8 +227,9 @@ impl World {
             self.sleds.push(Sled {
                 id: sid,
                 pos: Vec2::new(x0 + w * 0.5, top),
+                visited: false,
             });
-            self.next_sled_x = x0 + self.rng.range_f32(95.0, 125.0) + 40.0 * d;
+            self.next_sled_x = x0 + self.rng.range_f32(120.0, 160.0) + 50.0 * d;
         } else {
             if self.rng.next_f32() < 0.55 {
                 chimney = Some(Chimney {
@@ -254,9 +264,10 @@ impl World {
             }
         }
         // Balloon presents drift over the street gaps along a safe, high line.
-        if self.rng.next_f32() < 0.32 {
-            let y = self.rng.range_f32(8.2, 10.6);
-            self.push_gift(x0 - gap * 0.5, y, GiftKind::Small, true);
+        if self.rng.next_f32() < 0.42 {
+            let y = self.rng.range_f32(8.4, 12.5);
+            let kind = if self.rng.next_f32() < 0.25 { GiftKind::Medium } else { GiftKind::Small };
+            self.push_gift(x0 - gap * 0.5, y, kind, true);
         }
 
         self.buildings.push(Building {
@@ -274,14 +285,25 @@ impl World {
     fn gen_anchor(&mut self) {
         let d = difficulty(self.anchor_cursor);
         let x = self.anchor_cursor;
-        let floor = self.top_near(x, 2.0) + 7.0;
-        let y = self.rng.range_f32(12.2, 14.4).max(floor);
+        let floor = self.top_near(x, 2.0) + ANCHOR_CLEARANCE;
+        let y = self.rng.range_f32(15.0, 17.6).max(floor);
         let id = self.id();
         self.anchors.push(Anchor {
             id,
             pos: Vec2::new(x, y),
         });
-        self.anchor_cursor += self.rng.range_f32(6.6, 8.6) + 1.6 * d;
+        // A garland of balloon presents along the swing arc under some lanterns.
+        if x > 12.0 && self.rng.next_f32() < 0.4 {
+            let r = self.rng.range_f32(6.0, 7.5);
+            for ang in [-0.62_f32, 0.0, 0.62] {
+                let gx = x + r * ang.sin();
+                let gy = y - r * ang.cos();
+                if gy > self.top_near(gx, 1.0) + 1.6 {
+                    self.push_gift(gx, gy, GiftKind::Small, true);
+                }
+            }
+        }
+        self.anchor_cursor += self.rng.range_f32(ANCHOR_GAP_MIN, ANCHOR_GAP_MAX) + 2.0 * d;
     }
 }
 
@@ -311,11 +333,12 @@ mod tests {
         let mut w = World::new(99);
         w.extend(1500.0);
         for a in &w.anchors {
-            assert!(a.pos.y >= w.top_near(a.pos.x, 2.0) + 6.9);
+            assert!(a.pos.y >= w.top_near(a.pos.x, 2.0) + ANCHOR_CLEARANCE - 0.1);
+            assert!(a.pos.y <= 18.1, "lamp posts only reach so high");
         }
         for pair in w.anchors.windows(2) {
             let gap = pair[1].pos.x - pair[0].pos.x;
-            assert!(gap > 6.0 && gap < 10.5, "anchor spacing {gap}");
+            assert!(gap > 12.0 && gap < 17.6, "anchor spacing {gap}");
         }
     }
 

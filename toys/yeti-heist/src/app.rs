@@ -119,6 +119,15 @@ struct AppState {
     cam_shake: f32,
     yeti_angle: f32,
     hook_flash: f32,
+    /// Smoothed camera rise and pull-back as the yeti flies high and fast.
+    cam_lift: f32,
+    cam_zoom: f32,
+    /// Brief field-of-view punch on a fling or a sled launch.
+    fov_kick: f32,
+    /// Squash-and-stretch spring: positive is stretched tall, negative is squashed.
+    wobble: f32,
+    wobble_v: f32,
+    streak_timer: f32,
     snow: Vec<SnowParticle>,
     sparks: Vec<Spark>,
     debris: Vec<Debris>,
@@ -221,6 +230,12 @@ impl AppState {
             cam_shake: 0.0,
             yeti_angle: 0.0,
             hook_flash: 0.0,
+            cam_lift: 0.0,
+            cam_zoom: 0.0,
+            fov_kick: 0.0,
+            wobble: 0.0,
+            wobble_v: 0.0,
+            streak_timer: 0.0,
             snow,
             sparks: Vec::with_capacity(220),
             debris: Vec::new(),
@@ -242,6 +257,11 @@ impl AppState {
         self.cam_x = self.sim.yeti.pos.x + 4.0;
         self.cam_shake = 0.0;
         self.yeti_angle = 0.0;
+        self.cam_lift = 0.0;
+        self.cam_zoom = 0.0;
+        self.fov_kick = 0.0;
+        self.wobble = 0.0;
+        self.wobble_v = 0.0;
         self.new_best = false;
         self.sparks.clear();
         self.debris.clear();
@@ -363,19 +383,50 @@ impl AppState {
     fn handle_events(&mut self, now_ms: f64) {
         for ev in self.sim.drain_events() {
             match ev {
-                HeistEvent::Hooked { anchor } => {
+                HeistEvent::Hooked { anchor, stretch } => {
                     self.audio.play_meter_lock(1);
+                    if stretch > 1.2 {
+                        self.audio.play_bumper_boing((stretch / 6.0).clamp(0.25, 1.0));
+                    }
                     self.hook_flash = 1.0;
+                    self.wobble_v += 2.5 + stretch * 0.8;
                     self.spawn_sparks(
                         Vec3::new(anchor.x, anchor.y, 0.0),
-                        8,
+                        8 + (stretch * 2.0) as usize,
                         &[[1.0, 0.9, 0.5], [1.0, 1.0, 0.9]],
                         2.6,
                         0.4,
                         5.0,
                     );
                 }
-                HeistEvent::Released => self.audio.play_boost_whoosh(),
+                HeistEvent::Released { flow, speed } => {
+                    self.audio.play_boost_whoosh();
+                    if flow > 0 {
+                        self.audio.play_ramp_launch();
+                        self.wobble_v += 4.0;
+                        self.fov_kick = (self.fov_kick + 0.6).min(1.0);
+                        let p = Vec3::new(self.sim.yeti.pos.x, self.sim.yeti.pos.y, 0.0);
+                        self.spawn_sparks(
+                            p,
+                            10 + (flow as usize * 3).min(18),
+                            &[[0.6, 0.95, 1.0], [1.0, 1.0, 1.0], [1.0, 0.9, 0.5]],
+                            5.0,
+                            0.5,
+                            3.0,
+                        );
+                        let label = match flow {
+                            1 => "Fling!".to_string(),
+                            2 => "Double fling!".to_string(),
+                            n => format!("Fling ×{n}!"),
+                        };
+                        self.push_popup(
+                            p + Vec3::Y * 1.6,
+                            format!("{label}<small>{speed:.0} m/s</small>"),
+                            if flow >= 3 { "score-pop tone-big" } else { "score-pop" },
+                            0.9,
+                        );
+                    }
+                }
                 HeistEvent::Whiff => self.audio.play_meter_lock(0),
                 HeistEvent::Hopped => self.audio.play_ramp_launch(),
                 HeistEvent::Collected { pos, kind, .. } => {
@@ -411,6 +462,8 @@ impl AppState {
                     count,
                     points,
                     multiplier,
+                    bonus,
+                    homes,
                 } => {
                     let p = Vec3::new(pos.x, pos.y, 0.0);
                     self.audio.play_fanfare(if count >= 6 {
@@ -418,19 +471,34 @@ impl AppState {
                     } else {
                         FanfareKind::Spare
                     });
-                    self.spawn_sparks(p, 30 + (count as usize * 4).min(40), &CONFETTI, 7.0, 4.5, 9.0);
-                    let bonus = if multiplier > 1.01 {
-                        format!(" • haul ×{multiplier:.1}")
+                    self.audio.play_catapult_launch();
+                    self.spawn_sparks(p, 36 + (count as usize * 4).min(40), &CONFETTI, 8.0, 5.5, 9.0);
+                    self.spawn_sparks(
+                        p + Vec3::Y * 2.0,
+                        16,
+                        &[[0.35, 1.0, 0.6], [1.0, 1.0, 0.9]],
+                        4.0,
+                        7.0,
+                        4.0,
+                    );
+                    let detail = if count == 0 {
+                        "Town settles down • sled launch!".to_string()
                     } else {
-                        String::new()
+                        let haul = if multiplier > 1.01 {
+                            format!(" ×{multiplier:.1}")
+                        } else {
+                            String::new()
+                        };
+                        format!("{count} stashed{haul} = {points} • homecoming +{bonus}")
                     };
-                    let plural = if count == 1 { "" } else { "s" };
                     self.push_popup(
                         p + Vec3::Y * 1.6,
-                        format!("+{points}<small>Stashed {count} present{plural}{bonus}</small>"),
+                        format!("+{}<small>Home #{homes}! {detail}</small>", points + bonus),
                         "score-pop tone-big",
-                        2.2,
+                        2.4,
                     );
+                    self.wobble_v += 5.0;
+                    self.fov_kick = 1.0;
                     self.cam_shake = (self.cam_shake + 0.1).min(0.2);
                 }
                 HeistEvent::Bumped {
@@ -442,6 +510,7 @@ impl AppState {
                     self.audio.play_wood_thump((impact / 14.0).clamp(0.3, 1.0));
                     self.spawn_sparks(p, 12, &SNOW_PUFF, 3.2, 1.4, 9.0);
                     self.cam_shake = (self.cam_shake + 0.14).min(0.24);
+                    self.wobble_v -= 4.0 + impact * 0.35;
                     if !spilled.is_empty() {
                         self.audio.play_elf_panic(-0.9);
                         let carry = self.sim.yeti.vel;
@@ -507,11 +576,16 @@ impl AppState {
             "<div class=\"result-card\"><div>{verdict}</div>\
              <div class=\"result-score\">Stashed {} presents • Score {}</div>\
              {lost_line}{best_line}\
-             <div>{:.0} m of rooftops • biggest haul {}</div></div>",
+             <div>{:.0} m of rooftops • {} sled{} reached • biggest haul {}</div>\
+             <div>Top speed {:.0} m/s • best fling streak {}</div></div>",
             self.sim.banked_count,
             self.sim.banked_points,
             self.sim.distance.max(0.0),
+            self.sim.homes,
+            if self.sim.homes == 1 { "" } else { "s" },
             self.sim.best_haul,
+            self.sim.top_speed,
+            self.sim.best_flow,
         ));
     }
 
@@ -576,6 +650,42 @@ impl AppState {
         let k = (1.0 - (-12.0 * raw_dt).exp()).clamp(0.0, 1.0);
         self.yeti_angle += (target_angle - self.yeti_angle) * k;
         self.hook_flash = (self.hook_flash - raw_dt * 3.0).max(0.0);
+        self.fov_kick = (self.fov_kick - raw_dt * 2.2).max(0.0);
+
+        // Squash and stretch: the yeti elongates with the bungee and with raw speed, and
+        // wobbles on a spring when hooked, flung, launched or bumped.
+        let speed = self.sim.yeti.vel.length();
+        let playing = self.sim.phase == Phase::Playing;
+        let wobble_target = if playing {
+            (self.sim.rope_stretch() * 0.075 + (speed - 8.0).max(0.0) * 0.012).min(0.42)
+        } else {
+            0.0
+        };
+        let mut left = raw_dt;
+        while left > 1e-5 {
+            let h = left.min(1.0 / 120.0);
+            self.wobble_v += ((wobble_target - self.wobble) * 190.0 - self.wobble_v * 8.0) * h;
+            self.wobble = (self.wobble + self.wobble_v * h).clamp(-0.42, 0.6);
+            left -= h;
+        }
+
+        // Wind streaks peel off a fast-moving yeti.
+        self.streak_timer -= raw_dt;
+        if playing && speed > 15.0 && self.streak_timer <= 0.0 {
+            self.streak_timer = (0.5 / speed).max(0.012);
+            let back = -self.sim.yeti.vel / speed;
+            let side = Vec2::new(-back.y, back.x) * self.fx_rng.range_f32(-0.7, 0.7);
+            let at = self.sim.yeti.pos + back * 0.6 + side;
+            let z = self.fx_rng.range_f32(-0.5, 0.5);
+            self.spawn_sparks(
+                Vec3::new(at.x, at.y, z),
+                1,
+                &[[0.75, 0.9, 1.0]],
+                0.8,
+                0.0,
+                0.6,
+            );
+        }
 
         for flake in &mut self.snow {
             flake.pos.y -= flake.fall_speed * raw_dt;
@@ -659,11 +769,12 @@ impl AppState {
                     .world
                     .sleds
                     .iter()
+                    .filter(|s| !s.visited)
                     .map(|s| s.pos.x - yeti_x)
                     .filter(|d| *d > -2.0)
                     .fold(f32::MAX, f32::min);
-                let sled_str = if sled < 12.0 {
-                    "Sled: swing low to stash!".to_string()
+                let sled_str = if sled < 14.0 {
+                    "Sled: dive through the beam!".to_string()
                 } else if sled < 900.0 {
                     format!("Sled in {:.0} m", (sled / 5.0).round() * 5.0)
                 } else {
@@ -681,7 +792,20 @@ impl AppState {
                 } else {
                     "No lantern in reach…"
                 };
-                format!("Score {} • {sack} • {sled_str} • {hint}", sim.banked_points)
+                let flow = if sim.flow >= 2 {
+                    format!(" • Fling ×{}", sim.flow)
+                } else {
+                    String::new()
+                };
+                let sled_part = if sled_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" • {sled_str}")
+                };
+                format!(
+                    "Score {} • {sack}{flow}{sled_part} • {hint}",
+                    sim.banked_points
+                )
             }
             Phase::Over => {
                 if now_ms - self.over_at_ms > 900.0 {
@@ -767,10 +891,24 @@ impl AppState {
         // Pull the camera back on narrow (portrait) screens, and look ahead of the yeti by a
         // share of whatever width is visible.
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
-        let fov = 50.0_f32.to_radians();
-        let dist = 24.0 * (1.55 / aspect).clamp(1.0, 1.9);
+        // It also rises with a high-flying yeti and pulls back at speed, so momentum reads.
+        let vel = self.sim.yeti.vel;
+        let slow_k = (1.0 - (-2.4 * raw_dt).exp()).clamp(0.0, 1.0);
+        let zoom_target = if self.sim.phase == Phase::Playing {
+            ((vel.length() - 9.0) / 16.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.cam_zoom += (zoom_target - self.cam_zoom) * slow_k;
+        let lift_target = ((yeti.y - 10.5) * 0.65).clamp(0.0, 9.0);
+        self.cam_lift += (lift_target - self.cam_lift) * (slow_k * 1.6).min(1.0);
+        let lift = self.cam_lift;
+
+        let fov = (50.0 + 5.0 * self.fov_kick).to_radians();
+        let dist = 24.0 * (1.55 / aspect).clamp(1.0, 1.9) * (1.0 + 0.2 * self.cam_zoom);
         let half_w = dist * (fov * 0.5).tan() * aspect;
-        let desired = yeti.x + (half_w * 0.42).min(7.0);
+        let lead = (vel.x * 0.16).clamp(0.0, 3.5);
+        let desired = yeti.x + (half_w * 0.42).min(7.0) + lead;
         let k = (1.0 - (-4.5 * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_x += (desired - self.cam_x) * k;
         let shake = if self.cam_shake > 0.002 {
@@ -783,8 +921,8 @@ impl AppState {
             Vec3::ZERO
         };
         let cam_x = self.cam_x;
-        let cam_pos = Vec3::new(cam_x, 10.4, dist) + shake;
-        let cam_target = Vec3::new(cam_x, 8.4, 0.0) + shake * 0.4;
+        let cam_pos = Vec3::new(cam_x, 10.4 + lift, dist) + shake;
+        let cam_target = Vec3::new(cam_x, 8.4 + lift, 0.0) + shake * 0.4;
         let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.1, 190.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
@@ -839,7 +977,7 @@ impl AppState {
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
         self.renderer.draw_mesh(
             &self.sky_mesh,
-            Mat4::from_translation(Vec3::new(cam_x, 0.0, 0.0)),
+            Mat4::from_translation(Vec3::new(cam_x, lift * 0.8, 0.0)),
             [twinkle, twinkle, twinkle],
             0.0,
             1.0,
@@ -869,7 +1007,7 @@ impl AppState {
         }
 
         // Buildings: windows blaze once the wake has rolled over them.
-        let visible = |x: f32| (x - cam_x).abs() < half_w + 14.0;
+        let visible = |x: f32| (x - cam_x).abs() < half_w + 16.0;
         for b in &self.sim.world.buildings {
             if !visible(b.x0) && !visible(b.x1) {
                 continue;
@@ -953,7 +1091,7 @@ impl AppState {
             }
             let m = Mat4::from_translation(Vec3::new(s.pos.x, s.pos.y, 0.0));
             self.renderer.draw_mesh(&self.sled_mesh, m, white, 0.3, 0.05);
-            let pulse = 0.9 + 0.3 * (t * 5.0).sin();
+            let pulse = if s.visited { 0.3 } else { 0.9 + 0.3 * (t * 5.0).sin() };
             self.renderer
                 .draw_mesh(&self.sled_glow_mesh, m, [pulse, pulse, pulse], 0.0, 1.0);
         }
@@ -961,12 +1099,25 @@ impl AppState {
         // Ropes, yeti & sack
         let weight = self.sim.weight() as f32;
         let up = Vec2::new(-self.yeti_angle.sin(), self.yeti_angle.cos());
-        let paw = yeti + up * (0.95 * YETI_SCALE);
+        let tall = 1.0 + self.wobble;
+        let wide = 1.0 / tall.max(0.4).sqrt();
+        let paw = yeti + up * (0.95 * YETI_SCALE * tall);
         if let Some(r) = self.sim.rope {
-            // Rope reddens as the load stretches it.
-            let strain = (self.sim.rope_stretch() / 1.2).clamp(0.0, 1.0);
+            // The bungee thins and reddens as it stretches, and sags when it goes slack.
+            let strain = (self.sim.rope_stretch() / 4.0).clamp(0.0, 1.0);
             let tint = [0.92, 0.84 - 0.5 * strain, 0.62 - 0.5 * strain];
-            self.draw_rope(paw, r.anchor, 0.36, 1.0 + strain * 0.4, tint, 0.25 + 0.4 * strain);
+            let thick = 1.15 - 0.6 * strain;
+            let glow = 0.25 + 0.5 * strain;
+            let span = paw.distance(r.anchor);
+            let slack = r.len - span;
+            if slack > 0.15 {
+                let sag = (r.len * r.len - span * span).max(0.0).sqrt() * 0.3;
+                let mid = (paw + r.anchor) * 0.5 - Vec2::Y * sag;
+                self.draw_rope(paw, mid, 0.36, thick, tint, glow);
+                self.draw_rope(mid, r.anchor, 0.36, thick, tint, glow);
+            } else {
+                self.draw_rope(paw, r.anchor, 0.36, thick, tint, glow);
+            }
         }
         let strap_from = yeti - up * 0.1 - Vec2::new(up.y, -up.x) * 0.36;
         self.draw_rope(strap_from, sack, -0.3, 0.8, [0.42, 0.29, 0.15], 0.0);
@@ -974,7 +1125,11 @@ impl AppState {
         let squash = if self.sim.phase == Phase::Over { 0.8 } else { 1.0 };
         let yeti_m = Mat4::from_translation(Vec3::new(yeti.x, yeti.y, 0.0))
             * Mat4::from_rotation_z(self.yeti_angle)
-            * Mat4::from_scale(Vec3::new(YETI_SCALE, YETI_SCALE * squash, YETI_SCALE));
+            * Mat4::from_scale(Vec3::new(
+                YETI_SCALE * wide,
+                YETI_SCALE * squash * tall,
+                YETI_SCALE * wide,
+            ));
         self.renderer.draw_mesh(&self.yeti_mesh, yeti_m, white, 0.25, 0.3);
 
         let to_yeti = yeti - sack;
@@ -1022,7 +1177,14 @@ impl AppState {
             if !visible(s.pos.x) {
                 continue;
             }
-            let alpha = if self.sim.carried.is_empty() { 0.07 } else { 0.16 + 0.05 * (t * 5.0).sin() };
+            if s.visited {
+                continue;
+            }
+            let alpha = if self.sim.carried.is_empty() {
+                0.12 + 0.03 * (t * 3.0).sin()
+            } else {
+                0.2 + 0.07 * (t * 6.0).sin()
+            };
             self.renderer.draw_translucent(
                 &self.beam_mesh,
                 Mat4::from_translation(Vec3::new(s.pos.x, s.pos.y, 0.0)),

@@ -1,5 +1,9 @@
-//! Pure-Rust rope-swing heist simulation: a yeti on a springy rope with a loot sack that
+//! Pure-Rust rope-swing heist simulation: a yeti on a bungee rope with a loot sack that
 //! gets heavier (and swings wider, hangs lower and reels slower) with every present.
+//!
+//! The rope is the momentum engine: it hooks on pre-stretched, slings the yeti toward the
+//! lantern, squeezes shorter under load (pumping the swing) and rewards a well-timed
+//! release with a fling.
 
 use glam::Vec2;
 
@@ -9,17 +13,33 @@ pub const GRAVITY: f32 = 20.0;
 pub const YETI_R: f32 = 0.6;
 pub const YETI_MASS: f32 = 1.5;
 /// Longest rope the yeti can throw.
-pub const MAX_REACH: f32 = 11.0;
-pub const ROPE_MIN: f32 = 3.0;
-const ROPE_K: f32 = 230.0;
-const ROPE_C: f32 = 9.0;
+pub const MAX_REACH: f32 = 16.5;
+pub const ROPE_MIN: f32 = 3.5;
+/// The bungee's rest length never exceeds this, so a long throw hooks on already stretched.
+pub const ROPE_REST_MAX: f32 = 9.0;
+/// Fraction of the throw distance the rope relaxes to: every hook starts with a tug.
+const ROPE_PRELOAD: f32 = 0.88;
+const ROPE_K: f32 = 40.0;
+const ROPE_C: f32 = 1.6;
+/// Extra reel-in per metre of stretch: the rope squeezes hardest at the bottom of a swing.
+const SQUEEZE: f32 = 0.5;
+/// Quadratic air drag; only bites at silly speeds.
+const AIR_DRAG: f32 = 0.012;
+/// Slowest release that can still count as a fling.
+pub const FLING_MIN_SPEED: f32 = 10.0;
+/// Points for every homecoming, multiplied by how many sleds have been reached.
+pub const HOME_BONUS: u32 = 40;
 /// How close a paw has to get to snatch a present.
 pub const GRAB_REACH: f32 = 1.05;
-pub const SLED_REACH: f32 = 2.5;
+/// Half width and height of the homecoming beam above a sled.
+pub const SLED_HALF_W: f32 = 2.6;
+pub const SLED_BEAM_H: f32 = 4.5;
 const BUMP_SPEED: f32 = 4.0;
 /// The waking town never trails further behind than this.
 pub const WAKE_LEASH: f32 = 30.0;
 const SUBSTEPS: u32 = 4;
+const WAKE_BASE: f32 = 5.4;
+const WAKE_RAMP: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -53,14 +73,18 @@ pub struct Rope {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeistEvent {
-    Hooked { anchor: Vec2 },
-    Released,
+    /// `stretch` is how far past its rest length the rope was thrown.
+    Hooked { anchor: Vec2, stretch: f32 },
+    /// `flow` is the fling streak (0 for a plain let-go).
+    Released { flow: u32, speed: f32 },
     /// Tapped with no lantern in reach.
     Whiff,
     /// Jumped from a standstill on a roof.
     Hopped,
     Collected { pos: Vec2, kind: GiftKind, style: u8 },
-    Banked { pos: Vec2, count: u32, points: u32, multiplier: f32 },
+    /// Reached a getaway sled: `points` for the `count` presents stashed, plus a homecoming
+    /// `bonus` that grows with every sled reached (`homes`).
+    Banked { pos: Vec2, count: u32, points: u32, multiplier: f32, bonus: u32, homes: u32 },
     /// Clattered into a roof; `spilled` presents fell out of the sack.
     Bumped { pos: Vec2, impact: f32, spilled: Vec<GiftKind> },
     SackDrag { pos: Vec2 },
@@ -79,6 +103,12 @@ pub struct HeistSim {
     pub banked_points: u32,
     pub banked_count: u32,
     pub best_haul: u32,
+    /// Getaway sleds reached this run.
+    pub homes: u32,
+    /// Consecutive well-timed releases.
+    pub flow: u32,
+    pub best_flow: u32,
+    pub top_speed: f32,
     pub wake_x: f32,
     pub elapsed: f32,
     pub distance: f32,
@@ -108,11 +138,21 @@ pub fn sack_link(weight: f32) -> f32 {
 
 /// The yeti hauls rope in as it swings (which pumps the swing); a heavy sack slows the haul.
 pub fn reel_rate(weight: f32) -> f32 {
-    1.25 / (1.0 + 0.03 * weight)
+    1.0 / (1.0 + 0.03 * weight)
 }
 
 pub fn wake_speed(x: f32) -> f32 {
-    4.2 + 2.2 * difficulty(x)
+    WAKE_BASE + WAKE_RAMP * difficulty(x)
+}
+
+/// Speed multiplier for a well-timed release; grows a little with the streak.
+pub fn fling_boost(flow: u32) -> f32 {
+    1.08 + 0.015 * flow.min(6) as f32
+}
+
+/// Homecoming bonus for reaching the `homes`-th sled.
+pub fn home_bonus(homes: u32) -> u32 {
+    HOME_BONUS * homes.min(10)
 }
 
 /// Bonus for banking a big haul in one go.
@@ -163,6 +203,10 @@ impl HeistSim {
             banked_points: 0,
             banked_count: 0,
             best_haul: 0,
+            homes: 0,
+            flow: 0,
+            best_flow: 0,
+            top_speed: 0.0,
             wake_x: -16.0,
             elapsed: 0.0,
             distance: 0.0,
@@ -235,9 +279,29 @@ impl HeistSim {
                 if let Some(rope) = self.rope.take() {
                     self.last_anchor = rope.anchor_id;
                     self.last_anchor_timer = 0.35;
-                    self.events.push(HeistEvent::Released);
+                    // Let go while rising forward at speed and the rope flings the yeti on.
+                    let v = self.yeti.vel;
+                    let speed = v.length();
+                    let fling = speed >= FLING_MIN_SPEED
+                        && v.x > 0.0
+                        && (0.26..=0.93).contains(&(v.y / speed));
+                    if fling {
+                        self.flow += 1;
+                        self.best_flow = self.best_flow.max(self.flow);
+                        let boost = fling_boost(self.flow);
+                        self.yeti.vel *= boost;
+                        self.sack.vel *= boost;
+                        self.banked_points += 5 * self.flow.min(10);
+                    } else {
+                        self.flow = 0;
+                    }
+                    self.events.push(HeistEvent::Released {
+                        flow: self.flow,
+                        speed: self.yeti.vel.length(),
+                    });
                 } else if let Some(a) = self.target_anchor() {
-                    let len = a.pos.distance(self.yeti.pos).max(ROPE_MIN);
+                    let dist = a.pos.distance(self.yeti.pos);
+                    let len = (dist * ROPE_PRELOAD).clamp(ROPE_MIN, ROPE_REST_MAX);
                     self.rope = Some(Rope {
                         anchor_id: a.id,
                         anchor: a.pos,
@@ -248,7 +312,10 @@ impl HeistSim {
                         self.yeti.vel += (a.pos - self.yeti.pos).normalize_or_zero() * 6.0;
                     }
                     self.phase = Phase::Playing;
-                    self.events.push(HeistEvent::Hooked { anchor: a.pos });
+                    self.events.push(HeistEvent::Hooked {
+                        anchor: a.pos,
+                        stretch: (dist - len).max(0.0),
+                    });
                 } else if self.phase == Phase::Playing
                     && self.yeti.vel.length() < 2.5
                     && !self.contacts(self.yeti.pos, YETI_R + 0.15).is_empty()
@@ -292,6 +359,7 @@ impl HeistSim {
             return;
         }
         self.distance = self.distance.max(self.yeti.pos.x);
+        self.top_speed = self.top_speed.max(self.yeti.vel.length());
         self.collect_gifts();
         self.check_sleds();
 
@@ -314,13 +382,15 @@ impl HeistSim {
         if let Some(rope) = &mut self.rope {
             let d = self.yeti.pos - rope.anchor;
             let dist = d.length();
-            rope.len = (rope.len - reel_rate(w) * h).max(ROPE_MIN);
+            let stretch = (dist - rope.len).max(0.0);
+            rope.len = (rope.len - reel_rate(w) * (1.0 + SQUEEZE * stretch) * h).max(ROPE_MIN);
             if dist > rope.len && dist > 1e-4 {
                 let n = d / dist;
                 let pull = (ROPE_K * (dist - rope.len) + ROPE_C * self.yeti.vel.dot(n)).max(0.0);
                 accel -= n * (pull / YETI_MASS);
             }
         }
+        accel -= self.yeti.vel * (self.yeti.vel.length() * AIR_DRAG);
         self.yeti.vel += accel * h;
         self.sack.vel += gravity * h;
         let drag = 1.0 - 0.03 * h;
@@ -397,6 +467,7 @@ impl HeistSim {
             }
             if self.phase == Phase::Playing && impact > BUMP_SPEED && self.bump_cooldown <= 0.0 {
                 self.bump_cooldown = 0.5;
+                self.flow = 0;
                 let n_spill = if self.carried.is_empty() {
                     0
                 } else {
@@ -457,30 +528,47 @@ impl HeistSim {
     }
 
     fn check_sleds(&mut self) {
-        if self.carried.is_empty() {
-            return;
-        }
         let yeti = self.yeti.pos;
         let sack = self.sack.pos;
-        let hit = self.world.sleds.iter().find(|s| {
-            let p = s.pos + Vec2::new(0.0, 0.8);
-            p.distance(yeti) < SLED_REACH || p.distance(sack) < SLED_REACH
+        let in_beam = |s: &crate::world::Sled, p: Vec2| {
+            (p.x - s.pos.x).abs() < SLED_HALF_W && p.y - s.pos.y < SLED_BEAM_H
+        };
+        let Some(sled) = self
+            .world
+            .sleds
+            .iter_mut()
+            .find(|s| !s.visited && (in_beam(s, yeti) || in_beam(s, sack)))
+        else {
+            return;
+        };
+        sled.visited = true;
+        let pos = sled.pos + Vec2::new(0.0, 0.8);
+
+        let count = self.carried.len() as u32;
+        let multiplier = haul_multiplier(count);
+        let points = self.haul_value();
+        self.homes += 1;
+        let bonus = home_bonus(self.homes);
+        self.banked_points += points + bonus;
+        self.banked_count += count;
+        self.best_haul = self.best_haul.max(count);
+        self.carried.clear();
+
+        // Home is safe: the town settles back down and the sled springs the yeti onward.
+        self.wake_x = self.wake_x.min(yeti.x - WAKE_LEASH * 0.9);
+        self.yeti.vel.x = self.yeti.vel.x.max(11.0);
+        self.yeti.vel.y = self.yeti.vel.y.max(15.0);
+        self.sack.vel = self.yeti.vel;
+        self.bump_cooldown = self.bump_cooldown.max(0.4);
+
+        self.events.push(HeistEvent::Banked {
+            pos,
+            count,
+            points,
+            multiplier,
+            bonus,
+            homes: self.homes,
         });
-        if let Some(sled) = hit {
-            let count = self.carried.len() as u32;
-            let multiplier = haul_multiplier(count);
-            let points = self.haul_value();
-            self.banked_points += points;
-            self.banked_count += count;
-            self.best_haul = self.best_haul.max(count);
-            self.carried.clear();
-            self.events.push(HeistEvent::Banked {
-                pos: sled.pos + Vec2::new(0.0, 0.8),
-                count,
-                points,
-                multiplier,
-            });
-        }
     }
 }
 
@@ -550,7 +638,8 @@ mod tests {
             let Some(r) = sim.rope else { break };
             max_stretch = max_stretch.max(sim.yeti.pos.distance(r.anchor) - r.len);
         }
-        assert!(max_stretch < 1.2, "rope over-stretched: {max_stretch}");
+        assert!(max_stretch > 0.5, "the bungee should visibly stretch: {max_stretch}");
+        assert!(max_stretch < 4.5, "rope over-stretched: {max_stretch}");
         assert!(sim.rope.unwrap().len < rope.len, "the yeti should reel in");
     }
 
@@ -564,11 +653,16 @@ mod tests {
             sim.yeti.pos = anchor - Vec2::Y * 5.0;
             sim.sack.pos = sim.yeti.pos - Vec2::Y;
             sim.rope = Some(Rope { anchor_id: 0, anchor, len: 5.0 });
-            for _ in 0..360 {
+            // Reeling shortens the rope, so compare stretch rather than height; average
+            // out the bungee's bounce.
+            let mut total = 0.0;
+            for i in 0..480 {
                 sim.step(DT);
+                if i >= 240 {
+                    total += sim.rope_stretch();
+                }
             }
-            // Reeling shortens the rope, so compare stretch rather than height.
-            sim.rope_stretch()
+            total / 240.0
         };
         let (light, heavy) = (hang(0), hang(5));
         assert!(light > 0.05 && heavy > light * 1.4, "light {light} heavy {heavy}");
@@ -617,13 +711,69 @@ mod tests {
         assert_eq!(sim.weight(), 5);
         assert_eq!(sim.haul_value(), 77);
 
-        sim.world.sleds.push(crate::world::Sled { id: 9003, pos: sim.yeti.pos });
+        let lead = sim.yeti.pos.x - sim.wake_x;
+        let sled_pos = sim.yeti.pos - Vec2::Y * 2.0;
+        sim.world.sleds.push(crate::world::Sled { id: 9003, pos: sled_pos, visited: false });
         sim.step(DT);
         assert!(sim.carried.is_empty());
-        assert_eq!(sim.banked_points, 77);
+        assert_eq!(sim.banked_points, 77 + HOME_BONUS);
         assert_eq!(sim.banked_count, 2);
+        assert_eq!(sim.homes, 1);
+        assert!(sim.yeti.pos.x - sim.wake_x > lead, "home pushes the town back");
+        assert!(sim.yeti.vel.y >= 14.0, "the sled springs the yeti onward");
         let evs = sim.drain_events();
-        assert!(evs.iter().any(|e| matches!(e, HeistEvent::Banked { count: 2, .. })));
+        assert!(evs.iter().any(|e| matches!(e, HeistEvent::Banked { count: 2, homes: 1, .. })));
+
+        // A sled only pays out once.
+        sim.step(DT);
+        assert_eq!(sim.homes, 1);
+        assert_eq!(sim.banked_points, 77 + HOME_BONUS);
+    }
+
+    #[test]
+    fn a_well_timed_release_flings_the_yeti() {
+        let release = |vel: Vec2| {
+            let mut sim = HeistSim::new(1);
+            sim.tap();
+            sim.step(DT);
+            sim.drain_events();
+            sim.yeti.vel = vel;
+            sim.tap();
+            (sim.yeti.vel.length(), sim.flow, sim.drain_events())
+        };
+        let (speed, flow, evs) = release(Vec2::new(10.0, 9.0));
+        assert_eq!(flow, 1);
+        assert!(speed > Vec2::new(10.0, 9.0).length() * 1.05);
+        assert!(matches!(evs[0], HeistEvent::Released { flow: 1, .. }));
+
+        // Too slow, or heading down: no fling.
+        assert_eq!(release(Vec2::new(3.0, 3.0)).1, 0);
+        let (speed, flow, _) = release(Vec2::new(12.0, -6.0));
+        assert_eq!(flow, 0);
+        assert!((speed - Vec2::new(12.0, -6.0).length()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_long_throw_hooks_on_stretched_and_slings_the_yeti_in() {
+        let mut sim = HeistSim::new(1);
+        sim.phase = Phase::Playing;
+        let a = sim.world.anchors[2];
+        sim.yeti.pos = a.pos + Vec2::new(-12.0, -9.0);
+        sim.yeti.vel = Vec2::new(6.0, 0.0);
+        sim.sack.pos = sim.yeti.pos - Vec2::X * 0.8;
+        sim.sack.vel = sim.yeti.vel;
+        sim.world.anchors.retain(|x| x.id == a.id);
+        sim.tap();
+        let rope = sim.rope.expect("lantern in reach");
+        assert_eq!(rope.anchor_id, a.id);
+        assert!(rope.len <= ROPE_REST_MAX);
+        assert!(sim.rope_stretch() > 4.0);
+        let mut top_speed: f32 = 0.0;
+        for _ in 0..180 {
+            sim.step(DT);
+            top_speed = top_speed.max(sim.yeti.vel.length());
+        }
+        assert!(top_speed > 14.0, "the bungee should sling the yeti: {top_speed}");
     }
 
     #[test]
@@ -664,6 +814,7 @@ mod tests {
         sim.drain_events();
         sim.tap();
         assert_eq!(sim.drain_events(), vec![HeistEvent::Hopped]);
+        assert_eq!(sim.flow, 0);
         assert!(sim.yeti.vel.y > 5.0);
         // No double jump in mid-air.
         for _ in 0..20 {
@@ -683,6 +834,44 @@ mod tests {
         }
         let avg = total / 12.0;
         assert!(avg > 150.0, "bot average distance only {avg}");
+    }
+
+    #[test]
+    #[ignore = "tuning aid: flight envelope"]
+    fn tuning_envelope() {
+        for (rf, hd) in [(0.45, 4.0), (0.55, 5.0), (0.55, 6.5)] {
+            let (mut n, mut sum_v, mut sum_y, mut max_y, mut hi, mut top, mut dist, mut time, mut flow, mut homes, mut sleds) =
+                (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0u32, 0u32, 0u32);
+            for seed in 1..=12 {
+                let mut sim = HeistSim::new(seed);
+                for _ in 0..(90.0 / DT) as usize {
+                    if bot_wants_tap(&sim, rf, hd) {
+                        sim.tap();
+                    }
+                    sim.step(DT);
+                    if sim.phase == Phase::Over {
+                        break;
+                    }
+                    n += 1.0;
+                    sum_v += sim.yeti.vel.length();
+                    sum_y += sim.yeti.pos.y;
+                    max_y = max_y.max(sim.yeti.pos.y);
+                    if sim.yeti.pos.y > 19.0 {
+                        hi += 1.0;
+                    }
+                }
+                top = top.max(sim.top_speed);
+                dist += sim.distance;
+                time += sim.elapsed;
+                flow += sim.best_flow;
+                homes += sim.homes;
+                sleds += (sim.distance / 140.0) as u32;
+            }
+            println!(
+                "rf {rf} hd {hd}: {:.1} m/s fwd, mean speed {:.1}, top {:.1}, mean y {:.1}, max y {:.1}, above19 {:.1}%, avg dist {:.0}, best flow avg {:.1}, homes {homes} of ~{sleds}",
+                dist / time, sum_v / n, top, sum_y / n, max_y, 100.0 * hi / n, dist / 12.0, flow as f32 / 12.0
+            );
+        }
     }
 
     #[test]

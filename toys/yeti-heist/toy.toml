@@ -1,8 +1,8 @@
 slug = "yeti-heist"
 crate = "yeti-heist"
 title = "The Great Yeti Heist"
-tagline = "Swing a light-fingered yeti across the rooftops on a springy rope, snatching presents into an ever-heavier sack — dump the loot at your getaway sled before the weight drags you down or the waking town catches up."
+tagline = "Sling a light-fingered yeti across the rooftops on a bungee rope, building momentum from star to star and snatching presents into an ever-heavier sack — dive home to your getaway sled for a bonus, a breather and a springboard launch."
 badge = "WebGL2 • Endless One-Tap Rope Physics"
 accent = "#7ee0c3"
-controls_hint = "Tap or Space: Hook a star lantern • Tap again: Let go • R Restart"
+controls_hint = "Tap or Space: Hook a star lantern • Tap again on the upswing: Fling • R Restart"
 order = 5

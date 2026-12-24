@@ -230,7 +230,7 @@ pub fn build_rope() -> MeshData {
 pub fn build_lamp() -> MeshData {
     let mut mb = MeshBuilder::new();
     let post_top = 0.7;
-    let segs = 14;
+    let segs = 15;
     let seg_h = 1.3;
     for i in 0..segs {
         let col = if i % 2 == 0 { [0.94, 0.94, 0.96] } else { RED };
@@ -338,7 +338,8 @@ pub fn build_sled_glow() -> MeshData {
 /// Soft beacon column above the sled (drawn translucent).
 pub fn build_beam() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, 0.5, 0.0), 1.5, 0.9, 13.0, 10, [0.35, 1.0, 0.6]);
+    // Matches the sim's homecoming zone (`SLED_HALF_W` x `SLED_BEAM_H`).
+    mb.add_cylinder(Vec3::new(0.0, 0.1, 0.0), 2.6, 2.2, 4.6, 12, [0.35, 1.0, 0.6]);
     mb.build()
 }
 
