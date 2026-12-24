@@ -3627,13 +3627,17 @@ impl AppState {
         // While an Icicle flies: a dotted drop line and a ring where a Dive tapped NOW would strike.
         if let Some((from, to)) = self.dive_marker.filter(|_| self.card == Card::None) {
             let pulse = 0.85 + 0.15 * (t * 9.0).sin();
+            // The whole cue is a handful of pixels on a short (landscape phone) or far-away
+            // (portrait) view unless it grows with the camera distance and shrinking canvas.
+            let big = ((dist / 26.0).max(520.0 / self.vp.1.max(1.0))).clamp(1.0, 1.9);
             let d = to - from;
-            let n = ((d.length() / 0.9).ceil() as usize).clamp(2, 14);
+            let n = ((d.length() / (0.9 * big)).ceil() as usize).clamp(2, 14);
             for i in 1..n {
                 let p = from + d * (i as f32 / n as f32);
-                self.draw_marker_dot(p, 1.3, [0.60, 0.92, 1.0], 0.55);
+                self.draw_marker_dot(p, 1.3 * big, [0.60, 0.92, 1.0], 0.6);
             }
-            self.draw_marker_ring(to, 0.42 * pulse, [0.55, 0.95, 1.0], 0.95);
+            self.draw_marker_ring(to, 0.42 * pulse * big, [0.55, 0.95, 1.0], 0.95);
+            self.draw_marker_dot(to, 1.2 * big, [0.85, 1.0, 1.0], 0.95);
         }
 
         // Aim guide: wind-aware preview from the sim's own integrator + the real path of the last
@@ -3649,7 +3653,15 @@ impl AppState {
             let stale = (wind_x - self.shot_wind).abs() > hud::WIND_CHANGE_MIN;
             let (ghost_step, ghost_fade) = if stale { (4, 0.4) } else { (2, 1.0) };
             let path_len = self.sim.last_flight_path.len().max(1) as f32;
+            // Dots are spaced by distance as well as time, so a slow bounce or roll at the end
+            // of the flight does not pile up into a caterpillar over the fort.
+            let ghost_gap = if stale { 1.1 } else { 0.55 };
+            let mut last_dot: Option<Vec2> = None;
             for (i, pt) in self.sim.last_flight_path.iter().enumerate().skip(2).step_by(ghost_step) {
+                if last_dot.is_some_and(|l| l.distance(*pt) < ghost_gap) {
+                    continue;
+                }
+                last_dot = Some(*pt);
                 let frac = i as f32 / path_len;
                 self.draw_marker_dot(*pt, 1.25 + 0.25 * frac, sky.ghost, (0.55 + 0.35 * frac) * ghost_fade);
             }

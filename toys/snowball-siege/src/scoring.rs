@@ -118,7 +118,7 @@ impl KoCause {
             KoCause::KegBlast => "KEG KO!",
             KoCause::Clobbered => "CLOBBERED!",
             KoCause::Crushed => "CRUSHED!",
-            KoCause::Fall => "LONG FALL!",
+            KoCause::Fall => "WIPEOUT!",
             KoCause::Bowled => "BOWLED!",
         }
     }

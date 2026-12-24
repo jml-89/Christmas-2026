@@ -817,11 +817,14 @@ impl Popup {
 /// beat the small "OUCH!" damage tick.
 fn tag_rank(tag: &str) -> u8 {
     if tag.contains("CHAIN") || tag.contains("COMBO") {
-        3
+        4
     } else if tag.contains("OUCH") {
         1
-    } else {
+    } else if tag.contains("HELMET") {
+        // A popped helmet must not rename the knockout it shares a popup with.
         2
+    } else {
+        3
     }
 }
 

@@ -779,7 +779,7 @@ fn long_fall_knocks_out_a_scout_as_an_indirect_ko() {
     });
     assert_eq!(
         pts,
-        Some((500 + crate::scoring::INDIRECT_KO_BONUS, "LONG FALL!"))
+        Some((500 + crate::scoring::INDIRECT_KO_BONUS, "WIPEOUT!"))
     );
     assert_eq!(sim.shot_summary().indirect_kos, 1);
 }
