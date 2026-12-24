@@ -19,7 +19,7 @@ pub use crate::ammo::{
     AMMO_KINDS, Ability, AmmoKind, AmmoSpec, BOMB_BLAST, BlastSpec, KEG_BLAST, Loadout,
     SPLITTER_FRAGMENT, launch_speed,
 };
-use crate::forts::{BlockMaterial, BlockSpec, ElfKind, FortId};
+use crate::forts::{BlockMaterial, BlockSpec, ElfKind, FortId, Mount};
 use crate::scoring::DAMAGE_SLOTS;
 pub use crate::scoring::{
     Challenge, DamageSource, KoCause, LevelResult, LevelStats, ShotSummary, star_rating,
@@ -57,7 +57,7 @@ pub const ELF_INERTIA: f32 = 0.056;
 pub const ELF_INV_INERTIA: f32 = 1.0 / ELF_INERTIA;
 
 pub const SCOUT_HP: f32 = 26.0;
-pub const CAPTAIN_HP: f32 = 48.0;
+pub const CAPTAIN_HP: f32 = 40.0;
 /// A helmet pops on the first blockable hit of at least this much damage...
 pub const HELMET_POP_THRESHOLD: f32 = 8.0;
 /// ...and soaks up this much of it.
@@ -96,6 +96,12 @@ const KEG_FUSE_TIME: f32 = 0.11;
 /// of the energy went into breaking it. Keeps shards from machine-gunning the next wall.
 const SHATTER_SHOVE: f32 = 0.35;
 const STATIC_MASS: f32 = 1.0e4;
+/// A hung block lets go once its anchor has moved this far from where it was built.
+const ANCHOR_SLACK: f32 = 0.22;
+/// Share of a blast's damage / shove that gets through Bedrock or Fruitcake Stone cover (applies
+/// to elves and to blocks alike).
+pub const BLAST_COVER_DAMAGE: f32 = 0.3;
+pub const BLAST_COVER_SHOVE: f32 = 0.45;
 
 /// The shot resolves once everything has been calm for this long...
 const SETTLE_QUIET_TIME: f32 = 0.6;
@@ -344,6 +350,11 @@ pub struct BlockBody {
     pub fracture_grace: f32,
     /// When an Ornament Keg is triggered, it sizzles briefly before exploding for dramatic chain reactions!
     pub fuse_timer: Option<f32>,
+    /// Frozen in place (see [`Mount`]): infinite effective mass, never woken, but (unless Bedrock)
+    /// still damageable. Cleared by [`SiegeSim`] when the block's anchor is lost.
+    pub pinned: bool,
+    /// Index of the block this one hangs from, and where that anchor was when the fort loaded.
+    pub hung_from: Option<(usize, Vec2)>,
 }
 
 impl BlockBody {
@@ -356,6 +367,8 @@ impl BlockBody {
         } else {
             (area * props.density).clamp(0.45, 11.0)
         };
+        let pinned = !is_static && spec.mount != Mount::Free;
+        let frozen = is_static || pinned;
         let inertia = mass * (spec.w * spec.w + spec.h * spec.h) / 12.0;
         // Scale HP gently with cross-section so stout piers survive more than thin slats
         let area_scale = area.sqrt().clamp(0.75, 1.38);
@@ -364,13 +377,13 @@ impl BlockBody {
             id,
             pos: Vec2::new(spec.x, spec.y),
             vel: Vec2::ZERO,
-            angle: 0.0,
+            angle: spec.angle,
             ang_vel: 0.0,
             half: Vec2::new(spec.w * 0.5, spec.h * 0.5),
             material: spec.material,
             mass,
-            inv_mass: if is_static { 0.0 } else { 1.0 / mass },
-            inv_inertia: if is_static {
+            inv_mass: if frozen { 0.0 } else { 1.0 / mass },
+            inv_inertia: if frozen {
                 0.0
             } else {
                 1.0 / inertia.max(0.02)
@@ -383,7 +396,27 @@ impl BlockBody {
             is_shard: false,
             fracture_grace: 0.0,
             fuse_timer: None,
+            pinned,
+            // The anchor's home position is filled in by `SiegeSim::load_fort`.
+            hung_from: match spec.mount {
+                Mount::HungFrom(anchor) if pinned => Some((anchor, Vec2::ZERO)),
+                _ => None,
+            },
         }
+    }
+
+    /// Let go of a pinned block: from now on it is an ordinary rigid body.
+    fn release(&mut self) {
+        if !self.pinned {
+            return;
+        }
+        self.pinned = false;
+        self.hung_from = None;
+        let (w, h) = (self.half.x * 2.0, self.half.y * 2.0);
+        let inertia = self.mass * (w * w + h * h) / 12.0;
+        self.inv_mass = 1.0 / self.mass;
+        self.inv_inertia = 1.0 / inertia.max(0.02);
+        self.wake();
     }
 
     /// Static terrain (Bedrock): infinite mass, never integrated, never woken, never damaged.
@@ -392,10 +425,16 @@ impl BlockBody {
         self.material.is_static()
     }
 
+    /// Static terrain or a pinned block: takes part in contacts with infinite mass, never moves.
+    #[inline]
+    pub fn is_frozen(&self) -> bool {
+        self.pinned || self.material.is_static()
+    }
+
     /// Wake the body for simulation (no-op for static terrain and destroyed blocks).
     #[inline]
     pub fn wake(&mut self) {
-        if !self.destroyed && !self.material.is_static() {
+        if !self.destroyed && !self.material.is_static() && !self.pinned {
             self.awake = true;
             self.sleep_timer = 0.0;
         }
@@ -755,6 +794,12 @@ impl SiegeSim {
             .map(|(i, spec)| BlockBody::from_spec(i, spec))
             .collect();
         self.next_block_id = self.blocks.len();
+        for i in 0..self.blocks.len() {
+            if let Some((anchor, _)) = self.blocks[i].hung_from {
+                let home = self.blocks[anchor].pos;
+                self.blocks[i].hung_from = Some((anchor, home));
+            }
+        }
 
         self.elves = bp
             .elves
@@ -1023,6 +1068,7 @@ impl SiegeSim {
             self.integrate_positions(sub_dt);
             self.update_sleep_states(sub_dt);
             self.cleanup_destroyed_blocks();
+            self.release_unanchored_blocks();
             self.record_flight_path();
         }
 
@@ -1356,6 +1402,25 @@ impl SiegeSim {
                 if dist > radius {
                     continue;
                 }
+                // Solid cover between the blast and the block (the nearest point of it) soaks up
+                // most of the blast, exactly as it does for elves.
+                let near = b.closest_point(origin);
+                let covered = self.blocks.iter().enumerate().any(|(j, c)| {
+                    j != idx
+                        && !c.destroyed
+                        && !c.is_shard
+                        && matches!(
+                            c.material,
+                            BlockMaterial::Bedrock | BlockMaterial::FruitcakeStone
+                        )
+                        && segment_hits_obb(origin, near, c, 0.06)
+                });
+                let (dmg_scale, shove_scale) = if covered {
+                    (BLAST_COVER_DAMAGE, BLAST_COVER_SHOVE)
+                } else {
+                    (1.0, 1.0)
+                };
+                let b = &mut self.blocks[idx];
                 b.wake();
                 let falloff = (1.0 - dist / radius).powf(0.88);
                 let diff = b.pos - origin;
@@ -1365,15 +1430,23 @@ impl SiegeSim {
                     Vec2::Y
                 };
                 // Velocity change capped so featherweight blocks cannot be launched at tunnelling speed.
-                let dv = (force * falloff * b.inv_mass * 0.72).min(MAX_BLAST_DV);
-                b.vel += dir * dv;
-                b.ang_vel += (diff.x.signum() * -5.2) * falloff * (1.0 / b.mass.sqrt().max(0.6));
-                let dmg = blast.spec.block_dmg * falloff * b.material.props().blast_dmg_mult;
+                if !b.pinned {
+                    let dv = (force * falloff * b.inv_mass * 0.72).min(MAX_BLAST_DV) * shove_scale;
+                    b.vel += dir * dv;
+                    b.ang_vel += (diff.x.signum() * -5.2)
+                        * falloff
+                        * shove_scale
+                        * (1.0 / b.mass.sqrt().max(0.6));
+                }
+                let dmg = blast.spec.block_dmg
+                    * falloff
+                    * dmg_scale
+                    * b.material.props().blast_dmg_mult;
                 self.damage_block(idx, dmg, src);
             }
 
             for elf_id in 0..self.elves.len() {
-                let e = &mut self.elves[elf_id];
+                let e = &self.elves[elf_id];
                 let (foot, head) = e.capsule_endpoints();
                 let cp = closest_point_on_segment(origin, foot, head);
                 let diff = cp - origin;
@@ -1381,6 +1454,15 @@ impl SiegeSim {
                 if dist > radius {
                     continue;
                 }
+                // Solid cover (terrain, fruitcake stone) between the blast and the elf soaks up
+                // most of it: bunkers have to be opened before they can be bombed out.
+                let covered = self.blast_is_covered(origin, e.pos);
+                let e = &mut self.elves[elf_id];
+                let (dmg_scale, shove_scale) = if covered {
+                    (BLAST_COVER_DAMAGE, BLAST_COVER_SHOVE)
+                } else {
+                    (1.0, 1.0)
+                };
                 let falloff = (1.0 - dist / radius).clamp(0.0, 1.0);
                 let dir = if diff.length_squared() > 1e-6 {
                     (diff.normalize() + Vec2::new(0.0, 0.56)).normalize()
@@ -1389,14 +1471,30 @@ impl SiegeSim {
                 };
                 // Apply blast slightly off-center toward the closer end for dramatic cartwheels!
                 let hit_pt = cp + Vec2::new(0.0, 0.14);
-                let impulse = (force * falloff * 0.52).min(MAX_BLAST_DV_ELF * ELF_MASS);
+                let impulse =
+                    (force * falloff * 0.52).min(MAX_BLAST_DV_ELF * ELF_MASS) * shove_scale;
                 e.wake();
                 e.apply_impulse(dir * impulse, hit_pt);
-                let extra_spin = if dir.x >= 0.0 { -5.5 } else { 5.5 } * falloff;
+                let extra_spin = if dir.x >= 0.0 { -5.5 } else { 5.5 } * falloff * shove_scale;
                 e.ang_vel = (e.ang_vel + extra_spin).clamp(-16.0, 16.0);
-                self.damage_elf(elf_id, blast.spec.elf_dmg * falloff, src);
+                self.damage_elf(elf_id, blast.spec.elf_dmg * falloff * dmg_scale, src);
             }
         }
+    }
+
+    /// True when a standing Bedrock or Fruitcake Stone block lies on the straight line from a
+    /// blast at `origin` to `target` (boxes are shrunk slightly so a blast on a surface is not
+    /// "inside" the block it went off against).
+    pub fn blast_is_covered(&self, origin: Vec2, target: Vec2) -> bool {
+        self.blocks.iter().any(|b| {
+            !b.destroyed
+                && !b.is_shard
+                && matches!(
+                    b.material,
+                    BlockMaterial::Bedrock | BlockMaterial::FruitcakeStone
+                )
+                && segment_hits_obb(origin, target, b, 0.06)
+        })
     }
 
     /// The single entry point for block damage. Returns true if the block's HP is now exhausted
@@ -1628,8 +1726,10 @@ impl SiegeSim {
                     continue;
                 };
 
-                let a_awake = self.blocks[i].awake;
-                let b_awake = self.blocks[j].awake;
+                // Terrain and pinned blocks can never be woken, so resting on them must not count
+                // as "touching a sleeper" (that would reset the awake partner's sleep timer forever).
+                let a_awake = self.blocks[i].awake || self.blocks[i].is_frozen();
+                let b_awake = self.blocks[j].awake || self.blocks[j].is_frozen();
 
                 // Wake sleeping neighbors on genuine contact velocity or meaningful overlap, and
                 // whenever the awake partner is actually moving: a supporter sliding or rotating
@@ -2487,6 +2587,27 @@ impl SiegeSim {
         }
     }
 
+    /// Hung blocks drop once their anchor is destroyed or has been knocked out of place.
+    fn release_unanchored_blocks(&mut self) {
+        for i in 0..self.blocks.len() {
+            let Some((anchor, home)) = self.blocks[i].hung_from else {
+                continue;
+            };
+            if self.blocks[i].destroyed {
+                continue;
+            }
+            let lost = self.blocks.get(anchor).is_none_or(|a| {
+                a.destroyed || a.pos.distance_squared(home) > ANCHOR_SLACK * ANCHOR_SLACK
+            });
+            if lost {
+                self.blocks[i].release();
+                self.activity_timer = 0.0;
+                let (pos, half_x) = (self.blocks[i].pos, self.blocks[i].half.x);
+                self.wake_above(pos.x, pos.y, half_x);
+            }
+        }
+    }
+
     fn cleanup_destroyed_blocks(&mut self) {
         let mut newly_broken: Vec<(usize, Vec2, Vec2, Vec2, f32, f32, BlockMaterial, bool)> =
             Vec::new();
@@ -2598,6 +2719,8 @@ impl SiegeSim {
                         is_shard: true,
                         fracture_grace: 0.14,
                         fuse_timer: None,
+                        pinned: false,
+                        hung_from: None,
                     });
                     spawned_shards += 1;
                 }
@@ -2879,6 +3002,42 @@ fn clip_segment_to_plane(seg: [Vec2; 2], normal: Vec2, offset: f32) -> Option<[V
     } else {
         None
     }
+}
+
+/// Whether the segment `a -> b` passes through `obb` shrunk by `shrink` on every side.
+fn segment_hits_obb(a: Vec2, b: Vec2, obb: &BlockBody, shrink: f32) -> bool {
+    let (ax, ay) = obb.axes();
+    let hx = obb.half.x - shrink;
+    let hy = obb.half.y - shrink;
+    if hx <= 0.0 || hy <= 0.0 {
+        return false;
+    }
+    let ra = a - obb.pos;
+    let rb = b - obb.pos;
+    let (p0, p1) = (
+        Vec2::new(ra.dot(ax), ra.dot(ay)),
+        Vec2::new(rb.dot(ax), rb.dot(ay)),
+    );
+    let d = p1 - p0;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, dir, h) in [(p0.x, d.x, hx), (p0.y, d.y, hy)] {
+        if dir.abs() < 1e-7 {
+            if p.abs() > h {
+                return false;
+            }
+        } else {
+            let (mut ta, mut tb) = ((-h - p) / dir, (h - p) / dir);
+            if ta > tb {
+                std::mem::swap(&mut ta, &mut tb);
+            }
+            t0 = t0.max(ta);
+            t1 = t1.min(tb);
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Circle-vs-OBB collision returning `(normal circle->obb, penetration, contact_pt)`.
