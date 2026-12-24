@@ -28,6 +28,11 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Loop:** Non-linear procedural alpine sky spanning Valley, Cloud Deck, High Sky, Aurora, and limitless Starlight bands. Vertical ladders, split highways, cathedral sky arches, diamonds, and aurora spires reward building speed and climbing higher with richer altitude-multiplied present streams that lightly fuel your speed.
 - **Future ideas:** Daily seeded sky constellations, wind-draft rings, trick-flip bonuses on steep vertical launches, and unlockable winter costumes.
 
+### 5. Overloaded Sleigh (`toys/overloaded-sleigh`) — *Live (Vertical 1)*
+- **Interaction:** 1-tap drop from a swinging candy-cane workshop crane onto Santa's spring-suspended sleigh, with a live color-coded drop trajectory and landing halo (Dead Center, Counterbalance, Safe, Risky).
+- **Simulation:** Coupled sleigh runner spring-damper suspension, elastic tower cantilever sway, multi-joint center-of-mass + wind-torque stability across 7 festive cargo types (Wrapped Gift Boxes, Wide Ski Boxes, 3× heavy Grandma's Fruitcakes, Jolly Snowmen, Potted Spruce Trees, Gingerbread Cottages, and slick 2× Golden Snowglobes), telegraphed North Pole wind gusts, Clutch Save counterbalancing, Santa-hat bonks, and a slow-motion avalanche collapse with startled reindeer.
+- **Shifts:** Calm Shift → Blizzard Rush → Fruitcake Express across 5 altitude zones (Workshop Courtyard → Pine Canopy → Cloud Deck → Aurora Borealis → North Star Summit).
+
 ---
 
 ## In Progress
@@ -37,10 +42,3 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Simulation:** 2D planar rigid-body OBB/circle physics rendered in chunky low-poly 3D — toppling gingerbread walls, shattering glacial ice blocks, chain-reaction Ornament Keg blasts, and heckling garrison elves tumbling out of collapsing forts.
 - **Future ideas:** Wind gusts, bouncy candy-cane trampolines, split-shot Triple Snowball ammo, multi-fort campaign scoring, and elf counter-taunts.
 
----
-
-## Backlog
-
-### 4. Overloaded Sleigh (3D Gift Stacker)
-- **Interaction:** 1-tap drop from a gently swinging candy-cane crane.
-- **Simulation:** Full 3D center-of-mass balance, friction, and rocking sleigh suspension as you stack oddly proportioned gifts, heavy fruitcakes, and wobbly snowmen higher and higher while surviving wind gusts—until greed triggers a slow-motion avalanche collapse.

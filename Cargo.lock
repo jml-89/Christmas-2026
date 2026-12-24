@@ -137,6 +137,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "overloaded-sleigh"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "engine",
+ "glam",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "penguin-curling"
 version = "0.1.0"
 dependencies = [

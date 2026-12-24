@@ -424,6 +424,117 @@ impl SynthAudio {
         }
     }
 
+    /// Crisp metallic hook unlatch + light rope zip when releasing cargo from the candy-cane crane.
+    pub fn play_crane_release(&mut self) {
+        if self.muted {
+            return;
+        }
+        self.unlock();
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        play_tone(ctx, OscillatorType::Triangle, 760.0, 420.0, now, 0.09, 0.11);
+        play_tone(ctx, OscillatorType::Sine, 1240.0, 920.0, now, 0.05, 0.07);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 3200.0, 3.0, now + 0.01, 0.08, 0.05);
+        }
+    }
+
+    /// Satisfying cargo thud scaled by mass (`heavy` fruitcakes thump deep; `bouncy` snowmen boing),
+    /// plus a climbing festive glockenspiel chime on Dead Center drops and Clutch Saves.
+    pub fn play_stack_land(
+        &mut self,
+        mass_norm: f32,
+        perfect: bool,
+        clutch: bool,
+        bouncy: bool,
+        streak: u32,
+    ) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let m = mass_norm.clamp(0.0, 1.0);
+        let base_freq = 165.0 - m * 88.0;
+        let amp = 0.14 + m * 0.16;
+
+        // Weighty landing thump
+        play_tone(ctx, OscillatorType::Sine, base_freq, 38.0, now, 0.15 + m as f64 * 0.08, amp);
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 420.0 - m * 180.0, 1.3, now, 0.09, amp * 0.55);
+        }
+        if bouncy {
+            play_tone(ctx, OscillatorType::Triangle, 230.0, 460.0, now + 0.02, 0.14, 0.11);
+        }
+
+        // Climbing holiday chime on Dead Center or Clutch Save
+        if perfect || clutch {
+            const SCALE: [f32; 8] = [0.0, 2.0, 4.0, 7.0, 9.0, 12.0, 14.0, 16.0];
+            let idx = (streak.saturating_sub(1).min(7)) as usize;
+            let f = 587.33 * 2.0_f32.powf(SCALE[idx] / 12.0);
+            play_tone(ctx, OscillatorType::Triangle, f, f, now + 0.03, 0.28, 0.14);
+            play_tone(ctx, OscillatorType::Sine, f * 1.5, f * 1.5, now + 0.08, 0.26, 0.09);
+            if clutch {
+                play_tone(ctx, OscillatorType::Sine, f * 2.0, f * 2.0, now + 0.13, 0.32, 0.10);
+            }
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 5900.0, 5.2, now + 0.04, 0.18, 0.06);
+            }
+        }
+    }
+
+    /// Subtle wooden sleigh creak when the stack leans dangerously close to tipping.
+    pub fn play_creak_warning(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if now - self.last_yelp_time < 0.65 {
+            return;
+        }
+        self.last_yelp_time = now;
+        play_tone(ctx, OscillatorType::Sawtooth, 145.0, 182.0, now, 0.16, 0.045);
+        play_tone(ctx, OscillatorType::Triangle, 290.0, 210.0, now + 0.06, 0.14, 0.04);
+    }
+
+    /// Swirling Arctic wind gust whoosh.
+    pub fn play_wind_gust(&mut self, strength: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let Some(buf) = &self.noise_buf else { return };
+        let now = ctx.current_time();
+        let s = strength.clamp(0.2, 1.0);
+        play_noise_burst(ctx, buf, 780.0 + s * 620.0, 1.8, now, 0.45, 0.05 + s * 0.06);
+        play_tone(ctx, OscillatorType::Sine, 280.0 + s * 140.0, 420.0 + s * 160.0, now, 0.40, 0.03 * s);
+    }
+
+    /// Dramatic slow-motion timber crash + sleigh-bell tumble when the overloaded stack collapses!
+    pub fn play_avalanche(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        // Low dramatic drop + timber groan
+        play_tone(ctx, OscillatorType::Sine, 150.0, 34.0, now, 0.55, 0.28);
+        play_tone(ctx, OscillatorType::Sawtooth, 118.0, 48.0, now + 0.04, 0.42, 0.10);
+        // Cascading wooden box clatters + jingle scatter
+        for i in 0..4 {
+            let t = now + 0.08 + (i as f64) * 0.14;
+            let f = 260.0 - (i as f32) * 32.0;
+            play_tone(ctx, OscillatorType::Triangle, f, f * 0.55, t, 0.13, 0.13);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 900.0 + (i as f32) * 520.0, 2.2, t, 0.14, 0.10);
+            }
+        }
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 5400.0, 4.5, now + 0.05, 0.38, 0.09);
+        }
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;

@@ -1,0 +1,8 @@
+slug = "overloaded-sleigh"
+crate = "overloaded-sleigh"
+title = "Overloaded Sleigh"
+tagline = "Load Santa's spring-suspended sleigh from a swinging candy-cane crane — stack gifts, heavy Grandma's fruitcakes, wobbly snowmen, and glowing spruce trees into the Northern Lights while counterbalancing North Pole gusts before greed triggers a slow-motion avalanche."
+badge = "WebGL2 • 3D Balance Physics"
+accent = "#ff8c42"
+controls_hint = "Tap or Space: Drop Cargo • 1-3 Switch Shift • R Restart"
+order = 6
