@@ -8,7 +8,58 @@ pub const SLEIGH_ALTITUDE: f32 = 14.2;
 pub const DROP_COOLDOWN: f32 = 0.28;
 pub const MAX_MULTIPLIER: u32 = 8;
 const TURN_MARGIN: f32 = 7.0;
+/// The preview is exact when the game steps at this rate.
+pub const PREVIEW_DT: f32 = 1.0 / 120.0;
+
+/// How far past each end of the street the sleigh flies before wheeling round. A gift
+/// leads its target by most of a second of sleigh travel, so a fast sleigh needs the room
+/// to be back at full speed before the end houses' drop windows come up.
+fn turn_margin(speed: f32) -> f32 {
+    TURN_MARGIN.max(speed * 0.9 + 1.0)
+}
 const MAX_LITTER: usize = 16;
+/// How far above a rim a chimney magnet reaches, and how wide of the brickwork a gift's
+/// predicted landing can be and still get pulled in.
+const MAGNET_REACH_Y: f32 = 3.5;
+const MAGNET_REACH_X: f32 = 0.45;
+/// Spring strength one chimney-magnet perk adds.
+pub const MAGNET_PER_STACK: f32 = 5.0;
+
+/// Tweaks layered on a street by the night route's perks. The default is plain free play.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mods {
+    /// Spring strength pulling falling gifts toward a nearby chimney mouth (0 = off).
+    pub magnet: f32,
+    /// Misses on this street that are forgiven without breaking the combo.
+    pub combo_guards: u32,
+    /// Extra points on top of the usual swish bonus.
+    pub swish_bonus: u32,
+    /// Highest combo multiplier the streak can reach.
+    pub max_multiplier: u32,
+    /// Points per unused gift when the whole street is lit.
+    pub spare_bonus: u32,
+}
+
+impl Default for Mods {
+    fn default() -> Self {
+        Self {
+            magnet: 0.0,
+            combo_guards: 0,
+            swish_bonus: 0,
+            max_multiplier: MAX_MULTIPLIER,
+            spare_bonus: 50,
+        }
+    }
+}
+
+/// What the sleigh arrives at a street with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loadout {
+    pub gifts: u32,
+    /// Combo streak carried in from earlier streets.
+    pub streak: u32,
+    pub mods: Mods,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceKind {
@@ -242,6 +293,8 @@ pub enum DropEvent {
     Missed {
         pos: Vec2,
         streak_lost: u32,
+        /// A combo guard absorbed the miss, so the streak survives.
+        guarded: bool,
     },
     Finished {
         stars: u8,
@@ -283,6 +336,12 @@ pub struct DropSim {
     pub phase: DropPhase,
     pub stars: u8,
     pub elapsed: f32,
+    pub mods: Mods,
+    /// Gifts lost on this street (guarded ones included).
+    pub misses: u32,
+    pub guards_left: u32,
+    /// Time has been called: no more drops, the street ends once the air is clear.
+    closed: bool,
     drop_cooldown: f32,
     finish_timer: f32,
     next_gift_id: u32,
@@ -291,23 +350,41 @@ pub struct DropSim {
 }
 
 impl DropSim {
+    /// A free-play course with its own gift budget.
     pub fn new(id: CourseId) -> Self {
         let course = Course::generate(id);
+        let gifts = course.houses.len() as u32 + course.spec.spare_gifts;
+        Self::from_course(
+            course,
+            Loadout {
+                gifts,
+                streak: 0,
+                mods: Mods::default(),
+            },
+        )
+    }
+
+    pub fn from_course(course: Course, loadout: Loadout) -> Self {
         let colliders = build_colliders(&course);
         let speed = course.spec.sleigh_speed;
         Self {
             lit: vec![false; course.houses.len()],
-            gifts_left: course.houses.len() as u32 + course.spec.spare_gifts,
-            sleigh_x: -9.0,
+            gifts_left: loadout.gifts,
+            // Far enough out that the first house's drop window is still ahead.
+            sleigh_x: -(turn_margin(speed) + 2.0),
             sleigh_vx: speed,
             sleigh_dir: 1.0,
             gifts: Vec::new(),
             score: 0,
-            streak: 0,
-            best_streak: 0,
+            streak: loadout.streak,
+            best_streak: loadout.streak,
             phase: DropPhase::Flying,
             stars: 0,
             elapsed: 0.0,
+            mods: loadout.mods,
+            misses: 0,
+            guards_left: loadout.mods.combo_guards,
+            closed: false,
             drop_cooldown: 0.0,
             finish_timer: 0.0,
             next_gift_id: 0,
@@ -326,7 +403,7 @@ impl DropSim {
     }
 
     pub fn multiplier(&self) -> u32 {
-        (self.streak + 1).min(MAX_MULTIPLIER)
+        (self.streak + 1).min(self.mods.max_multiplier)
     }
 
     pub fn live_gifts(&self) -> usize {
@@ -358,7 +435,48 @@ impl DropSim {
     }
 
     pub fn can_drop(&self) -> bool {
-        self.phase == DropPhase::Flying && self.gifts_left > 0 && self.drop_cooldown <= 0.0
+        self.phase == DropPhase::Flying
+            && !self.closed
+            // Once the last house is lit a stray tap must not throw a gift (and the combo) away.
+            && !self.all_lit()
+            && self.gifts_left > 0
+            && self.drop_cooldown <= 0.0
+    }
+
+    pub fn all_lit(&self) -> bool {
+        self.lit.iter().all(|l| *l)
+    }
+
+    /// Stops any further drops; the street finishes once the gifts in the air settle.
+    pub fn call_time(&mut self) {
+        self.closed = true;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Acceleration on a live falling gift: gravity, wind, and any chimney magnets.
+    fn gift_accel(&self, pos: Vec2, vel: Vec2, wind: f32) -> Vec2 {
+        let mut acc = Vec2::new(wind, -GRAVITY);
+        if self.mods.magnet > 0.0 && vel.y < 0.0 {
+            for h in &self.course.houses {
+                let dy = pos.y - h.chimney_top;
+                if !(0.0..MAGNET_REACH_Y).contains(&dy) {
+                    continue;
+                }
+                // Where the gift is headed when it reaches the rim. Only near-misses are
+                // nudged, so a gift sailing past on its way elsewhere is left alone.
+                let fall = -vel.y;
+                let t = ((fall * fall + 2.0 * GRAVITY * dy).sqrt() - fall) / GRAVITY;
+                let miss = h.chimney_x - (pos.x + vel.x * t);
+                if miss.abs() < h.chimney_w * 0.5 + MAGNET_REACH_X {
+                    acc.x += self.mods.magnet * miss;
+                    break;
+                }
+            }
+        }
+        acc
     }
 
     /// Release a gift from the sleigh. Returns whether one was actually dropped.
@@ -391,15 +509,15 @@ impl DropSim {
         true
     }
 
-    /// Ballistic preview of a gift dropped right now, assuming the wind holds.
+    /// Preview of a gift dropped right now, flown through the gusts it will actually meet
+    /// (the wind is a fixed function of time), so a green bombsight is a promise.
     pub fn predict_drop(&self) -> DropPreview {
         let (mut pos, mut vel) = self.drop_origin();
-        let wind = self.wind();
-        let dt = 1.0 / 120.0;
+        let dt = PREVIEW_DT;
         let mut points = vec![pos];
         for step in 1..=600 {
-            vel.y -= GRAVITY * dt;
-            vel.x += wind * dt;
+            let wind = self.wind_at(self.elapsed + step as f32 * dt);
+            vel += self.gift_accel(pos, vel, wind) * dt;
             pos += vel * dt;
             let outcome = if let Some(i) = flue_at(&self.course.houses, pos) {
                 Some(PreviewOutcome::Chimney(i))
@@ -457,8 +575,8 @@ impl DropSim {
         }
 
         if self.phase == DropPhase::Flying {
-            let all_lit = self.lit.iter().all(|l| *l);
-            if (all_lit || self.gifts_left == 0) && self.live_gifts() == 0 {
+            let all_lit = self.all_lit();
+            if (all_lit || self.gifts_left == 0 || self.closed) && self.live_gifts() == 0 {
                 self.finish_timer += dt;
                 if self.finish_timer >= 0.7 {
                     self.finish(all_lit);
@@ -471,9 +589,10 @@ impl DropSim {
 
     fn step_sleigh(&mut self, dt: f32) {
         let speed = self.course.spec.sleigh_speed;
-        if self.sleigh_x > self.course.length + TURN_MARGIN {
+        let margin = turn_margin(speed);
+        if self.sleigh_x > self.course.length + margin {
             self.sleigh_dir = -1.0;
-        } else if self.sleigh_x < -TURN_MARGIN {
+        } else if self.sleigh_x < -margin {
             self.sleigh_dir = 1.0;
         }
         let target = self.sleigh_dir * speed;
@@ -484,13 +603,19 @@ impl DropSim {
 
     /// Advances one gift; returns the house index if it dropped down a flue.
     fn step_gift(&mut self, gi: usize, dt: f32, wind: f32) -> Option<usize> {
-        let street = (-TURN_MARGIN - 20.0)..(self.course.length + TURN_MARGIN + 20.0);
+        let margin = turn_margin(self.course.spec.sleigh_speed) + 20.0;
+        let street = -margin..(self.course.length + margin);
+        let acc = {
+            let g = &self.gifts[gi];
+            if g.state == GiftState::Live {
+                self.gift_accel(g.pos, g.vel, wind)
+            } else {
+                Vec2::new(0.0, -GRAVITY)
+            }
+        };
         let g = &mut self.gifts[gi];
         g.age += dt;
-        g.vel.y -= GRAVITY * dt;
-        if g.state == GiftState::Live {
-            g.vel.x += wind * dt;
-        }
+        g.vel += acc * dt;
         g.pos += g.vel * dt;
         g.angle += g.ang_vel * dt;
 
@@ -558,9 +683,19 @@ impl DropSim {
             if lost {
                 g.state = GiftState::Spent;
                 let pos = g.pos;
-                let streak_lost = self.streak;
-                self.streak = 0;
-                self.events.push(DropEvent::Missed { pos, streak_lost });
+                self.misses += 1;
+                let guarded = self.streak > 0 && self.guards_left > 0;
+                let streak_lost = if guarded {
+                    self.guards_left -= 1;
+                    0
+                } else {
+                    std::mem::take(&mut self.streak)
+                };
+                self.events.push(DropEvent::Missed {
+                    pos,
+                    streak_lost,
+                    guarded,
+                });
             }
         } else if g.still_time > 0.5 || g.age > 20.0 {
             g.asleep = true;
@@ -585,10 +720,16 @@ impl DropSim {
         let pos = Vec2::new(h.chimney_x, h.chimney_top);
         let repeat = self.lit[house];
         let multiplier = self.multiplier();
+        let bonus = shot.bonus()
+            + if shot == ShotKind::Swish {
+                self.mods.swish_bonus
+            } else {
+                0
+            };
         let points = if repeat {
-            25 + shot.bonus() / 2
+            25 + bonus / 2
         } else {
-            (100 + shot.bonus()) * multiplier
+            (100 + bonus) * multiplier
         };
         if !repeat {
             self.lit[house] = true;
@@ -618,7 +759,11 @@ impl DropSim {
         } else {
             0
         };
-        let bonus = if all_lit { self.gifts_left * 50 } else { 0 };
+        let bonus = if all_lit {
+            self.gifts_left * self.mods.spare_bonus
+        } else {
+            0
+        };
         self.score += bonus;
         self.phase = DropPhase::Finished;
         self.events.push(DropEvent::Finished {
@@ -655,7 +800,7 @@ fn resolve_contact(g: &mut Gift, n: Vec2, depth: f32, kind: SurfaceKind) -> Opti
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const DT: f32 = 1.0 / 120.0;
@@ -669,11 +814,16 @@ mod tests {
         events
     }
 
-    /// Parks the sleigh where the preview says a drop swishes into `house`.
-    fn aim_at(sim: &mut DropSim, house: usize) -> bool {
+    /// Parks the sleigh, flying in direction `dir` at full speed, where the preview says a
+    /// drop swishes into `house`.
+    pub(crate) fn aim_at(sim: &mut DropSim, house: usize, dir: f32) -> bool {
         let h = sim.course.houses[house].clone();
-        let mut x = h.x - 14.0;
-        while x < h.x + 14.0 {
+        sim.sleigh_dir = dir;
+        sim.sleigh_vx = dir * sim.course.spec.sleigh_speed;
+        // A drop leads its chimney by roughly the fall time's worth of sleigh travel.
+        let lead = dir * sim.course.spec.sleigh_speed * 0.8;
+        let mut x = h.chimney_x - lead - 6.0;
+        while x < h.chimney_x - lead + 6.0 {
             sim.sleigh_x = x;
             if sim.predict_drop().outcome == PreviewOutcome::Chimney(house) {
                 // Nudge toward the middle of the window for a clean swish.
@@ -684,7 +834,7 @@ mod tests {
                 sim.sleigh_x = (start + sim.sleigh_x) * 0.5;
                 return true;
             }
-            x += 0.02;
+            x += 0.08;
         }
         false
     }
@@ -692,7 +842,7 @@ mod tests {
     #[test]
     fn swish_lights_the_house_and_builds_a_streak() {
         let mut sim = DropSim::new(CourseId::CalmSuburbia);
-        assert!(aim_at(&mut sim, 0));
+        assert!(aim_at(&mut sim, 0, 1.0));
         assert!(sim.drop_gift());
         let events = run(&mut sim, 3.0);
         assert!(sim.lit[0], "house 0 should be lit");
@@ -702,7 +852,7 @@ mod tests {
             DropEvent::Delivered { house: 0, shot: ShotKind::Swish, points: 150, repeat: false, .. }
         )));
 
-        assert!(aim_at(&mut sim, 1));
+        assert!(aim_at(&mut sim, 1, 1.0));
         assert!(sim.drop_gift());
         let events = run(&mut sim, 3.0);
         assert!(events.iter().any(|e| matches!(
@@ -717,7 +867,9 @@ mod tests {
         for id in CourseId::ALL {
             let mut sim = DropSim::new(id);
             for house in 0..sim.course.houses.len() {
-                assert!(aim_at(&mut sim, house), "{id:?} house {house} unreachable");
+                for dir in [1.0, -1.0] {
+                    assert!(aim_at(&mut sim, house, dir), "{id:?} house {house} dir {dir} unreachable");
+                }
             }
         }
     }
@@ -725,7 +877,7 @@ mod tests {
     #[test]
     fn gift_in_the_snow_is_a_miss_and_resets_the_streak() {
         let mut sim = DropSim::new(CourseId::CalmSuburbia);
-        assert!(aim_at(&mut sim, 0));
+        assert!(aim_at(&mut sim, 0, 1.0));
         sim.drop_gift();
         run(&mut sim, 3.0);
         assert_eq!(sim.streak, 1);
@@ -737,7 +889,7 @@ mod tests {
         let events = run(&mut sim, 4.0);
         assert!(events
             .iter()
-            .any(|e| matches!(e, DropEvent::Missed { streak_lost: 1, .. })));
+            .any(|e| matches!(e, DropEvent::Missed { streak_lost: 1, guarded: false, .. })));
         assert_eq!(sim.streak, 0);
         assert_eq!(sim.live_gifts(), 0);
     }
@@ -768,7 +920,7 @@ mod tests {
         let mut sim = DropSim::new(CourseId::CalmSuburbia);
         let mut finished = None;
         for house in 0..sim.course.houses.len() {
-            assert!(aim_at(&mut sim, house));
+            assert!(aim_at(&mut sim, house, 1.0));
             assert!(sim.drop_gift());
             for e in run(&mut sim, 3.0) {
                 if let DropEvent::Finished { stars, bonus } = e {
@@ -836,5 +988,223 @@ mod tests {
             _ => None,
         });
         assert!(boing.is_some(), "expected a snowman bounce, got {events:?}");
+    }
+
+    fn sim_on(id: CourseId, mods: Mods) -> DropSim {
+        let course = Course::generate(id);
+        DropSim::from_course(course, Loadout { gifts: 12, streak: 0, mods })
+    }
+
+    fn calm_sim(mods: Mods) -> DropSim {
+        sim_on(CourseId::CalmSuburbia, mods)
+    }
+
+    /// The stretch of sleigh positions (start, end) from which the preview swishes `house`.
+    fn window(sim: &mut DropSim, house: usize) -> (f32, f32) {
+        assert!(aim_at(sim, house, 1.0));
+        let mid = sim.sleigh_x;
+        let edge = |sim: &mut DropSim, step: f32| {
+            let mut x = mid;
+            loop {
+                sim.sleigh_x = x + step;
+                if sim.predict_drop().outcome != PreviewOutcome::Chimney(house) {
+                    return x;
+                }
+                x += step;
+            }
+        };
+        (edge(sim, -0.01), edge(sim, 0.01))
+    }
+
+    #[test]
+    fn chimney_magnets_widen_every_window_without_playing_the_game() {
+        for id in CourseId::ALL {
+            let mut plain = sim_on(id, Mods::default());
+            let mut one = sim_on(id, Mods { magnet: MAGNET_PER_STACK, ..Mods::default() });
+            let mut two = sim_on(id, Mods { magnet: 2.0 * MAGNET_PER_STACK, ..Mods::default() });
+            for house in [1, 4] {
+                let width = |w: (f32, f32)| w.1 - w.0;
+                let narrow = width(window(&mut plain, house));
+                let mid = width(window(&mut one, house));
+                let wide = width(window(&mut two, house));
+                assert!(mid > narrow * 1.08, "{id:?} house {house}: {mid} vs {narrow}");
+                assert!(wide > mid, "{id:?} house {house}: a second magnet must add something");
+                assert!(
+                    wide < narrow * 1.8,
+                    "{id:?} house {house}: two magnets give {wide} against {narrow}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drops_from_both_edges_of_a_magnet_window_go_in() {
+        for edge in [0, 1] {
+            let mut sim = calm_sim(Mods { magnet: 2.0 * MAGNET_PER_STACK, ..Mods::default() });
+            let (near, far) = window(&mut sim, 2);
+            sim.sleigh_x = if edge == 0 { near + 0.02 } else { far - 0.02 };
+            assert_eq!(sim.predict_drop().outcome, PreviewOutcome::Chimney(2));
+            assert!(sim.drop_gift());
+            run(&mut sim, 3.0);
+            assert!(sim.lit[2], "edge {edge}: the preview promised a delivery the magnet did not make");
+        }
+    }
+
+    /// Flies the real sleigh and drops whenever the bombsight shows an unlit chimney.
+    /// Returns `(green drops, drops that lit the promised house)`.
+    fn fly_on_green(sim: &mut DropSim, seconds: f32) -> (u32, u32) {
+        let (mut drops, mut kept) = (0, 0);
+        let mut promised: Option<usize> = None;
+        for _ in 0..(seconds / DT) as usize {
+            if promised.is_none() && sim.can_drop() && sim.live_gifts() == 0 {
+                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
+                    if !sim.lit[i] && sim.drop_gift() {
+                        drops += 1;
+                        promised = Some(i);
+                    }
+                }
+            }
+            sim.step(DT);
+            if let Some(i) = promised {
+                if sim.lit[i] {
+                    kept += 1;
+                    promised = None;
+                } else if sim.live_gifts() == 0 {
+                    promised = None;
+                }
+            }
+            if sim.phase == DropPhase::Finished {
+                break;
+            }
+        }
+        (drops, kept)
+    }
+
+    #[test]
+    fn a_green_bombsight_is_a_promise_even_in_shifting_gusts() {
+        for id in [CourseId::BlusteryAlley, CourseId::ReindeerBlitz] {
+            let mut sim = sim_on(id, Mods::default());
+            sim.gifts_left = 40;
+            let (drops, kept) = fly_on_green(&mut sim, 90.0);
+            assert!(drops >= sim.course.houses.len() as u32, "{id:?}: only {drops} drops");
+            assert_eq!(drops, kept, "{id:?}: the bombsight went green for a drop that missed");
+            assert!(sim.all_lit());
+        }
+    }
+
+    #[test]
+    fn end_houses_keep_a_real_window_on_every_pass() {
+        // Count green frames for the first and last house on each pass of the real sleigh.
+        for id in CourseId::ALL {
+            let mut sim = sim_on(id, Mods::default());
+            let last = sim.course.houses.len() - 1;
+            let mut frames = [[0u32; 2]; 2];
+            for _ in 0..(60.0 / DT) as usize {
+                sim.step(DT);
+                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
+                    let dir = if sim.sleigh_vx > 0.0 { 0 } else { 1 };
+                    if i == 0 {
+                        frames[0][dir] += 1;
+                    } else if i == last {
+                        frames[1][dir] += 1;
+                    }
+                }
+            }
+            let passes = (60.0 * sim.course.spec.sleigh_speed / sim.course.length / 2.0).floor();
+            for (end, by_dir) in frames.iter().enumerate() {
+                for (dir, n) in by_dir.iter().enumerate() {
+                    assert!(
+                        *n as f32 >= 6.0 * passes.max(1.0),
+                        "{id:?} end house {end} dir {dir}: only {n} green frames in {passes} laps"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn combo_guards_absorb_misses_until_they_run_out() {
+        let mut sim = calm_sim(Mods { combo_guards: 1, ..Mods::default() });
+        assert!(aim_at(&mut sim, 0, 1.0));
+        sim.drop_gift();
+        run(&mut sim, 3.0);
+        assert_eq!(sim.streak, 1);
+
+        for (expect_guarded, expect_streak) in [(true, 1), (false, 0)] {
+            sim.sleigh_x = -12.0;
+            sim.sleigh_vx = 0.0;
+            sim.drop_gift();
+            let events = run(&mut sim, 4.0);
+            assert!(events.iter().any(|e| matches!(
+                e,
+                DropEvent::Missed { guarded, .. } if *guarded == expect_guarded
+            )));
+            assert_eq!(sim.streak, expect_streak);
+        }
+        assert_eq!(sim.misses, 2);
+        assert_eq!(sim.guards_left, 0);
+    }
+
+    #[test]
+    fn a_guard_is_not_wasted_when_there_is_no_combo_to_save() {
+        let mut sim = calm_sim(Mods { combo_guards: 1, ..Mods::default() });
+        sim.sleigh_x = -12.0;
+        sim.sleigh_vx = 0.0;
+        sim.drop_gift();
+        run(&mut sim, 4.0);
+        assert_eq!(sim.guards_left, 1);
+    }
+
+    #[test]
+    fn calling_time_blocks_drops_and_ends_the_street_once_the_air_is_clear() {
+        let mut sim = calm_sim(Mods::default());
+        assert!(aim_at(&mut sim, 0, 1.0));
+        assert!(sim.drop_gift());
+        run(&mut sim, 0.4);
+        sim.call_time();
+        assert!(!sim.can_drop() && !sim.drop_gift());
+        assert_eq!(sim.phase, DropPhase::Flying, "the gift in the air still counts");
+        run(&mut sim, 3.0);
+        assert!(sim.lit[0]);
+        assert_eq!(sim.phase, DropPhase::Finished);
+    }
+
+    #[test]
+    fn a_stray_tap_after_the_last_house_lights_throws_nothing_away() {
+        let mut sim = calm_sim(Mods::default());
+        for house in 0..sim.course.houses.len() {
+            assert!(aim_at(&mut sim, house, 1.0));
+            assert!(sim.drop_gift());
+            for _ in 0..(3.0 / DT) as usize {
+                sim.step(DT);
+                if sim.lit[house] {
+                    break;
+                }
+            }
+        }
+        assert!(sim.all_lit());
+        assert_eq!(sim.phase, DropPhase::Flying, "still inside the finish beat");
+        let gifts = sim.gifts_left;
+        run(&mut sim, 0.3);
+        assert!(!sim.drop_gift());
+        assert_eq!(sim.gifts_left, gifts);
+        run(&mut sim, 1.0);
+        assert_eq!(sim.misses, 0);
+        assert_eq!(sim.streak as usize, sim.course.houses.len());
+    }
+
+    #[test]
+    fn golden_wrapping_only_gilds_swishes_and_the_combo_cap_can_rise() {
+        let mods = Mods { swish_bonus: 25, max_multiplier: 10, ..Mods::default() };
+        let course = Course::generate(CourseId::CalmSuburbia);
+        let mut sim = DropSim::from_course(course, Loadout { gifts: 12, streak: 20, mods });
+        assert_eq!(sim.multiplier(), 10);
+        assert!(aim_at(&mut sim, 0, 1.0));
+        sim.drop_gift();
+        let events = run(&mut sim, 3.0);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            DropEvent::Delivered { shot: ShotKind::Swish, points: 1750, multiplier: 10, .. }
+        )));
     }
 }
