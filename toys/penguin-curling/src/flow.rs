@@ -190,6 +190,7 @@ pub struct MatchFlow {
     pub handoff: Option<HandoffCard>,
     handoff_opened_ms: f64,
     next_2p_hammer: Team,
+    next_1p_hammer: Team,
 }
 
 impl Default for MatchFlow {
@@ -206,6 +207,8 @@ impl MatchFlow {
             handoff: None,
             handoff_opened_ms: 0.0,
             next_2p_hammer: Team::Blue,
+            // Last stone scores most ends, so the human (Red) opens with it against the CPU.
+            next_1p_hammer: Team::Red,
         }
     }
 
@@ -223,16 +226,23 @@ impl MatchFlow {
         }
     }
 
-    /// Starting hammer for a new match. In 2-player mode, alternates between Blue and Red on
-    /// each match so neither player is stuck always throwing first.
+    /// Starting hammer for a new match. It alternates from match to match so neither side is
+    /// stuck always throwing first: Blue opens with it in 2-player, the human (Red) against the
+    /// CPU.
     pub fn take_starting_hammer(&mut self, mode: Mode) -> Team {
-        if mode.is_two_player() {
-            let h = self.next_2p_hammer;
-            self.next_2p_hammer = h.other();
-            h
+        let next = if mode.is_two_player() {
+            &mut self.next_2p_hammer
         } else {
-            Team::Blue
-        }
+            &mut self.next_1p_hammer
+        };
+        let h = *next;
+        *next = h.other();
+        h
+    }
+
+    /// Peek which team will get Hammer in the next match against the CPU.
+    pub fn upcoming_1p_hammer(&self) -> Team {
+        self.next_1p_hammer
     }
 
     /// Peek which team will get Hammer on the next 2-player rematch.
@@ -300,7 +310,12 @@ mod tests {
     #[test]
     fn single_player_starts_directly_without_handoff() {
         let mut flow = MatchFlow::new();
+        assert_eq!(flow.upcoming_1p_hammer(), Team::Red);
         let sim = CurlingSim::new_with_hammer(flow.take_starting_hammer(Mode::CpuRookie));
+        assert_eq!(sim.hammer, Team::Red, "the human opens the first CPU match with last stone");
+        assert_eq!(sim.current, Team::Blue);
+        assert_eq!(flow.take_starting_hammer(Mode::CpuChampion), Team::Blue, "then it alternates");
+        assert_eq!(flow.upcoming_2p_hammer(), Team::Blue, "2P rotation is tracked separately");
         flow.start_match(Mode::CpuRookie, &sim, 1000.0);
         assert!(!flow.menu_open);
         assert!(flow.has_started);

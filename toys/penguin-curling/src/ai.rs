@@ -76,7 +76,6 @@ pub struct Planner {
     rng: Rng,
     tried: usize,
     best: (f32, Shot),
-    refined: bool,
 }
 
 impl Planner {
@@ -91,12 +90,11 @@ impl Planner {
                 f32::NEG_INFINITY,
                 Shot { aim: 0.0, power: DRAW_POWER, handle: 1.0, sweep_until: Some(HOG_Y) },
             ),
-            refined: false,
         }
     }
 
     pub fn is_done(&self) -> bool {
-        self.tried >= self.skill.candidates() && self.refined
+        self.tried >= self.skill.candidates()
     }
 
     fn candidate(&mut self) -> Shot {
@@ -123,25 +121,23 @@ impl Planner {
     /// Evaluate up to `n` more candidates. Returns `true` once planning is complete.
     pub fn work(&mut self, n: usize) -> bool {
         for _ in 0..n {
-            if self.tried < self.skill.candidates() {
-                let shot = self.candidate();
-                self.tried += 1;
-                let mut value = outcome_of(&self.base, self.team, shot);
-                if self.skill == Skill::Champion && value > self.best.0 {
-                    // Prefer shots that still work when the release is a touch off.
-                    let (da, dp) = self.skill.wobble();
-                    let hi = Shot { aim: shot.aim + da, power: shot.power + dp, ..shot };
-                    let lo = Shot { aim: shot.aim - da, power: shot.power - dp, ..shot };
-                    value = value * 0.5
-                        + outcome_of(&self.base, self.team, hi) * 0.25
-                        + outcome_of(&self.base, self.team, lo) * 0.25;
-                }
-                if value > self.best.0 {
-                    self.best = (value, shot);
-                }
-            } else {
-                self.refined = true;
+            if self.is_done() {
                 break;
+            }
+            let shot = self.candidate();
+            self.tried += 1;
+            let mut value = outcome_of(&self.base, self.team, shot);
+            if self.skill == Skill::Champion && value > self.best.0 {
+                // Prefer shots that still work when the release is a touch off.
+                let (da, dp) = self.skill.wobble();
+                let hi = Shot { aim: shot.aim + da, power: shot.power + dp, ..shot };
+                let lo = Shot { aim: shot.aim - da, power: shot.power - dp, ..shot };
+                value = value * 0.5
+                    + outcome_of(&self.base, self.team, hi) * 0.25
+                    + outcome_of(&self.base, self.team, lo) * 0.25;
+            }
+            if value > self.best.0 {
+                self.best = (value, shot);
             }
         }
         self.is_done()
