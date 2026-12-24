@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
@@ -11,17 +11,26 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::scene;
-use crate::sim::{HeistEvent, HeistSim, Phase, sack_visual_radius};
-use crate::world::{
-    GIFT_STYLES, GiftKind, SNOW_Y, StarKind, altitude_multiplier, altitude_zone_name,
-};
+use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, Phase};
+use crate::world::GIFT_STYLES;
 
-const BEST_KEY: &str = "yeti-heist-sky-best";
-const BEST_ALT_KEY: &str = "yeti-heist-sky-best-alt";
-/// The yeti is drawn larger than life so it reads crisply against the open alpine sky.
-const YETI_SCALE: f32 = 1.5;
-/// Press-and-hold longer than this (ms) releases the rope on button-up; shorter taps toggle.
-const HOLD_RELEASE_MS: f64 = 200.0;
+const BEST_KEY: &str = "yeti-heist-getaway-best";
+const BEST_STASH_KEY: &str = "yeti-heist-getaway-best-stash";
+const RUNS_KEY: &str = "yeti-heist-getaway-runs";
+const YETI_SCALE: f32 = 1.7;
+const SLED_SCALE: f32 = 1.35;
+/// Milliseconds after being buried before a press starts the next run.
+const RETRY_DELAY_MS: f64 = 650.0;
+
+const HUD_HTML: &str = r#"
+<div class="heist-row">
+  <div class="heist-stat"><small>Stashed</small><b id="heist-banked">0</b></div>
+  <div class="heist-stat heist-stat-sack"><small>In the sack</small><b id="heist-sack">0</b></div>
+  <div id="heist-mult" class="heist-mult">×1</div>
+</div>
+<div id="heist-danger" class="heist-track heist-danger"><i id="heist-danger-fill"></i><span id="heist-danger-label">Avalanche</span></div>
+<div class="heist-track heist-leg"><i id="heist-leg-fill"></i><span id="heist-leg-label">Stash cave</span></div>
+"#;
 
 struct SnowParticle {
     pos: Vec3,
@@ -40,7 +49,7 @@ struct Spark {
     spin_phase: f32,
 }
 
-/// A present tumbling out of the sack when the snowplow hits (purely cosmetic).
+/// A loose present: spilled from the sack, or flying into a stash cave.
 struct Debris {
     pos: Vec3,
     vel: Vec3,
@@ -48,6 +57,8 @@ struct Debris {
     style: usize,
     spin: f32,
     ttl: f32,
+    /// Presents being stashed home in on the cave mouth.
+    home: Option<Vec3>,
 }
 
 struct Popup {
@@ -58,12 +69,27 @@ struct Popup {
     max_ttl: f32,
 }
 
+struct Chunk {
+    index: i32,
+    base_y: f32,
+    mesh: GpuMesh,
+}
+
 struct HudRefs {
     pins: Option<HtmlElement>,
     status: Option<HtmlElement>,
     popups: Option<HtmlElement>,
     results: Option<HtmlElement>,
     mute_btn: Option<HtmlElement>,
+    banked: Option<HtmlElement>,
+    sack: Option<HtmlElement>,
+    mult: Option<HtmlElement>,
+    danger: Option<HtmlElement>,
+    danger_fill: Option<HtmlElement>,
+    danger_label: Option<HtmlElement>,
+    leg_fill: Option<HtmlElement>,
+    leg_label: Option<HtmlElement>,
+    coach: Option<HtmlElement>,
 }
 
 const CONFETTI: [[f32; 3]; 5] = [
@@ -73,12 +99,15 @@ const CONFETTI: [[f32; 3]; 5] = [
     [0.42, 0.90, 1.0],
     [1.0, 0.98, 0.92],
 ];
-const AURORA_SPARKS: [[f32; 3]; 3] = [
-    [0.35, 1.0, 0.82],
-    [0.52, 0.86, 1.0],
-    [1.0, 0.92, 0.52],
-];
+const GOLD_SPARKS: [[f32; 3]; 3] = [[1.0, 0.86, 0.30], [1.0, 0.96, 0.62], [1.0, 1.0, 0.92]];
 const SNOW_PUFF: [[f32; 3]; 2] = [[0.95, 0.98, 1.0], [0.78, 0.88, 1.0]];
+const MULT_COLORS: [[f32; 3]; MAX_MULT as usize] = [
+    [0.82, 0.92, 1.0],
+    [0.55, 0.95, 1.0],
+    [0.45, 1.0, 0.70],
+    [1.0, 0.86, 0.35],
+    [1.0, 0.55, 0.85],
+];
 
 struct AppState {
     window: Window,
@@ -88,31 +117,35 @@ struct AppState {
     audio: SynthAudio,
 
     yeti_mesh: GpuMesh,
+    sled_mesh: GpuMesh,
     sack_mesh: GpuMesh,
     rope_mesh: GpuMesh,
-    star_mesh: GpuMesh,
-    boost_star_mesh: GpuMesh,
-    reticle_mesh: GpuMesh,
     gift_meshes: Vec<GpuMesh>,
-    start_peak_mesh: GpuMesh,
-    snow_floor_mesh: GpuMesh,
-    snowplow_mesh: GpuMesh,
-    snowplow_glow_mesh: GpuMesh,
-    headlight_beam_mesh: GpuMesh,
-    clouds_mesh: GpuMesh,
+    gold_gift_mesh: GpuMesh,
+    boulder_mesh: GpuMesh,
+    cave_mesh: GpuMesh,
+    cave_glow_mesh: GpuMesh,
+    workshop_mesh: GpuMesh,
+    workshop_glow_mesh: GpuMesh,
+    marker_mesh: GpuMesh,
+    blob_mesh: GpuMesh,
     aurora_mesh: GpuMesh,
     sky_mesh: GpuMesh,
     mountain_mesh: GpuMesh,
     snow_mesh: GpuMesh,
     spark_mesh: GpuMesh,
+    chunks: Vec<Chunk>,
 
     sim: HeistSim,
     best: Option<u32>,
-    best_alt: Option<u32>,
+    best_stash: Option<u32>,
+    runs_played: u32,
     new_best: bool,
+    /// `?demo` in the URL: the autopilot plays (attract mode / screenshots).
+    demo: bool,
+    /// `?demo=coast`: the autopilot never dives, to show off the avalanche.
+    demo_coast: bool,
     timestep: FixedTimestep,
-    last_tap_ms: f64,
-    hook_press_ms: Option<f64>,
     last_time_ms: Option<f64>,
     over_at_ms: f64,
     time: f32,
@@ -120,23 +153,40 @@ struct AppState {
     cam_x: f32,
     cam_y: f32,
     cam_shake: f32,
-    yeti_angle: f32,
-    hook_flash: f32,
     cam_zoom: f32,
     fov_kick: f32,
+    cam_frac: f32,
+    cam_ahead: f32,
+    origin: Vec3,
+    sled_angle: f32,
+    tumble_spin: f32,
     wobble: f32,
     wobble_v: f32,
-    streak_timer: f32,
-    plow_spray_timer: f32,
+    sack_pos: Vec2,
+    sack_vel: Vec2,
+    sack_r: f32,
+    spray_timer: f32,
+    ava_spray_timer: f32,
+    collect_chain: u32,
+    collect_timer: f32,
+    cheer: f32,
+    flash: f32,
     snow: Vec<SnowParticle>,
     sparks: Vec<Spark>,
     debris: Vec<Debris>,
     popups: Vec<Popup>,
     fx_rng: Rng,
 
-    last_hud_pins: String,
-    last_hud_status: String,
+    last_pins: String,
+    last_status: String,
     last_popups_html: String,
+    last_banked: u32,
+    last_sack: u32,
+    last_mult: u32,
+    last_leg_label: String,
+    last_coach: &'static str,
+    last_danger_close: bool,
+    last_danger_label: String,
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -146,6 +196,22 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
         a[1] + (b[1] - a[1]) * t,
         a[2] + (b[2] - a[2]) * t,
     ]
+}
+
+fn fmt_n(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn sack_radius(count: u32) -> f32 {
+    (0.42 + 0.085 * (count as f32).sqrt()).min(1.25)
 }
 
 impl AppState {
@@ -159,19 +225,48 @@ impl AppState {
                 .and_then(|e| e.dyn_into::<HtmlElement>().ok())
         };
 
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            popups: get_el("hud-bubbles"),
-            results: get_el("hud-scoreboard"),
-            mute_btn: get_el("btn-mute"),
-        };
+        if let Some(body) = document.body() {
+            body.set_class_name("toy-page toy-heist-hud");
+            for (id, class) in [("heist-hud", "heist-hud"), ("heist-coach", "heist-coach")] {
+                if document.get_element_by_id(id).is_none() {
+                    if let Ok(el) = document.create_element("div") {
+                        el.set_id(id);
+                        el.set_class_name(class);
+                        let _ = el.set_attribute("aria-hidden", "true");
+                        if id == "heist-hud" {
+                            el.set_inner_html(HUD_HTML);
+                        }
+                        let _ = body.append_child(&el);
+                    }
+                }
+            }
+        }
         if let Some(reset_btn) = get_el("btn-reset") {
             reset_btn.set_text_content(Some("Restart"));
         }
         if let Some(alley_btn) = get_el("btn-alley") {
             let _ = alley_btn.set_attribute("style", "display:none");
         }
+        if let Some(meter) = get_el("hud-meter") {
+            meter.set_hidden(true);
+        }
+
+        let hud = HudRefs {
+            pins: get_el("hud-pins"),
+            status: get_el("hud-status"),
+            popups: get_el("hud-bubbles"),
+            results: get_el("hud-scoreboard"),
+            mute_btn: get_el("btn-mute"),
+            banked: get_el("heist-banked"),
+            sack: get_el("heist-sack"),
+            mult: get_el("heist-mult"),
+            danger: get_el("heist-danger"),
+            danger_fill: get_el("heist-danger-fill"),
+            danger_label: get_el("heist-danger-label"),
+            leg_fill: get_el("heist-leg-fill"),
+            leg_label: get_el("heist-leg-label"),
+            coach: get_el("heist-coach"),
+        };
         if let Some(results) = &hud.results {
             let _ = results.set_attribute("aria-label", "Heist results");
         }
@@ -184,96 +279,139 @@ impl AppState {
         }
 
         let mut snow_rng = Rng::new(2026_1224);
-        let mut snow = Vec::with_capacity(180);
-        for _ in 0..180 {
+        let mut snow = Vec::with_capacity(170);
+        for _ in 0..170 {
             snow.push(SnowParticle {
                 pos: Vec3::new(
-                    snow_rng.range_f32(-34.0, 34.0),
-                    snow_rng.range_f32(1.0, 36.0),
-                    snow_rng.range_f32(-10.0, 10.0),
+                    snow_rng.range_f32(-38.0, 38.0),
+                    snow_rng.range_f32(-22.0, 22.0),
+                    snow_rng.range_f32(-12.0, 8.0),
                 ),
                 fall_speed: snow_rng.range_f32(0.8, 2.0),
                 drift_phase: snow_rng.range_f32(0.0, TAU),
             });
         }
 
-        let seed = seed_from_clock(&window);
-        let sim = HeistSim::new(seed);
+        let sim = HeistSim::new(seed_from_clock(&window));
         let best = load_u32(&window, BEST_KEY);
-        let best_alt = load_u32(&window, BEST_ALT_KEY);
+        let best_stash = load_u32(&window, BEST_STASH_KEY);
+        let runs_played = load_u32(&window, RUNS_KEY).unwrap_or(0);
+
+        let demo = document
+            .url()
+            .map(|u| u.contains("?demo"))
+            .unwrap_or(false);
+
+        let demo_coast = document
+            .url()
+            .map(|u| u.contains("?demo=coast"))
+            .unwrap_or(false);
+
+        let mut rope = engine::mesh::MeshBuilder::new();
+        rope.add_box(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.09, 0.09), [1.0, 1.0, 1.0]);
 
         Ok(Self {
             yeti_mesh: renderer.upload_mesh(&scene::build_yeti())?,
+            sled_mesh: renderer.upload_mesh(&scene::build_sled())?,
             sack_mesh: renderer.upload_mesh(&scene::build_sack())?,
-            rope_mesh: renderer.upload_mesh(&scene::build_rope())?,
-            star_mesh: renderer.upload_mesh(&scene::build_star())?,
-            boost_star_mesh: renderer.upload_mesh(&scene::build_boost_star())?,
-            reticle_mesh: renderer.upload_mesh(&scene::build_reticle())?,
-            start_peak_mesh: renderer.upload_mesh(&scene::build_start_peak())?,
-            snow_floor_mesh: renderer.upload_mesh(&scene::build_snow_floor())?,
-            snowplow_mesh: renderer.upload_mesh(&scene::build_snowplow())?,
-            snowplow_glow_mesh: renderer.upload_mesh(&scene::build_snowplow_glow())?,
-            headlight_beam_mesh: renderer.upload_mesh(&scene::build_headlight_beam())?,
-            clouds_mesh: renderer.upload_mesh(&scene::build_clouds())?,
+            rope_mesh: renderer.upload_mesh(&rope.build())?,
+            gold_gift_mesh: renderer.upload_mesh(&scene::build_gold_gift())?,
+            boulder_mesh: renderer.upload_mesh(&scene::build_boulder())?,
+            cave_mesh: renderer.upload_mesh(&scene::build_cave())?,
+            cave_glow_mesh: renderer.upload_mesh(&scene::build_cave_glow())?,
+            workshop_mesh: renderer.upload_mesh(&scene::build_workshop())?,
+            workshop_glow_mesh: renderer.upload_mesh(&scene::build_workshop_glow())?,
+            marker_mesh: renderer.upload_mesh(&scene::build_marker())?,
+            blob_mesh: renderer.upload_mesh(&scene::build_blob())?,
             aurora_mesh: renderer.upload_mesh(&scene::build_aurora())?,
             sky_mesh: renderer.upload_mesh(&scene::build_sky())?,
             mountain_mesh: renderer.upload_mesh(&scene::build_mountains())?,
             snow_mesh: renderer.upload_mesh(&scene::build_snowflake())?,
             spark_mesh: renderer.upload_mesh(&scene::build_spark())?,
+            chunks: Vec::new(),
             window,
             canvas,
             hud,
             renderer,
             audio: SynthAudio::new(),
             gift_meshes,
-            cam_x: sim.yeti.pos.x + 8.0,
-            cam_y: sim.yeti.pos.y + 4.0,
+            cam_x: sim.pos.x + 6.0,
+            cam_y: sim.pos.y + 3.0,
+            sack_pos: sim.pos + Vec2::new(-1.6, 0.6),
             sim,
             best,
-            best_alt,
+            best_stash,
+            runs_played,
             new_best: false,
+            demo,
+            demo_coast,
             timestep: FixedTimestep::new(1.0 / 120.0),
-            last_tap_ms: -1000.0,
-            hook_press_ms: None,
             last_time_ms: None,
             over_at_ms: 0.0,
             time: 0.0,
             cam_shake: 0.0,
-            yeti_angle: 0.0,
-            hook_flash: 0.0,
             cam_zoom: 0.0,
             fov_kick: 0.0,
+            cam_frac: 0.36,
+            cam_ahead: 20.0,
+            origin: Vec3::ZERO,
+            sled_angle: 0.0,
+            tumble_spin: 0.0,
             wobble: 0.0,
             wobble_v: 0.0,
-            streak_timer: 0.0,
-            plow_spray_timer: 0.0,
+            sack_vel: Vec2::ZERO,
+            sack_r: sack_radius(0),
+            spray_timer: 0.0,
+            ava_spray_timer: 0.0,
+            collect_chain: 0,
+            collect_timer: 0.0,
+            cheer: 0.0,
+            flash: 0.0,
             snow,
-            sparks: Vec::with_capacity(260),
+            sparks: Vec::with_capacity(300),
             debris: Vec::new(),
             popups: Vec::new(),
             fx_rng: Rng::new(2026_777),
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
+            last_pins: String::new(),
+            last_status: "\u{0}".to_string(),
             last_popups_html: String::new(),
+            last_banked: u32::MAX,
+            last_sack: u32::MAX,
+            last_mult: 0,
+            last_leg_label: String::new(),
+            last_coach: "",
+            last_danger_close: false,
+            last_danger_label: String::new(),
         })
     }
 
     fn restart(&mut self) {
         self.sim = HeistSim::new(seed_from_clock(&self.window));
-        self.cam_x = self.sim.yeti.pos.x + 8.0;
-        self.cam_y = self.sim.yeti.pos.y + 4.0;
+        for c in self.chunks.drain(..) {
+            self.renderer.delete_mesh(c.mesh);
+        }
+        self.cam_x = self.sim.pos.x + 6.0;
+        self.cam_y = self.sim.pos.y + 3.0;
         self.cam_shake = 0.0;
-        self.yeti_angle = 0.0;
         self.cam_zoom = 0.0;
         self.fov_kick = 0.0;
+        self.cam_frac = 0.36;
+        self.cam_ahead = 20.0;
+        self.sled_angle = 0.0;
+        self.tumble_spin = 0.0;
         self.wobble = 0.0;
         self.wobble_v = 0.0;
-        self.hook_press_ms = None;
+        self.sack_pos = self.sim.pos + Vec2::new(-1.6, 0.6);
+        self.sack_vel = Vec2::ZERO;
+        self.sack_r = sack_radius(0);
         self.new_best = false;
+        self.cheer = 0.0;
+        self.flash = 0.0;
         self.sparks.clear();
         self.debris.clear();
         self.popups.clear();
         self.timestep.reset();
+        self.audio.set_roll_rumble(0.0, false);
         if let Some(el) = &self.hud.results {
             el.set_inner_html("");
         }
@@ -287,89 +425,65 @@ impl AppState {
     }
 
     fn handle_primary_down(&mut self, now_ms: f64) {
-        if now_ms - self.last_tap_ms < 55.0 {
-            return;
-        }
-        self.last_tap_ms = now_ms;
         self.audio.unlock();
-
-        match self.sim.phase {
-            Phase::Ready | Phase::Playing => {
-                if self.sim.rope.is_some() {
-                    self.hook_press_ms = None;
-                    self.sim.release();
-                } else if self.sim.hook() {
-                    self.hook_press_ms = Some(now_ms);
-                }
+        if self.sim.phase == Phase::Buried {
+            if now_ms - self.over_at_ms < RETRY_DELAY_MS {
+                return;
             }
-            Phase::Stuck => {}
-            Phase::Over => {
-                if now_ms - self.over_at_ms > 850.0 {
-                    self.restart();
-                    self.audio.play_meter_lock(0);
-                }
-            }
+            // Instant retry: the same press that dismisses the results starts the next run.
+            self.restart();
         }
+        self.sim.set_hold(true);
     }
 
-    fn handle_primary_up(&mut self, now_ms: f64) {
-        if let Some(press_ms) = self.hook_press_ms.take() {
-            if now_ms - press_ms >= HOLD_RELEASE_MS
-                && self.sim.phase == Phase::Playing
-                && self.sim.rope.is_some()
-            {
-                self.sim.release();
-            }
-        }
+    fn handle_primary_up(&mut self) {
+        self.sim.set_hold(false);
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        if ev.repeat() {
-            return;
-        }
         match ev.key().as_str() {
-            " " | "Enter" | "ArrowUp" | "ArrowDown" => {
+            " " | "Enter" | "ArrowDown" | "ArrowUp" => {
                 ev.prevent_default();
-                self.handle_primary_down(now_ms);
+                if !ev.repeat() {
+                    self.handle_primary_down(now_ms);
+                }
             }
-            "r" | "R" => self.restart(),
-            "m" | "M" => self.toggle_mute(),
+            "r" | "R" if !ev.repeat() => self.restart(),
+            "m" | "M" if !ev.repeat() => self.toggle_mute(),
             _ => {}
         }
     }
 
-    fn on_key_up(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        match ev.key().as_str() {
-            " " | "Enter" | "ArrowUp" | "ArrowDown" => {
-                self.handle_primary_up(now_ms);
-            }
-            _ => {}
+    fn on_key_up(&mut self, ev: &KeyboardEvent) {
+        if matches!(ev.key().as_str(), " " | "Enter" | "ArrowDown" | "ArrowUp") {
+            self.handle_primary_up();
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_sparks(
         &mut self,
         origin: Vec3,
         count: usize,
         palette: &[[f32; 3]],
         speed: f32,
-        up_bias: f32,
+        bias: Vec3,
         gravity: f32,
     ) {
         for i in 0..count {
-            if self.sparks.len() >= 280 {
+            if self.sparks.len() >= 320 {
                 self.sparks.remove(0);
             }
             let ang = self.fx_rng.range_f32(0.0, TAU);
             let spd = self.fx_rng.range_f32(0.35, 1.0) * speed;
-            let life = self.fx_rng.range_f32(0.45, 1.15);
+            let life = self.fx_rng.range_f32(0.4, 1.05);
             self.sparks.push(Spark {
                 pos: origin,
                 vel: Vec3::new(
                     ang.cos() * spd,
-                    ang.sin().abs() * spd + up_bias,
+                    ang.sin().abs() * spd,
                     self.fx_rng.range_f32(-1.0, 1.0) * spd * 0.5,
-                ),
+                ) + bias,
                 color: palette[i % palette.len()],
                 scale: self.fx_rng.range_f32(0.65, 1.45),
                 ttl: life,
@@ -380,35 +494,57 @@ impl AppState {
         }
     }
 
-    fn spawn_debris(&mut self, origin: Vec2, count: usize) {
-        let kinds = [GiftKind::Small, GiftKind::Medium, GiftKind::Big];
-        for i in 0..count.min(18) {
-            if self.debris.len() >= 40 {
+    fn spawn_spill(&mut self, origin: Vec2, count: usize, carry: Vec2) {
+        for _ in 0..count.min(16) {
+            if self.debris.len() >= 48 {
                 self.debris.remove(0);
             }
-            let kind = kinds[i % kinds.len()];
             let vel = Vec3::new(
-                self.fx_rng.range_f32(4.0, 18.0),
-                self.fx_rng.range_f32(6.0, 14.0),
-                self.fx_rng.range_f32(-2.5, 4.0),
+                carry.x * 0.5 + self.fx_rng.range_f32(-7.0, 5.0),
+                self.fx_rng.range_f32(6.0, 15.0),
+                self.fx_rng.range_f32(-2.5, 1.2),
             );
             self.debris.push(Debris {
-                pos: Vec3::new(origin.x, origin.y + 0.5, 0.2),
+                pos: Vec3::new(origin.x, origin.y + 1.0, -0.2),
                 vel,
-                radius: kind.radius() * 0.85,
+                radius: self.fx_rng.range_f32(0.38, 0.6),
                 style: (self.fx_rng.next_u64() % GIFT_STYLES as u64) as usize,
                 spin: self.fx_rng.range_f32(-10.0, 10.0),
-                ttl: 3.2,
+                ttl: 3.0,
+                home: None,
             });
         }
     }
 
-    fn push_popup(&mut self, pos: Vec3, html: String, class: &'static str, ttl: f32) {
-        if self.popups.len() >= 8 {
+    fn spawn_stash_toss(&mut self, cave: Vec2, count: usize) {
+        let home = Vec3::new(cave.x, cave.y + 1.4, -4.0);
+        for i in 0..count.min(18) {
+            if self.debris.len() >= 48 {
+                self.debris.remove(0);
+            }
+            let from = self.sack_pos;
+            self.debris.push(Debris {
+                pos: Vec3::new(from.x, from.y + 0.4, -0.3),
+                vel: Vec3::new(
+                    self.fx_rng.range_f32(4.0, 14.0),
+                    self.fx_rng.range_f32(9.0, 17.0),
+                    self.fx_rng.range_f32(-3.0, 0.0),
+                ),
+                radius: self.fx_rng.range_f32(0.36, 0.55),
+                style: (self.fx_rng.next_u64() % GIFT_STYLES as u64) as usize,
+                spin: self.fx_rng.range_f32(-9.0, 9.0),
+                ttl: 0.55 + i as f32 * 0.045,
+                home: Some(home),
+            });
+        }
+    }
+
+    fn push_popup(&mut self, pos: Vec2, html: String, class: &'static str, ttl: f32) {
+        if self.popups.len() >= 9 {
             self.popups.remove(0);
         }
         self.popups.push(Popup {
-            pos,
+            pos: Vec3::new(pos.x, pos.y, 0.0),
             html,
             class,
             ttl,
@@ -419,179 +555,196 @@ impl AppState {
     fn handle_events(&mut self, now_ms: f64) {
         for ev in self.sim.drain_events() {
             match ev {
-                HeistEvent::Hooked {
-                    anchor,
-                    kind,
-                    stretch,
-                } => {
-                    self.audio.play_meter_lock(if kind == StarKind::Boost { 2 } else { 1 });
-                    if stretch > 1.2 || kind == StarKind::Boost {
-                        self.audio
-                            .play_bumper_boing((stretch / 6.0).clamp(0.3, 1.0));
-                    }
-                    self.hook_flash = 1.0;
-                    self.wobble_v += 2.6 + stretch * 0.7;
-                    let pal: &[[f32; 3]] = if kind == StarKind::Boost {
-                        &AURORA_SPARKS
-                    } else {
-                        &[[1.0, 0.92, 0.50], [1.0, 1.0, 0.92]]
-                    };
-                    self.spawn_sparks(
-                        Vec3::new(anchor.x, anchor.y, 0.0),
-                        10 + (stretch * 2.0) as usize,
-                        pal,
-                        3.4,
-                        0.5,
-                        4.0,
-                    );
-                }
-                HeistEvent::Released {
-                    flow,
-                    speed,
-                    boosted,
-                    vertical,
-                } => {
-                    self.audio.play_boost_whoosh();
-                    if flow > 0 {
-                        self.audio.play_ramp_launch();
-                        if boosted {
-                            self.audio.play_catapult_launch();
-                        }
-                        self.wobble_v += if boosted { 5.8 } else { 4.2 };
-                        self.fov_kick = (self.fov_kick + if boosted { 0.9 } else { 0.6 }).min(1.1);
-                        let p = Vec3::new(self.sim.yeti.pos.x, self.sim.yeti.pos.y, 0.0);
-                        self.spawn_sparks(
-                            p,
-                            12 + (flow as usize * 3).min(20),
-                            if boosted {
-                                &AURORA_SPARKS
-                            } else {
-                                &[[0.6, 0.95, 1.0], [1.0, 1.0, 1.0], [1.0, 0.9, 0.5]]
-                            },
-                            5.8,
-                            0.7,
-                            2.5,
-                        );
-                        let label = if boosted {
-                            format!("Comet Boost ×{flow}!")
-                        } else if vertical {
-                            format!("Sky Launch ×{flow}!")
-                        } else {
-                            match flow {
-                                1 => "Fling!".to_string(),
-                                2 => "Double fling!".to_string(),
-                                n => format!("Fling ×{n}!"),
-                            }
-                        };
-                        self.push_popup(
-                            p + Vec3::Y * 1.8,
-                            format!("{label}<small>{speed:.0} m/s</small>"),
-                            if boosted || flow >= 3 {
-                                "score-pop tone-big"
-                            } else {
-                                "score-pop"
-                            },
-                            0.95,
-                        );
-                    }
-                }
-                HeistEvent::RopeSnapped { anchor } => {
-                    self.audio.play_wood_thump(0.5);
-                    self.spawn_sparks(
-                        Vec3::new(anchor.x, anchor.y, 0.0),
-                        14,
-                        &[[1.0, 0.45, 0.2], [1.0, 0.85, 0.35]],
-                        4.2,
-                        0.4,
-                        6.0,
-                    );
+                HeistEvent::Started => {
+                    self.audio.play_ramp_launch();
+                    self.audio.play_elf_panic(0.4);
+                    self.runs_played += 1;
+                    save_u32(&self.window, RUNS_KEY, self.runs_played);
+                    let p = self.sim.pos;
                     self.push_popup(
-                        Vec3::new(anchor.x, anchor.y + 1.0, 0.0),
-                        "Star fizzled!".to_string(),
+                        p + Vec2::new(-5.0, 7.0),
+                        "THIEF!<small>The alarm shook the mountain loose…</small>".to_string(),
                         "score-pop tone-miss",
-                        1.0,
+                        1.8,
                     );
                 }
-                HeistEvent::Whiff => self.audio.play_meter_lock(0),
+                HeistEvent::Launched { pos, speed } => {
+                    self.audio.play_boost_whoosh();
+                    self.wobble_v += 3.0;
+                    if speed > 22.0 {
+                        self.fov_kick = (self.fov_kick + 0.4).min(1.0);
+                    }
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y + 0.2, 0.0),
+                        8,
+                        &SNOW_PUFF,
+                        3.5,
+                        Vec3::new(speed * 0.3, 2.0, 0.0),
+                        9.0,
+                    );
+                }
+                HeistEvent::Landed {
+                    pos,
+                    kind,
+                    mult,
+                    speed,
+                    air_time,
+                    air_bonus,
+                } => {
+                    let p3 = Vec3::new(pos.x, pos.y + 0.2, 0.0);
+                    match kind {
+                        Landing::Slick => {
+                            self.audio.play_meter_lock(2);
+                            self.audio.play_chimney_chime(mult.min(7), mult >= MAX_MULT);
+                            self.wobble_v -= 4.0;
+                            self.fov_kick = (self.fov_kick + 0.5).min(1.0);
+                            self.flash = 1.0;
+                            let col = MULT_COLORS[(mult as usize - 1).min(MULT_COLORS.len() - 1)];
+                            self.spawn_sparks(
+                                p3,
+                                16,
+                                &[col, [1.0, 1.0, 1.0]],
+                                5.0,
+                                Vec3::new(speed * 0.45, 1.5, 0.0),
+                                6.0,
+                            );
+                            let label = if mult >= MAX_MULT {
+                                format!("SLICK! ×{mult} MAX")
+                            } else {
+                                format!("SLICK! ×{mult}")
+                            };
+                            let bonus = if air_bonus > 0 {
+                                format!("<small>{air_time:.1}s air +{air_bonus}</small>")
+                            } else {
+                                String::new()
+                            };
+                            self.push_popup(
+                                pos + Vec2::Y * 3.2,
+                                format!("{label}{bonus}"),
+                                "score-pop tone-big",
+                                1.0,
+                            );
+                        }
+                        Landing::Soft => {
+                            self.audio.play_snow_plop();
+                            self.spawn_sparks(p3, 6, &SNOW_PUFF, 3.0, Vec3::Y, 9.0);
+                        }
+                        Landing::Bump => {
+                            self.audio.play_snow_plop();
+                            self.wobble_v -= 4.0;
+                            self.spawn_sparks(p3, 10, &SNOW_PUFF, 4.0, Vec3::Y * 2.0, 11.0);
+                        }
+                        Landing::Thud => {
+                            self.audio.play_snow_plop();
+                            self.audio.play_wood_thump(0.35);
+                            self.wobble_v -= 6.0;
+                            self.cam_shake = self.cam_shake.max(0.08);
+                            self.spawn_sparks(p3, 14, &SNOW_PUFF, 5.0, Vec3::Y * 2.0, 11.0);
+                            self.push_popup(
+                                pos + Vec2::Y * 3.0,
+                                format!("BELLY FLOP!<small>dived onto the flat • multiplier ×{mult}</small>"),
+                                "score-pop tone-miss",
+                                0.9,
+                            );
+                        }
+                        Landing::Wipeout => {
+                            self.audio.play_wood_thump(0.95);
+                            self.audio.play_snow_plop();
+                            self.audio.play_elf_panic(-0.6);
+                            self.cam_shake = 0.3;
+                            self.tumble_spin = TAU;
+                            self.spawn_sparks(p3, 30, &SNOW_PUFF, 8.0, Vec3::Y * 3.0, 12.0);
+                            self.push_popup(
+                                pos + Vec2::Y * 3.4,
+                                "WIPEOUT!<small>dived into the uphill • avalanche gaining!</small>".to_string(),
+                                "score-pop tone-miss tone-bad",
+                                1.3,
+                            );
+                        }
+                    }
+                }
                 HeistEvent::Collected {
                     pos,
-                    kind,
+                    gold,
                     points,
-                    mult,
-                    combo,
                     ..
                 } => {
-                    let p = Vec3::new(pos.x, pos.y, 0.0);
-                    self.audio.play_chimney_chime(
-                        combo.saturating_sub(1).min(7),
-                        kind == GiftKind::Big || mult >= 3,
-                    );
-                    let count = match kind {
-                        GiftKind::Small => 8,
-                        GiftKind::Medium => 14,
-                        GiftKind::Big => 24,
-                    };
-                    self.spawn_sparks(p, count, &CONFETTI, 4.5, 2.0, 7.5);
-                    let class = if kind == GiftKind::Big || mult >= 4 {
-                        "score-pop tone-big"
+                    self.collect_chain = if self.collect_timer > 0.0 {
+                        (self.collect_chain + 1).min(7)
                     } else {
-                        "score-pop"
+                        0
                     };
-                    let detail = if combo >= 4 {
-                        format!("<small>×{mult} sky • stream {combo}!</small>")
-                    } else if mult >= 2 {
-                        format!("<small>×{mult} sky</small>")
+                    self.collect_timer = 0.7;
+                    self.audio.play_chimney_chime(self.collect_chain, gold);
+                    let p3 = Vec3::new(pos.x, pos.y, 0.0);
+                    if gold {
+                        self.spawn_sparks(p3, 22, &GOLD_SPARKS, 6.0, Vec3::Y * 2.0, 7.0);
+                        self.push_popup(
+                            pos + Vec2::Y,
+                            format!("+{points}<small>golden present!</small>"),
+                            "score-pop tone-big",
+                            1.0,
+                        );
                     } else {
-                        String::new()
-                    };
-                    self.push_popup(p + Vec3::Y * 0.7, format!("+{points}{detail}"), class, 0.95);
+                        self.spawn_sparks(p3, 7, &CONFETTI, 4.0, Vec3::Y * 1.5, 7.5);
+                    }
                 }
-                HeistEvent::ZoneReached {
+                HeistEvent::Spilled { pos, count, points } => {
+                    self.audio.play_gift_drop();
+                    let carry = self.sim.vel;
+                    self.spawn_spill(pos, count as usize, carry);
+                    self.push_popup(
+                        pos + Vec2::new(-1.0, 5.2),
+                        format!("−{}<small>{count} presents spilled!</small>", fmt_n(points)),
+                        "score-pop tone-miss tone-bad",
+                        1.4,
+                    );
+                }
+                HeistEvent::Stashed {
+                    number,
                     pos,
-                    mult,
-                    name,
+                    loot,
                     bonus,
+                    count,
                 } => {
-                    let p = Vec3::new(pos.x, pos.y, 0.0);
                     self.audio.play_fanfare(FanfareKind::Spare);
-                    self.spawn_sparks(p, 28, &AURORA_SPARKS, 7.0, 2.5, 2.5);
-                    self.fov_kick = 0.8;
+                    self.audio.play_elf_giggle(0.5);
+                    self.cheer = 2.2;
+                    self.flash = 1.0;
+                    self.fov_kick = 1.0;
+                    self.spawn_stash_toss(pos, (count as usize).max(3));
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y + 3.0, -1.0),
+                        40,
+                        &CONFETTI,
+                        9.0,
+                        Vec3::Y * 5.0,
+                        8.0,
+                    );
                     self.push_popup(
-                        p + Vec3::Y * 2.4,
-                        format!("{name}! ×{mult}<small>+{bonus} altitude bonus</small>"),
+                        pos + Vec2::new(2.0, 8.0),
+                        format!(
+                            "STASH {number}! +{}<small>sack {} + cave bonus {bonus} • avalanche held up!</small>",
+                            fmt_n(loot + bonus),
+                            fmt_n(loot),
+                        ),
                         "score-pop tone-big",
-                        1.6,
+                        2.2,
                     );
                 }
-                HeistEvent::StuckInSnow { pos } => {
-                    self.hook_press_ms = None;
-                    let p = Vec3::new(pos.x, pos.y + 0.3, 0.0);
-                    self.audio.play_snow_plop();
-                    self.audio.play_wood_thump(0.85);
-                    self.audio.play_elf_panic(-0.8);
-                    self.spawn_sparks(p, 26, &SNOW_PUFF, 6.0, 3.2, 12.0);
-                    self.cam_shake = 0.22;
-                    self.push_popup(
-                        p + Vec3::Y * 2.1,
-                        "Stuck in the snow!<small>Uh oh — incoming plow!</small>".to_string(),
-                        "score-pop tone-miss",
-                        1.3,
-                    );
-                }
-                HeistEvent::RunOver { pos } => {
+                HeistEvent::Buried { pos, lost } => {
                     self.over_at_ms = now_ms;
-                    let score = self.sim.score;
-                    let alt = self.sim.max_altitude.round() as u32;
+                    let score = self.sim.banked;
                     self.new_best = score > 0 && self.best.map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best = Some(score);
                         save_u32(&self.window, BEST_KEY, score);
                     }
-                    if self.best_alt.map(|a| alt > a).unwrap_or(true) {
-                        self.best_alt = Some(alt);
-                        save_u32(&self.window, BEST_ALT_KEY, alt);
+                    let stashes = self.sim.stashes_reached;
+                    if self.best_stash.map(|b| stashes > b).unwrap_or(stashes > 0) {
+                        self.best_stash = Some(stashes);
+                        save_u32(&self.window, BEST_STASH_KEY, stashes);
                     }
-
                     self.audio.play_explosion();
                     self.audio.play_elf_panic(-0.4);
                     self.audio.play_fanfare(if self.new_best {
@@ -599,48 +752,96 @@ impl AppState {
                     } else {
                         FanfareKind::Gutter
                     });
-
-                    let p = Vec3::new(pos.x, pos.y + 0.5, 0.0);
-                    self.spawn_sparks(p, 38, &SNOW_PUFF, 9.0, 5.5, 11.0);
-                    self.spawn_sparks(p + Vec3::Y * 0.5, 22, &CONFETTI, 7.5, 5.0, 9.0);
-                    self.spawn_debris(pos, (self.sim.gifts_collected as usize).clamp(4, 16));
-                    self.cam_shake = 0.34;
-                    self.push_popup(
-                        p + Vec3::new(3.0, 2.8, 0.0),
-                        "PLOWED!<small>Snowplowed!</small>".to_string(),
-                        "score-pop tone-miss",
-                        1.5,
-                    );
-                    self.show_results();
+                    self.audio.set_roll_rumble(0.0, false);
+                    let p3 = Vec3::new(pos.x, pos.y + 1.0, 0.0);
+                    self.spawn_sparks(p3, 46, &SNOW_PUFF, 10.0, Vec3::new(6.0, 5.0, 0.0), 11.0);
+                    let sack_count = self.sim.sack_count as usize;
+                    if sack_count > 0 {
+                        self.spawn_spill(pos, sack_count, Vec2::new(22.0, 0.0));
+                    }
+                    self.cam_shake = 0.4;
+                    self.show_results(lost);
                 }
             }
         }
     }
 
-    fn show_results(&self) {
+    fn show_results(&self, lost: u32) {
         let Some(el) = &self.hud.results else { return };
-        let zone = altitude_zone_name(self.sim.max_altitude);
+        let sim = &self.sim;
+        let headline = match sim.stashes_reached {
+            0 => "Buried before the first cave!".to_string(),
+            1 => "Buried after 1 stash".to_string(),
+            n => format!("Buried after {n} stashes"),
+        };
         let best_line = if self.new_best {
-            "<div class=\"result-new\">New best sky heist!</div>".to_string()
+            "<div class=\"result-new\">New best heist!</div>".to_string()
         } else {
             match self.best {
-                Some(b) => format!("<div>Best score: {b} • Best peak: {} m</div>", self.best_alt.unwrap_or(0)),
+                Some(b) => format!("<div>Best: {} stashed</div>", fmt_n(b)),
                 None => String::new(),
             }
         };
+        let lost_line = if lost > 0 {
+            format!(
+                "<div class=\"result-lost\">{} still in the sack — lost under the snow</div>",
+                fmt_n(lost)
+            )
+        } else {
+            String::new()
+        };
+        let tip = if sim.stashes_reached == 0 && sim.slicks == 0 {
+            "<div class=\"result-tip\">Tip: HOLD down the slopes, LET GO up the hills.</div>"
+        } else if sim.wipeouts >= 3 {
+            "<div class=\"result-tip\">Tip: wipeouts only happen when you dive onto red snow. Aim for the green.</div>"
+        } else if sim.slicks < 6 {
+            "<div class=\"result-tip\">Tip: float, then dive so the marker lands on green snow — longer flights, bigger SLICK.</div>"
+        } else {
+            ""
+        };
         el.set_inner_html(&format!(
-            "<div class=\"result-card\"><div>Stuck in the snow — plowed flat by the North Pole Snowplow!</div>\
-             <div class=\"result-score\">Score {} • Peak {:.0} m ({zone})</div>\
-             {best_line}\
-             <div>Top speed {:.0} m/s • {} presents snatched • {:.0} m soared</div>\
-             <div>Best fling streak {}</div></div>",
-            self.sim.score,
-            self.sim.max_altitude,
-            self.sim.top_speed,
-            self.sim.gifts_collected,
-            self.sim.distance.max(0.0),
-            self.sim.best_flow,
+            "<div class=\"result-card\"><div>{headline}</div>\
+             <div class=\"result-score\">{} stashed</div>\
+             {lost_line}{best_line}\
+             <div>{:.0} m • {} slick landings (best streak {}) • {} wipeouts • top {:.0} m/s</div>\
+             {tip}<div class=\"result-again\">Press to go again</div></div>",
+            fmt_n(sim.banked),
+            sim.distance.max(0.0),
+            sim.slicks,
+            sim.best_streak,
+            sim.wipeouts,
+            sim.top_speed,
         ));
+    }
+
+    fn coach_prompt(&self) -> &'static str {
+        let sim = &self.sim;
+        if sim.phase != Phase::Playing {
+            return "";
+        }
+        // Coach beginners, and anyone who is wiping out more than landing slick.
+        let struggling = sim.wipeouts >= 2 && sim.wipeouts > sim.slicks;
+        let learning = (self.runs_played <= 3 && sim.stashes_reached < 2)
+            || (sim.stashes_reached == 0 && sim.slicks < 3);
+        if !learning && !struggling {
+            return "";
+        }
+        if sim.grounded {
+            let slope = sim.world.slope(sim.pos.x);
+            if slope < -0.08 && !sim.hold {
+                "HOLD<small>dive down the slope</small>"
+            } else if slope > 0.08 && sim.hold {
+                "LET GO<small>soar off the hill</small>"
+            } else {
+                ""
+            }
+        } else {
+            match sim.dive_forecast().map(|f| f.kind) {
+                Some(Landing::Slick) if !sim.hold => "HOLD<small>marker on green snow — dive!</small>",
+                Some(Landing::Wipeout) if sim.hold => "LET GO<small>red marker — don't dive!</small>",
+                _ => "",
+            }
+        }
     }
 
     fn frame(&mut self, now_ms: f64) {
@@ -651,106 +852,160 @@ impl AppState {
         self.last_time_ms = Some(now_ms);
         self.time += raw_dt;
 
+        if self.demo {
+            match self.sim.phase {
+                Phase::Ready => self.sim.set_hold(true),
+                Phase::Playing => {
+                    let hold = !self.demo_coast && self.sim.autopilot_hold();
+                    self.sim.set_hold(hold);
+                }
+                Phase::Buried => {
+                    if now_ms - self.over_at_ms > 2500.0 {
+                        self.restart();
+                    }
+                }
+            }
+        }
         let sim = &mut self.sim;
         self.timestep.advance(raw_dt, |dt| sim.step(dt));
         self.handle_events(now_ms);
 
-        // Yeti orientation & slapstick poses
-        match self.sim.phase {
-            Phase::Ready => {
-                self.yeti_angle = 0.0;
-            }
-            Phase::Playing => {
-                let target_angle = match self.sim.rope {
-                    Some(r) => {
-                        let up = r.anchor - self.sim.yeti.pos;
-                        up.y.atan2(up.x) - FRAC_PI_2
-                    }
-                    None => (-self.sim.yeti.vel.x * 0.025).clamp(-0.75, 0.75),
-                };
-                let k = (1.0 - (-12.0 * raw_dt).exp()).clamp(0.0, 1.0);
-                self.yeti_angle += (target_angle - self.yeti_angle) * k;
-            }
-            Phase::Stuck => {
-                // Stuck headfirst in the snowbank: upside down, kicking furiously!
-                self.yeti_angle = PI + (self.time * 26.0).sin() * 0.19;
-            }
-            Phase::Over => {
-                if self.sim.yeti.vel.length() > 1.8 {
-                    self.yeti_angle += raw_dt * 11.0;
-                } else {
-                    // Flopped sideways in a snowdrift
-                    let k = (1.0 - (-6.0 * raw_dt).exp()).clamp(0.0, 1.0);
-                    self.yeti_angle += (FRAC_PI_2 - self.yeti_angle) * k;
-                }
-            }
-        }
+        let sim = &self.sim;
+        let playing = sim.phase == Phase::Playing;
+        let speed = sim.speed();
+        let slope = sim.world.slope(sim.pos.x);
 
-        self.hook_flash = (self.hook_flash - raw_dt * 3.0).max(0.0);
-        self.fov_kick = (self.fov_kick - raw_dt * 2.2).max(0.0);
+        // Sled attitude: hug the snow, point along the flight path in the air.
+        let target_angle = if sim.grounded {
+            slope.atan()
+        } else {
+            (sim.vel.y.atan2(sim.vel.x.max(1.0)) * 0.8).clamp(-1.0, 0.9)
+        };
+        let k = (1.0 - (-16.0 * raw_dt).exp()).clamp(0.0, 1.0);
+        self.sled_angle += (target_angle - self.sled_angle) * k;
+        self.tumble_spin = (self.tumble_spin - raw_dt * TAU / 0.75).max(0.0);
 
-        // Squash and stretch spring
-        let speed = self.sim.yeti.vel.length();
-        let playing = self.sim.phase == Phase::Playing;
-        let wobble_target = if playing {
-            (self.sim.rope_stretch() * 0.07 + (speed - 10.0).max(0.0) * 0.011).min(0.42)
+        self.fov_kick = (self.fov_kick - raw_dt * 1.8).max(0.0);
+        self.flash = (self.flash - raw_dt * 2.5).max(0.0);
+        self.cheer = (self.cheer - raw_dt).max(0.0);
+        self.collect_timer = (self.collect_timer - raw_dt).max(0.0);
+
+        // Tuck when diving, stretch out when floating.
+        let wobble_target = if !playing {
+            0.0
+        } else if sim.hold {
+            -0.2
+        } else if !sim.grounded {
+            0.14
         } else {
             0.0
         };
         let mut left = raw_dt;
         while left > 1e-5 {
             let h = left.min(1.0 / 120.0);
-            self.wobble_v += ((wobble_target - self.wobble) * 190.0 - self.wobble_v * 8.0) * h;
-            self.wobble = (self.wobble + self.wobble_v * h).clamp(-0.42, 0.58);
+            self.wobble_v += ((wobble_target - self.wobble) * 170.0 - self.wobble_v * 11.0) * h;
+            self.wobble = (self.wobble + self.wobble_v * h).clamp(-0.4, 0.45);
             left -= h;
         }
 
-        // High-speed wind & aurora streaks peeling off a ripping yeti!
-        self.streak_timer -= raw_dt;
-        if playing && speed > 16.0 && self.streak_timer <= 0.0 {
-            self.streak_timer = (0.48 / speed).max(0.010);
-            let back = -self.sim.yeti.vel / speed;
-            let side = Vec2::new(-back.y, back.x) * self.fx_rng.range_f32(-0.85, 0.85);
-            let at = self.sim.yeti.pos + back * 0.65 + side;
-            let z = self.fx_rng.range_f32(-0.5, 0.5);
-            let col = if self.sim.yeti.pos.y >= 65.0 || self.sim.flow >= 3 {
-                [0.45, 1.0, 0.86]
-            } else {
-                [0.76, 0.92, 1.0]
-            };
-            self.spawn_sparks(Vec3::new(at.x, at.y, z), 1, &[col], 0.9, 0.0, 0.5);
+        // Cosmetic sack bouncing along behind on its strap, fattening with loot.
+        let fwd = Vec2::new(self.sled_angle.cos(), self.sled_angle.sin());
+        let up = Vec2::new(-fwd.y, fwd.x);
+        let hitch = sim.pos + up * 0.7 - fwd * 0.9;
+        let target_r = sack_radius(sim.sack_count);
+        self.sack_r += (target_r - self.sack_r) * (1.0 - (-7.0 * raw_dt).exp());
+        let link = 0.8 + self.sack_r;
+        let mut left = raw_dt;
+        while left > 1e-5 {
+            let h = left.min(1.0 / 120.0);
+            self.sack_vel.y -= 30.0 * h;
+            self.sack_vel *= 1.0 - 1.2 * h;
+            let mut p = self.sack_pos + self.sack_vel * h;
+            let d = p - hitch;
+            let dist = d.length();
+            if dist > link {
+                p = hitch + d * (link / dist);
+            }
+            let floor = sim.world.height(p.x) + self.sack_r * 0.8;
+            if p.y < floor {
+                p.y = floor;
+            }
+            self.sack_vel = (p - self.sack_pos) / h;
+            if p.y <= floor + 1e-3 && self.sack_vel.y < 0.0 {
+                self.sack_vel.y *= -0.35;
+            }
+            self.sack_pos = p;
+            left -= h;
         }
 
-        // Rooster-tail of snow spraying off the oncoming North Pole Snowplow!
-        self.plow_spray_timer -= raw_dt;
-        if self.sim.plow_active && self.plow_spray_timer <= 0.0 && (self.sim.plow_x - self.cam_x).abs() < 48.0 {
-            self.plow_spray_timer = 0.025;
-            let spray_z = self.fx_rng.range_f32(-1.2, 1.2);
+        let (pos, hold, grounded, mult_now, phase_now) =
+            (sim.pos, sim.hold, sim.grounded, sim.mult(), sim.phase);
+        let lead = sim.lead();
+        let ava_x = sim.avalanche_x;
+        let ava_y = sim.world.height(ava_x);
+        // Snow spray off the runners; a huge plume when the nose digs in up a hill.
+        self.spray_timer -= raw_dt;
+        if playing && grounded && self.spray_timer <= 0.0 && speed > 6.0 {
+            let digging = hold && slope > 0.05;
+            self.spray_timer = if digging { 0.012 } else { (0.6 / speed).max(0.02) };
+            let col = MULT_COLORS[(mult_now as usize - 1).min(MULT_COLORS.len() - 1)];
+            let at = Vec3::new(pos.x - fwd.x * 0.8, pos.y + 0.15, self.fx_rng.range_f32(-0.4, 0.4));
+            if digging {
+                self.spawn_sparks(at, 2, &SNOW_PUFF, 5.0, Vec3::new(speed * 0.5, 4.0, 0.0), 14.0);
+            } else {
+                let pal = [col, SNOW_PUFF[0]];
+                self.spawn_sparks(at, 1, &pal, 1.6, Vec3::new(speed * 0.15, 1.2, 0.0), 8.0);
+            }
+        } else if playing && !grounded && self.spray_timer <= 0.0 && mult_now >= 3 {
+            self.spray_timer = 0.03;
+            let col = MULT_COLORS[(mult_now as usize - 1).min(MULT_COLORS.len() - 1)];
+            let at = Vec3::new(pos.x - fwd.x, pos.y + 0.8, self.fx_rng.range_f32(-0.4, 0.4));
+            self.spawn_sparks(at, 1, &[col], 0.8, Vec3::ZERO, 0.5);
+        }
+
+        // Avalanche front: churning spray, rumble and shake as it closes in.
+        let danger = if phase_now == Phase::Ready {
+            0.0
+        } else {
+            (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0)
+        };
+        self.ava_spray_timer -= raw_dt;
+        if phase_now != Phase::Ready && self.ava_spray_timer <= 0.0 && lead < 70.0 {
+            self.ava_spray_timer = 0.03;
+            let (ax, ay) = (ava_x, ava_y);
+            let z = self.fx_rng.range_f32(-9.0, 1.5);
+            let rise = self.fx_rng.range_f32(0.0, 5.0);
             self.spawn_sparks(
-                Vec3::new(self.sim.plow_x + 2.4, SNOW_Y + 0.5, spray_z),
+                Vec3::new(ax + 0.5, ay + rise, z),
                 2,
                 &SNOW_PUFF,
-                6.5,
-                4.2,
-                14.0,
+                7.0,
+                Vec3::new(9.0, 4.0, 0.0),
+                13.0,
             );
         }
+        if playing {
+            self.audio.set_roll_rumble(
+                (danger * 0.85 + speed / 46.0 * 0.25).clamp(0.05, 1.0),
+                true,
+            );
+            self.cam_shake = self.cam_shake.max(danger * danger * 0.13);
+        }
 
-        // Wrap ambient snowflakes around BOTH cam_x and cam_y so every altitude sparkles!
         for flake in &mut self.snow {
             flake.pos.y -= flake.fall_speed * raw_dt;
             flake.pos.x += (self.time * 0.8 + flake.drift_phase).sin() * 0.45 * raw_dt;
             let dy = flake.pos.y - self.cam_y;
-            if dy < -20.0 {
-                flake.pos.y += 42.0;
+            if dy < -22.0 {
+                flake.pos.y += 44.0;
             } else if dy > 22.0 {
-                flake.pos.y -= 42.0;
+                flake.pos.y -= 44.0;
             }
             let dx = flake.pos.x - self.cam_x;
-            if dx > 34.0 {
-                flake.pos.x -= 68.0;
-            } else if dx < -34.0 {
-                flake.pos.x += 68.0;
+            if dx > 38.0 {
+                flake.pos.x -= 76.0;
+            } else if dx < -38.0 {
+                flake.pos.x += 76.0;
             }
         }
 
@@ -759,16 +1014,25 @@ impl AppState {
             p.vel.y -= p.gravity * raw_dt;
             p.pos += p.vel * raw_dt;
         }
-        self.sparks.retain(|p| p.ttl > 0.0 && p.pos.y > -0.3);
+        self.sparks.retain(|p| p.ttl > 0.0);
 
+        let world = &self.sim.world;
         for d in &mut self.debris {
             d.ttl -= raw_dt;
-            d.vel.y -= 20.0 * raw_dt;
-            d.pos += d.vel * raw_dt;
-            if d.pos.y < SNOW_Y + d.radius {
-                d.pos.y = SNOW_Y + d.radius;
-                d.vel = Vec3::new(d.vel.x * 0.55, -d.vel.y * 0.35, d.vel.z * 0.55);
-                d.spin *= 0.6;
+            if let Some(home) = d.home {
+                let pull = (1.0 - (-9.0 * raw_dt).exp()).clamp(0.0, 1.0);
+                d.vel *= 1.0 - 3.0 * raw_dt;
+                d.pos += d.vel * raw_dt;
+                d.pos += (home - d.pos) * pull;
+            } else {
+                d.vel.y -= 22.0 * raw_dt;
+                d.pos += d.vel * raw_dt;
+                let floor = world.height(d.pos.x) + d.radius;
+                if d.pos.y < floor {
+                    d.pos.y = floor;
+                    d.vel = Vec3::new(d.vel.x * 0.6, d.vel.y.abs() * 0.4, d.vel.z * 0.6);
+                    d.spin *= 0.6;
+                }
             }
         }
         self.debris.retain(|d| d.ttl > 0.0);
@@ -786,70 +1050,144 @@ impl AppState {
 
     fn sync_hud(&mut self, now_ms: f64) {
         let sim = &self.sim;
-        let best_str = self
-            .best
-            .map(|b| b.to_string())
-            .unwrap_or_else(|| "—".to_string());
-        let speed = sim.yeti.vel.length();
-        let pins_text = format!(
-            "Score: {} (Best: {best_str}) • Height: {:.0} m (Peak: {:.0} m) • {:.0} m/s",
-            sim.score,
-            sim.yeti.pos.y.max(0.0),
-            sim.max_altitude,
-            speed,
-        );
-        if pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins_text));
+        let best_str = self.best.map(fmt_n).unwrap_or_else(|| "—".to_string());
+        let pins = format!(
+            "Best: {best_str} stashed{}",
+            match self.best_stash {
+                Some(n) if n > 0 => format!(" • furthest cave: {n}"),
+                _ => String::new(),
             }
-            self.last_hud_pins = pins_text;
+        );
+        if pins != self.last_pins {
+            if let Some(el) = &self.hud.pins {
+                el.set_text_content(Some(&pins));
+            }
+            self.last_pins = pins;
         }
 
-        let status_text = match sim.phase {
-            Phase::Ready => {
-                "Hold or Tap (Space / Click) to hook a star — build speed & climb high!".to_string()
+        if sim.banked != self.last_banked {
+            if let Some(el) = &self.hud.banked {
+                el.set_text_content(Some(&fmt_n(sim.banked)));
             }
-            Phase::Playing => {
-                let y = sim.yeti.pos.y;
-                let mult = altitude_multiplier(y);
-                let zone = altitude_zone_name(y);
-                let flow = if sim.flow >= 2 {
-                    format!(" • Fling ×{}", sim.flow)
+            self.last_banked = sim.banked;
+        }
+        if sim.sack_points != self.last_sack {
+            if let Some(el) = &self.hud.sack {
+                el.set_text_content(Some(&fmt_n(sim.sack_points)));
+            }
+            self.last_sack = sim.sack_points;
+        }
+        let mult = sim.mult();
+        if mult != self.last_mult {
+            if let Some(el) = &self.hud.mult {
+                el.set_text_content(Some(&format!("×{mult}")));
+                el.set_class_name(&format!("heist-mult heist-mult-{mult}"));
+            }
+            self.last_mult = mult;
+        }
+
+        let lead = sim.lead();
+        let danger_pct = if sim.phase == Phase::Ready {
+            0.0
+        } else {
+            (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0) * 100.0
+        };
+        if let Some(el) = &self.hud.danger_fill {
+            let _ = el.set_attribute("style", &format!("width:{danger_pct:.1}%"));
+        }
+        let close = sim.phase == Phase::Playing && lead < 16.0;
+        if close != self.last_danger_close {
+            if let Some(el) = &self.hud.danger {
+                el.set_class_name(if close {
+                    "heist-track heist-danger is-close"
                 } else {
-                    String::new()
-                };
-                let hint = if sim.rope.is_some() {
-                    if sim.rope_snap_warning() > 0.25 {
-                        "Star fizzling — release!"
-                    } else {
-                        "Release on upswing to fling higher!"
-                    }
-                } else if sim.target_anchor().is_some() {
-                    "Tap or hold to hook"
-                } else if y < 12.0 && sim.yeti.vel.y < 0.0 {
-                    "Watch the snow below!"
-                } else {
-                    "Soaring…"
-                };
-                format!(
-                    "{zone} ×{mult} • Presents: {}{flow} • {hint}",
-                    sim.gifts_collected
+                    "heist-track heist-danger"
+                });
+            }
+            self.last_danger_close = close;
+        }
+        let danger_label = match sim.phase {
+            Phase::Ready => "Avalanche: asleep".to_string(),
+            Phase::Buried => "Buried".to_string(),
+            Phase::Playing if close => format!("AVALANCHE {:.0} m BEHIND!", lead.max(0.0)),
+            Phase::Playing => format!("Avalanche {:.0} m behind", (lead / 5.0).round() * 5.0),
+        };
+        if danger_label != self.last_danger_label {
+            if let Some(el) = &self.hud.danger_label {
+                el.set_text_content(Some(&danger_label));
+            }
+            self.last_danger_label = danger_label;
+        }
+
+        let (leg_pct, leg_label) = match sim.next_stash() {
+            Some(s) => {
+                let len = crate::world::leg_length(s.number);
+                let to_go = (s.x - sim.pos.x).max(0.0);
+                (
+                    (1.0 - to_go / len).clamp(0.0, 1.0) * 100.0,
+                    format!("Cave {} in {:.0} m", s.number, (to_go / 10.0).ceil() * 10.0),
                 )
             }
-            Phase::Stuck => "Faceplant! Here comes the North Pole Snowplow…".to_string(),
-            Phase::Over => {
-                if now_ms - self.over_at_ms > 850.0 {
-                    "Plowed! Tap, Space, or R to launch again!".to_string()
+            None => {
+                let n = sim.stashes_reached + 1;
+                let len = crate::world::leg_length(n);
+                let to_go = (sim.world.planned_stash_x() - sim.pos.x).max(0.0);
+                (
+                    (1.0 - to_go / len).clamp(0.0, 1.0) * 100.0,
+                    format!("Cave {n} in {:.0} m", (to_go / 10.0).ceil() * 10.0),
+                )
+            }
+        };
+        if let Some(el) = &self.hud.leg_fill {
+            let _ = el.set_attribute("style", &format!("width:{leg_pct:.1}%"));
+        }
+        if leg_label != self.last_leg_label {
+            if let Some(el) = &self.hud.leg_label {
+                el.set_text_content(Some(&leg_label));
+            }
+            self.last_leg_label = leg_label;
+        }
+
+        let coach = self.coach_prompt();
+        if coach != self.last_coach {
+            if let Some(el) = &self.hud.coach {
+                el.set_inner_html(coach);
+                el.set_class_name(if coach.starts_with("HOLD") {
+                    "heist-coach is-hold"
+                } else if coach.is_empty() {
+                    "heist-coach"
                 } else {
-                    "PLOWED!".to_string()
+                    "heist-coach is-release"
+                });
+            }
+            self.last_coach = coach;
+        }
+
+        // The coach and the HUD carry the run; the banner only speaks between runs.
+        let status = match sim.phase {
+            Phase::Ready => {
+                if self.canvas.client_width() < self.canvas.client_height() {
+                    "HOLD to grab the sack and go! (turn your phone sideways to see further)"
+                        .to_string()
+                } else {
+                    "HOLD (Space / Click / Touch) to grab the sack and go!".to_string()
+                }
+            }
+            Phase::Playing => String::new(),
+            Phase::Buried => {
+                if now_ms - self.over_at_ms > RETRY_DELAY_MS {
+                    "Buried! Press to go again".to_string()
+                } else {
+                    "BURIED!".to_string()
                 }
             }
         };
-        if status_text != self.last_hud_status {
+        if status != self.last_status {
             if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status_text));
+                el.set_text_content(Some(&status));
+                el.set_hidden(status.is_empty());
             }
-            self.last_hud_status = status_text;
+            self.last_status = status;
         }
     }
 
@@ -869,15 +1207,16 @@ impl AppState {
         let mut html = String::new();
         for p in &self.popups {
             let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 1.6);
+            let world = p.pos + Vec3::Y * (age * 1.6) - self.origin;
             let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
             if clip.w <= 0.1 {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let margin_x = (vw * 0.25).min(130.0);
+            let margin_x = if p.html.len() > 40 || vw < 520.0 { (vw * 0.45).min(250.0) } else { (vw * 0.25).min(130.0) };
             let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
-            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(70.0, (vh - 90.0).max(70.0));
+            let top = (vh * 0.3).clamp(120.0, 160.0);
+            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(top, (vh - 90.0).max(top));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
             let pop = 1.0 + 0.45 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
             html.push_str(&format!(
@@ -891,31 +1230,53 @@ impl AppState {
         }
     }
 
-    fn draw_rope(&self, a: Vec2, b: Vec2, z: f32, thickness: f32, tint: [f32; 3], emissive: f32) {
+    fn sync_chunks(&mut self, min_x: f32, max_x: f32) {
+        let lo = (min_x / scene::CHUNK_LEN).floor() as i32;
+        let hi = (max_x / scene::CHUNK_LEN).floor() as i32;
+        let mut i = 0;
+        while i < self.chunks.len() {
+            let idx = self.chunks[i].index;
+            if idx < lo - 1 || idx > hi + 1 {
+                let c = self.chunks.swap_remove(i);
+                self.renderer.delete_mesh(c.mesh);
+            } else {
+                i += 1;
+            }
+        }
+        let world = &self.sim.world;
+        let first_x = world.keys.first().map(|k| k.x).unwrap_or(0.0);
+        for idx in lo..=hi {
+            let x0 = idx as f32 * scene::CHUNK_LEN;
+            if self.chunks.iter().any(|c| c.index == idx)
+                || x0 + scene::CHUNK_LEN > world.end_x()
+                || x0 < first_x
+            {
+                continue;
+            }
+            let base_y = world.height(x0);
+            if let Ok(mesh) = self
+                .renderer
+                .upload_mesh(&scene::build_terrain_chunk(world, idx, base_y))
+            {
+                self.chunks.push(Chunk {
+                    index: idx,
+                    base_y,
+                    mesh,
+                });
+            }
+        }
+    }
+
+    fn draw_strap(&self, a: Vec3, b: Vec3, thickness: f32, tint: [f32; 3]) {
         let d = b - a;
-        let len = d.length();
+        let len = d.truncate().length();
         if len < 0.01 {
             return;
         }
-        let m = Mat4::from_translation(Vec3::new(a.x, a.y, z))
+        let m = Mat4::from_translation(a)
             * Mat4::from_rotation_z(d.y.atan2(d.x))
             * Mat4::from_scale(Vec3::new(len, thickness, thickness));
-        self.renderer
-            .draw_mesh(&self.rope_mesh, m, tint, 0.1, emissive);
-    }
-
-    fn draw_aim_line(&self, a: Vec2, b: Vec2) {
-        let d = b - a;
-        let len = d.length();
-        if len < 0.5 {
-            return;
-        }
-        // Subtle translucent starlight thread so 2D star targeting is crystal-clear.
-        let m = Mat4::from_translation(Vec3::new(a.x, a.y, 0.25))
-            * Mat4::from_rotation_z(d.y.atan2(d.x))
-            * Mat4::from_scale(Vec3::new(len, 0.45, 0.45));
-        self.renderer
-            .draw_translucent(&self.rope_mesh, m, [0.45, 1.0, 0.80], 0.95, 0.24);
+        self.renderer.draw_mesh(&self.rope_mesh, m, tint, 0.1, 0.05);
     }
 
     fn render(&mut self, raw_dt: f32) -> Mat4 {
@@ -931,57 +1292,80 @@ impl AppState {
 
         let t = self.time;
         let white = [1.0, 1.0, 1.0];
-        let yeti = self.sim.yeti.pos;
-        let sack = self.sim.sack.pos;
-        let vel = self.sim.yeti.vel;
+        let yeti = self.sim.pos;
+        let vel = self.sim.vel;
+        let phase = self.sim.phase;
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
+        let altitude = self.sim.altitude();
+        let lead = self.sim.lead();
 
-        // Dynamic 2D momentum camera: widens FOV & gently pulls back at high speed/altitude
-        // while staying crisp inside the engine's fog depth curve.
-        let slow_k = (1.0 - (-2.6 * raw_dt).exp()).clamp(0.0, 1.0);
-        let zoom_target = match self.sim.phase {
-            Phase::Playing => (((vel.length() - 9.0) / 24.0)
-                + ((yeti.y - 24.0) / 95.0).clamp(0.0, 0.42))
-            .clamp(0.0, 1.0),
-            Phase::Ready => 0.12,
-            Phase::Stuck | Phase::Over => 0.0,
+        // Camera: looks ahead down the slope, pulls back with speed and height so the landing
+        // zone is always in frame, and glances back when the avalanche is breathing down.
+        let slow_k = (1.0 - (-2.4 * raw_dt).exp()).clamp(0.0, 1.0);
+        let zoom_target = match phase {
+            Phase::Playing => {
+                (((vel.length() - 12.0) / 34.0).max(0.0) * 0.55 + (altitude / 20.0) * 0.6)
+                    .clamp(0.0, 1.0)
+            }
+            Phase::Ready => 0.0,
+            Phase::Buried => 0.1,
         };
         self.cam_zoom += (zoom_target - self.cam_zoom) * slow_k;
 
-        let portrait_fov = if aspect < 1.0 {
-            ((1.0 - aspect) * 14.0).min(10.0)
-        } else {
-            0.0
+        // Frame by look-ahead: the yeti sits near the left edge with a fixed stretch of slope
+        // visible in front of it, whatever the screen shape. Phones in portrait pull way back.
+        let portrait = aspect < 1.0;
+        let fov = (if portrait { 62.0 } else { 52.0 } + 6.0 * self.cam_zoom + 4.0 * self.fov_kick)
+            .to_radians();
+        let glance = match phase {
+            Phase::Playing => ((30.0 - lead) / 20.0).clamp(0.0, 1.0),
+            _ => 0.0,
         };
-        let fov = (52.0 + 13.0 * self.cam_zoom + 5.0 * self.fov_kick + portrait_fov).to_radians();
-        let base_dist = if matches!(self.sim.phase, Phase::Stuck | Phase::Over) {
-            21.5
-        } else {
-            24.5 + 6.0 * self.cam_zoom
-        };
-        let dist = (base_dist * (1.35 / aspect).clamp(1.0, 1.38)).min(34.0);
-        let half_w = dist * (fov * 0.5).tan() * aspect;
-        let half_h = dist * (fov * 0.5).tan();
-
-        let (desired_x, desired_y) = match self.sim.phase {
-            Phase::Ready => (yeti.x + (half_w * 0.34).min(10.0), yeti.y + 4.5),
+        let (frac, ahead) = match phase {
+            Phase::Ready => (0.36, 20.0),
+            Phase::Buried => (0.5, 14.0),
             Phase::Playing => {
-                let lead_x = (vel.x * 0.16).clamp(-2.0, 5.5);
-                let lead_y = (vel.y * 0.16).clamp(-4.5, 5.5);
+                let base = if portrait { 0.16 } else { 0.3 };
                 (
-                    yeti.x + (half_w * 0.30).min(8.5) + lead_x,
-                    (yeti.y + lead_y).max(9.0),
+                    base + (0.5 - base) * glance * 0.85,
+                    if portrait { 19.0 } else { 30.0 }
+                        + if portrait { 8.0 } else { 14.0 } * self.cam_zoom,
                 )
             }
-            Phase::Stuck => {
-                // Frame both the upside-down kicking yeti AND the incoming snowplow on the left!
-                (yeti.x - 4.5, 6.2)
-            }
-            Phase::Over => (yeti.x, 6.8),
         };
-        let follow_k = (1.0 - (-5.0 * raw_dt).exp()).clamp(0.0, 1.0);
-        self.cam_x += (desired_x - self.cam_x) * follow_k;
-        self.cam_y += (desired_y - self.cam_y) * follow_k;
+        self.cam_frac += (frac - self.cam_frac) * slow_k;
+        self.cam_ahead += (ahead - self.cam_ahead) * slow_k;
+        let half_w = self.cam_ahead / (1.0 - self.cam_frac.min(0.36)) * 0.5;
+        let half_h = half_w / aspect;
+        let dist = half_h / (fov * 0.5).tan();
+
+        let desired_x = yeti.x + half_w * (1.0 - 2.0 * self.cam_frac);
+        let desired_y = match phase {
+            Phase::Ready => yeti.y + 3.4,
+            Phase::Playing => {
+                let look = self.sim.world.height(yeti.x + self.cam_ahead * 0.6);
+                // Portrait has height to spare: sit the slope in the lower third and leave the
+                // sky for big air.
+                yeti.y * 0.6 + look * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 }
+            }
+            Phase::Buried => yeti.y + 3.5,
+        };
+        let kx = (1.0 - (-5.0 * raw_dt).exp()).clamp(0.0, 1.0);
+        let ky = (1.0 - (-7.0 * raw_dt).exp()).clamp(0.0, 1.0);
+        self.cam_x += (desired_x - self.cam_x) * kx;
+        self.cam_y += (desired_y - self.cam_y) * ky;
+        // Never let the yeti leave the frame vertically.
+        self.cam_y = self
+            .cam_y
+            .clamp(yeti.y + 3.0 - half_h * 0.72, yeti.y - 1.0 + half_h * 0.72);
+
+        let cam_x = self.cam_x;
+        let cam_y = self.cam_y;
+        // Everything is drawn relative to a moving origin so the endless descent never runs
+        // into float precision or the shader's ground-contact shading band.
+        let origin = Vec3::new(cam_x.round(), cam_y.round() - 80.0, 0.0);
+        self.origin = origin;
+        let w = |x: f32, y: f32, z: f32| Vec3::new(x, y, z) - origin;
 
         let shake = if self.cam_shake > 0.002 {
             Vec3::new(
@@ -992,290 +1376,253 @@ impl AppState {
         } else {
             Vec3::ZERO
         };
-        let cam_x = self.cam_x;
-        let cam_y = self.cam_y;
-        let cam_pos = Vec3::new(cam_x, cam_y + 1.2, dist) + shake;
-        let cam_target = Vec3::new(cam_x, cam_y, 0.0) + shake * 0.4;
-        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.1, 220.0);
+        let cam_pos = w(cam_x, cam_y + 2.2, dist) + shake;
+        let cam_target = w(cam_x, cam_y, 0.0) + shake * 0.4;
+        // The shader fogs by distance from the camera; when the camera pulls far back (phones)
+        // it is told a nearer eye point so the racing line stays crisp.
+        let lit_cam = cam_target + (cam_pos - cam_target).normalize_or_zero() * dist.min(30.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, 320.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
-        let target = self.sim.target_anchor();
+        self.sync_chunks(cam_x - half_w - 34.0, cam_x + half_w + 30.0);
 
-        // Altitude-reactive night sky palette: Valley twilight -> Deep Midnight -> Cosmic Aurora!
-        let mid_t = ((cam_y - 14.0) / 36.0).clamp(0.0, 1.0);
-        let hi_t = ((cam_y - 50.0) / 48.0).clamp(0.0, 1.0);
-        let clear_color = lerp3(
-            lerp3([0.045, 0.08, 0.20], [0.02, 0.045, 0.14], mid_t),
-            [0.015, 0.055, 0.13],
-            hi_t,
-        );
-        let fog_color = lerp3(
-            lerp3([0.07, 0.12, 0.27], [0.035, 0.075, 0.20], mid_t),
-            [0.03, 0.11, 0.21],
-            hi_t,
-        );
-        let sky_color = lerp3(
-            lerp3([0.42, 0.58, 0.92], [0.34, 0.56, 0.90], mid_t),
-            [0.30, 0.78, 0.76],
-            hi_t,
-        );
+        let forecast = self.sim.dive_forecast();
+        let mult = self.sim.mult();
+        let mult_col = MULT_COLORS[(mult as usize - 1).min(MULT_COLORS.len() - 1)];
 
-        // Dynamic lights: active/target star, oncoming snowplow headlights, yeti rim, aurora glow
-        let mut point_pos = [Vec3::new(0.0, -80.0, 0.0); 4];
+        let mut point_pos = [Vec3::new(0.0, -500.0, 0.0); 4];
         let mut point_col = [[0.0_f32; 3]; 4];
-        let active_star = self
+        point_pos[0] = w(yeti.x, yeti.y + 1.6, 3.4);
+        point_col[0] = lerp3([0.40, 0.52, 0.85], mult_col, 0.35 + 0.5 * self.flash);
+        if let Some(s) = self
             .sim
-            .rope
-            .map(|r| (r.anchor, r.kind))
-            .or(target.map(|a| (a.pos, a.kind)));
-        if let Some((l, kind)) = active_star {
-            point_pos[0] = Vec3::new(l.x, l.y, 2.0);
-            point_col[0] = if kind == StarKind::Boost {
-                [0.45, 1.15, 1.05]
-            } else {
-                [1.15, 0.88, 0.42]
-            };
+            .world
+            .stashes
+            .iter()
+            .find(|s| (s.x - cam_x).abs() < half_w + 20.0)
+        {
+            point_pos[1] = w(s.x, s.y + 2.0, -1.0);
+            point_col[1] = [1.5, 0.9, 0.4];
         }
-        if self.sim.plow_active {
-            point_pos[1] = Vec3::new(self.sim.plow_x + 3.2, SNOW_Y + 1.8, 2.0);
-            point_col[1] = [1.4, 1.15, 0.55];
+        if cam_x - half_w < 20.0 {
+            point_pos[2] = w(-8.0, self.sim.world.height(-8.0) + 2.5, -2.5);
+            point_col[2] = [1.3, 0.85, 0.4];
         }
-        point_pos[2] = Vec3::new(yeti.x, yeti.y + 0.8, 3.2);
-        point_col[2] = [0.42, 0.54, 0.85];
-        if hi_t > 0.05 {
-            point_pos[3] = Vec3::new(cam_x, cam_y + 12.0, -4.0);
-            point_col[3] = [0.18 * hi_t, 0.75 * hi_t, 0.55 * hi_t];
-        }
-
         let env = LightingEnv {
-            clear_color,
-            fog_color,
+            clear_color: [0.04, 0.075, 0.19],
+            fog_color: [0.07, 0.12, 0.27],
             light_dir: Vec3::new(-0.34, 0.80, 0.54).normalize(),
-            key_color: [0.88, 0.94, 1.05],
-            sky_color,
+            key_color: [0.90, 0.95, 1.05],
+            sky_color: [0.42, 0.58, 0.92],
             ground_color: [0.22, 0.28, 0.46],
             point_pos,
             point_col,
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, lit_cam);
 
-        // 1. Deep sky moon & stars glued to camera
+        // Sky, moon and far peaks glued to the camera.
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
         self.renderer.draw_mesh(
             &self.sky_mesh,
-            Mat4::from_translation(Vec3::new(cam_x, cam_y * 0.92, 0.0)),
+            Mat4::from_translation(w(cam_x, cam_y - 6.0, 0.0)),
             [twinkle, twinkle, twinkle],
             0.0,
             1.0,
         );
-
-        // 2. Distant alpine mountain range & valley floor (visible down low or plummeting)
-        if cam_y < 52.0 {
-            let parallax = 0.82;
-            let base = (cam_x * (1.0 - parallax) / scene::MOUNTAIN_PERIOD).floor();
-            for n in -2..=2 {
-                let x = cam_x * parallax + (base + n as f32) * scene::MOUNTAIN_PERIOD;
-                self.renderer.draw_mesh(
-                    &self.mountain_mesh,
-                    Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
-                    white,
-                    0.05,
-                    0.04,
-                );
-            }
+        let parallax = 0.86;
+        let base = (cam_x * (1.0 - parallax) / scene::MOUNTAIN_PERIOD).floor();
+        for n in -2..=2 {
+            let x = cam_x * parallax + (base + n as f32) * scene::MOUNTAIN_PERIOD;
             self.renderer.draw_mesh(
-                &self.snow_floor_mesh,
-                Mat4::from_translation(Vec3::new(cam_x, SNOW_Y, 0.0)),
+                &self.mountain_mesh,
+                Mat4::from_translation(w(x, cam_y - 19.0, 0.0)),
                 white,
-                0.22,
+                0.05,
+                0.05,
+            );
+        }
+
+        // The slope.
+        for c in &self.chunks {
+            let x0 = c.index as f32 * scene::CHUNK_LEN;
+            self.renderer.draw_mesh(
+                &c.mesh,
+                Mat4::from_translation(w(x0, c.base_y, 0.0)),
+                white,
+                0.3,
                 0.06,
             );
         }
 
-        // 3. Starting snowy mountain peak at x = 0
-        if (0.0 - cam_x).abs() < half_w + 18.0 && cam_y < 42.0 {
-            self.renderer
-                .draw_mesh(&self.start_peak_mesh, Mat4::IDENTITY, white, 0.18, 0.04);
-        }
-
-        // 4. Drifting low-poly Cloud Deck (y ~ 24..48)
-        if cam_y > 8.0 && cam_y < 88.0 {
-            let cloud_parallax = 0.62;
-            let drift = t * 0.7;
-            let base = ((cam_x * (1.0 - cloud_parallax) - drift) / scene::CLOUD_PERIOD).floor();
-            for n in -2..=2 {
-                let x = cam_x * cloud_parallax + drift + (base + n as f32) * scene::CLOUD_PERIOD;
-                self.renderer.draw_mesh(
-                    &self.clouds_mesh,
-                    Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
-                    [0.85, 0.90, 1.0],
-                    0.05,
-                    0.12,
-                );
-            }
-        }
-
-        // 5. Floating Sky Stars (Normal Golden + Super Comet Boost Stars!)
-        let visible = |p: Vec2| {
-            (p.x - cam_x).abs() < half_w + 14.0 && (p.y - cam_y).abs() < half_h + 14.0
-        };
-        let hooked_id = self.sim.rope.map(|r| r.anchor_id);
-        let warn = self.sim.rope_snap_warning();
-        for a in &self.sim.world.anchors {
-            if !visible(a.pos) {
-                continue;
-            }
-            let at = Vec3::new(a.pos.x, a.pos.y, 0.0);
-            let is_target = target.map(|x| x.id) == Some(a.id);
-            let is_hooked = hooked_id == Some(a.id);
-            let is_boost = a.kind == StarKind::Boost;
-
-            let pulse = if is_hooked {
-                1.48 + self.hook_flash * 0.6
-            } else if is_target {
-                1.28 + 0.18 * (t * 9.0).sin()
-            } else if is_boost {
-                1.12 + 0.12 * (t * 4.5 + a.id as f32).sin()
+        // Summit workshop the sack came from.
+        if cam_x - half_w < 30.0 {
+            let m = Mat4::from_translation(w(-9.0, self.sim.world.height(-9.0), 0.0));
+            self.renderer.draw_mesh(&self.workshop_mesh, m, white, 0.1, 0.05);
+            let alarm = if phase == Phase::Ready {
+                1.0
             } else {
-                0.98 + 0.08 * (t * 2.4 + a.id as f32).sin()
+                0.6 + 0.4 * (t * 14.0).sin()
             };
-
-            let spin = if is_boost {
-                t * 1.1 + a.id as f32
-            } else {
-                (t * 0.7 + a.id as f32).sin() * 0.28
-            };
-            let tint = if is_hooked && warn > 0.0 {
-                let fl = 0.5 + 0.5 * (t * 24.0).sin();
-                lerp3(white, [1.0, 0.32, 0.18], warn * (0.5 + 0.5 * fl))
-            } else {
+            let tint = if phase == Phase::Ready {
                 white
-            };
-            let m = Mat4::from_translation(at)
-                * Mat4::from_rotation_z(spin)
-                * Mat4::from_scale(Vec3::splat(pulse));
-            let mesh = if is_boost {
-                &self.boost_star_mesh
             } else {
-                &self.star_mesh
+                [1.0, alarm * 0.5, alarm * 0.4]
             };
-            self.renderer.draw_mesh(mesh, m, tint, 0.25, 0.94);
+            self.renderer
+                .draw_mesh(&self.workshop_glow_mesh, m, tint, 0.0, 1.0);
         }
 
-        // 6. High-Altitude Present Streams (bright, crisp, gently spinning in the dark sky!)
-        for g in &self.sim.world.gifts {
-            if !visible(g.pos) {
+        // Stash caves with cheering yeti cubs.
+        for s in &self.sim.world.stashes {
+            if (s.x - cam_x).abs() > half_w + 26.0 {
                 continue;
             }
-            let bob = (t * 2.2 + g.id as f32 * 0.7).sin() * 0.18;
-            let at = Vec3::new(g.pos.x, g.pos.y + bob, 0.0);
-            let r = g.kind.radius();
+            let m = Mat4::from_translation(w(s.x, s.y, 0.0));
+            self.renderer.draw_mesh(&self.cave_mesh, m, white, 0.12, 0.05);
+            let flick = 0.85 + 0.15 * (t * 9.0 + s.x).sin();
+            self.renderer
+                .draw_mesh(&self.cave_glow_mesh, m, [flick, flick, flick], 0.0, 1.0);
+            let reached = s.number <= self.sim.stashes_reached;
+            for (k, dx) in [-2.6_f32, 2.4].into_iter().enumerate() {
+                let hop_rate = if reached && self.cheer > 0.0 { 13.0 } else { 5.0 };
+                let hop = (t * hop_rate + k as f32 * 1.7).sin().abs()
+                    * if reached && self.cheer > 0.0 { 1.3 } else { 0.35 };
+                let cub = Mat4::from_translation(w(s.x + dx, s.y + 0.52 + hop, -3.4))
+                    * Mat4::from_rotation_y(-0.5 + k as f32)
+                    * Mat4::from_scale(Vec3::splat(0.62));
+                self.renderer.draw_mesh(&self.yeti_mesh, cub, white, 0.2, 0.3);
+            }
+        }
+
+        // Presents.
+        for g in &self.sim.world.gifts {
+            if (g.pos.x - cam_x).abs() > half_w + 6.0 || (g.pos.y - cam_y).abs() > half_h + 8.0 {
+                continue;
+            }
+            let bob = (t * 2.2 + g.id as f32 * 0.7).sin() * 0.14;
             let yaw = t * 1.4 + g.id as f32 * 0.8;
-            let tilt = (t * 1.7 + g.id as f32).sin() * 0.22;
-            let m = Mat4::from_translation(at)
-                * Mat4::from_rotation_y(yaw)
-                * Mat4::from_rotation_z(tilt)
-                * Mat4::from_scale(Vec3::splat(r));
-            let mesh = &self.gift_meshes[g.style as usize % self.gift_meshes.len()];
-            let glow = if g.kind == GiftKind::Big {
-                0.62 + 0.14 * (t * 4.5 + g.id as f32).sin()
+            let (mesh, r, glow) = if g.gold {
+                (
+                    &self.gold_gift_mesh,
+                    0.78,
+                    0.75 + 0.2 * (t * 5.0 + g.id as f32).sin(),
+                )
             } else {
-                0.48 + 0.10 * (t * 3.2 + g.id as f32).sin()
+                (
+                    &self.gift_meshes[g.style as usize % self.gift_meshes.len()],
+                    0.5,
+                    0.5,
+                )
             };
+            let m = Mat4::from_translation(w(g.pos.x, g.pos.y + bob, 0.0))
+                * Mat4::from_rotation_y(yaw)
+                * Mat4::from_rotation_z((t * 1.7 + g.id as f32).sin() * 0.2)
+                * Mat4::from_scale(Vec3::splat(r));
             self.renderer.draw_mesh(mesh, m, white, 0.55, glow);
         }
 
-        // 7. North Pole Snowplow (barrels in along the snowbank when you crash!)
-        if self.sim.plow_active && (self.sim.plow_x - cam_x).abs() < half_w + 18.0 {
-            let bounce = (t * 28.0).sin().abs() * 0.07;
-            let m = Mat4::from_translation(Vec3::new(self.sim.plow_x, SNOW_Y + bounce, 0.0));
+        // Shadow blob on the snow under an airborne yeti.
+        if phase == Phase::Playing && altitude > 0.4 {
+            let gx = yeti.x;
+            let gy = self.sim.world.height(gx);
+            let slope = self.sim.world.slope(gx);
+            let s = (1.5 - altitude * 0.035).max(0.6);
+            let m = Mat4::from_translation(w(gx, gy + 0.06, 0.0))
+                * Mat4::from_rotation_z(slope.atan())
+                * Mat4::from_scale(Vec3::new(s, 1.0, s * 0.8));
             self.renderer
-                .draw_mesh(&self.snowplow_mesh, m, white, 0.35, 0.08);
-            let flash = 0.85 + 0.35 * (t * 18.0).sin();
-            self.renderer.draw_mesh(
-                &self.snowplow_glow_mesh,
-                m,
-                [flash, flash, flash],
-                0.0,
-                1.0,
-            );
+                .draw_mesh(&self.blob_mesh, m, [0.16, 0.22, 0.42], 0.0, 0.7);
         }
 
-        // 8. Ropes, Yeti & Trusty Heist Sack
-        let up = Vec2::new(-self.yeti_angle.sin(), self.yeti_angle.cos());
-        let tall = 1.0 + self.wobble;
-        let wide = 1.0 / tall.max(0.45).sqrt();
-        let paw = yeti + up * (0.95 * YETI_SCALE * tall);
-
-        if let Some(r) = self.sim.rope {
-            let strain = (self.sim.rope_stretch() / 4.5).clamp(0.0, 1.0);
-            let base_tint = if r.kind == StarKind::Boost {
-                [0.45, 0.98, 0.92]
-            } else {
-                [0.98, 0.88 - 0.45 * strain, 0.58 - 0.45 * strain]
-            };
-            let tint = if warn > 0.0 {
-                lerp3(base_tint, [1.0, 0.25, 0.15], warn)
-            } else {
-                base_tint
-            };
-            let thick = 1.18 - 0.50 * strain;
-            let glow = 0.45 + 0.45 * strain;
-            let span = paw.distance(r.anchor);
-            let slack = r.len - span;
-            if slack > 0.18 {
-                let sag = (r.len * r.len - span * span).max(0.0).sqrt() * 0.28;
-                let mid = (paw + r.anchor) * 0.5 - Vec2::Y * sag;
-                self.draw_rope(paw, mid, 0.36, thick, tint, glow);
-                self.draw_rope(mid, r.anchor, 0.36, thick, tint, glow);
-            } else {
-                self.draw_rope(paw, r.anchor, 0.36, thick, tint, glow);
+        // The avalanche: a wall of tumbling snow boulders.
+        if phase != Phase::Ready && self.sim.avalanche_x > cam_x - half_w - 30.0 {
+            let ax = self.sim.avalanche_x;
+            for k in 0..16 {
+                let kf = k as f32;
+                let r = 2.8 + (k % 4) as f32 * 0.95 + (kf * 1.3).sin().abs();
+                let bx = ax - r * 0.55 - (k / 2) as f32 * 3.4 + (t * 2.3 + kf).sin() * 0.7;
+                let hop = (t * (3.0 + (k % 3) as f32) + kf * 1.7).sin().abs() * 1.6;
+                let by = self.sim.world.height(bx) + r * 0.45 + hop + (k % 2) as f32 * 2.2;
+                let z = [0.6, -3.5, -8.0, -1.6, -11.5, 1.2][k % 6];
+                let m = Mat4::from_translation(w(bx, by, z))
+                    * Mat4::from_rotation_z(-t * (2.0 + (k % 3) as f32) + kf)
+                    * Mat4::from_rotation_x(kf * 0.9)
+                    * Mat4::from_scale(Vec3::splat(r));
+                self.renderer.draw_mesh(&self.boulder_mesh, m, white, 0.15, 0.22);
             }
         }
 
-        // Strap to sack (hide strap once plowed apart)
-        if self.sim.phase != Phase::Over {
-            let strap_from = yeti - up * 0.1 - Vec2::new(up.y, -up.x) * 0.36;
-            self.draw_rope(strap_from, sack, -0.3, 0.75, [0.46, 0.32, 0.17], 0.05);
+        // Yeti on the stolen sled, sack in tow.
+        let edge_dust = if phase == Phase::Playing {
+            {
+                let near = (1.0 - lead / (MAX_LEAD * 0.75)).clamp(0.0, 1.0);
+                0.04 + 0.96 * near * near.sqrt()
+            }
+        } else {
+            0.0
+        };
+        let angle = self.sled_angle + self.tumble_spin;
+        let fwd = Vec2::new(angle.cos(), angle.sin());
+        let up = Vec2::new(-fwd.y, fwd.x);
+        let tall = 1.0 + self.wobble;
+        let wide = 1.0 / tall.max(0.5).sqrt();
+        let buried = phase == Phase::Buried;
+        if !buried {
+            let lift = if self.tumble_spin > 0.0 { 1.2 } else { 0.0 };
+            let base = yeti + Vec2::Y * lift;
+            let sled_m = Mat4::from_translation(w(base.x, base.y, 0.0))
+                * Mat4::from_rotation_z(angle)
+                * Mat4::from_scale(Vec3::splat(SLED_SCALE));
+            self.renderer.draw_mesh(&self.sled_mesh, sled_m, white, 0.5, 0.25);
+
+            let lean = if self.sim.hold { -0.32 } else if !self.sim.grounded { 0.16 } else { 0.0 };
+            let seat = base + up * (0.2 * SLED_SCALE + 0.80 * YETI_SCALE * tall);
+            let yeti_m = Mat4::from_translation(w(seat.x, seat.y, 0.0))
+                * Mat4::from_rotation_z(angle + lean)
+                * Mat4::from_scale(Vec3::new(
+                    YETI_SCALE * wide,
+                    YETI_SCALE * tall,
+                    YETI_SCALE * wide,
+                ));
+            let glow = 0.5 + 0.3 * self.flash;
+            self.renderer
+                .draw_mesh(&self.yeti_mesh, yeti_m, lerp3(white, mult_col, 0.25 * self.flash), 0.28, glow);
+
+            let hitch = base + up * 0.7 - fwd * 0.9;
+            self.draw_strap(
+                w(hitch.x, hitch.y, -0.2),
+                w(self.sack_pos.x, self.sack_pos.y, -0.3),
+                0.8,
+                [0.46, 0.32, 0.17],
+            );
+        } else {
+            // Only the feet stick out of the snow.
+            let kick = (t * 22.0).sin() * 0.2;
+            let m = Mat4::from_translation(w(yeti.x, yeti.y + 0.35, 0.4))
+                * Mat4::from_rotation_z(std::f32::consts::PI + kick)
+                * Mat4::from_scale(Vec3::splat(YETI_SCALE));
+            self.renderer.draw_mesh(&self.yeti_mesh, m, white, 0.28, 0.36);
+        }
+        if !buried {
+            let to_hitch = yeti + up * 0.7 - self.sack_pos;
+            let sack_m = Mat4::from_translation(w(self.sack_pos.x, self.sack_pos.y, -0.3))
+                * Mat4::from_rotation_z(to_hitch.y.atan2(to_hitch.x) - FRAC_PI_2)
+                * Mat4::from_scale(Vec3::new(self.sack_r, self.sack_r * 0.94, self.sack_r));
+            self.renderer.draw_mesh(&self.sack_mesh, sack_m, white, 0.12, 0.14);
         }
 
-        let yeti_draw_y = if self.sim.phase == Phase::Stuck {
-            // Sunken headfirst waist-deep in the snowbank, big feet sticking straight up!
-            SNOW_Y + 0.28
-        } else {
-            yeti.y
-        };
-        let yeti_m = Mat4::from_translation(Vec3::new(yeti.x, yeti_draw_y, 0.0))
-            * Mat4::from_rotation_z(self.yeti_angle)
-            * Mat4::from_scale(Vec3::new(
-                YETI_SCALE * wide,
-                YETI_SCALE * tall,
-                YETI_SCALE * wide,
-            ));
-        self.renderer
-            .draw_mesh(&self.yeti_mesh, yeti_m, white, 0.28, 0.36);
-
-        let to_yeti = yeti - sack;
-        let sack_r = sack_visual_radius(self.sim.gifts_collected);
-        let sack_m = Mat4::from_translation(Vec3::new(sack.x, sack.y, -0.3))
-            * Mat4::from_rotation_z(to_yeti.y.atan2(to_yeti.x) - FRAC_PI_2)
-            * Mat4::from_scale(Vec3::new(sack_r, sack_r * 0.94, sack_r));
-        self.renderer
-            .draw_mesh(&self.sack_mesh, sack_m, white, 0.12, 0.12);
-
-        // 9. Tumbled presents after getting plowed
+        // Loose presents.
         for d in &self.debris {
-            let fade = (d.ttl / 0.5).clamp(0.0, 1.0);
-            let m = Mat4::from_translation(d.pos)
-                * Mat4::from_rotation_z(d.spin * (3.2 - d.ttl))
+            let fade = (d.ttl / 0.3).clamp(0.0, 1.0);
+            let m = Mat4::from_translation(d.pos - origin)
+                * Mat4::from_rotation_z(d.spin * d.ttl)
                 * Mat4::from_scale(Vec3::splat(d.radius * fade));
             self.renderer
-                .draw_mesh(&self.gift_meshes[d.style], m, white, 0.45, 0.35);
+                .draw_mesh(&self.gift_meshes[d.style], m, white, 0.45, 0.4);
         }
 
-        // 10. Sparks, confetti & snow puffs
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
@@ -1285,66 +1632,99 @@ impl AppState {
                 t * 5.0 + p.spin_phase,
                 0.0,
             );
-            let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
+            let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos - origin);
             self.renderer
                 .draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.85);
         }
 
-        // 11. Ambient snow / high-altitude starlight dust
-        let flake_col = lerp3([0.96, 0.98, 1.0], [0.68, 1.0, 0.94], hi_t);
         for flake in &self.snow {
             self.renderer.draw_mesh(
                 &self.snow_mesh,
-                Mat4::from_translation(flake.pos),
-                flake_col,
+                Mat4::from_translation(flake.pos - origin),
+                [0.96, 0.98, 1.0],
                 0.0,
                 0.85,
             );
         }
 
-        // 12. Translucents: shimmering Aurora Borealis curtains, snowplow headlight beams & aim line
-        if cam_y > 26.0 {
-            let aurora_alpha = ((cam_y - 26.0) / 36.0).clamp(0.0, 1.0)
-                * (0.20 + 0.06 * (t * 1.4).sin());
-            let aurora_parallax = 0.78;
-            let wave_y = (t * 0.7).sin() * 2.2;
-            let base = (cam_x * (1.0 - aurora_parallax) / scene::AURORA_PERIOD).floor();
-            for n in -2..=2 {
-                let x = cam_x * aurora_parallax + (base + n as f32) * scene::AURORA_PERIOD;
+        // Aurora ribbons in the far sky.
+        let aurora_parallax = 0.8;
+        let abase = (cam_x * (1.0 - aurora_parallax) / scene::AURORA_PERIOD).floor();
+        for n in -2..=2 {
+            let x = cam_x * aurora_parallax + (abase + n as f32) * scene::AURORA_PERIOD;
+            self.renderer.draw_translucent(
+                &self.aurora_mesh,
+                Mat4::from_translation(w(x, cam_y + 4.0 + (t * 0.7).sin() * 1.5, 0.0)),
+                white,
+                0.96,
+                0.07 + 0.02 * (t * 1.4).sin(),
+            );
+        }
+
+        // Snow dust boiling in from the left edge: the avalanche is never far behind, and the
+        // thicker the dust, the closer it is.
+        if edge_dust > 0.02 {
+            let left = cam_x - half_w;
+            for k in 0..7 {
+                let kf = k as f32;
+                let y = cam_y - half_h + (kf + 0.5) / 7.0 * 2.0 * half_h;
+                let r = half_h * (0.22 + 0.12 * (t * 1.7 + kf * 2.1).sin().abs());
+                let reach = half_w * (0.02 + 0.30 * edge_dust) + (t * 2.6 + kf).sin() * 1.2;
+                let m = Mat4::from_translation(w(left - r * 0.75 + reach, y, 2.5))
+                    * Mat4::from_rotation_z(-t * 1.3 + kf)
+                    * Mat4::from_scale(Vec3::splat(r));
                 self.renderer.draw_translucent(
-                    &self.aurora_mesh,
-                    Mat4::from_translation(Vec3::new(x, wave_y, 0.0)),
-                    white,
-                    0.96,
-                    aurora_alpha,
+                    &self.boulder_mesh,
+                    m,
+                    [1.0, 1.0, 1.0],
+                    0.9,
+                    0.10 + 0.34 * edge_dust,
                 );
             }
         }
 
-        if self.sim.plow_active && (self.sim.plow_x - cam_x).abs() < half_w + 22.0 {
-            let m = Mat4::from_translation(Vec3::new(self.sim.plow_x, SNOW_Y, 0.0));
-            self.renderer.draw_translucent(
-                &self.headlight_beam_mesh,
-                m,
-                [1.0, 0.96, 0.70],
-                0.95,
-                0.24,
-            );
+        // Landing marker: where a dive from this instant comes down, and what it would be.
+        // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
+        // of the view.
+        if let Some(f) = forecast {
+            if self.sim.air_time > 0.1 && f.time > 0.08 {
+                let col = match f.kind {
+                    Landing::Slick => [0.30, 1.0, 0.50],
+                    Landing::Wipeout => [1.0, 0.25, 0.22],
+                    Landing::Thud => [1.0, 0.62, 0.20],
+                    _ => [0.92, 0.95, 1.0],
+                };
+                let pulse = 1.0 + 0.12 * (t * 10.0).sin();
+                let edge = cam_x + half_w * 0.9;
+                let size = (half_w / 22.0).max(1.0);
+                let m = if f.pos.x > edge {
+                    let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
+                    Mat4::from_translation(w(edge, y, 0.6))
+                        * Mat4::from_rotation_x(FRAC_PI_2)
+                        * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
+                } else {
+                    let slope = self.sim.world.slope(f.pos.x);
+                    Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                        * Mat4::from_rotation_z(slope.atan())
+                        * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
+                };
+                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
+            }
         }
 
-        // 13. Targeting reticle + subtle sightline on the star a tap/hold will hook
-        if let Some(a) = target {
-            if matches!(self.sim.phase, Phase::Ready | Phase::Playing) {
-                self.draw_aim_line(paw, a.pos);
-                let col = if a.kind == StarKind::Boost {
-                    [0.45, 1.0, 0.95]
-                } else {
-                    [0.50, 1.0, 0.72]
-                };
-                let m = Mat4::from_translation(Vec3::new(a.pos.x, a.pos.y, 0.4))
-                    * Mat4::from_rotation_z(t * 2.5)
-                    * Mat4::from_scale(Vec3::splat(1.0 + 0.1 * (t * 9.0).sin()));
-                self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.96);
+        // Float warning: if letting the sled drift would bump a hill, a small amber marker
+        // shows where — dive short of it or accept the knock.
+        if !self.sim.hold && self.sim.air_time > 0.1 {
+            if let Some(f) = self.sim.float_forecast() {
+                let edge = cam_x + half_w * 0.9;
+                if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
+                    let size = (half_w / 22.0).max(1.0) * 0.6;
+                    let slope = self.sim.world.slope(f.pos.x);
+                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                        * Mat4::from_rotation_z(slope.atan())
+                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                    self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
+                }
             }
         }
 
@@ -1382,6 +1762,7 @@ pub fn run() -> Result<(), String> {
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
     let perf = window.performance();
+    let active_pointer: Rc<std::cell::Cell<Option<i32>>> = Rc::new(std::cell::Cell::new(None));
     let now_ms = {
         let perf = perf.clone();
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
@@ -1390,9 +1771,11 @@ pub fn run() -> Result<(), String> {
     {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
+        let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
+                active.set(Some(ev.pointer_id()));
                 st.borrow_mut().handle_primary_down(now_ms());
             }
         });
@@ -1404,10 +1787,12 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
+        let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if ev.button() == 0 {
-                st.borrow_mut().handle_primary_up(now_ms());
+            // Only the finger (or button) that is holding the dive can release it.
+            if active.get() == Some(ev.pointer_id()) {
+                active.set(None);
+                st.borrow_mut().handle_primary_up();
             }
         });
         window
@@ -1443,13 +1828,23 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_up(&ev, now_ms());
+            st.borrow_mut().on_key_up(&ev);
         });
         window
             .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("keyup bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            st.borrow_mut().handle_primary_up();
+        });
+        window
+            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("blur bind failed: {e:?}"))?;
         cb.forget();
     }
 
