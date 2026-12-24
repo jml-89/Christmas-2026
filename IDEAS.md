@@ -22,11 +22,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Modes:** Solo vs a CPU skip (Rookie or Champion) that plans by playing candidate shots out on a fork of the real simulation, or 2-player hot-seat. Four ends of four stones each with proper curling scoring, last-stone hammer, hog line, and an extra end to break ties.
 - **Future ideas:** Sleigh-bell stones with jingling collisions, free-guard-zone rule, sweeping the rival's stone past the tee line, online play, and a skins/tournament ladder.
 
-### 4. The Great Yeti Heist (`toys/yeti-heist`) — *Live (Vertical 2 — Skyward Momentum Pivot)*
-- **Interaction:** 1-button rope swing (supports both tap-toggle and press-hold-release). Hook the highlighted sky star, pump your swing, and release on the upswing to fling faster and higher; streams of presents are snatched automatically on contact.
-- **Simulation:** Pure skyward bungee-and-winch momentum physics with tangential swing pumping, 2D velocity-aware star targeting (seamless horizontal & vertical climbing), and Comet Boost Stars. No rooftops or floor obstacles — missing all the stars drops you into the snowbank below, where you stick headfirst with your feet kicking until the North Pole Snowplow barrels in and runs you over.
-- **Loop:** Non-linear procedural alpine sky spanning Valley, Cloud Deck, High Sky, Aurora, and limitless Starlight bands. Vertical ladders, split highways, cathedral sky arches, diamonds, and aurora spires reward building speed and climbing higher with richer altitude-multiplied present streams that lightly fuel your speed.
-- **Future ideas:** Daily seeded sky constellations, wind-draft rings, trick-flip bonuses on steep vertical launches, and unlockable winter costumes.
+### 4. The Great Yeti Heist (`toys/yeti-heist`) — *Live (Vertical 3 — Downhill Getaway)*
+- **Interaction:** One button. HOLD to dive (heavy), RELEASE to soar (light). Dive down the slopes for speed, let go up the far side to take off, then dive back onto the next downslope.
+- **Simulation:** A sled on a smooth procedural snow slope: slope-following momentum with real take-offs where the hill curves away, a dive that triples gravity, and landings judged by how the sled meets the snow — *Slick* (dived onto a downslope: keep all your speed, loot multiplier up), *Flop* (belly-flop: multiplier down) or *Wipeout* (slammed an uphill face: speed gone, a third of the sack spilled). A landing marker shows where a dive would come down and what it would be.
+- **Loop:** The yeti has swiped Santa's sack and the alarm has shaken an avalanche loose. Presents only score once they are banked at a yeti stash cave; whatever is still in the sack when the avalanche wins is lost. Every cave holds the avalanche up for a breath, then it comes back faster. Hills, rollers, cliffs, kickers and frozen lakes mix in as the legs get longer.
+- **Debug:** `?demo` lets an autopilot play (attract mode); `?demo=coast` never dives.
+- **Future ideas:** Daily seeded mountain, ghost of your best run, elf snowmobile patrols, unlockable sleds.
 
 ---
 

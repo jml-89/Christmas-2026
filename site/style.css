@@ -1957,3 +1957,7 @@ body {
   .heist-mult { font-size: 1.1rem; min-width: 2.8rem; }
   .heist-coach { font-size: 1.3rem; }
 }
+
+.toy-heist-hud .hud-banner[hidden] {
+  display: none;
+}

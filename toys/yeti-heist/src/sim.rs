@@ -22,7 +22,9 @@ const GROUND_DRAG: f32 = 0.0042;
 const SNOW_FRICTION: f32 = 1.3;
 const AIR_DRAG: f32 = 0.0026;
 /// Extra braking per unit slope when diving *up* a hill: the sled's nose digs in.
-const DIG_BRAKE: f32 = 3.5;
+const DIG_BRAKE: f32 = 5.0;
+/// A late release is forgiven: the nose only starts to dig after this long diving uphill.
+const DIG_GRACE: f32 = 0.14;
 /// Flights shorter than this are just skims: no landing call, no penalty.
 const MIN_AIR_TIME: f32 = 0.30;
 /// Impact speed into the snow that turns an uphill landing into a wipeout.
@@ -31,7 +33,8 @@ const WIPEOUT_SLOPE: f32 = 0.10;
 const THUD_IMPACT: f32 = 10.0;
 /// A slick needs a real downslope under the sled.
 const SLICK_SLOPE: f32 = -0.10;
-const SLICK_BONUS: f32 = 2.0;
+/// Flights shorter than this that land slick are mere hops: speed kept, no multiplier.
+pub const SLICK_MIN_AIR: f32 = 0.65;
 /// Presents within this distance of the yeti are snatched.
 pub const GRAB_RADIUS: f32 = 1.9;
 pub const GIFT_POINTS: u32 = 10;
@@ -41,15 +44,15 @@ pub const MAX_MULT: u32 = 5;
 /// Fraction of the sack that bursts out on a wipeout.
 pub const SPILL_FRACTION: f32 = 0.35;
 /// The avalanche never falls further behind than this.
-pub const MAX_LEAD: f32 = 80.0;
-const START_LEAD: f32 = 46.0;
+pub const MAX_LEAD: f32 = 50.0;
+const START_LEAD: f32 = 44.0;
 /// Seconds the avalanche takes to get back up to speed after a stash holds it up.
 const STASH_RESPITE: f32 = 4.5;
 const SUBSTEPS: u32 = 2;
 
 /// Avalanche cruising speed during leg `leg` (0 = before the first stash).
 pub fn avalanche_speed(leg: u32) -> f32 {
-    (15.5 + 1.6 * leg as f32).min(31.5) + 0.3 * leg.saturating_sub(10) as f32
+    (15.5 + 1.9 * leg as f32).min(30.5) + 0.35 * leg.saturating_sub(8) as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,13 +66,17 @@ pub enum Phase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
-    /// Dived onto a downslope: keeps all its speed and grows the loot multiplier.
+    /// Dived onto a downslope after real air: keeps all its speed, gets a kick and grows the
+    /// loot multiplier.
     Slick,
+    /// Dived onto a downslope after a short hop: keeps its speed, nothing more.
+    Hop,
     /// Gentle touchdown, nothing gained or lost.
     Soft,
     /// Belly-flop onto flat or rising snow: loses its vertical speed and a multiplier step.
     Thud,
-    /// Slammed into an uphill face: speed gone, sack burst, multiplier reset.
+    /// Dived into an uphill face: speed gone, sack burst, multiplier reset. Only a dive can
+    /// cause this — floating into a hill is just a thud.
     Wipeout,
 }
 
@@ -123,8 +130,11 @@ pub struct HeistSim {
     pub grounded: bool,
     pub hold: bool,
     pub air_time: f32,
-    /// Consecutive slick landings (drives the loot multiplier).
+    /// Consecutive slick landings without a flop or wipeout.
     pub streak: u32,
+    /// Multiplier level 0..=4: up one per slick, down one per flop, zero on a wipeout.
+    pub mult_level: u32,
+    dig_time: f32,
     pub best_streak: u32,
     /// Unbanked loot riding in the sack.
     pub sack_points: u32,
@@ -161,11 +171,15 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
     if air_time < MIN_AIR_TIME || impact < 3.0 {
         return (Landing::Soft, along);
     }
-    if slope > WIPEOUT_SLOPE && impact > WIPEOUT_IMPACT {
+    if diving && slope > WIPEOUT_SLOPE && impact > WIPEOUT_IMPACT {
         return (Landing::Wipeout, (along * 0.4).max(MIN_SPEED));
     }
     if diving && slope < SLICK_SLOPE && impact < speed * 0.62 {
-        return (Landing::Slick, speed + SLICK_BONUS);
+        if air_time < SLICK_MIN_AIR {
+            return (Landing::Hop, speed);
+        }
+        // The longer the flight, the bigger the kick out of a clean landing.
+        return (Landing::Slick, speed + 1.0 + 2.2 * air_time.min(1.6));
     }
     if impact > THUD_IMPACT {
         (Landing::Thud, along)
@@ -174,8 +188,8 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
     }
 }
 
-pub fn multiplier(streak: u32) -> u32 {
-    (1 + streak).min(MAX_MULT)
+pub fn multiplier(level: u32) -> u32 {
+    (1 + level).min(MAX_MULT)
 }
 
 impl HeistSim {
@@ -190,6 +204,8 @@ impl HeistSim {
             hold: false,
             air_time: 0.0,
             streak: 0,
+            mult_level: 0,
+            dig_time: 0.0,
             best_streak: 0,
             sack_points: 0,
             sack_count: 0,
@@ -214,7 +230,7 @@ impl HeistSim {
     }
 
     pub fn mult(&self) -> u32 {
-        multiplier(self.streak)
+        multiplier(self.mult_level)
     }
 
     pub fn speed(&self) -> f32 {
@@ -355,7 +371,11 @@ impl HeistSim {
             let mut s = self.vel.dot(t).max(0.0);
             let mut a = -g * t.y - GROUND_DRAG * s * s - SNOW_FRICTION;
             if self.hold && slope > 0.0 {
-                a -= DIG_BRAKE * slope * s;
+                self.dig_time += h;
+                let bite = ((self.dig_time - DIG_GRACE) / 0.15).clamp(0.0, 1.0);
+                a -= DIG_BRAKE * bite * slope * s;
+            } else {
+                self.dig_time = 0.0;
             }
             s += a * h;
             if s < MIN_SPEED {
@@ -411,13 +431,18 @@ impl HeistSim {
         match kind {
             Landing::Slick => {
                 self.streak += 1;
+                self.mult_level = (self.mult_level + 1).min(MAX_MULT - 1);
                 self.slicks += 1;
                 self.best_streak = self.best_streak.max(self.streak);
             }
-            Landing::Soft => {}
-            Landing::Thud => self.streak = self.streak.saturating_sub(1),
+            Landing::Soft | Landing::Hop => {}
+            Landing::Thud => {
+                self.streak = 0;
+                self.mult_level = self.mult_level.saturating_sub(1);
+            }
             Landing::Wipeout => {
                 self.streak = 0;
+                self.mult_level = 0;
                 self.wipeouts += 1;
                 self.tumble = 0.8;
                 self.spill();
@@ -426,10 +451,10 @@ impl HeistSim {
         if skim && kind == Landing::Soft {
             return;
         }
-        // Hang-time bonus: every tenth of a second past the first second pays out.
+        // Hang-time bonus, paid only for sticking a slick landing at the end of it.
         let mut air_bonus = 0;
-        if kind != Landing::Wipeout && air_time > 1.0 {
-            air_bonus = 5 * ((air_time - 1.0) * 10.0).round() as u32 * self.mult();
+        if kind == Landing::Slick && air_time > 0.8 {
+            air_bonus = 10 * ((air_time - 0.8) * 10.0).round() as u32 * self.mult();
             self.sack_points += air_bonus;
         }
         self.events.push(HeistEvent::Landed {
@@ -523,6 +548,8 @@ mod tests {
         Mash,
         /// Dives on downslopes and whenever falling; never looks ahead.
         Naive,
+        /// Holds always, except while climbing on the snow (reaction delay in seconds).
+        Simple(f32),
         /// Follows the landing marker, with a human reaction delay in seconds.
         Marker(f32),
     }
@@ -545,6 +572,7 @@ mod tests {
                     sim.vel.y < -2.0
                 }
             }
+            Bot::Simple(_) => !(sim.grounded && sim.world.slope(sim.pos.x) > 0.0),
             Bot::Marker(_) => sim.autopilot_hold(),
         }
     }
@@ -553,7 +581,7 @@ mod tests {
         let mut sim = HeistSim::new(seed);
         let mut rng = Rng::new(seed * 7919 + 13);
         let delay = match bot {
-            Bot::Marker(d) => d,
+            Bot::Marker(d) | Bot::Simple(d) => d,
             Bot::Naive => 0.10,
             _ => 0.0,
         };
@@ -697,10 +725,15 @@ mod tests {
         let (kind, s) = classify_landing(v, -0.5, false, 1.0);
         assert_ne!(kind, Landing::Slick);
         assert!(s < v.length());
-        // Diving into an uphill face: wipeout.
+        // Diving into an uphill face: wipeout. Floating into it is only a thud.
         let (kind, s) = classify_landing(v, 0.45, true, 1.0);
         assert_eq!(kind, Landing::Wipeout);
         assert!(s < 12.0);
+        assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Thud);
+        // A quick hop keeps its speed but earns no multiplier.
+        let (kind, s) = classify_landing(v, -0.5, true, 0.4);
+        assert_eq!(kind, Landing::Hop);
+        assert!((s - v.length()).abs() < 1e-3);
         // Belly-flop on the flat: thud, horizontal speed survives.
         let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
         assert_eq!(kind, Landing::Thud);
@@ -714,7 +747,7 @@ mod tests {
     fn slick_streak_multiplies_loot_and_wipeout_spills_it() {
         let mut sim = HeistSim::new(1);
         sim.set_hold(true);
-        sim.streak = 2;
+        sim.mult_level = 2;
         sim.world.gifts.clear();
         sim.world.gifts.push(crate::world::Gift {
             id: 9000,
@@ -815,6 +848,10 @@ mod tests {
                         agreed += (*kind == f.kind) as u32;
                         checked += 1;
                     }
+                    if matches!(e, HeistEvent::Landed { .. }) {
+                        forecast = None;
+                        sim.set_hold(false);
+                    }
                 }
                 if sim.phase == Phase::Buried {
                     break;
@@ -851,7 +888,10 @@ mod tests {
             Bot::Always,
             Bot::Mash,
             Bot::Naive,
+            Bot::Simple(0.2),
+            Bot::Marker(0.30),
             Bot::Marker(0.25),
+            Bot::Marker(0.20),
             Bot::Marker(0.16),
             Bot::Marker(0.08),
             Bot::Marker(0.0),

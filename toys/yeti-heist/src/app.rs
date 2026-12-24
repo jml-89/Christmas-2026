@@ -155,6 +155,8 @@ struct AppState {
     cam_shake: f32,
     cam_zoom: f32,
     fov_kick: f32,
+    cam_frac: f32,
+    cam_ahead: f32,
     origin: Vec3,
     sled_angle: f32,
     tumble_spin: f32,
@@ -184,6 +186,7 @@ struct AppState {
     last_leg_label: String,
     last_coach: &'static str,
     last_danger_close: bool,
+    last_danger_label: String,
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -349,6 +352,8 @@ impl AppState {
             cam_shake: 0.0,
             cam_zoom: 0.0,
             fov_kick: 0.0,
+            cam_frac: 0.36,
+            cam_ahead: 20.0,
             origin: Vec3::ZERO,
             sled_angle: 0.0,
             tumble_spin: 0.0,
@@ -368,7 +373,7 @@ impl AppState {
             popups: Vec::new(),
             fx_rng: Rng::new(2026_777),
             last_pins: String::new(),
-            last_status: String::new(),
+            last_status: "\u{0}".to_string(),
             last_popups_html: String::new(),
             last_banked: u32::MAX,
             last_sack: u32::MAX,
@@ -376,6 +381,7 @@ impl AppState {
             last_leg_label: String::new(),
             last_coach: "",
             last_danger_close: false,
+            last_danger_label: String::new(),
         })
     }
 
@@ -389,6 +395,8 @@ impl AppState {
         self.cam_shake = 0.0;
         self.cam_zoom = 0.0;
         self.fov_kick = 0.0;
+        self.cam_frac = 0.36;
+        self.cam_ahead = 20.0;
         self.sled_angle = 0.0;
         self.tumble_spin = 0.0;
         self.wobble = 0.0;
@@ -617,6 +625,17 @@ impl AppState {
                                 1.0,
                             );
                         }
+                        Landing::Hop => {
+                            self.audio.play_meter_lock(1);
+                            self.spawn_sparks(
+                                p3,
+                                6,
+                                &SNOW_PUFF,
+                                3.0,
+                                Vec3::new(speed * 0.3, 1.0, 0.0),
+                                8.0,
+                            );
+                        }
                         Landing::Soft => {
                             self.audio.play_snow_plop();
                             self.spawn_sparks(p3, 6, &SNOW_PUFF, 3.0, Vec3::Y, 9.0);
@@ -651,7 +670,7 @@ impl AppState {
                             self.spawn_sparks(p3, 30, &SNOW_PUFF, 8.0, Vec3::Y * 3.0, 12.0);
                             self.push_popup(
                                 pos + Vec2::Y * 3.4,
-                                "WIPEOUT!<small>slammed the uphill</small>".to_string(),
+                                "WIPEOUT!<small>dived into the uphill</small>".to_string(),
                                 "score-pop tone-miss tone-bad",
                                 1.3,
                             );
@@ -799,9 +818,9 @@ impl AppState {
         let tip = if sim.stashes_reached == 0 && sim.slicks == 0 {
             "<div class=\"result-tip\">Tip: HOLD down the slopes, LET GO up the hills.</div>"
         } else if sim.wipeouts >= 3 {
-            "<div class=\"result-tip\">Tip: red marker = uphill slam. Let go and float past it.</div>"
+            "<div class=\"result-tip\">Tip: wipeouts only happen when you dive at a red marker. Let go and float.</div>"
         } else if sim.slicks < 6 {
-            "<div class=\"result-tip\">Tip: dive when the landing marker turns green for a SLICK.</div>"
+            "<div class=\"result-tip\">Tip: float, then dive when the marker turns green — long flights make big SLICKs.</div>"
         } else {
             ""
         };
@@ -842,7 +861,7 @@ impl AppState {
         } else {
             match sim.dive_forecast().map(|f| f.kind) {
                 Some(Landing::Slick) if !sim.hold => "HOLD<small>marker is green — dive!</small>",
-                Some(Landing::Wipeout) if sim.hold => "LET GO<small>float past the uphill</small>",
+                Some(Landing::Wipeout) if sim.hold => "LET GO<small>red marker — don't dive!</small>",
                 _ => "",
             }
         }
@@ -1108,10 +1127,19 @@ impl AppState {
                     "heist-track heist-danger"
                 });
             }
-            if let Some(el) = &self.hud.danger_label {
-                el.set_text_content(Some(if close { "AVALANCHE!" } else { "Avalanche" }));
-            }
             self.last_danger_close = close;
+        }
+        let danger_label = match sim.phase {
+            Phase::Ready => "Avalanche: asleep".to_string(),
+            Phase::Buried => "Buried".to_string(),
+            Phase::Playing if close => format!("AVALANCHE {:.0} m BEHIND!", lead.max(0.0)),
+            Phase::Playing => format!("Avalanche {:.0} m behind", (lead / 5.0).round() * 5.0),
+        };
+        if danger_label != self.last_danger_label {
+            if let Some(el) = &self.hud.danger_label {
+                el.set_text_content(Some(&danger_label));
+            }
+            self.last_danger_label = danger_label;
         }
 
         let (leg_pct, leg_label) = match sim.next_stash() {
@@ -1158,21 +1186,10 @@ impl AppState {
             self.last_coach = coach;
         }
 
+        // The coach and the HUD carry the run; the banner only speaks between runs.
         let status = match sim.phase {
-            Phase::Ready => {
-                "HOLD (Space / Click / Touch) to grab the sack and go!".to_string()
-            }
-            Phase::Playing => {
-                if lead < 24.0 {
-                    "The avalanche is on your tail — dive the downhills!".to_string()
-                } else if sim.stashes_reached == 0 {
-                    "HOLD down slopes • LET GO up hills • loot only counts once stashed in a cave"
-                        .to_string()
-                } else {
-                    "Green marker = slick landing • red = wipeout • stash it before you spill it"
-                        .to_string()
-                }
-            }
+            Phase::Ready => "HOLD (Space / Click / Touch) to grab the sack and go!".to_string(),
+            Phase::Playing => String::new(),
             Phase::Buried => {
                 if now_ms - self.over_at_ms > RETRY_DELAY_MS {
                     "Buried! Press to go again".to_string()
@@ -1184,6 +1201,7 @@ impl AppState {
         if status != self.last_status {
             if let Some(el) = &self.hud.status {
                 el.set_text_content(Some(&status));
+                el.set_hidden(status.is_empty());
             }
             self.last_status = status;
         }
@@ -1211,7 +1229,7 @@ impl AppState {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let margin_x = (vw * 0.25).min(130.0);
+            let margin_x = if p.html.len() > 40 { (vw * 0.42).min(250.0) } else { (vw * 0.25).min(130.0) };
             let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
             let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(150.0, (vh - 90.0).max(150.0));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
@@ -1309,27 +1327,41 @@ impl AppState {
         };
         self.cam_zoom += (zoom_target - self.cam_zoom) * slow_k;
 
-        let portrait_fov = if aspect < 1.0 {
-            ((1.0 - aspect) * 14.0).min(10.0)
-        } else {
-            0.0
+        // Frame by look-ahead: the yeti sits near the left edge with a fixed stretch of slope
+        // visible in front of it, whatever the screen shape. Phones in portrait pull way back.
+        let portrait = aspect < 1.0;
+        let fov = (if portrait { 62.0 } else { 52.0 } + 6.0 * self.cam_zoom + 4.0 * self.fov_kick)
+            .to_radians();
+        let glance = match phase {
+            Phase::Playing => ((40.0 - lead) / 26.0).clamp(0.0, 1.0),
+            _ => 0.0,
         };
-        let fov = (52.0 + 12.0 * self.cam_zoom + 4.0 * self.fov_kick + portrait_fov).to_radians();
-        let dist = ((22.0 + 11.0 * self.cam_zoom) * (1.35 / aspect).clamp(1.0, 1.3)).min(37.0);
-        let half_h = dist * (fov * 0.5).tan();
-        let half_w = half_h * aspect;
-
-        let (desired_x, desired_y) = match phase {
-            Phase::Ready => (yeti.x + half_w * 0.18, yeti.y + 3.4),
+        let (frac, ahead) = match phase {
+            Phase::Ready => (0.36, 20.0),
+            Phase::Buried => (0.5, 14.0),
             Phase::Playing => {
-                let glance = ((26.0 - lead) / 26.0).clamp(0.0, 1.0);
-                let ahead = self.sim.world.height(yeti.x + half_w * 0.6);
+                let base = if portrait { 0.2 } else { 0.3 };
                 (
-                    yeti.x + half_w * (0.42 - 0.34 * glance),
-                    yeti.y * 0.6 + ahead * 0.4 + 2.6,
+                    base + (0.5 - base) * glance * 0.85,
+                    if portrait { 25.0 } else { 30.0 }
+                        + if portrait { 9.0 } else { 14.0 } * self.cam_zoom,
                 )
             }
-            Phase::Buried => (yeti.x + 2.0, yeti.y + 3.5),
+        };
+        self.cam_frac += (frac - self.cam_frac) * slow_k;
+        self.cam_ahead += (ahead - self.cam_ahead) * slow_k;
+        let half_w = self.cam_ahead / (1.0 - self.cam_frac.min(0.36)) * 0.5;
+        let half_h = half_w / aspect;
+        let dist = half_h / (fov * 0.5).tan();
+
+        let desired_x = yeti.x + half_w * (1.0 - 2.0 * self.cam_frac);
+        let desired_y = match phase {
+            Phase::Ready => yeti.y + 3.4,
+            Phase::Playing => {
+                let look = self.sim.world.height(yeti.x + self.cam_ahead * 0.6);
+                yeti.y * 0.6 + look * 0.4 + 2.6
+            }
+            Phase::Buried => yeti.y + 3.5,
         };
         let kx = (1.0 - (-5.0 * raw_dt).exp()).clamp(0.0, 1.0);
         let ky = (1.0 - (-7.0 * raw_dt).exp()).clamp(0.0, 1.0);
@@ -1359,7 +1391,10 @@ impl AppState {
         };
         let cam_pos = w(cam_x, cam_y + 2.2, dist) + shake;
         let cam_target = w(cam_x, cam_y, 0.0) + shake * 0.4;
-        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.1, 240.0);
+        // The shader fogs by distance from the camera; when the camera pulls far back (phones)
+        // it is told a nearer eye point so the racing line stays crisp.
+        let lit_cam = cam_target + (cam_pos - cam_target).normalize_or_zero() * dist.min(30.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, 320.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1398,7 +1433,7 @@ impl AppState {
             point_col,
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, lit_cam);
 
         // Sky, moon and far peaks glued to the camera.
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
@@ -1632,18 +1667,30 @@ impl AppState {
         }
 
         // Landing marker: where a dive from this instant comes down, and what it would be.
+        // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
+        // of the view.
         if let Some(f) = forecast {
             if self.sim.air_time > 0.1 && f.time > 0.08 {
                 let col = match f.kind {
                     Landing::Slick => [0.30, 1.0, 0.50],
                     Landing::Wipeout => [1.0, 0.25, 0.22],
+                    Landing::Hop => [0.62, 0.90, 1.0],
                     _ => [1.0, 0.86, 0.45],
                 };
                 let pulse = 1.0 + 0.12 * (t * 10.0).sin();
-                let slope = self.sim.world.slope(f.pos.x);
-                let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                    * Mat4::from_rotation_z(slope.atan())
-                    * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse));
+                let edge = cam_x + half_w * 0.9;
+                let size = (half_w / 22.0).max(1.0);
+                let m = if f.pos.x > edge {
+                    let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
+                    Mat4::from_translation(w(edge, y, 0.6))
+                        * Mat4::from_rotation_x(FRAC_PI_2)
+                        * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
+                } else {
+                    let slope = self.sim.world.slope(f.pos.x);
+                    Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                        * Mat4::from_rotation_z(slope.atan())
+                        * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
+                };
                 self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
             }
         }

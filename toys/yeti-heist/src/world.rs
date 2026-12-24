@@ -37,7 +37,7 @@ pub struct Stash {
 
 /// Distance between stash `n - 1` (or the summit) and stash `n` (1-based).
 pub fn leg_length(n: u32) -> f32 {
-    (300.0 + 70.0 * n.saturating_sub(1) as f32).min(580.0)
+    (240.0 + 75.0 * n.saturating_sub(1) as f32).min(560.0)
 }
 
 #[derive(Clone, Debug)]
@@ -169,7 +169,7 @@ impl World {
             return;
         }
         let leg = self.stashes_made;
-        let amp = 1.0 + 0.045 * leg.min(6) as f32;
+        let amp = 1.0 + 0.04 * leg.min(12) as f32;
         self.features_made += 1;
 
         // Feature mix: the first leg is all friendly hills; later legs fold in cliffs,
@@ -399,7 +399,7 @@ mod tests {
         let mut w = World::new(5);
         w.extend(3000.0);
         assert!(w.stashes.len() >= 5);
-        assert!(w.stashes[0].x > 250.0 && w.stashes[0].x < 420.0);
+        assert!(w.stashes[0].x > 180.0 && w.stashes[0].x < 330.0);
         let mut prev = 0.0;
         let mut prev_gap = 0.0;
         for s in &w.stashes {
