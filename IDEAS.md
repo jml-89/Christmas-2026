@@ -51,8 +51,10 @@ An independent second take on the same backlog idea, kept alongside toy 5 for co
 
 ## In Progress
 
-### 1. Snowball Siege — Gingerbread Forts (`toys/snowball-siege`) — *In Progress (Vertical 1)*
-- **Interaction:** 2-tap catapult launcher (Elevation Angle → Tension Power) with high-contrast 3D trajectory preview and optional mid-flight Ornament Bomb detonation.
-- **Simulation:** 2D planar rigid-body OBB/circle physics rendered in chunky low-poly 3D — toppling gingerbread walls, shattering glacial ice blocks, chain-reaction Ornament Keg blasts, and heckling garrison elves tumbling out of collapsing forts.
-- **Future ideas:** Wind gusts, bouncy candy-cane trampolines, split-shot Triple Snowball ammo, multi-fort campaign scoring, and elf counter-taunts.
+### 1. Snowball Siege — Gingerbread Forts (`toys/snowball-siege`) — *In Progress (six-fort campaign)*
+- **Interaction:** drag back and release the catapult (or Arrows + Space) with a trajectory preview and landing marker whose precision is a per-fort setting; four ammo kinds, each with one tap-in-flight ability (Snowball: boost into a fast flat dart; Splitter: fan into shards, or burst on impact if left alone; Ornament Bomb: detonate; Icicle: dive straight down and shatter).
+- **Simulation:** deterministic 120 Hz 2D rigid bodies (OBB blocks, capsule elves, circle shot) rendered in chunky low-poly 3D. Materials matter (gingerbread, ice, candy beams, marshmallow, fruitcake stone, rock); kegs chain; hung weights drop when their rope or the weight itself is hit; a chocked keg sleds down an ice slide. An elf that is knocked down is out (a captain's helmet buys one save), and riding a collapse down is a knock-out. The world is held between shots, so an attempt depends only on the shots fired; wind is constant on forts 1-3 and re-drawn per shot (and shown before aiming) on forts 4-6.
+- **Campaign:** six forts, each built around one highlighted trick (kegs under the gate, the spire's top drum, the cave plug, the hanging weights, the keg slide's chock, the bunker lids), with par, a per-fort challenge and three stars.
+- **Evidence kept in the tests:** whole-fort fuzzing (invariants, settle latency), a limited-information "honest" bot that only uses the on-screen aids (win rates tuned to roughly 90/75/70/50/50/40 % across the forts), one-shot-clear guards, recorded three-star plans that use each fort's trick, and gimmick achievability bands.
+- **Future ideas:** bouncy candy-cane trampolines, moving targets, elf counter-fire, an endless/daily fort, per-fort leaderboards, ropes that swing instead of holding rigid.
 
