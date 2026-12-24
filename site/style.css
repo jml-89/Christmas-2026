@@ -3957,4 +3957,19 @@ body {
   .toy-heist-hud .score-pop.tone-big {
     font-size: 1.15rem;
   }
+
+/* --- Not a Creature Was Stirring: keep the delivery report off the tree on short screens --- */
+@media (max-height: 480px) {
+  .toy-silent-night .scoreboard-wrap {
+    left: auto;
+    right: calc(0.6rem + env(safe-area-inset-right, 0px));
+    transform: none;
+    max-width: 46vw;
+  }
+}
+
+.toy-silent-night .score-pop {
+  white-space: normal;
+  text-align: center;
+  max-width: 92vw;
 }

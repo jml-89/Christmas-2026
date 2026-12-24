@@ -535,6 +535,108 @@ impl SynthAudio {
         }
     }
 
+    /// Felt-boot tiptoe on carpet; a scurrying step lands harder (Not a Creature Was Stirring).
+    pub fn play_tiptoe(&mut self, scurry: bool, alt: bool) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let base = if alt { 168.0 } else { 150.0 };
+        let amp = if scurry { 0.085 } else { 0.045 };
+        play_tone(ctx, OscillatorType::Sine, base, base * 0.6, now, 0.06, amp);
+        if scurry {
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 420.0, 1.2, now, 0.05, 0.04);
+            }
+        }
+    }
+
+    /// A sharp little held breath as Santa freezes mid-step.
+    pub fn play_breath_hold(&mut self) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 1500.0, 1.6, now, 0.07, 0.05);
+        }
+        play_tone(ctx, OscillatorType::Sine, 330.0, 392.0, now, 0.05, 0.05);
+    }
+
+    /// Sleigh bells on the sack shaking after a hard stop: louder = more bells, longer shimmer.
+    pub fn play_bell_jingle(&mut self, loudness: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        let loud = loudness.clamp(0.0, 1.0);
+        let shakes = 2 + (loud * 4.0) as usize;
+        for i in 0..shakes {
+            let t = now + (i as f64) * 0.055;
+            let freq = [2637.0_f32, 3136.0, 2349.0, 3520.0, 2794.0, 3322.0][i % 6];
+            let amp = (0.05 + 0.07 * loud) * (1.0 - i as f32 / (shakes as f32 + 2.0));
+            play_tone(ctx, OscillatorType::Triangle, freq, freq * 0.985, t, 0.12, amp);
+            if let Some(buf) = &self.noise_buf {
+                play_noise_burst(ctx, buf, 6800.0, 6.0, t, 0.07, amp * 0.7);
+            }
+        }
+    }
+
+    /// A sleepy creature stirring: 0 = dog's low "mrrf?", 1 = cat's rising "prrp?".
+    pub fn play_creature_stir(&mut self, creature: u8) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        match creature {
+            0 => {
+                play_tone(ctx, OscillatorType::Triangle, 196.0, 262.0, now, 0.16, 0.10);
+                play_tone(ctx, OscillatorType::Sine, 98.0, 131.0, now, 0.16, 0.08);
+            }
+            _ => {
+                play_tone(ctx, OscillatorType::Sine, 620.0, 980.0, now, 0.12, 0.08);
+                play_tone(ctx, OscillatorType::Triangle, 1240.0, 1860.0, now + 0.01, 0.10, 0.03);
+            }
+        }
+    }
+
+    /// Caught! 0 = two barks, 1 = an outraged yowl, 2 = a delighted gasp from the landing.
+    pub fn play_creature_alarm(&mut self, creature: u8) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let now = ctx.current_time();
+        match creature {
+            0 => {
+                for i in 0..2 {
+                    let t = now + (i as f64) * 0.19;
+                    play_tone(ctx, OscillatorType::Sawtooth, 330.0, 150.0, t, 0.13, 0.13);
+                    play_tone(ctx, OscillatorType::Square, 165.0, 82.0, t, 0.12, 0.06);
+                    if let Some(buf) = &self.noise_buf {
+                        play_noise_burst(ctx, buf, 700.0, 1.0, t, 0.09, 0.12);
+                    }
+                }
+            }
+            1 => {
+                play_tone(ctx, OscillatorType::Sawtooth, 560.0, 1180.0, now, 0.16, 0.07);
+                play_tone(ctx, OscillatorType::Sawtooth, 1180.0, 520.0, now + 0.15, 0.34, 0.08);
+                if let Some(buf) = &self.noise_buf {
+                    play_noise_burst(ctx, buf, 4200.0, 2.0, now + 0.1, 0.3, 0.05);
+                }
+            }
+            _ => {
+                play_tone(ctx, OscillatorType::Triangle, 523.25, 1046.5, now, 0.2, 0.12);
+                play_tone(ctx, OscillatorType::Triangle, 783.99, 1318.5, now + 0.22, 0.26, 0.12);
+                play_tone(ctx, OscillatorType::Sine, 1568.0, 2093.0, now + 0.24, 0.2, 0.05);
+            }
+        }
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;
