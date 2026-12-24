@@ -3380,3 +3380,8 @@ body {
 .siege-forts .siege-btn {
   flex: 1 1 auto;
 }
+
+/* Elf chatter sits under the aim read-out and score popups. */
+.toy-siege #hud-bubbles {
+  z-index: 7;
+}

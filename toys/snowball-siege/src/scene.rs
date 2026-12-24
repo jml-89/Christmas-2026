@@ -26,6 +26,8 @@ const MARSH_BLUSH: [f32; 3] = [0.96, 0.46, 0.66];
 const MARSH_SUGAR: [f32; 3] = [1.0, 0.93, 0.95];
 const ROCK_DARK: [f32; 3] = [0.26, 0.30, 0.38];
 const ROCK_MID: [f32; 3] = [0.36, 0.41, 0.50];
+const ROCK_SHADE: [f32; 3] = [0.19, 0.22, 0.29];
+const ROCK_FROST: [f32; 3] = [0.62, 0.70, 0.82];
 const MINT: [f32; 3] = [0.56, 0.94, 0.74];
 const MINT_DEEP: [f32; 3] = [0.22, 0.72, 0.50];
 const PINE_DARK: [f32; 3] = [0.10, 0.36, 0.22];
@@ -570,17 +572,37 @@ fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
 
 /// Unit `1×1×1` snow-capped bedrock: static terrain that must read as unbreakable.
 pub fn build_bedrock_unit_block() -> MeshData {
+    // Bare layered rock: no icing, no sprinkles, nothing that reads as breakable. Terrain pieces
+    // come in every size, so the detail is kept to full-width strata that survive stretching.
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, -0.06, 0.0), Vec3::new(1.0, 0.88, 1.0), ROCK_DARK);
-    // Chunky strata ledges so it looks like layered rock, not masonry.
-    mb.add_box(Vec3::new(0.0, -0.28, 0.0), Vec3::new(1.05, 0.16, 1.06), ROCK_MID);
-    mb.add_box(Vec3::new(-0.08, 0.06, 0.0), Vec3::new(1.04, 0.12, 1.04), ROCK_MID);
-    mb.add_box(Vec3::new(0.22, 0.20, 0.50), Vec3::new(0.30, 0.22, 0.06), ROCK_MID);
-    mb.add_box(Vec3::new(-0.26, -0.10, 0.50), Vec3::new(0.26, 0.18, 0.06), [0.20, 0.23, 0.30]);
-    // Thick drift of snow on top, slumping over the edges.
-    mb.add_box(Vec3::new(0.0, 0.42, 0.0), Vec3::new(1.06, 0.18, 1.08), SNOW_WHITE);
-    mb.add_box(Vec3::new(-0.30, 0.30, 0.0), Vec3::new(0.30, 0.10, 1.10), SNOW_WHITE);
-    mb.add_box(Vec3::new(0.34, 0.31, 0.0), Vec3::new(0.22, 0.08, 1.10), SNOW_BLUE);
+    mb.add_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), ROCK_DARK);
+    mb.add_box(Vec3::new(0.0, -0.30, 0.0), Vec3::new(1.012, 0.20, 1.03), ROCK_MID);
+    mb.add_box(Vec3::new(0.0, 0.04, 0.0), Vec3::new(1.008, 0.10, 1.02), ROCK_SHADE);
+    mb.add_box(Vec3::new(0.0, 0.28, 0.0), Vec3::new(1.012, 0.14, 1.03), ROCK_MID);
+    // Frost rime catching the light on the front face.
+    mb.add_box(Vec3::new(-0.18, 0.41, 0.50), Vec3::new(0.52, 0.06, 0.03), ROCK_FROST);
+    mb.add_box(Vec3::new(0.24, -0.12, 0.50), Vec3::new(0.38, 0.05, 0.03), ROCK_FROST);
+    mb.build()
+}
+
+/// Snow drift that sits on an exposed rock top. Unit width and depth, about one unit tall; the
+/// app scales x / z to the rock and keeps the height constant so big crags do not get a glacier.
+pub fn build_bedrock_snowcap_unit() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, 0.30, 0.0), Vec3::new(1.03, 0.60, 1.05), SNOW_WHITE);
+    mb.add_box(Vec3::new(-0.16, 0.74, 0.0), Vec3::new(0.56, 0.30, 0.92), SNOW_WHITE);
+    mb.add_box(Vec3::new(0.30, 0.66, -0.04), Vec3::new(0.30, 0.16, 0.80), SNOW_BLUE);
+    // Snow slumping over the front and side edges.
+    mb.add_box(Vec3::new(-0.30, -0.14, 0.50), Vec3::new(0.24, 0.34, 0.08), SNOW_WHITE);
+    mb.add_box(Vec3::new(0.16, -0.08, 0.50), Vec3::new(0.16, 0.22, 0.08), SNOW_WHITE);
+    mb.add_box(Vec3::new(0.40, -0.18, 0.50), Vec3::new(0.12, 0.42, 0.08), SNOW_BLUE);
+    mb.build()
+}
+
+/// Unit link used for ropes and brackets: a 1 x 1 x 1 dark iron box.
+pub fn build_iron_unit() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), [0.20, 0.22, 0.27]);
     mb.build()
 }
 

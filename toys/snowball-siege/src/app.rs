@@ -362,6 +362,8 @@ struct AppState {
     marshmallow_mesh: GpuMesh,
     ornament_keg_mesh: GpuMesh,
     bedrock_mesh: GpuMesh,
+    snowcap_mesh: GpuMesh,
+    iron_mesh: GpuMesh,
     crack_mesh: GpuMesh,
     snowball_mesh: GpuMesh,
     bomb_mesh: GpuMesh,
@@ -402,6 +404,8 @@ struct AppState {
     stars_chimed: u8,
     score_count: CountUp,
     fort_materials: Vec<BlockMaterial>,
+    /// Per block: is this a static rock whose top is open to the sky (and so carries a snow drift)?
+    rock_caps: Vec<bool>,
 
     // Shot bookkeeping
     popups: Vec<ScorePopupFx>,
@@ -558,6 +562,8 @@ impl AppState {
         let marshmallow_mesh = up(scene::build_marshmallow_unit_block())?;
         let ornament_keg_mesh = up(scene::build_ornament_keg_unit())?;
         let bedrock_mesh = up(scene::build_bedrock_unit_block())?;
+        let snowcap_mesh = up(scene::build_bedrock_snowcap_unit())?;
+        let iron_mesh = up(scene::build_iron_unit())?;
         let crack_mesh = up(scene::build_crack_overlay_unit())?;
         let snowball_mesh = up(scene::build_snowball_projectile())?;
         let bomb_mesh = up(scene::build_ornament_bomb_projectile())?;
@@ -638,6 +644,8 @@ impl AppState {
             marshmallow_mesh,
             ornament_keg_mesh,
             bedrock_mesh,
+            snowcap_mesh,
+            iron_mesh,
             crack_mesh,
             snowball_mesh,
             bomb_mesh,
@@ -674,6 +682,7 @@ impl AppState {
             stars_chimed: 0,
             score_count: CountUp::new(0),
             fort_materials: Vec::new(),
+            rock_caps: Vec::new(),
             popups: Vec::new(),
             shot_bounds: (0.0, 0.0),
             landing: None,
@@ -774,6 +783,33 @@ impl AppState {
         out
     }
 
+    /// Which static rocks have an exposed top: no other rock sitting on most of it.
+    fn scan_rock_caps(&self) -> Vec<bool> {
+        let blocks = &self.sim.blocks;
+        blocks
+            .iter()
+            .map(|b| {
+                if !b.is_static() || b.angle.abs() > 0.5 {
+                    return false;
+                }
+                let top = b.pos.y + b.half.y;
+                let mut covered = 0.0_f32;
+                for o in blocks {
+                    if !o.is_static() || std::ptr::eq(o, b) {
+                        continue;
+                    }
+                    let (o_lo, o_hi) = (o.pos.y - o.half.y, o.pos.y + o.half.y);
+                    if o_lo < top + 0.12 && o_hi > top + 0.12 {
+                        let overlap = (b.pos.x + b.half.x).min(o.pos.x + o.half.x)
+                            - (b.pos.x - b.half.x).max(o.pos.x - o.half.x);
+                        covered += overlap.max(0.0);
+                    }
+                }
+                covered < b.half.x * 2.0 * 0.6
+            })
+            .collect()
+    }
+
     /// Bounds of everything standing at the fort: blocks, terrain and elves.
     fn scene_bounds(&self) -> (Vec2, Vec2) {
         let mut lo = Vec2::new(self.sim.fort_min_x, 0.0);
@@ -836,6 +872,7 @@ impl AppState {
         self.score_count.snap(0);
         self.elf_slump = vec![0.0; self.sim.elves.len()];
         self.action_focus = Vec2::new(self.sim.fort_center_x(), (self.sim.fort_max_y * 0.45).max(2.4));
+        self.rock_caps = self.scan_rock_caps();
         self.fort_materials = self.scan_materials();
         self.chatter.set_fort_materials(&self.fort_materials);
         self.set_card(if show_intro { Card::Intro } else { Card::None });
@@ -2498,7 +2535,7 @@ impl AppState {
             BlockMaterial::Ice => (&self.ice_mesh, 0.90, 0.20, 1.02),
             BlockMaterial::CandyBeam => (&self.candy_beam_mesh, 0.30, 0.04, 0.94),
             BlockMaterial::FruitcakeStone => (&self.fruitcake_mesh, 0.24, 0.02, 1.12),
-            BlockMaterial::Bedrock => (&self.bedrock_mesh, 0.06, 0.0, 1.9),
+            BlockMaterial::Bedrock => (&self.bedrock_mesh, 0.04, 0.0, 2.3),
             BlockMaterial::Marshmallow => (&self.marshmallow_mesh, 0.10, 0.10, 1.08),
             BlockMaterial::OrnamentKeg => (&self.ornament_keg_mesh, 0.52, 0.18, half_x * 2.0),
             #[allow(unreachable_patterns)]
@@ -2683,7 +2720,7 @@ impl AppState {
         }
 
         // Fort blocks
-        for b in &self.sim.blocks {
+        for (bi, b) in self.sim.blocks.iter().enumerate() {
             if b.destroyed {
                 continue;
             }
@@ -2707,8 +2744,70 @@ impl AppState {
             } else {
                 [1.0 - dmg * 0.22, 1.0 - dmg * 0.28, 1.0 - dmg * 0.28]
             };
+            // Pinned pieces (bolted lids, hung weights) carry a frosty cast so they read as fixed.
+            let tint = if b.pinned && b.fuse_timer.is_none() {
+                [tint[0] * 0.90, tint[1] * 0.98, tint[2] * 1.10]
+            } else {
+                tint
+            };
             self.renderer.draw_shadow(mesh, m, 0.0);
             self.renderer.draw_mesh(mesh, m, tint, spec, emissive);
+
+            let frame = Mat4::from_translation(Vec3::new(b.pos.x, b.pos.y, 0.0)) * Mat4::from_rotation_z(b.angle);
+            if b.is_static() {
+                // Snow drift on rock that is open to the sky: the "this is terrain" tell.
+                if self.rock_caps.get(bi).copied().unwrap_or(false) {
+                    let cap_h = (b.half.x * 0.5).clamp(0.16, 0.34);
+                    let cm = frame
+                        * Mat4::from_translation(Vec3::new(0.0, b.half.y, 0.0))
+                        * Mat4::from_scale(Vec3::new(b.half.x * 2.0, cap_h, depth));
+                    self.renderer
+                        .draw_mesh(&self.snowcap_mesh, cm, [1.0, 1.0, 1.0], 0.20, 0.06);
+                }
+            } else if b.pinned {
+                match b.hung_from.and_then(|(a, _)| self.sim.blocks.get(a)).filter(|a| !a.destroyed) {
+                    // Hung: an iron chain from the anchor down to a ring on the weight.
+                    Some(anchor) => {
+                        let from = Vec2::new(anchor.pos.x, anchor.pos.y);
+                        let to = b.pos + Vec2::new(-b.angle.sin(), b.angle.cos()) * b.half.y;
+                        let d = from - to;
+                        let len = d.length();
+                        if len > 0.05 {
+                            let mid = (from + to) * 0.5;
+                            let cm = Mat4::from_translation(Vec3::new(mid.x, mid.y, depth * 0.5 + 0.04))
+                                * Mat4::from_rotation_z(d.y.atan2(d.x))
+                                * Mat4::from_scale(Vec3::new(len, 0.07, 0.07));
+                            self.renderer
+                                .draw_mesh(&self.iron_mesh, cm, [1.0, 1.0, 1.0], 0.55, 0.0);
+                        }
+                        let ring = frame
+                            * Mat4::from_translation(Vec3::new(0.0, b.half.y, depth * 0.5 + 0.04))
+                            * Mat4::from_scale(Vec3::new(0.24, 0.12, 0.10));
+                        self.renderer
+                            .draw_mesh(&self.iron_mesh, ring, [1.0, 1.0, 1.0], 0.55, 0.0);
+                    }
+                    // Bolted in place: an iron bracket at each end.
+                    None => {
+                        let along_x = b.half.x >= b.half.y;
+                        for side in [-1.0_f32, 1.0] {
+                            let (off, size) = if along_x {
+                                (
+                                    Vec3::new(side * (b.half.x - 0.10), 0.0, depth * 0.5 + 0.03),
+                                    Vec3::new(0.14, b.half.y * 2.0 + 0.08, 0.08),
+                                )
+                            } else {
+                                (
+                                    Vec3::new(0.0, side * (b.half.y - 0.10), depth * 0.5 + 0.03),
+                                    Vec3::new(b.half.x * 2.0 + 0.08, 0.14, 0.08),
+                                )
+                            };
+                            let bm = frame * Mat4::from_translation(off) * Mat4::from_scale(size);
+                            self.renderer
+                                .draw_mesh(&self.iron_mesh, bm, [1.0, 1.0, 1.0], 0.55, 0.0);
+                        }
+                    }
+                }
+            }
 
             if dmg > 0.28 && !is_keg {
                 self.renderer

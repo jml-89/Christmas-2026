@@ -301,7 +301,7 @@ pub fn material_tip(m: BlockMaterial) -> Option<(&'static str, &'static str)> {
         )),
         BlockMaterial::FruitcakeStone => Some((
             "Dark = fruitcake stone",
-            "Stone barely notices snowballs. Use an Icicle dive or a bomb blast.",
+            "Stone shrugs off snowballs and soaks up blasts. Dive an Icicle into it or knock out what holds it up.",
         )),
         BlockMaterial::Marshmallow => Some((
             "Pink = marshmallow",
@@ -313,7 +313,7 @@ pub fn material_tip(m: BlockMaterial) -> Option<(&'static str, &'static str)> {
         )),
         BlockMaterial::Bedrock => Some((
             "Snowy rock = solid",
-            "Rock drifts cannot be broken. Lob over them or drop something on what hides behind.",
+            "Rock never breaks and shields whatever is behind it from blasts. Lob over it or drop something on top.",
         )),
         #[allow(unreachable_patterns)]
         _ => None,
