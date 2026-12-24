@@ -9,10 +9,16 @@ pub const BUILDING_STYLES: u8 = 5;
 
 /// Star lanterns hang at least this far above any roof or chimney beneath them.
 pub const ANCHOR_CLEARANCE: f32 = 8.5;
-/// Spacing between lanterns before difficulty stretches it: wide enough that the yeti has
-/// to carry momentum through the air from one to the next.
-pub const ANCHOR_GAP_MIN: f32 = 12.5;
-pub const ANCHOR_GAP_MAX: f32 = 15.5;
+/// Spacing between lanterns at the start of a run: wide enough that the yeti has to carry
+/// momentum through the air from one to the next.
+pub const ANCHOR_GAP_MIN: f32 = 11.5;
+pub const ANCHOR_GAP_MAX: f32 = 16.5;
+/// Spacing once the run has opened up: every hop is a big swing and some are real leaps.
+pub const ANCHOR_GAP_MIN_FAR: f32 = 13.0;
+pub const ANCHOR_GAP_MAX_FAR: f32 = 19.5;
+/// Lanterns hang anywhere in this band (roof clearance permitting).
+pub const ANCHOR_Y_MIN: f32 = 15.0;
+pub const ANCHOR_Y_MAX: f32 = 18.4;
 
 /// The opening perch the yeti starts on.
 pub const START_TOP: f32 = 8.0;
@@ -112,6 +118,12 @@ pub struct World {
 /// 0 at the start of a run, 1 once the skyline is at its meanest.
 pub fn difficulty(x: f32) -> f32 {
     ((x - 120.0) / 1800.0).clamp(0.0, 1.0)
+}
+
+/// 0 at the start of a run, 1 once the lanterns are spread for the biggest swings. Opens
+/// up much sooner than the skyline gets mean.
+pub fn spread(x: f32) -> f32 {
+    ((x - 60.0) / 1200.0).clamp(0.0, 1.0)
 }
 
 impl World {
@@ -283,10 +295,10 @@ impl World {
     }
 
     fn gen_anchor(&mut self) {
-        let d = difficulty(self.anchor_cursor);
+        let s = spread(self.anchor_cursor);
         let x = self.anchor_cursor;
         let floor = self.top_near(x, 2.0) + ANCHOR_CLEARANCE;
-        let y = self.rng.range_f32(15.0, 17.6).max(floor);
+        let y = self.rng.range_f32(ANCHOR_Y_MIN, ANCHOR_Y_MAX).max(floor);
         let id = self.id();
         self.anchors.push(Anchor {
             id,
@@ -303,7 +315,9 @@ impl World {
                 }
             }
         }
-        self.anchor_cursor += self.rng.range_f32(ANCHOR_GAP_MIN, ANCHOR_GAP_MAX) + 2.0 * d;
+        let lo = ANCHOR_GAP_MIN + (ANCHOR_GAP_MIN_FAR - ANCHOR_GAP_MIN) * s;
+        let hi = ANCHOR_GAP_MAX + (ANCHOR_GAP_MAX_FAR - ANCHOR_GAP_MAX) * s;
+        self.anchor_cursor += self.rng.range_f32(lo, hi);
     }
 }
 
@@ -331,15 +345,34 @@ mod tests {
     #[test]
     fn anchors_clear_the_rooftops_and_stay_in_reach() {
         let mut w = World::new(99);
-        w.extend(1500.0);
+        w.extend(2000.0);
         for a in &w.anchors {
             assert!(a.pos.y >= w.top_near(a.pos.x, 2.0) + ANCHOR_CLEARANCE - 0.1);
-            assert!(a.pos.y <= 18.1, "lamp posts only reach so high");
+            assert!(
+                a.pos.y <= ANCHOR_Y_MAX + 0.1,
+                "lamp posts only reach so high"
+            );
         }
         for pair in w.anchors.windows(2) {
             let gap = pair[1].pos.x - pair[0].pos.x;
-            assert!(gap > 12.0 && gap < 17.6, "anchor spacing {gap}");
+            assert!(
+                gap >= ANCHOR_GAP_MIN && gap <= ANCHOR_GAP_MAX_FAR,
+                "anchor spacing {gap}"
+            );
         }
+        let mean_gap = |from: f32, to: f32| {
+            let xs: Vec<f32> = w
+                .anchors
+                .iter()
+                .map(|a| a.pos.x)
+                .filter(|x| (from..to).contains(x))
+                .collect();
+            (xs[xs.len() - 1] - xs[0]) / (xs.len() - 1) as f32
+        };
+        assert!(
+            mean_gap(1300.0, 2000.0) > mean_gap(0.0, 300.0) + 1.0,
+            "late lanterns spread out"
+        );
     }
 
     #[test]

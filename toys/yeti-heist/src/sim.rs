@@ -38,6 +38,10 @@ const BUMP_SPEED: f32 = 4.0;
 /// The waking town never trails further behind than this.
 pub const WAKE_LEASH: f32 = 30.0;
 const SUBSTEPS: u32 = 4;
+/// Targeting favours the lantern this far ahead of the yeti: a rope leaning well forward.
+const TARGET_IDEAL_LEAD: f32 = 8.0;
+/// Seconds of horizontal travel targeting looks ahead by.
+const TARGET_LOOKAHEAD: f32 = 0.15;
 const WAKE_BASE: f32 = 5.4;
 const WAKE_RAMP: f32 = 3.0;
 
@@ -243,32 +247,36 @@ impl HeistSim {
             .unwrap_or(0.0)
     }
 
-    /// The lantern a tap would hook right now.
+    /// The lantern a tap would hook right now: the one that promises the best forward
+    /// swing, not merely the closest.
     pub fn target_anchor(&self) -> Option<Anchor> {
         if self.rope.is_some() || self.phase == Phase::Over {
             return None;
         }
         let p = self.yeti.pos;
-        let usable = |a: &&Anchor| {
-            let d = a.pos - p;
-            d.y >= 1.5
-                && d.length() <= MAX_REACH
-                && !(a.id == self.last_anchor && self.last_anchor_timer > 0.0)
+        // Judge the swing from where the yeti will be by the time the rope bites.
+        let lead_from = p.x + self.yeti.vel.x.clamp(0.0, 25.0) * TARGET_LOOKAHEAD;
+        let score = |a: &Anchor| {
+            let lead = a.pos.x - lead_from;
+            if lead >= 0.0 {
+                // A lantern well out in front swings far; one overhead just dangles.
+                -(lead - TARGET_IDEAL_LEAD).abs()
+            } else {
+                // Lanterns behind are a last resort so a stranded yeti can recover.
+                lead * 3.0 - TARGET_IDEAL_LEAD
+            }
         };
-        let nearest = |it: &mut dyn Iterator<Item = &Anchor>| {
-            it.min_by(|a, b| a.pos.distance(p).total_cmp(&b.pos.distance(p)))
-                .copied()
-        };
-        // Prefer lanterns ahead; fall back to one behind so a stranded yeti can recover.
-        nearest(
-            &mut self
-                .world
-                .anchors
-                .iter()
-                .filter(usable)
-                .filter(|a| a.pos.x - p.x >= -1.5),
-        )
-        .or_else(|| nearest(&mut self.world.anchors.iter().filter(usable)))
+        self.world
+            .anchors
+            .iter()
+            .filter(|a| {
+                let d = a.pos - p;
+                d.y >= 1.5
+                    && d.length() <= MAX_REACH
+                    && !(a.id == self.last_anchor && self.last_anchor_timer > 0.0)
+            })
+            .max_by(|a, b| score(a).total_cmp(&score(b)))
+            .copied()
     }
 
     /// The one button: hook the targeted lantern, or let go of the rope.
@@ -777,6 +785,30 @@ mod tests {
     }
 
     #[test]
+    fn targeting_prefers_the_lantern_with_the_better_swing() {
+        let mut sim = HeistSim::new(1);
+        sim.phase = Phase::Playing;
+        sim.yeti.pos = Vec2::new(50.0, 8.0);
+        sim.yeti.vel = Vec2::new(8.0, -2.0);
+        let lantern = |id, x: f32| Anchor {
+            id,
+            pos: Vec2::new(x, 16.0),
+        };
+        // Nearly overhead vs. well out in front: the nearer one would only dangle.
+        sim.world.anchors = vec![lantern(1, 50.5), lantern(2, 62.0)];
+        assert_eq!(sim.target_anchor().map(|a| a.id), Some(2));
+        // The far one out of reach: take what is there.
+        sim.world.anchors = vec![lantern(1, 53.0), lantern(2, 70.0)];
+        assert_eq!(sim.target_anchor().map(|a| a.id), Some(1));
+        // Only one behind left: still hookable so the yeti can recover.
+        sim.world.anchors = vec![lantern(1, 44.0)];
+        assert_eq!(sim.target_anchor().map(|a| a.id), Some(1));
+        // Behind loses to anything ahead.
+        sim.world.anchors = vec![lantern(1, 48.0), lantern(2, 64.0)];
+        assert_eq!(sim.target_anchor().map(|a| a.id), Some(2));
+    }
+
+    #[test]
     fn a_hard_roof_landing_spills_presents() {
         let mut sim = HeistSim::new(1);
         sim.tap();
@@ -925,5 +957,64 @@ mod tests {
             }
             println!("{line}");
         }
+    }
+    /// A skilled-player proxy: every few frames, tries "tap now" against "wait" by rolling
+    /// both futures forward under the crude autopilot and keeping the better one.
+    fn run_skilled(seed: u64, secs: f32) -> HeistSim {
+        let rollout = |mut s: HeistSim, tap: bool| {
+            let x0 = s.yeti.pos.x;
+            if tap {
+                s.tap();
+            }
+            let mut best = f32::MIN;
+            for (rf, hd) in [(0.45, 4.0), (0.7, 6.5)] {
+                let mut r = s.clone();
+                for _ in 0..(3.0 / DT) as usize / 2 {
+                    r.step(DT * 2.0);
+                    if r.phase == Phase::Over {
+                        break;
+                    }
+                    if bot_wants_tap(&r, rf, hd) {
+                        r.tap();
+                    }
+                }
+                let alive = if r.phase == Phase::Over { -100.0 } else { 0.0 };
+                best = best.max(r.yeti.pos.x - x0 + alive);
+            }
+            best
+        };
+        let mut sim = HeistSim::new(seed);
+        sim.tap();
+        for i in 0..(secs / DT) as usize {
+            if i % 6 == 0 && rollout(sim.clone(), true) > rollout(sim.clone(), false) + 0.5 {
+                sim.tap();
+            }
+            sim.step(DT);
+            if sim.phase == Phase::Over {
+                break;
+            }
+        }
+        sim
+    }
+
+    #[test]
+    #[ignore = "tuning aid: how far a skilled player gets"]
+    fn tuning_skilled() {
+        let (mut dist, mut time, mut flow, mut over) = (0.0, 0.0, 0, 0);
+        let mut line = String::new();
+        for seed in 1..=32 {
+            let sim = run_skilled(seed, 120.0);
+            dist += sim.distance;
+            time += sim.elapsed;
+            flow += sim.best_flow;
+            over += (sim.phase == Phase::Over) as u32;
+            line += &format!(" {:.0}", sim.distance);
+        }
+        println!(
+            "skilled:{line}  avg {:.0}m, {:.1} m/s, flow {:.1}, ended {over}/32",
+            dist / 32.0,
+            dist / time,
+            flow as f32 / 32.0
+        );
     }
 }
