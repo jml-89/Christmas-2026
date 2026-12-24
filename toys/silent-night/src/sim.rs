@@ -25,12 +25,20 @@ pub const RAMP_ACCEL: f32 = 1.0;
 const START_ACCEL: f32 = 11.0;
 /// Deceleration when told to freeze: a tiptoe stops almost dead, a scurry skids.
 pub const BRAKE: f32 = 10.0;
+/// How much harder a flat-out scurry is to stop: the brake fades to BRAKE / (1 + SKID_GAIN).
+pub const SKID_GAIN: f32 = 0.65;
+
+/// Deceleration available when the freeze was called at `speed`.
+pub fn brake_from(speed: f32) -> f32 {
+    let hurry = ((speed - TIPTOE_SPEED) / (SCURRY_SPEED - TIPTOE_SPEED)).clamp(0.0, 1.0);
+    BRAKE / (1.0 + SKID_GAIN * hurry)
+}
 /// Below this speed Santa passes for a Christmas decoration.
 pub const MOVING_EPS: f32 = 0.25;
 /// How long a watcher must see him moving before the game is up.
 pub const GRACE: f32 = 0.12;
 /// Stopping from above this speed sets the sack bells jingling.
-pub const JINGLE_SPEED: f32 = 2.0;
+pub const JINGLE_SPEED: f32 = 2.15;
 
 /// Seconds Santa can hold a pose before his balance starts to go.
 pub const WOBBLE_START: f32 = 5.0;
@@ -43,7 +51,12 @@ const CLOSE_WINDOW: f32 = 0.45;
 /// A freeze only counts as nerve if it ended at least this much honest walking.
 const EARNED_WALK: f32 = 0.4;
 /// Each watcher pays out at most this many close calls (and getaways) per run: no farming.
-const PAYOUTS_PER_WATCHER: u8 = 2;
+const PAYOUTS_PER_WATCHER: u8 = 3;
+
+/// Repeat business with the same watcher pays less each time: 100%, 50%, 25%.
+fn taper(paid: u8) -> f32 {
+    0.5_f32.powi(paid as i32)
+}
 const SLICK_WINDOW: f32 = 0.4;
 const CAUGHT_TIME: f32 = 1.7;
 const DELIVER_TIME: f32 = 2.2;
@@ -356,6 +369,8 @@ pub struct SneakSim {
     pub sack_vel: f32,
     /// Seconds a watcher has seen him moving.
     pub exposure: f32,
+    /// Brake strength locked in at the moment of the freeze.
+    brake: f32,
     mode_timer: f32,
     /// Who caught him, for the camera and the sound effects.
     pub caught_by: Option<usize>,
@@ -411,6 +426,7 @@ impl SneakSim {
             sack_angle: 0.0,
             sack_vel: 0.0,
             exposure: 0.0,
+            brake: BRAKE,
             mode_timer: 0.0,
             caught_by: None,
             cookies: START_COOKIES,
@@ -498,6 +514,7 @@ impl SneakSim {
             return false;
         }
         self.mode = Mode::Frozen;
+        self.brake = brake_from(self.speed);
         self.freeze_age = 0.0;
         self.seen_this_freeze = false;
         self.seen_by_idx = None;
@@ -507,9 +524,9 @@ impl SneakSim {
         let loudness = ((self.speed - JINGLE_SPEED) / (SCURRY_SPEED - JINGLE_SPEED)).clamp(0.0, 1.0);
         let loudness = if self.speed > JINGLE_SPEED { 0.35 + 0.65 * loudness } else { 0.0 };
         if loudness > 0.0 {
-            // Jingling is the opposite of nerve: it breaks the streak and forfeits the close call.
-            self.combo = 0;
-            self.earned_freeze = false;
+            // Jingling is the opposite of nerve: it dents the streak and forfeits the close call.
+            self.combo /= 2;
+            self.close_awarded = true;
             self.make_noise(3.0 + 3.5 * loudness);
         }
         let x = self.x;
@@ -532,12 +549,14 @@ impl SneakSim {
         self.resting = false;
         let watched = self.watchers.iter().any(|w| w.sees(self.x));
         if let Some(idx) = self.seen_by_idx {
-            let payable = self.watchers[idx].slicks_paid < PAYOUTS_PER_WATCHER;
+            let w = &self.watchers[idx];
+            let payable = w.slicks_paid < PAYOUTS_PER_WATCHER && w.investigate <= 0.0;
             if self.earned_freeze && payable && !watched && self.unseen_age < SLICK_WINDOW {
+                let share = taper(w.slicks_paid);
                 self.watchers[idx].slicks_paid += 1;
                 let closeness = 1.0 - self.unseen_age / SLICK_WINDOW;
                 self.bump_combo();
-                let points = round10(30.0 + 90.0 * closeness) * self.multiplier();
+                let points = round10((30.0 + 90.0 * closeness) * share) * self.multiplier();
                 self.score += points;
                 self.events.push(SneakEvent::Slick { points, combo: self.combo });
             }
@@ -625,7 +644,7 @@ impl SneakSim {
                 self.wobble_warned = self.hold_time > WOBBLE_START;
             }
             Mode::Frozen => {
-                self.speed = (self.speed - BRAKE * dt).max(0.0);
+                self.speed = (self.speed - self.brake * dt).max(0.0);
                 if self.speed == 0.0 && !self.resting {
                     self.hold_time += dt;
                     if self.hold_time > WOBBLE_START && !self.wobble_warned {
@@ -695,15 +714,17 @@ impl SneakSim {
                 && self.earned_freeze
                 && !self.close_awarded
                 && !w.noise_woken
+                && w.investigate <= 0.0
                 && w.phews_paid < PAYOUTS_PER_WATCHER
                 && self.freeze_age < CLOSE_WINDOW
             {
+                let share = taper(w.phews_paid);
                 self.watchers[idx].phews_paid += 1;
                 self.close_awarded = true;
                 self.close_calls += 1;
                 self.bump_combo();
                 let closeness = 1.0 - self.freeze_age / CLOSE_WINDOW;
-                let points = round10(40.0 + 160.0 * closeness) * self.multiplier();
+                let points = round10((40.0 + 160.0 * closeness) * share) * self.multiplier();
                 self.score += points;
                 self.events.push(SneakEvent::CloseCall { points, combo: self.combo });
             }
@@ -849,8 +870,9 @@ impl SneakSim {
         } else {
             TIPTOE_SPEED
         };
-        let stop_time = reaction + v / BRAKE;
-        let stop_dist = v * reaction + v * v / (2.0 * BRAKE);
+        let brake = brake_from(v);
+        let stop_time = reaction + v / brake;
+        let stop_dist = v * reaction + v * v / (2.0 * brake);
         for w in &self.watchers {
             match w.spec.kind {
                 WatcherKind::Kid => {
@@ -1249,7 +1271,7 @@ mod tests {
         loud.x = 6.0;
         loud.combo = 2;
         loud.tap();
-        assert_eq!(loud.combo, 0, "a jingle breaks the streak");
+        assert_eq!(loud.combo, 1, "a jingle dents the streak");
         run(&mut loud, 1.0);
         assert_eq!(loud.watchers[0].state, Gaze::Alert);
         assert_eq!(loud.close_calls, 0);

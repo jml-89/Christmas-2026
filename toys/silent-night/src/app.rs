@@ -158,7 +158,9 @@ struct AppState {
     /// When the current press froze Santa (for hold-to-freeze).
     press_froze_ms: Option<f64>,
     /// The finger currently on the glass; other fingers are ignored until it lifts.
-    active_pointer: Option<i32>,
+    active_pointer: Option<(i32, f64)>,
+    /// Presses are ignored until this time (after a refused hold-release).
+    ignore_until_ms: f64,
     /// `?demo` in the URL lets Santa sneak by himself — handy for previews.
     demo: bool,
     demo_queue: VecDeque<bool>,
@@ -296,6 +298,7 @@ impl AppState {
             finished_at_ms: 0.0,
             press_froze_ms: None,
             active_pointer: None,
+            ignore_until_ms: 0.0,
             demo,
             demo_queue: VecDeque::new(),
             cam_x: 1.5,
@@ -337,6 +340,7 @@ impl AppState {
         self.pose_blend = 0.0;
         self.deliver_age = None;
         self.press_froze_ms = None;
+        self.active_pointer = None;
         self.demo_queue.clear();
         self.sparks.clear();
         self.popups.clear();
@@ -376,7 +380,7 @@ impl AppState {
 
     /// Button / finger / spacebar goes down.
     fn press(&mut self, now_ms: f64) {
-        if now_ms - self.last_tap_ms < 40.0 {
+        if now_ms - self.last_tap_ms < 40.0 || now_ms < self.ignore_until_ms {
             return;
         }
         self.last_tap_ms = now_ms;
@@ -412,23 +416,35 @@ impl AppState {
         if let Some(t) = self.press_froze_ms.take() {
             // Letting go only sets him off if the coast is clear; otherwise he stays a statue
             // and the next tap releases him.
-            let clear = self.sim.threat_ahead() == Threat::Clear;
-            if now_ms - t > HOLD_MS && self.sim.mode == Mode::Frozen && clear {
-                self.sim.resume();
+            if now_ms - t > HOLD_MS && self.sim.mode == Mode::Frozen {
+                if self.sim.threat_ahead() == Threat::Clear {
+                    self.sim.resume();
+                } else {
+                    self.ignore_until_ms = now_ms + 300.0;
+                    self.push_popup(
+                        self.santa_head(),
+                        "Still frozen — tap when it's clear".to_string(),
+                        "score-pop tone-miss",
+                        1.4,
+                    );
+                }
             }
         }
     }
 
     fn pointer_down(&mut self, id: i32, now_ms: f64) {
-        if self.active_pointer.is_some() {
-            return;
+        // A second finger is ignored, but a press whose release got lost must not lock input.
+        if let Some((_, since)) = self.active_pointer {
+            if now_ms - since < 1500.0 {
+                return;
+            }
         }
-        self.active_pointer = Some(id);
+        self.active_pointer = Some((id, now_ms));
         self.press(now_ms);
     }
 
     fn pointer_up(&mut self, id: i32, now_ms: f64) {
-        if self.active_pointer == Some(id) {
+        if self.active_pointer.map(|(p, _)| p) == Some(id) {
             self.active_pointer = None;
             self.release(now_ms);
         }
@@ -668,7 +684,8 @@ impl AppState {
                     }
                     let idx = self.sim.level as usize;
                     let score = self.sim.score;
-                    self.new_best = won && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
+                    self.new_best =
+                        won && !self.demo && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best_scores[idx] = Some(score);
                         save_best(&self.window, self.sim.level, score);
@@ -844,10 +861,14 @@ impl AppState {
                         format!("{} is stirring — tap to FREEZE!", watcher_name(kind))
                     }
                 }
-                _ if self.sim.jingle_risk() => "Scurrying! A stop now jingles the bells (and breaks your streak)".to_string(),
+                _ if self.sim.jingle_risk() => "Scurrying! Stopping now will skid and jingle".to_string(),
                 _ => "Tiptoeing… tap to freeze".to_string(),
             },
-            Mode::Frozen if self.sim.resting => "Safe behind the furniture — tap to sneak again".to_string(),
+            Mode::Frozen if self.sim.resting => if self.sim.checkpoint > 0.0 {
+                "Safe behind the furniture — tap to sneak again".to_string()
+            } else {
+                "Back at the fireplace — tap to sneak again".to_string()
+            },
             Mode::Frozen => {
                 let hunted = self.sim.watchers.iter().any(|w| {
                     w.investigate > 0.0 && (w.beam_x - self.sim.x).abs() < w.spec.beam_half + 3.5
@@ -916,11 +937,12 @@ impl AppState {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let half = (p.html.chars().count() as f32 * 4.6).clamp(40.0, vw * 0.5 - 6.0) + 8.0;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(half, (vw - half).max(half));
             let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(70.0, (vh - 90.0).max(70.0));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
             let pop = 1.0 + 0.5 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
+            let per_char = if p.class.contains("tone-big") { 9.5 } else { 5.2 };
+            let half = (p.html.chars().count() as f32 * per_char * pop).clamp(40.0, vw * 0.5 - 6.0) + 8.0;
+            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(half, (vw - half).max(half));
             html.push_str(&format!(
                 r#"<div class="{}" style="left:{px:.1}px;top:{py:.1}px;opacity:{opacity:.2};transform:translate(-50%,-100%) scale({pop:.2});">{}</div>"#,
                 p.class, p.html
@@ -1140,7 +1162,7 @@ impl AppState {
         let half_w = dist * 25.0_f32.to_radians().tan() * aspect;
         let done = matches!(self.sim.mode, Mode::Delivering | Mode::Finished) && self.deliver_age.is_some();
         // The narrower the view, the further left Santa stands so the floor ahead stays readable.
-        let lead = if portrait { 0.64 } else { 0.38 };
+        let lead = if portrait { 0.5 } else { 0.38 };
         // On short, wide screens the result card sits on the right, so frame the tree to the left.
         let short = css_h < 480.0;
         let desired = if done {
@@ -1148,7 +1170,7 @@ impl AppState {
         } else {
             self.sim.x + half_w * lead
         };
-        let k = (1.0 - (-3.2 * raw_dt).exp()).clamp(0.0, 1.0);
+        let k = (1.0 - (-6.0 * raw_dt).exp()).clamp(0.0, 1.0);
         if self.snap_camera {
             self.snap_camera = false;
             self.cam_x = desired;
@@ -1162,7 +1184,7 @@ impl AppState {
             Vec3::ZERO
         };
         // Portrait looks further down so the room fills the tall screen instead of a thin band.
-        let (cam_h, look_y) = if portrait { (6.4, 0.2) } else { (4.5, 1.45) };
+        let (cam_h, look_y) = if portrait { (5.6, 1.5) } else { (4.5, 1.45) };
         let cam_pos = Vec3::new(self.cam_x, cam_h, dist * 0.95) + shake;
         let cam_target = Vec3::new(self.cam_x, look_y, -1.0) + shake * 0.4;
         let proj = glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
@@ -1343,7 +1365,7 @@ impl AppState {
                 if back.abs() > 0.05 {
                     let trail = Mat4::from_translation(Vec3::new(w.beam_x + back, strip_y + 0.006, 0.0))
                         * Mat4::from_scale(Vec3::new(w.spec.beam_half, 1.0, LANE_HALF * 1.08));
-                    r.draw_translucent(&m.disc, trail, tint, 1.0, 0.12 - 0.03 * i as f32);
+                    r.draw_translucent(&m.disc, trail, tint, 1.0, 0.30 - 0.07 * i as f32);
                 }
             }
             let base = Vec3::new(w.beam_x, strip_y + 0.01, 0.0);
@@ -1359,7 +1381,7 @@ impl AppState {
             r.draw_translucent(&m.cone, cone, tint, 1.0, 0.11);
         }
         // Statue ring: the unmistakable "he is frozen" cue, right at his feet.
-        if self.pose_blend > 0.05 && matches!(self.sim.mode, Mode::Frozen) {
+        if self.pose_blend > 0.05 && matches!(self.sim.mode, Mode::Frozen) && !self.sim.is_moving() {
             let s = 0.62 + 0.04 * (t * 3.0).sin();
             let model = Mat4::from_translation(Vec3::new(santa_x, strip_y + 0.04, 0.0))
                 * Mat4::from_scale(Vec3::new(s, 1.0, s * 0.8));
@@ -1370,9 +1392,12 @@ impl AppState {
         // Bell warning: a gold bell swings over the sack once a stop would jingle.
         if self.sim.jingle_risk() {
             let swing = (t * 16.0).sin() * 0.25;
-            let model = Mat4::from_translation(Vec3::new(santa_x - 0.45 + swing * 0.3, 2.05, 0.0))
-                * Mat4::from_scale(Vec3::splat(1.9 + 0.5 * (t * 16.0).cos().abs()));
-            r.draw_mesh(&m.bulb, model, [1.3, 0.95, 0.2], 0.0, 1.0);
+            // Hung on the sack itself (camera side) so it reads as "the bells are about to go".
+            for (dx, dy) in [(-0.55, 0.62), (-0.2, 0.5)] {
+                let model = Mat4::from_translation(Vec3::new(santa_x + dx + swing * 0.2, dy + swing.abs() * 0.3, 0.46))
+                    * Mat4::from_scale(Vec3::splat(1.5 + 0.5 * (t * 16.0).cos().abs()));
+                r.draw_mesh(&m.bulb, model, [1.4, 1.0, 0.2], 0.0, 1.0);
+            }
         }
         for ring in &self.rings {
             let u = (ring.age / 0.6).min(1.0);

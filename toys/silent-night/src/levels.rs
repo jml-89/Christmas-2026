@@ -185,7 +185,7 @@ impl LevelId {
             },
             LevelId::Manor => LevelSpec {
                 goal_x: 33.0,
-                time_limit: 88.0,
+                time_limit: 95.0,
                 watchers: vec![
                     cat(5.5, (3.0, 8.0), (1.4, 2.3), 0.55, (0.8, 1.2), 0.4),
                     kid((9.5, 18.0), 7.6, 1.2),
@@ -199,7 +199,7 @@ impl LevelId {
             },
             LevelId::GrandLodge => LevelSpec {
                 goal_x: 40.0,
-                time_limit: 122.0,
+                time_limit: 130.0,
                 watchers: vec![
                     kid((3.0, 9.5), 5.6, 0.0),
                     dog(12.5, (10.5, 15.0), (1.5, 2.4), 0.8, (1.2, 1.7)),
