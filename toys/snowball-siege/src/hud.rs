@@ -237,14 +237,34 @@ fn star_row(earned: u8, animate: bool) -> String {
 
 // ---- Elf heads ----------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ElfHead {
     pub kind: ElfKind,
     pub knocked: bool,
     pub helmet: bool,
+    /// Remaining health, 0..1.
+    pub hp_frac: f32,
+    /// Alive but flat on its back right now.
+    pub down: bool,
+    /// Took a hit within the last moment (drives the flash).
+    pub flash: bool,
 }
 
-/// One head per garrison elf, crossed off when knocked out. Big garrisons collapse to a count.
+impl ElfHead {
+    /// 0 = fresh, 1 = bruised, 2 = one more knock will do it.
+    pub fn hurt_level(&self) -> u8 {
+        if self.knocked || self.hp_frac >= 0.95 {
+            0
+        } else if self.hp_frac > 0.5 {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// One head per garrison elf: helmet on / popped, bruised, down, crossed off when knocked out.
+/// Big garrisons collapse to a count.
 pub fn elf_heads_html(heads: &[ElfHead]) -> String {
     let left = heads.iter().filter(|h| !h.knocked).count();
     if heads.len() > 10 {
@@ -261,16 +281,46 @@ pub fn elf_heads_html(heads: &[ElfHead]) -> String {
             #[allow(unreachable_patterns)]
             _ => false,
         };
+        let mut label = String::from(if captain { "Captain" } else { "Scout" });
         if captain {
             cls.push_str(" is-captain");
             if h.helmet && !h.knocked {
                 cls.push_str(" has-helmet");
+                label.push_str(", helmet on");
+            } else if !h.knocked {
+                cls.push_str(" lost-helmet");
+                label.push_str(", helmet knocked off");
             }
         }
         if h.knocked {
             cls.push_str(" is-ko");
+            label.push_str(", knocked out");
+        } else {
+            match h.hurt_level() {
+                1 => {
+                    cls.push_str(" is-hurt");
+                    label.push_str(", hurt");
+                }
+                2 => {
+                    cls.push_str(" is-hurt is-badly");
+                    label.push_str(", badly hurt");
+                }
+                _ => {}
+            }
+            if h.down {
+                cls.push_str(" is-down");
+            }
+            if h.flash {
+                cls.push_str(" is-flash");
+            }
         }
-        out.push_str(&format!("<i class=\"{cls}\"></i>"));
+        // A health pip under every living head that has taken damage.
+        let pip = if !h.knocked && h.hurt_level() > 0 {
+            format!("<u style=\"width:{:.0}%\"></u>", (h.hp_frac * 100.0).clamp(8.0, 100.0))
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("<i class=\"{cls}\" title=\"{label}\">{pip}</i>"));
     }
     out
 }
@@ -280,10 +330,12 @@ pub fn elf_heads_html(heads: &[ElfHead]) -> String {
 /// The rack: one slot per ammo kind this fort issues, with live counts.
 pub fn ammo_rack_html(issued: &Loadout, left: &Loadout, selected: AmmoKind, enabled: bool) -> String {
     let mut out = String::new();
+    let mut slot = 0;
     for kind in AmmoKind::ALL {
         if issued.count(kind) == 0 {
             continue;
         }
+        slot += 1;
         let n = left.count(kind);
         let spec = kind.spec();
         let mut cls = String::from("siege-ammo");
@@ -306,10 +358,16 @@ pub fn ammo_rack_html(issued: &Loadout, left: &Loadout, selected: AmmoKind, enab
             name = esc(spec.name),
             icon = ammo_icon_svg(kind),
             short = esc(spec.short_name),
-            key = kind.index() + 1,
+            key = slot,
         ));
     }
     out
+}
+
+/// The ammo kind in rack slot `n` (0-based) for a fort's issued loadout: number keys follow the
+/// rack as drawn (1, 2, ...) rather than fixed kind indices, so there are never gaps.
+pub fn rack_slot_kind(issued: &Loadout, n: usize) -> Option<AmmoKind> {
+    AmmoKind::ALL.iter().copied().filter(|k| issued.count(*k) > 0).nth(n)
 }
 
 /// Caption above the rack for the selected kind: name, what its tap does.
@@ -682,6 +740,261 @@ pub fn campaign_complete_html(campaign: &Campaign) -> String {
     )
 }
 
+// ---- Score popups & overlay layout ---------------------------------------------------------
+
+/// How long a popup stays up after its last score was added.
+pub const POPUP_LIFE: f32 = 1.5;
+/// Scores landing this soon after the previous one join the same accumulating popup.
+pub const POPUP_MERGE_WINDOW: f32 = 0.9;
+/// DOM nodes kept for popups (one combo popup + a couple of ability call-outs).
+pub const POPUP_SLOTS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Popup {
+    /// World anchor (where the first score of the burst happened).
+    pub pos: Vec2,
+    /// Points accumulated so far (0 for an ability call-out).
+    pub pts: u32,
+    pub tag: &'static str,
+    /// Scores merged into this popup.
+    pub hits: u32,
+    /// Seconds since it appeared.
+    pub age: f32,
+    /// Seconds since the last score was merged in (drives the re-pop and the fade).
+    pub since_bump: f32,
+    /// Stable index of the DOM node showing it.
+    pub slot: usize,
+}
+
+impl Popup {
+    pub fn is_combo(&self) -> bool {
+        self.hits > 1 || self.pts >= 1000 || self.tag.contains("COMBO") || self.tag.contains("CHAIN")
+    }
+
+    /// 1 -> 0 over the last third of its life.
+    pub fn alpha(&self) -> f32 {
+        ((POPUP_LIFE - self.since_bump) / (POPUP_LIFE * 0.3)).clamp(0.0, 1.0)
+    }
+
+    /// Pops in with a little overshoot, and again whenever points are added.
+    pub fn scale(&self) -> f32 {
+        let t = self.since_bump.min(self.age);
+        let grow = (t / 0.14).clamp(0.0, 1.0);
+        0.6 + 0.55 * grow - 0.15 * ((t - 0.14) / 0.12).clamp(0.0, 1.0)
+    }
+
+    /// Text under the number: the tag, with a hit count once several scores have merged.
+    pub fn label(&self) -> String {
+        if self.hits > 1 && !self.tag.contains(" x") {
+            format!("{} \u{00b7} {} HITS", self.tag, self.hits)
+        } else {
+            self.tag.to_string()
+        }
+    }
+}
+
+/// Which of two tags headlines a merged popup: combos and chains beat single-hit tags, which
+/// beat the small "OUCH!" damage tick.
+fn tag_rank(tag: &str) -> u8 {
+    if tag.contains("CHAIN") || tag.contains("COMBO") {
+        3
+    } else if tag.contains("OUCH") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Live score popups. Every score of a burst merges into ONE accumulating popup, so a multi-KO
+/// reads as a single growing "+2,750 COMBO x3" instead of a pile of overlapping labels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PopupBoard {
+    pops: Vec<Popup>,
+}
+
+impl PopupBoard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn popups(&self) -> &[Popup] {
+        &self.pops
+    }
+
+    pub fn clear(&mut self) {
+        self.pops.clear();
+    }
+
+    fn free_slot(&mut self) -> usize {
+        if self.pops.len() >= POPUP_SLOTS {
+            // Recycle the oldest call-out, never the accumulating score popup if avoidable.
+            let idx = self
+                .pops
+                .iter()
+                .enumerate()
+                .max_by(|a, b| {
+                    let key = |p: &Popup| (u8::from(p.pts == 0), p.since_bump);
+                    key(a.1).partial_cmp(&key(b.1)).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            return self.pops.remove(idx).slot;
+        }
+        (0..POPUP_SLOTS)
+            .find(|s| self.pops.iter().all(|p| p.slot != *s))
+            .unwrap_or(0)
+    }
+
+    /// A score (or, with `pts == 0`, an ability call-out) happened at `pos`.
+    pub fn add(&mut self, pos: Vec2, pts: u32, tag: &'static str) {
+        if pts > 0 {
+            if let Some(p) = self
+                .pops
+                .iter_mut()
+                .find(|p| p.pts > 0 && p.since_bump < POPUP_MERGE_WINDOW)
+            {
+                p.pts = p.pts.saturating_add(pts);
+                p.hits += 1;
+                if tag_rank(tag) >= tag_rank(p.tag) {
+                    p.tag = tag;
+                }
+                p.since_bump = 0.0;
+                return;
+            }
+        }
+        let slot = self.free_slot();
+        self.pops.push(Popup {
+            pos,
+            pts,
+            tag,
+            hits: 1,
+            age: 0.0,
+            since_bump: 0.0,
+            slot,
+        });
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        for p in &mut self.pops {
+            p.age += dt;
+            p.since_bump += dt;
+            p.pos.y += dt * 0.5;
+        }
+        self.pops.retain(|p| p.since_bump < if p.pts == 0 { POPUP_LIFE * 0.7 } else { POPUP_LIFE });
+    }
+}
+
+/// Screen rectangle in CSS px (top-left origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// A `w` x `h` box whose bottom-centre sits at `(cx, bottom)`.
+    pub fn above(cx: f32, bottom: f32, w: f32, h: f32) -> Self {
+        Self::new(cx - 0.5 * w, bottom - h, w, h)
+    }
+
+    pub fn overlaps(&self, o: &Rect, pad: f32) -> bool {
+        self.x < o.x + o.w + pad && o.x < self.x + self.w + pad && self.y < o.y + o.h + pad && o.y < self.y + self.h + pad
+    }
+
+    pub fn bottom_centre(&self) -> (f32, f32) {
+        (self.x + 0.5 * self.w, self.y + self.h)
+    }
+
+    fn clamped(mut self, b: &Rect) -> Self {
+        self.x = self.x.clamp(b.x, (b.x + b.w - self.w).max(b.x));
+        self.y = self.y.clamp(b.y, (b.y + b.h - self.h).max(b.y));
+        self
+    }
+}
+
+/// Put `want` as close to where it asked to be as possible while staying inside `bounds` and
+/// clear of every obstacle: tries the spot itself, then steps up, down and sideways. `None` when
+/// there is no free spot nearby (the caller hides the element rather than cover something).
+pub fn place_clear(want: Rect, obstacles: &[Rect], bounds: Rect) -> Option<Rect> {
+    let free = |r: &Rect| obstacles.iter().all(|o| !r.overlaps(o, 4.0));
+    let step_y = want.h * 0.5 + 6.0;
+    let step_x = want.w * 0.5 + 8.0;
+    for ring in 0..7 {
+        let k = ring as f32;
+        for (dx, dy) in [(0.0, -k), (0.0, k), (-k, 0.0), (k, 0.0), (-k, -k), (k, -k)] {
+            let cand = Rect::new(want.x + dx * step_x, want.y + dy * step_y, want.w, want.h);
+            let c = cand.clamped(&bounds);
+            // A candidate the clamp had to drag a long way is not "near" any more.
+            if (c.x - cand.x).abs() > 1.0 || (c.y - cand.y).abs() > 1.0 {
+                if ring == 0 && free(&c) {
+                    return Some(c);
+                }
+                continue;
+            }
+            if free(&c) {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+/// Rough on-screen size of a speech bubble holding `chars` characters (0.76rem bold, wrapping at
+/// `max_w`). An over-estimate is fine: it is only used to keep things from overlapping.
+pub fn bubble_size(chars: usize, max_w: f32) -> (f32, f32) {
+    let text_w = chars as f32 * 6.9 + 26.0;
+    let w = text_w.min(max_w);
+    let lines = (text_w / max_w).ceil().max(1.0);
+    (w, lines * 16.0 + 16.0)
+}
+
+// ---- Aim landing marker -------------------------------------------------------------------
+
+/// What the aim UI draws where the current aim is predicted to come down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimMarker {
+    /// Centre of the marker in the gameplay plane.
+    pub pos: Vec2,
+    /// Half-width of the "about here" bar in metres (0 = an exact crosshair ring).
+    pub half_width: f32,
+    /// The shot is predicted to strike the fort (a block or an elf) rather than the snow.
+    pub on_fort: bool,
+}
+
+impl AimMarker {
+    /// From the sim's landing hint: `point`, `spread` (0 = exact) and whether it strikes the fort.
+    /// A fuzzy hint is drawn as a ground-level range bar (the height is not given away); an exact
+    /// one sits on whatever it will hit.
+    pub fn from_hint(point: Vec2, spread: f32, hits_fort: bool) -> Self {
+        let spread = if spread.is_finite() { spread.max(0.0) } else { 0.0 };
+        Self {
+            pos: if spread > 0.0 { Vec2::new(point.x, point.y.max(0.0)) } else { point },
+            half_width: spread,
+            on_fort: hits_fort,
+        }
+    }
+
+    /// Ends of the bar to draw (a minimum visible width even when exact).
+    pub fn span(&self) -> (f32, f32) {
+        let hw = self.half_width.max(0.35);
+        (self.pos.x - hw, self.pos.x + hw)
+    }
+}
+
+/// Index of the last point of a predicted flight (`n` samples) to draw for a fort that shows
+/// `fraction` of the arc: never less than `min_fraction` (so the arc always runs well past the
+/// apex) and always at least two points.
+pub fn arc_visible_points(n: usize, fraction: f32, min_fraction: f32) -> usize {
+    let f = fraction.max(min_fraction).clamp(0.05, 1.0);
+    (((n as f32) * f).ceil() as usize).clamp(2.min(n), n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,14 +1090,25 @@ mod tests {
     #[test]
     fn elf_heads_cross_off_and_big_garrisons_collapse() {
         let heads = [
-            ElfHead { kind: ElfKind::Scout, knocked: false, helmet: false },
-            ElfHead { kind: ElfKind::ArmoredCaptain, knocked: false, helmet: true },
-            ElfHead { kind: ElfKind::Scout, knocked: true, helmet: false },
+            ElfHead { kind: ElfKind::Scout, knocked: false, helmet: false, hp_frac: 1.0, down: false, flash: false },
+            ElfHead { kind: ElfKind::ArmoredCaptain, knocked: false, helmet: true, hp_frac: 1.0, down: false, flash: false },
+            ElfHead { kind: ElfKind::Scout, knocked: true, helmet: false, hp_frac: 0.0, down: false, flash: false },
         ];
         let html = elf_heads_html(&heads);
-        assert_eq!(html.matches("siege-elf").count(), 3);
+        assert_eq!(html.matches("class=\"siege-elf").count(), 3);
         assert_eq!(html.matches("is-ko").count(), 1);
         assert_eq!(html.matches("has-helmet").count(), 1);
+        assert!(!html.contains("is-hurt") && !html.contains("<u"));
+        // A captain who lost the helmet and half her health, flat on her back, just hit.
+        let hurt = [ElfHead { kind: ElfKind::ArmoredCaptain, knocked: false, helmet: false, hp_frac: 0.4, down: true, flash: true }];
+        let html = elf_heads_html(&hurt);
+        for cls in ["lost-helmet", "is-hurt", "is-badly", "is-down", "is-flash", "width:40%"] {
+            assert!(html.contains(cls), "{cls}: {html}");
+        }
+        assert!(!html.contains("has-helmet"));
+        let bruised = [ElfHead { hp_frac: 0.8, down: false, flash: false, ..hurt[0] }];
+        let html = elf_heads_html(&bruised);
+        assert!(html.contains("is-hurt") && !html.contains("is-badly"));
         let many = vec![heads[0]; 14];
         let html = elf_heads_html(&many);
         assert!(html.contains("14<small>/14"));
@@ -898,5 +1222,109 @@ mod tests {
         assert!(html.contains("Best 4,200"));
         assert!(html.contains("is-current is-cleared"));
         assert!(campaign_complete_html(&campaign).contains("still up for grabs"));
+    }
+
+    #[test]
+    fn rack_keys_follow_the_rack_with_no_gaps() {
+        for def in FORTS.iter() {
+            let html = ammo_rack_html(&def.loadout, &def.loadout, AmmoKind::Snowball, true);
+            let issued: Vec<AmmoKind> = AmmoKind::ALL.iter().copied().filter(|k| def.loadout.count(*k) > 0).collect();
+            for (i, kind) in issued.iter().enumerate() {
+                assert!(html.contains(&format!("siege-ammo-key\">{}</span>", i + 1)), "{}", def.name);
+                assert_eq!(rack_slot_kind(&def.loadout, i), Some(*kind));
+            }
+            assert!(!html.contains(&format!("siege-ammo-key\">{}</span>", issued.len() + 1)));
+            assert_eq!(rack_slot_kind(&def.loadout, issued.len()), None);
+        }
+    }
+
+    #[test]
+    fn a_burst_of_scores_merges_into_one_accumulating_popup() {
+        let mut b = PopupBoard::new();
+        b.add(Vec2::new(10.0, 2.0), 500, "BONK!");
+        b.tick(0.2);
+        b.add(Vec2::new(11.0, 3.0), 750, "BOWLED!");
+        b.tick(0.1);
+        b.add(Vec2::new(11.0, 3.0), 1250, "COMBO x2");
+        b.tick(0.05);
+        b.add(Vec2::new(12.0, 3.0), 40, "OUCH!");
+        assert_eq!(b.popups().len(), 1, "one popup, not four on top of each other");
+        let p = b.popups()[0];
+        assert_eq!((p.pts, p.hits, p.tag), (2540, 4, "COMBO x2"));
+        assert!(p.is_combo());
+        assert_eq!(p.label(), "COMBO x2");
+        // It stays where the burst started rather than jumping around.
+        assert!((p.pos.x - 10.0).abs() < 0.01);
+        // Bumped popups restart their life, then fade and go.
+        assert!(p.alpha() > 0.99 && p.scale() < 0.8);
+        b.tick(POPUP_LIFE - 0.1);
+        assert_eq!(b.popups().len(), 1);
+        assert!(b.popups()[0].alpha() < 0.4);
+        b.tick(0.2);
+        assert!(b.popups().is_empty());
+
+        // A later, separate score starts a new popup; ability call-outs never merge and the node
+        // slots stay stable and distinct.
+        b.add(Vec2::new(5.0, 1.0), 300, "BONK!");
+        b.tick(POPUP_MERGE_WINDOW + 0.1);
+        b.add(Vec2::new(9.0, 1.0), 300, "BONK!");
+        b.add(Vec2::new(2.0, 6.0), 0, "Split");
+        assert_eq!(b.popups().len(), 3);
+        let mut slots: Vec<usize> = b.popups().iter().map(|p| p.slot).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, vec![0, 1, 2]);
+        b.add(Vec2::new(2.0, 6.0), 0, "Dive");
+        assert_eq!(b.popups().len(), POPUP_SLOTS);
+        assert!(b.popups().iter().any(|p| p.tag == "Dive"));
+        assert!(b.popups().iter().filter(|p| p.pts > 0).count() >= 1, "the score popup is kept");
+        let single = Popup { pos: Vec2::ZERO, pts: 80, tag: "OUCH!", hits: 2, age: 0.0, since_bump: 0.0, slot: 0 };
+        assert_eq!(single.label(), "OUCH! \u{00b7} 2 HITS");
+    }
+
+    #[test]
+    fn overlays_are_placed_clear_of_each_other_and_inside_the_safe_rect() {
+        let bounds = Rect::new(8.0, 90.0, 374.0, 600.0);
+        let hint = Rect::new(40.0, 96.0, 310.0, 70.0);
+        // A popup that wants to sit under the hint card is moved off it.
+        let want = Rect::above(195.0, 150.0, 150.0, 56.0);
+        assert!(want.overlaps(&hint, 0.0));
+        let placed = place_clear(want, &[hint], bounds).unwrap();
+        assert!(!placed.overlaps(&hint, 0.0));
+        assert!(placed.x >= bounds.x && placed.x + placed.w <= bounds.x + bounds.w);
+        assert!(placed.y >= bounds.y && placed.y + placed.h <= bounds.y + bounds.h);
+        // A bubble avoids both the hint and the popup.
+        let (bw, bh) = bubble_size(38, 300.0);
+        let bubble = place_clear(Rect::above(200.0, 220.0, bw, bh), &[hint, placed], bounds).unwrap();
+        assert!(!bubble.overlaps(&hint, 0.0) && !bubble.overlaps(&placed, 0.0));
+        // Something already clear is left exactly where it asked to be.
+        let free = Rect::above(200.0, 500.0, 120.0, 40.0);
+        assert_eq!(place_clear(free, &[hint, placed], bounds), Some(free));
+        // Off-screen requests are clamped into the bounds.
+        let off = place_clear(Rect::new(-200.0, 20.0, 120.0, 40.0), &[], bounds).unwrap();
+        assert!(off.x >= bounds.x && off.y >= bounds.y);
+        // No room at all: nothing is returned (the caller hides it).
+        let wall = Rect::new(0.0, 0.0, 400.0, 900.0);
+        assert_eq!(place_clear(free, &[wall], bounds), None);
+        // Long lines wrap instead of growing wider than the cap.
+        let (w, h) = bubble_size(90, 240.0);
+        assert!(w <= 240.0 && h > 40.0);
+    }
+
+    #[test]
+    fn aim_marker_is_exact_or_a_ground_range_bar_and_the_arc_passes_the_apex() {
+        let exact = AimMarker::from_hint(Vec2::new(12.0, 4.5), 0.0, true);
+        assert_eq!(exact.pos, Vec2::new(12.0, 4.5));
+        assert!(exact.on_fort);
+        let (a, b) = exact.span();
+        assert!(b - a >= 0.69 && b - a < 0.75);
+        let fuzzy = AimMarker::from_hint(Vec2::new(20.0, 3.0), 0.5, false);
+        assert_eq!(fuzzy.span(), (19.5, 20.5));
+        assert_eq!(fuzzy.half_width, 0.5);
+        assert_eq!(AimMarker::from_hint(Vec2::new(1.0, -0.2), f32::NAN, false).half_width, 0.0);
+        // 60%-information forts still show the arc to 80% (well past the apex at 50%).
+        assert_eq!(arc_visible_points(100, 0.6, 0.8), 80);
+        assert_eq!(arc_visible_points(100, 1.0, 0.8), 100);
+        assert_eq!(arc_visible_points(3, 0.1, 0.1), 2);
+        assert_eq!(arc_visible_points(1, 0.5, 0.8), 1);
     }
 }

@@ -256,6 +256,36 @@ fn clamp_track(p: Vec2, d: &DirectorInput) -> Vec2 {
     )
 }
 
+/// Square-on close-up of the fort for the "scout" inset shown on tall screens while aiming:
+/// the whole fort (plus `extra` points such as the predicted landing spot, if they are near it)
+/// filling a viewport of the given aspect.
+pub fn scout_pose(aspect: f32, fort_min: Vec2, fort_max: Vec2, extra: &[Vec2]) -> CameraPose {
+    let mut pts: Vec<Vec3> = Vec::with_capacity(12);
+    box_points(Vec2::new(fort_min.x - 0.3, 0.0), Vec2::new(fort_max.x + 0.3, fort_max.y + 0.8), &mut pts);
+    for e in extra {
+        if e.x > fort_min.x - 4.0 && e.x < fort_max.x + 4.0 {
+            pts.push(Vec3::new(e.x, e.y.clamp(0.0, fort_max.y + 3.0) + 0.4, 0.0));
+        }
+    }
+    let mut spec = FitSpec::side_on(aspect, ViewMargins { left: 0.012, right: 0.012, top: 0.04, bottom: 0.09 });
+    spec.yaw = 0.10;
+    spec.pitch = 0.10;
+    spec.fov_y_deg = 36.0;
+    spec.min_distance = 6.0;
+    fit_points(&pts, &spec)
+}
+
+/// Clip-space transform that squeezes a full-viewport image into the pixel rectangle
+/// `(x, y, w, h)` (top-left origin) of a `vw` x `vh` viewport. Multiply it in front of a
+/// view-projection matrix to render (or project overlays) into an inset.
+pub fn ndc_subrect(vw: f32, vh: f32, x: f32, y: f32, w: f32, h: f32) -> glam::Mat4 {
+    let (vw, vh) = (vw.max(1.0), vh.max(1.0));
+    let (sx, sy) = (w / vw, h / vh);
+    let tx = 2.0 * (x + 0.5 * w) / vw - 1.0;
+    let ty = 1.0 - 2.0 * (y + 0.5 * h) / vh;
+    glam::Mat4::from_translation(Vec3::new(tx, ty, 0.0)) * glam::Mat4::from_scale(Vec3::new(sx, sy, 1.0))
+}
+
 /// The desired camera for the current beat. The caller eases towards it.
 pub fn director_pose(d: &DirectorInput) -> CameraPose {
     let aspect = if d.aspect.is_finite() && d.aspect > 0.0 {
@@ -329,17 +359,15 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
             fit_points(&pts, &spec)
         }
         CameraBeat::Impact => {
-            // The classic 3/4 close-up, but sized from the viewport so it also works in portrait:
-            // a window around the action that never loses the ground or the fort's crown.
-            let fort_w = (d.fort_max.x - d.fort_min.x).max(4.0);
-            let half_w = (fort_w * 0.5 + 1.6).clamp(4.2, 8.5) * (0.72 + 0.28 * wide);
-            let cx = d.focus.x.clamp(d.fort_min.x - 4.0, d.fort_max.x + 5.0);
-            let top = (d.focus.y + 2.8).max(d.fort_max.y * 0.72 + 1.0).min(d.fort_max.y + 1.6);
-            box_points(Vec2::new(cx - half_w, 0.0), Vec2::new(cx + half_w, top.max(4.0)), &mut pts);
+            // The 3/4 close-up of the whole fort: every block and elf stays inside the safe
+            // rectangle (the caller's margins cover the HUD, a hint card and the dock), so the
+            // player never loses a roof elf under the HUD or half a fort off the side.
+            box_points(fort_lo, fort_hi, &mut pts);
+            let (lo_x, hi_x) = (d.fort_min.x - 6.0, d.fort_max.x + 7.0);
             for s in d.shots {
                 let c = clamp_track(s.pos, d);
                 // Only chase debris-range projectiles; one rolling off into the distance is ignored.
-                if (c.x - cx).abs() < half_w + 6.0 {
+                if c.x > lo_x && c.x < hi_x {
                     pts.push(Vec3::new(c.x, c.y + 0.6, 0.0));
                 }
             }
@@ -352,8 +380,12 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
             spec.pitch = 0.13;
             spec.fov_y_deg = 43.0;
             spec.min_distance = 8.0;
+            // Tall screens fit the fort by width and have height to spare: lift it towards the
+            // middle of the safe area rather than leaving it sitting on the dock.
+            spec.vertical_anchor = 0.35 * tall;
             let mut pose = fit_points(&pts, &spec);
-            pose.pos.x += 0.6 * (d.time * 0.55).sin() * wide;
+            // A gentle drift, small enough that nothing leaves the safe rectangle.
+            pose.pos.x += 0.004 * pose.distance() * (d.time * 0.55).sin() * wide;
             pose
         }
         CameraBeat::Result => {
@@ -546,18 +578,65 @@ mod tests {
         let near_pose = director_pose(&director(CameraBeat::Flight, aspect, &[], &near));
         assert!(near_pose.pos.z < far_pose.pos.z - 0.5, "{} vs {}", near_pose.pos.z, far_pose.pos.z);
         let impact = director_pose(&director(CameraBeat::Impact, aspect, &[], &near));
-        assert!(impact.pos.z <= near_pose.pos.z + 0.5, "impact close-up is the tightest shot");
+        assert!(
+            impact.distance() <= near_pose.distance() * 1.15,
+            "the impact close-up is no wider than the arriving flight shot"
+        );
     }
 
     #[test]
-    fn impact_close_up_shows_the_focus_and_the_ground_in_portrait_too() {
+    fn impact_keeps_the_whole_fort_inside_the_safe_rect_on_every_screen() {
+        // Margins as the app builds them: HUD + a hint card on top, the dock underneath.
         for &aspect in &ASPECTS {
-            let d = director(CameraBeat::Impact, aspect, &[], &[]);
-            let pose = director_pose(&d);
-            let m = ViewMargins::uniform(0.0);
-            assert_inside(&pose, aspect, m, Vec3::new(14.0, 4.0, 0.0), "impact focus");
-            assert_inside(&pose, aspect, m, Vec3::new(14.0, 0.0, 0.0), "impact ground");
+            for top in [0.12_f32, 0.22, 0.30] {
+                for focus_x in [6.0_f32, 14.0, 23.0] {
+                    let m = ViewMargins { left: 0.035, right: 0.045, top, bottom: 0.2 };
+                    let mut d = director(CameraBeat::Impact, aspect, &[], &[]);
+                    d.margins = m;
+                    d.focus = Vec2::new(focus_x, 1.0);
+                    let pose = director_pose(&d);
+                    // The drift is tiny: allow it a hair of slack.
+                    let slack = ViewMargins { left: m.left - 0.012, right: m.right - 0.012, top: m.top, bottom: m.bottom };
+                    for p in [
+                        Vec3::new(8.0, 0.0, 0.0),
+                        Vec3::new(21.0, 0.0, 0.0),
+                        Vec3::new(8.0, 10.5, 0.0),
+                        Vec3::new(21.0, 10.5, 0.0),
+                    ] {
+                        assert_inside(&pose, aspect, slack, p, "impact fort corner");
+                    }
+                    // ...and it is a close-up: the fort fills most of one axis of the safe rect.
+                    let a = pose.project(aspect, Vec3::new(8.0, 0.0, 0.0)).unwrap();
+                    let b = pose.project(aspect, Vec3::new(21.0, 10.5, 0.0)).unwrap();
+                    let (lo, hi) = safe_rect(m);
+                    let fill_x = (b.x - a.x) / (hi.x - lo.x);
+                    let fill_y = (b.y - a.y) / (hi.y - lo.y);
+                    assert!(fill_x.max(fill_y) > 0.7, "aspect {aspect}: fills {fill_x} x {fill_y}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn scout_inset_fills_its_box_with_the_fort_and_maps_to_its_rectangle() {
+        let (vw, vh) = (390.0, 844.0);
+        let (x, y, w, h) = (8.0, 132.0, 374.0, 210.0);
+        let pose = scout_pose(w / h, Vec2::new(24.0, 0.0), Vec2::new(38.0, 8.0), &[Vec2::new(30.0, 5.0), Vec2::new(-5.0, 0.0)]);
+        let sub = ndc_subrect(vw, vh, x, y, w, h);
+        let mut width_px = 0.0;
+        for (i, p) in [Vec3::new(24.0, 0.0, 0.0), Vec3::new(38.0, 8.0, 0.0)].into_iter().enumerate() {
+            let ndc = pose.project(w / h, p).unwrap();
+            assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{p:?} -> {ndc:?}");
+            let q = sub.transform_point3(Vec3::new(ndc.x, ndc.y, 0.0));
+            let (px, py) = ((q.x * 0.5 + 0.5) * vw, (1.0 - (q.y * 0.5 + 0.5)) * vh);
+            assert!(px >= x && px <= x + w && py >= y && py <= y + h, "({px}, {py})");
+            width_px = if i == 0 { -px } else { width_px + px };
+        }
+        // 14 m of fort across most of the inset: a 0.9 m elf is comfortably over 14 px.
+        assert!(width_px / 14.0 * 0.9 > 14.0, "{width_px}");
+        // Corners of clip space land on the rectangle's corners.
+        let tl = sub.transform_point3(Vec3::new(-1.0, 1.0, 0.0));
+        assert!(((tl.x * 0.5 + 0.5) * vw - x).abs() < 0.01 && ((1.0 - (tl.y * 0.5 + 0.5)) * vh - y).abs() < 0.01);
     }
 
     #[test]

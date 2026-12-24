@@ -28,8 +28,13 @@ pub struct ElfChatterInfo {
     pub kind: ElfKind,
     pub helmet_intact: bool,
     pub x: f32,
+    /// Height of the elf's boots above the snow (for "up here" lines).
+    pub y: f32,
     pub knocked: bool,
 }
+
+/// An elf this far off the snow can truthfully say "up here".
+pub const ELEVATED_Y: f32 = 1.6;
 
 pub fn voice_pitch_for(elf_id: usize) -> f32 {
     const PITCHES: [f32; 8] = [0.16, 0.40, -0.22, 0.28, 0.04, 0.48, -0.28, 0.34];
@@ -103,8 +108,13 @@ const LONE_SURVIVOR_QUIPS: &[&str] = &[
     "Just me left—you'll NEVER hit me!",
     "Still standing, baby! My boots are glued!",
     "Okay, okay, cookie truce?! ...No? Uh-oh!",
-    "Don't even think about lobbing one up here!",
     "Last elf standing! Come and get me!",
+];
+
+/// Only from a last survivor who really is perched above the snow.
+const LONE_ELEVATED_QUIPS: &[&str] = &[
+    "Don't even think about lobbing one up here!",
+    "Just me up here—and I'm NOT coming down!",
 ];
 
 const BOMB_ARMED_QUIPS: &[&str] = &[
@@ -123,7 +133,9 @@ const PANIC_SHOUTS: &[&str] = &[
 ];
 
 /// Incoming-shot shouts gated on what the fort is actually built from.
-const GINGERBREAD_PANIC_SHOUTS: &[&str] = &["NOT THE ICING ROOF!!", "BRACE THE GINGERBREAD!!"];
+const GINGERBREAD_PANIC_SHOUTS: &[&str] = &["BRACE THE GINGERBREAD!!"];
+/// Only when a gingerbread roof really stands over somebody's head.
+const ROOF_PANIC_SHOUTS: &[&str] = &["NOT THE ICING ROOF!!"];
 const ICE_PANIC_SHOUTS: &[&str] = &["MIND THE ICE!! IT'LL SHATTER!!"];
 
 const BOMB_PANIC_SHOUTS: &[&str] = &[
@@ -214,6 +226,8 @@ pub struct SiegeChatterDirector {
     last_quip_text: Option<&'static str>,
     /// Bitmask of `BlockMaterial::index()` standing in the current fort.
     materials: u32,
+    /// A gingerbread roof currently stands over at least one elf.
+    has_roof: bool,
     /// True while a shot is landing / rubble is settling: one bubble at a time, slower pace.
     action_mode: bool,
     /// Seconds since the last bubble appeared (global rate limit).
@@ -243,6 +257,7 @@ impl SiegeChatterDirector {
             break_triggered_this_shot: false,
             last_quip_text: None,
             materials: 0,
+            has_roof: false,
             action_mode: false,
             since_last_bubble: 10.0,
             rng,
@@ -252,6 +267,21 @@ impl SiegeChatterDirector {
     /// Tell the director what the fort is built from so material lines stay truthful.
     pub fn set_fort_materials(&mut self, materials: &[BlockMaterial]) {
         self.materials = materials.iter().fold(0, |m, mat| m | (1u32 << (mat.index() as u32).min(31)));
+    }
+
+    /// Whether a gingerbread roof stands over an elf right now (gates the "icing roof" line).
+    pub fn set_fort_has_roof(&mut self, has_roof: bool) {
+        self.has_roof = has_roof;
+    }
+
+    /// No idle heckling for at least this long (taunts and reactions still get through).
+    pub fn quiet_for(&mut self, seconds: f32) {
+        self.idle_cooldown = self.idle_cooldown.max(seconds);
+    }
+
+    /// Take every bubble down now (the player started aiming, a card opened, a retry).
+    pub fn hush(&mut self) {
+        self.bubbles.clear();
     }
 
     fn has_material(&self, m: BlockMaterial) -> bool {
@@ -267,8 +297,9 @@ impl SiegeChatterDirector {
         }
     }
 
+    /// Never more than one bubble: two at once covered the fort and each other.
     fn max_bubbles(&self) -> usize {
-        if self.action_mode { 1 } else { 2 }
+        1
     }
 
     pub fn bubbles(&self) -> &[SpeechBubble] {
@@ -288,7 +319,8 @@ impl SiegeChatterDirector {
     pub fn clear(&mut self) {
         self.bubbles.clear();
         self.reset_for_new_shot();
-        self.idle_cooldown = 0.8;
+        self.last_quip_text = None;
+        self.idle_cooldown = 2.4;
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -339,8 +371,12 @@ impl SiegeChatterDirector {
         let chosen = standing[self.pick_index(standing.len())];
         let roll = self.rng.range_f32(0.0, 1.0);
 
-        let (pool, tone) = if standing.len() <= 2 {
-            (LONE_SURVIVOR_QUIPS, BubbleTone::Quip)
+        let (pool, tone) = if standing.len() == 1 {
+            if chosen.y >= ELEVATED_Y && roll < 0.5 {
+                (LONE_ELEVATED_QUIPS, BubbleTone::Quip)
+            } else {
+                (LONE_SURVIVOR_QUIPS, BubbleTone::Quip)
+            }
         } else if bomb_armed && roll < 0.42 {
             (BOMB_ARMED_QUIPS, BubbleTone::Panic)
         } else if chosen.kind == ElfKind::ArmoredCaptain && chosen.helmet_intact && roll < 0.55 {
@@ -373,10 +409,10 @@ impl SiegeChatterDirector {
         } else {
             self.pick_non_repeating(pool)
         };
-        if !self.push_bubble(chosen.id, chosen.name, text, tone, 2.8) {
+        if !self.push_bubble(chosen.id, chosen.name, text, tone, 2.2) {
             return None;
         }
-        self.idle_cooldown = self.rng.range_f32(3.4, 5.1);
+        self.idle_cooldown = self.rng.range_f32(5.5, 8.5);
         Some(chosen.id)
     }
 
@@ -388,8 +424,8 @@ impl SiegeChatterDirector {
         }
         let chosen = standing[self.pick_index(standing.len())];
         let text = self.pick_non_repeating(BOMB_ARMED_QUIPS);
-        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 2.1);
-        self.idle_cooldown = 2.6;
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.6);
+        self.idle_cooldown = 4.0;
         Some(chosen.id)
     }
 
@@ -425,6 +461,9 @@ impl SiegeChatterDirector {
                 pools.push(PANIC_SHOUTS);
                 if self.has_material(BlockMaterial::Gingerbread) {
                     pools.push(GINGERBREAD_PANIC_SHOUTS);
+                    if self.has_roof {
+                        pools.push(ROOF_PANIC_SHOUTS);
+                    }
                 }
                 if self.has_material(BlockMaterial::Ice) {
                     pools.push(ICE_PANIC_SHOUTS);
@@ -555,8 +594,8 @@ impl SiegeChatterDirector {
             MISS_TAUNTS
         };
         let text = self.pick_non_repeating(pool);
-        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, 2.9);
-        self.idle_cooldown = 3.2;
+        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, if out_of_ammo { 2.6 } else { 1.9 });
+        self.idle_cooldown = 5.0;
         Some(chosen.id)
     }
 
@@ -619,6 +658,7 @@ mod tests {
                 kind: ElfKind::Scout,
                 helmet_intact: false,
                 x: 8.0,
+                y: 0.0,
                 knocked: false,
             },
             ElfChatterInfo {
@@ -627,6 +667,7 @@ mod tests {
                 kind: ElfKind::ArmoredCaptain,
                 helmet_intact: true,
                 x: 11.0,
+                y: 0.0,
                 knocked: false,
             },
         ]
@@ -642,7 +683,9 @@ mod tests {
         dir.trigger_hit_yelp(1, "Tinsel");
         dir.tick(0.6);
         dir.trigger_hit_yelp(2, "Pip"); // capped at 2 per shot
-        assert_eq!(dir.bubbles().len(), 2);
+        // Never more than one bubble on screen: the newest replaces the previous one.
+        assert_eq!(dir.bubbles().len(), 1);
+        assert_eq!(dir.bubbles()[0].elf_id, 1);
 
         dir.tick(2.2);
         assert!(dir.bubbles().is_empty());
@@ -657,6 +700,7 @@ mod tests {
             kind: ElfKind::Scout,
             helmet_intact: false,
             x: 10.0,
+            y: 0.0,
             knocked: false,
         }];
         dir.tick(2.0);
@@ -704,7 +748,8 @@ mod tests {
                     kind: ElfKind::Scout,
                     helmet_intact: false,
                     x: 8.0 + i as f32,
-                    knocked: false,
+                    y: 0.0,
+                knocked: false,
                 })
                 .collect();
             idle.tick(2.0);
@@ -735,7 +780,7 @@ mod tests {
         dir.trigger_hit_yelp(0, "Crumb");
         dir.tick(0.6);
         dir.trigger_hit_yelp(1, "Capt. Pip");
-        assert_eq!(dir.bubbles().len(), 2);
+        assert_eq!(dir.bubbles().len(), 1);
         // Impact begins: only the newest bubble survives.
         dir.set_action_mode(true);
         assert_eq!(dir.bubbles().len(), 1);
@@ -752,5 +797,91 @@ mod tests {
         dir.reset_for_new_shot();
         dir.tick(2.0);
         assert_eq!(dir.trigger_block_broken(&elves, BlockMaterial::Marshmallow), None);
+    }
+
+    fn crowd(n: usize, y: f32) -> Vec<ElfChatterInfo> {
+        (0..n)
+            .map(|i| ElfChatterInfo {
+                id: i,
+                name: "Scout",
+                kind: ElfKind::Scout,
+                helmet_intact: false,
+                x: 8.0 + i as f32,
+                y,
+                knocked: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn last_elf_lines_need_exactly_one_standing_and_up_here_needs_height() {
+        for seed in 0..300 {
+            // Two standing: never a "last elf" line.
+            let mut dir = SiegeChatterDirector::new(seed);
+            dir.tick(3.0);
+            if dir.maybe_idle_quip(&crowd(2, 0.0), 0.0, 18.0, false).is_some() {
+                let text = dir.bubbles()[0].text;
+                assert!(
+                    !LONE_SURVIVOR_QUIPS.contains(&text) && !LONE_ELEVATED_QUIPS.contains(&text),
+                    "seed {seed}: {text}"
+                );
+            }
+            // One standing on the snow: a lone line, but never "up here".
+            let mut dir = SiegeChatterDirector::new(seed);
+            dir.tick(3.0);
+            let mut two = crowd(2, 0.0);
+            two[0].knocked = true;
+            assert_eq!(dir.maybe_idle_quip(&two, 0.0, 18.0, false), Some(1));
+            let text = dir.bubbles()[0].text;
+            assert!(LONE_SURVIVOR_QUIPS.contains(&text), "seed {seed}: {text}");
+            assert!(!text.contains("up here"), "seed {seed}: {text}");
+        }
+        // Perched on a tower the "up here" lines become available.
+        let mut seen_up = false;
+        for seed in 0..300 {
+            let mut dir = SiegeChatterDirector::new(seed);
+            dir.tick(3.0);
+            dir.maybe_idle_quip(&crowd(1, 4.0), 0.0, 18.0, false);
+            seen_up |= dir.bubbles()[0].text.contains("up here");
+        }
+        assert!(seen_up);
+    }
+
+    #[test]
+    fn icing_roof_line_needs_a_roof_and_bubbles_are_short_and_single() {
+        let mut roof_seen = false;
+        for seed in 0..300 {
+            let mut dir = SiegeChatterDirector::new(seed);
+            dir.set_fort_materials(&[BlockMaterial::Gingerbread]);
+            dir.trigger_panic(&sample_elves(), AmmoKind::Snowball, false, 9.0);
+            assert!(!dir.bubbles()[0].text.contains("ROOF"), "seed {seed}");
+            let mut with = SiegeChatterDirector::new(seed);
+            with.set_fort_materials(&[BlockMaterial::Gingerbread]);
+            with.set_fort_has_roof(true);
+            with.trigger_panic(&sample_elves(), AmmoKind::Snowball, false, 9.0);
+            roof_seen |= with.bubbles()[0].text.contains("ROOF");
+            // Every kind of line: one bubble at most, gone within 3 s, and hush() clears at once.
+            let mut d = SiegeChatterDirector::new(seed);
+            d.tick(3.0);
+            d.maybe_idle_quip(&crowd(4, 0.0), 0.0, 18.0, false);
+            d.trigger_miss_taunt(&crowd(4, 0.0), false);
+            assert_eq!(d.bubbles().len(), 1);
+            assert!(d.bubbles()[0].ttl <= 2.0);
+            d.hush();
+            assert!(d.bubbles().is_empty());
+        }
+        assert!(roof_seen);
+    }
+
+    #[test]
+    fn clear_leaves_no_bubble_and_a_quiet_spell() {
+        let mut dir = SiegeChatterDirector::new(3);
+        dir.trigger_miss_taunt(&crowd(3, 0.0), false);
+        assert_eq!(dir.bubbles().len(), 1);
+        dir.clear();
+        assert!(dir.bubbles().is_empty());
+        // Nobody pipes up for the first couple of seconds of the retry.
+        dir.tick(1.5);
+        assert_eq!(dir.maybe_idle_quip(&crowd(3, 0.0), 0.0, 18.0, false), None);
     }
 }
