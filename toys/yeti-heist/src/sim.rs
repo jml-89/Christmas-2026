@@ -3,7 +3,9 @@
 //!
 //! The rope is the momentum engine: it hooks on pre-stretched, slings the yeti toward the
 //! lantern, squeezes shorter under load (pumping the swing) and rewards a well-timed
-//! release with a fling.
+//! release with a fling. A winch keeps it taut: slack is spooled straight back in and the
+//! line always pulls with at least a modest, force-limited tug, so a hooked yeti is never
+//! left free-falling on a limp rope.
 
 use glam::Vec2;
 
@@ -23,6 +25,11 @@ const ROPE_K: f32 = 40.0;
 const ROPE_C: f32 = 1.6;
 /// Extra reel-in per metre of stretch: the rope squeezes hardest at the bottom of a swing.
 const SQUEEZE: f32 = 0.5;
+/// How fast the winch spools in slack line, in metres per second.
+const WINCH_SPEED: f32 = 45.0;
+/// The winch's own pull: the least tension a hooked rope carries. Well short of the yeti's
+/// weight, so it steers a swing without ever hoisting the yeti on its own.
+const WINCH_PULL: f32 = 20.0;
 /// Quadratic air drag; only bites at silly speeds.
 const AIR_DRAG: f32 = 0.012;
 /// Slowest release that can still count as a fling.
@@ -392,9 +399,14 @@ impl HeistSim {
             let dist = d.length();
             let stretch = (dist - rope.len).max(0.0);
             rope.len = (rope.len - reel_rate(w) * (1.0 + SQUEEZE * stretch) * h).max(ROPE_MIN);
-            if dist > rope.len && dist > 1e-4 {
+            // The winch never lets the line hang limp: slack is spooled in as it appears.
+            if dist < rope.len {
+                rope.len = (rope.len - WINCH_SPEED * h).max(dist).max(ROPE_MIN);
+            }
+            if dist > ROPE_MIN && dist > 1e-4 {
                 let n = d / dist;
-                let pull = (ROPE_K * (dist - rope.len) + ROPE_C * self.yeti.vel.dot(n)).max(0.0);
+                let spring = ROPE_K * (dist - rope.len) + ROPE_C * self.yeti.vel.dot(n);
+                let pull = spring.max(WINCH_PULL);
                 accel -= n * (pull / YETI_MASS);
             }
         }
@@ -649,6 +661,30 @@ mod tests {
         assert!(max_stretch > 0.5, "the bungee should visibly stretch: {max_stretch}");
         assert!(max_stretch < 4.5, "rope over-stretched: {max_stretch}");
         assert!(sim.rope.unwrap().len < rope.len, "the yeti should reel in");
+    }
+
+    #[test]
+    fn the_winch_never_leaves_the_rope_slack() {
+        // Hook while racing toward (and under) the lantern: the old rope went limp here.
+        let mut sim = HeistSim::new(1);
+        sim.phase = Phase::Playing;
+        let anchor = Vec2::new(40.0, 40.0);
+        sim.yeti.pos = anchor + Vec2::new(-9.0, -8.0);
+        sim.yeti.vel = Vec2::new(16.0, 6.0);
+        sim.sack.pos = sim.yeti.pos - Vec2::X * 0.8;
+        sim.sack.vel = sim.yeti.vel;
+        sim.rope = Some(Rope { anchor_id: 0, anchor, len: ROPE_REST_MAX });
+        let mut max_slack: f32 = 0.0;
+        for _ in 0..240 {
+            sim.step(DT);
+            let r = sim.rope.unwrap();
+            let dist = sim.yeti.pos.distance(r.anchor);
+            if dist > ROPE_MIN {
+                max_slack = max_slack.max(r.len - dist);
+            }
+        }
+        assert!(max_slack < 0.1, "rope went slack by {max_slack}");
+        assert!(sim.rope.unwrap().len < ROPE_REST_MAX - 1.0, "the winch should take line in");
     }
 
     #[test]
