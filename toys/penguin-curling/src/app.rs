@@ -704,9 +704,6 @@ impl AppState {
             "v" | "V" => self.toggle_camera_view(),
             "ArrowLeft" => self.set_curl(-1.0),
             "ArrowRight" => self.set_curl(1.0),
-            "1" => self.start_new_match(Mode::CpuRookie),
-            "2" => self.start_new_match(Mode::CpuChampion),
-            "3" => self.start_new_match(Mode::TwoPlayer),
             "p" | "P" | "Escape" => self.open_mode_menu(),
             "r" | "R" => self.new_game(),
             "m" | "M" => self.toggle_mute(),
@@ -1378,7 +1375,13 @@ impl AppState {
             )
         };
         let rematch_label = if cpu_mode {
-            "Play Again".to_string()
+            format!(
+                "Play Again ({} Hammer)",
+                match self.flow.upcoming_1p_hammer() {
+                    Team::Red => "you get",
+                    Team::Blue => "CPU gets",
+                }
+            )
         } else {
             format!("Rematch ({} gets Hammer)", self.flow.upcoming_2p_hammer().name())
         };
@@ -1597,6 +1600,9 @@ impl AppState {
                     match self.meter.stage() {
                         MeterStage::Aim if self.compact => format!("{lead} • Tap to lock AIM"),
                         MeterStage::Aim => format!("{lead} • Tap to lock AIM • V peeks house"),
+                        MeterStage::Weight if !self.compact => {
+                            format!("{lead} • Tap to release! Pale ring: sweep reach")
+                        }
                         MeterStage::Weight => format!("{lead} • Tap to release!"),
                     }
                 }
@@ -1605,10 +1611,15 @@ impl AppState {
                         Some(t) if self.is_cpu(t) => "CPU stone on its way…".to_string(),
                         Some(t) => {
                             let n = (sim.sweep_level * 5.0).ceil() as usize;
-                            let prefix = if self.mode.is_two_player() {
-                                format!("{} — TAP FAST TO SWEEP!", t.name().to_uppercase())
+                            let call = if self.compact {
+                                "TAP TO SWEEP!"
                             } else {
-                                "TAP FAST TO SWEEP!".to_string()
+                                "TAP TO SWEEP — stretch it to the pale ring!"
+                            };
+                            let prefix = if self.mode.is_two_player() {
+                                format!("{} — {call}", t.name().to_uppercase())
+                            } else {
+                                call.to_string()
                             };
                             format!(
                                 "{prefix}  {}{}",
@@ -2190,6 +2201,45 @@ impl AppState {
             }
         }
 
+        // Sweep read for a human stone on its way: a bright ring where it stops if the brooms
+        // lift now, a pale ring where flat-out sweeping would carry it, and the stretch between.
+        let forecast = match self.sim.sweepable().and_then(|b| b.team()) {
+            Some(team) if !self.is_cpu(team) && self.flow.is_live_play() => {
+                self.sim.sweep_forecast().map(|f| (team, f))
+            }
+            _ => None,
+        };
+        if let Some((team, f)) = forecast {
+            let casing = [0.03, 0.07, 0.17];
+            let pale = [0.86, 0.95, 1.0];
+            let ring = |pos: Vec2, scale: f32, color: [f32; 3]| {
+                let at = to_world(pos);
+                let model = Mat4::from_translation(at)
+                    * Mat4::from_scale(Vec3::new(scale * 1.18, 1.0, scale * 1.18));
+                r.draw_mesh(&m.ring, model, casing, 0.0, 0.95);
+                let model = Mat4::from_translation(at + Vec3::Y * 0.012)
+                    * Mat4::from_scale(Vec3::new(scale, 1.0, scale));
+                r.draw_mesh(&m.ring, model, color, 0.0, 0.95);
+            };
+            if let Some(swept) = f.swept {
+                ring(swept, 0.78, pale);
+            }
+            if let Some(coast) = f.coast {
+                ring(coast, 1.0 + 0.06 * (t * 7.0).sin(), team_color(team));
+            }
+            if let (Some(coast), Some(swept)) = (f.coast, f.swept) {
+                let (p0, p1) = (to_world(coast), to_world(swept));
+                let delta = p1 - p0;
+                let len = delta.length();
+                if len > 0.7 {
+                    let model = Mat4::from_translation((p0 + p1) * 0.5 + Vec3::Y * 0.006)
+                        * Mat4::from_rotation_y(delta.x.atan2(delta.z))
+                        * Mat4::from_scale(Vec3::new(0.8, 1.0, len - 0.62));
+                    r.draw_mesh(&m.dash, model, pale, 0.0, 0.7);
+                }
+            }
+        }
+
         // Live path preview for the human thrower (replaces the old floating 2D timing meter).
         if let Some(preview) = human_preview {
             let end = *preview.points.last().unwrap_or(&Vec2::ZERO);
@@ -2232,6 +2282,15 @@ impl AppState {
                 } else {
                     1.0 + 0.06 * (t * 6.0).sin()
                 };
+            if preview.outcome == PreviewOutcome::Stops {
+                let mut swept_sim = self.sim.fork();
+                swept_sim.throw(self.meter.current_shot());
+                if let Some(reach) = swept_sim.sweep_forecast().and_then(|f| f.swept) {
+                    let model = Mat4::from_translation(to_world(reach) + Vec3::Y * 0.004)
+                        * Mat4::from_scale(Vec3::new(0.78, 1.0, 0.78));
+                    r.draw_mesh(&m.ring, model, [0.86, 0.95, 1.0], 0.0, 0.8);
+                }
+            }
             let at = to_world(end);
             let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(pulse * 1.18, 1.0, pulse * 1.18));
             r.draw_mesh(&m.ring, model, casing, 0.0, 0.95);

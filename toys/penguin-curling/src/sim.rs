@@ -16,6 +16,8 @@ pub const STONE_R: f32 = 0.30;
 pub const SNOWMAN_R: f32 = 0.36;
 pub const STONES_PER_TEAM: u8 = 4;
 pub const REGULATION_ENDS: usize = 4;
+/// Sudden-death extra ends played before a still-level match is called a draw.
+pub const MAX_EXTRA_ENDS: usize = 3;
 /// Largest aim angle (radians off the centre line) the delivery can take.
 pub const AIM_MAX: f32 = 0.12;
 /// Meter power that stops an unswept stone at the front of the house; sweeping carries it in.
@@ -252,6 +254,15 @@ pub enum PreviewOutcome {
     Stops,
     Hits,
     LeavesSheet,
+}
+
+/// Where the stone being swept is heading: its resting spot if the brooms lift right now, and
+/// if they scrub flat out the rest of the way. `None` means that line ends off the ice (through
+/// the back, into the boards, or short of the hog line).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepForecast {
+    pub coast: Option<Vec2>,
+    pub swept: Option<Vec2>,
 }
 
 #[derive(Clone, Debug)]
@@ -649,7 +660,9 @@ impl CurlingSim {
 
         let played = self.ends.len();
         let tied = self.totals[0] == self.totals[1];
-        if played >= REGULATION_ENDS && (!tied || played > REGULATION_ENDS) {
+        // Level after regulation: sudden-death extra ends until somebody scores. Blank extra
+        // ends replay (the hammer stays put) up to a cap, so a stalemate still terminates.
+        if played >= REGULATION_ENDS && (!tied || played >= REGULATION_ENDS + MAX_EXTRA_ENDS) {
             self.phase = Phase::GameOver;
             self.emit(CurlEvent::GameOver { winner: self.leader() });
         } else {
@@ -692,6 +705,26 @@ impl CurlingSim {
             }
             self.step(dt);
         }
+    }
+
+    /// Live read on the gliding stone for the sweepers: where it stops if nobody sweeps another
+    /// stroke, and where flat-out sweeping would carry it. `None` when there is nothing to sweep.
+    pub fn sweep_forecast(&self) -> Option<SweepForecast> {
+        self.sweepable()?;
+        let id = self.delivered?;
+        let rest = |sweep: bool| -> Option<Vec2> {
+            let mut s = self.fork();
+            s.sweep_level = 0.0;
+            s.auto_sweep_until = sweep.then_some(BACK_Y);
+            for _ in 0..1500 {
+                if s.phase != Phase::Sliding {
+                    break;
+                }
+                s.step(1.0 / 60.0);
+            }
+            s.bodies.iter().find(|b| b.id == id && b.in_play).map(|b| b.pos)
+        };
+        Some(SweepForecast { coast: rest(false), swept: rest(true) })
     }
 
     /// Unswept path of the delivered stone for `shot`, up to its first touch or stop.
@@ -995,21 +1028,81 @@ mod tests {
     }
 
     #[test]
-    fn tied_game_goes_to_one_extra_end() {
+    fn blank_extra_ends_replay_until_the_cap_then_draw() {
         let mut sim = CurlingSim::new();
-        for end in 0..=REGULATION_ENDS {
+        let last = REGULATION_ENDS + MAX_EXTRA_ENDS - 1;
+        for end in 0..=last {
             for _ in 0..8 {
                 throw_and_rest(&mut sim, shot(0.0, 0.0, 1.0));
             }
-            if end < REGULATION_ENDS {
+            if end < last {
                 assert_eq!(sim.phase, Phase::EndOver, "end {end} should not finish a tied game");
                 assert!(sim.next_end());
-                assert_eq!(sim.is_extra_end(), end + 1 == REGULATION_ENDS);
+                assert_eq!(sim.is_extra_end(), end + 1 >= REGULATION_ENDS);
             }
         }
         assert_eq!(sim.phase, Phase::GameOver);
         assert_eq!(sim.leader(), None);
+        assert_eq!(sim.ends.len(), REGULATION_ENDS + MAX_EXTRA_ENDS);
+    }
+
+    #[test]
+    fn extra_end_is_sudden_death_for_whoever_scores() {
+        let mut sim = CurlingSim::new();
+        for _ in 0..REGULATION_ENDS {
+            for _ in 0..8 {
+                throw_and_rest(&mut sim, shot(0.0, 0.0, 1.0));
+            }
+            assert!(sim.next_end());
+        }
+        assert!(sim.is_extra_end());
+        // Red draws into the open house; everything else is hogged.
+        let draw = Shot { aim: -0.045, power: DRAW_POWER, handle: 1.0, sweep_until: Some(BACK_Y) };
+        throw_and_rest(&mut sim, draw);
+        for _ in 0..7 {
+            throw_and_rest(&mut sim, shot(0.0, 0.0, 1.0));
+        }
+        assert_eq!(sim.phase, Phase::GameOver);
+        assert_eq!(sim.leader(), Some(Team::Red));
         assert_eq!(sim.ends.len(), REGULATION_ENDS + 1);
+    }
+
+    #[test]
+    fn sweep_forecast_brackets_where_the_stone_really_stops() {
+        let s = shot(-0.045, DRAW_POWER, 1.0);
+        let mut sim = CurlingSim::new();
+        assert_eq!(sim.sweep_forecast(), None, "nothing to forecast before a throw");
+        assert!(sim.throw(s));
+        for _ in 0..240 {
+            sim.step(DT);
+        }
+        let f = sim.sweep_forecast().expect("stone is gliding");
+        let (coast, swept) = (f.coast.unwrap(), f.swept.unwrap());
+        assert!(swept.y > coast.y + 1.5, "sweeping buys real distance: {coast:?} -> {swept:?}");
+
+        // Leave it alone and it stops on the coast mark...
+        let mut idle = sim.clone();
+        idle.run_to_rest(DT);
+        assert!(last_stone(&idle).pos.distance(coast) < 0.15);
+        // ...sweep flat out and it reaches the swept mark.
+        let mut busy = sim.clone();
+        for _ in 0..4000 {
+            if busy.phase != Phase::Sliding {
+                break;
+            }
+            busy.sweep_tap();
+            busy.sweep_tap();
+            busy.sweep_tap();
+            busy.sweep_tap();
+            busy.step(DT);
+        }
+        assert!(last_stone(&busy).pos.distance(swept) < 0.15);
+
+        // A stone already too heavy has no resting spot: the forecast says so.
+        let mut heavy = CurlingSim::new();
+        assert!(heavy.throw(shot(0.0, 0.9, 1.0)));
+        heavy.step(DT);
+        assert_eq!(heavy.sweep_forecast().unwrap().coast, None);
     }
 
     #[test]
