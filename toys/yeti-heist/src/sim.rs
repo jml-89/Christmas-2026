@@ -1,888 +1,1047 @@
-//! Pure-Rust skyward rope-swing simulation: a yeti slings from star to star through an
-//! open, non-linear alpine sky, building speed and altitude to surf high-sky streams of
-//! presents — or plummeting headfirst into the snow to be run over by the North Pole Snowplow.
+//! Pure-Rust downhill getaway simulation. The yeti has swiped a sack of presents from the
+//! summit workshop and is sledding for home with an avalanche on its heels.
+//!
+//! One input: HOLD to dive (heavy), RELEASE to float (light). Dive down the slopes to build
+//! speed, let go up the far side to soar, and dive back onto the next downslope for a "slick"
+//! landing. Loot only counts once it is banked at a stash cave; slamming into an uphill face
+//! spills it, and whatever is still in the sack when the avalanche wins is lost.
 
 use glam::Vec2;
 
-use crate::world::{
-    Anchor, GiftKind, SNOW_Y, START_Y, StarKind, World, altitude_multiplier, altitude_zone_name,
-};
+use crate::world::{Stash, World};
 
-pub const GRAVITY: f32 = 19.5;
-pub const YETI_R: f32 = 0.6;
-pub const YETI_MASS: f32 = 1.5;
-/// Generous 2D reach so both horizontal and vertical star arrangements feel snappy.
-pub const MAX_REACH: f32 = 19.5;
-pub const ROPE_MIN: f32 = 3.2;
-/// Bungee rest length ceiling so long throws hook on taut and sling you forward/upward.
-pub const ROPE_REST_MAX: f32 = 10.5;
-/// Every hook starts slightly pre-stretched for an immediate lively tug.
-const ROPE_PRELOAD: f32 = 0.86;
-const ROPE_K: f32 = 38.0;
-const ROPE_C: f32 = 1.6;
-/// Extra reel-in per metre of stretch: pumps the bottom of every swing.
-const SQUEEZE: f32 = 0.45;
-/// Winch spools slack right back in so a hooked yeti never falls on a limp line.
-const WINCH_SPEED: f32 = 48.0;
-const WINCH_PULL: f32 = 22.0;
-/// Tangential swing pump (like pumping on a playground swing) so speed & height build smoothly.
-const PUMP_ACCEL: f32 = 4.6;
-/// Quadratic air drag — lets fast runs hit an exhilarating 32-44 m/s while staying readable.
-const AIR_DRAG: f32 = 0.0046;
-/// Top velocity cap to keep simulation rock-solid even on massive Boost + Flow chains.
-const MAX_SPEED: f32 = 45.0;
-/// Slowest release speed that still counts as a fling.
-pub const FLING_MIN_SPEED: f32 = 9.0;
-/// Generous grab reach so ripping through a present stream at 35 m/s vacuums them cleanly.
-pub const GRAB_REACH: f32 = 1.45;
-/// Maximum seconds you can dangle on a single star before its magic tether snaps.
-pub const STAR_MAX_HOLD: f32 = 6.0;
-/// Speed of the oncoming North Pole Snowplow after you stick in the snow.
-pub const PLOW_SPEED: f32 = 36.0;
-const SUBSTEPS: u32 = 4;
+/// Gravity while floating (button released).
+pub const GRAVITY: f32 = 20.0;
+/// Gravity while diving (button held), in the air and on the snow.
+pub const DIVE_GRAVITY: f32 = 54.0;
+/// The yeti always paddles back up to at least this speed on the snow.
+pub const MIN_SPEED: f32 = 9.0;
+/// The scramble floor rises with the avalanche so a stall is a scare, not an instant death.
+const SCRAMBLE_FRACTION: f32 = 0.6;
+/// Sled speed while tumbling out of a wipeout.
+const TUMBLE_TIME: f32 = 0.8;
+pub const MAX_SPEED: f32 = 46.0;
+const GROUND_DRAG: f32 = 0.0042;
+/// Constant snow friction: coasting alone is never fast enough to outrun the avalanche.
+const SNOW_FRICTION: f32 = 1.3;
+const AIR_DRAG: f32 = 0.0026;
+/// Extra braking per unit slope when diving *up* a hill: the sled's nose digs in.
+const DIG_BRAKE: f32 = 5.0;
+/// A late release is forgiven: the nose only starts to dig after this long diving uphill.
+const DIG_GRACE: f32 = 0.14;
+/// Flights shorter than this are just skims: no landing call, no penalty.
+const MIN_AIR_TIME: f32 = 0.30;
+/// Impact speed into the snow that turns an uphill landing into a wipeout.
+const WIPEOUT_IMPACT: f32 = 12.0;
+pub const WIPEOUT_SLOPE: f32 = 0.10;
+const THUD_IMPACT: f32 = 10.0;
+/// Least speed a floated bump into a hill keeps.
+const BUMP_KEEP: f32 = 0.84;
+/// A belly flop loses its vertical speed and then this much of what is left.
+const THUD_KEEP: f32 = 0.88;
+/// A slick needs a real downslope under the sled.
+pub const SLICK_SLOPE: f32 = -0.06;
+/// Flights shorter than this that land slick are mere hops: speed kept, no multiplier.
+pub const SLICK_MIN_AIR: f32 = 0.45;
+/// Presents within this distance of the yeti are snatched.
+pub const GRAB_RADIUS: f32 = 1.9;
+pub const GIFT_POINTS: u32 = 10;
+pub const GOLD_POINTS: u32 = 50;
+/// Highest loot multiplier a slick streak can reach.
+pub const MAX_MULT: u32 = 5;
+/// Fraction of the sack that bursts out on a wipeout.
+pub const SPILL_FRACTION: f32 = 0.35;
+/// The avalanche never falls further behind than this.
+pub const MAX_LEAD: f32 = 48.0;
+/// The avalanche surges when the yeti is far ahead and labours when it is right on the sled's
+/// tail: its speed runs from `CHASE_NEAR` × cruising at zero lead to `CHASE_FAR` × at
+/// `MAX_LEAD`. The gap therefore settles where the yeti's pace puts it, mistakes cost metres
+/// rather than the run, and only a pace below `CHASE_NEAR` × cruising gets buried.
+const CHASE_NEAR: f32 = 0.82;
+const CHASE_FAR: f32 = 1.5;
+const START_LEAD: f32 = 32.0;
+/// Seconds the avalanche takes to get back up to speed after a stash holds it up.
+const STASH_RESPITE: f32 = 4.5;
+/// A wipeout's burst of presents holds the avalanche up for this long (it slows to a crawl),
+/// so one mistake is a scare. It only works again after `STAGGER_COOLDOWN`: two in a row kill.
+const STAGGER_TIME: f32 = 2.0;
+const STAGGER_COOLDOWN: f32 = 7.0;
+const SUBSTEPS: u32 = 2;
+
+const AVA_BASE: f32 = 16.0;
+const AVA_PER_LEG: f32 = 2.6;
+
+/// Avalanche cruising speed during leg `leg` (0 = before the first stash).
+pub fn avalanche_speed(leg: u32) -> f32 {
+    AVA_BASE + AVA_PER_LEG * leg as f32
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Perched on the snowy starting mountain peak, waiting for the first tap/hold.
+    /// Perched at the summit with the sack, waiting for the first press.
     Ready,
-    /// Soaring through the starlit sky.
     Playing,
-    /// Plummeted headfirst into the snowbank — feet kicking as the snowplow barrels in!
-    Stuck,
-    /// Run over by the snowplow — run complete.
-    Over,
+    /// Swallowed by the avalanche: run over.
+    Buried,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Body {
-    pub pos: Vec2,
-    pub vel: Vec2,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Rope {
-    pub anchor_id: u32,
-    pub anchor: Vec2,
-    pub kind: StarKind,
-    /// Rest length; the rope stretches past this under load.
-    pub len: f32,
-    /// Seconds spent attached to this star.
-    pub age: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Dived onto a downslope after real air: keeps all its speed, gets a kick and grows the
+    /// loot multiplier.
+    Slick,
+    /// Gentle touchdown, nothing gained or lost.
+    Soft,
+    /// Floated into flat or rising snow: sheds a little speed, nothing else. Never the
+    /// player's press, so never a penalty beyond the physics.
+    Bump,
+    /// Dived belly-first onto flat snow: loses its vertical speed and a multiplier step.
+    Thud,
+    /// Dived into an uphill face: speed gone, sack burst, multiplier reset. Only a dive can
+    /// cause this — floating into a hill is just a thud.
+    Wipeout,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeistEvent {
-    Hooked {
-        anchor: Vec2,
-        kind: StarKind,
-        stretch: f32,
-    },
-    /// `flow` is the consecutive fling streak (0 for a plain let-go).
-    Released {
-        flow: u32,
+    Started,
+    /// Left the snow on a real jump.
+    Launched { pos: Vec2, speed: f32 },
+    Landed {
+        pos: Vec2,
+        kind: Landing,
+        mult: u32,
         speed: f32,
-        boosted: bool,
-        vertical: bool,
+        air_time: f32,
+        /// Hang-time bonus added to the sack.
+        air_bonus: u32,
     },
-    /// Stayed hanging on one star too long; its magic tether popped.
-    RopeSnapped { anchor: Vec2 },
-    /// Tapped with no star in reach.
-    Whiff,
-    /// Snatched a present from a sky stream.
     Collected {
         pos: Vec2,
-        kind: GiftKind,
+        gold: bool,
         style: u8,
         points: u32,
         mult: u32,
-        combo: u32,
     },
-    /// Climbed into a brand-new altitude multiplier zone this run.
-    ZoneReached {
+    Spilled { pos: Vec2, count: u32, points: u32 },
+    Stashed {
+        number: u32,
         pos: Vec2,
-        mult: u32,
-        name: &'static str,
+        loot: u32,
         bonus: u32,
+        count: u32,
     },
-    /// Faceplanted headfirst into the snowbank!
-    StuckInSnow { pos: Vec2 },
-    /// Plowed flat by the oncoming North Pole Snowplow!
-    RunOver { pos: Vec2 },
+    Buried { pos: Vec2, lost: u32 },
+}
+
+/// Where and how a dive started right now would land.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiveForecast {
+    pub pos: Vec2,
+    pub kind: Landing,
+    pub time: f32,
 }
 
 #[derive(Clone, Debug)]
 pub struct HeistSim {
     pub phase: Phase,
     pub world: World,
-    pub yeti: Body,
-    pub sack: Body,
-    pub rope: Option<Rope>,
-    pub score: u32,
+    /// Bottom of the sled.
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub grounded: bool,
+    pub hold: bool,
+    pub air_time: f32,
+    /// Consecutive slick landings without a flop or wipeout.
+    pub streak: u32,
+    /// Multiplier level 0..=4: up one per slick, down one per flop, zero on a wipeout.
+    pub mult_level: u32,
+    dig_time: f32,
+    pub best_streak: u32,
+    /// Unbanked loot riding in the sack.
+    pub sack_points: u32,
+    pub sack_count: u32,
+    /// Loot safely stashed in caves: the score.
+    pub banked: u32,
+    pub stashes_reached: u32,
     pub gifts_collected: u32,
-    /// Consecutive well-timed flings.
-    pub flow: u32,
-    pub best_flow: u32,
-    /// Consecutive presents grabbed in a fast stream.
-    pub stream_combo: u32,
-    stream_timer: f32,
-    /// Peak height (m), top speed (m/s), and horizontal distance (m) this run.
-    pub max_altitude: f32,
-    pub top_speed: f32,
+    pub spilled_points: u32,
+    pub wipeouts: u32,
+    pub slicks: u32,
+    pub avalanche_x: f32,
+    respite: f32,
+    /// Counts down from `STAGGER_COOLDOWN` after a wipeout; the avalanche crawls for the
+    /// first `STAGGER_TIME` of it.
+    stagger: f32,
     pub distance: f32,
+    pub top_speed: f32,
     pub elapsed: f32,
-    /// Highest altitude multiplier zone reached so far (1..=5).
-    pub best_zone: u32,
-    /// Oncoming snowplow state during `Stuck` and `Over`.
-    pub plow_active: bool,
-    pub plow_x: f32,
-    pub stuck_timer: f32,
-    /// Cached target anchor ID for gentle targeting hysteresis.
-    current_target: Option<u32>,
-    last_anchor: u32,
-    last_anchor_timer: f32,
+    /// Seconds of tumbling animation left after a wipeout.
+    pub tumble: f32,
     events: Vec<HeistEvent>,
 }
 
-/// Visual radius of the trailing loot sack: puffs up cheerfully as you snag presents,
-/// while staying physically featherweight so loot never weighs down your climb.
-pub fn sack_visual_radius(collected: u32) -> f32 {
-    (0.42 + 0.065 * (collected as f32).sqrt()).min(0.88)
+fn tangent(slope: f32) -> Vec2 {
+    let c = 1.0 / (1.0 + slope * slope).sqrt();
+    Vec2::new(c, slope * c)
 }
 
-/// Fling speed multiplier on a clean upswing release.
-pub fn fling_boost(flow: u32, is_boost_star: bool) -> f32 {
-    let base = 1.10 + 0.018 * flow.min(8) as f32;
-    if is_boost_star { base + 0.11 } else { base }
+/// Classify a touchdown. Returns the landing kind and the sled's speed along the snow after it.
+pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (Landing, f32) {
+    let t = tangent(slope);
+    let n = Vec2::new(-t.y, t.x);
+    let along = vel.dot(t);
+    let impact = (-vel.dot(n)).max(0.0);
+    let speed = vel.length();
+    if air_time < MIN_AIR_TIME || impact < 3.0 {
+        return (Landing::Soft, along);
+    }
+    if diving && slope > WIPEOUT_SLOPE && impact > WIPEOUT_IMPACT {
+        return (Landing::Wipeout, MIN_SPEED * 0.6);
+    }
+    if diving && slope < SLICK_SLOPE && impact < speed * 0.85 && air_time >= SLICK_MIN_AIR {
+        // The longer the flight, the bigger the kick out of a clean landing.
+        return (Landing::Slick, speed + 1.5 + 3.0 * air_time.min(1.6));
+    }
+    if impact > THUD_IMPACT {
+        if diving {
+            (Landing::Thud, along * THUD_KEEP)
+        } else {
+            // A float is forgiving: bumping a hill never costs more than a sixth of the speed.
+            (Landing::Bump, along.max(speed * BUMP_KEEP))
+        }
+    } else {
+        (Landing::Soft, along)
+    }
+}
+
+pub fn multiplier(level: u32) -> u32 {
+    (1 + level).min(MAX_MULT)
 }
 
 impl HeistSim {
     pub fn new(seed: u64) -> Self {
         let world = World::new(seed);
-        let start = Vec2::new(0.0, START_Y + YETI_R);
-        let mut sim = Self {
+        Self {
             phase: Phase::Ready,
+            pos: Vec2::new(0.0, world.height(0.0)),
             world,
-            yeti: Body {
-                pos: start,
-                vel: Vec2::ZERO,
-            },
-            sack: Body {
-                pos: start + Vec2::new(-0.9, -0.2),
-                vel: Vec2::ZERO,
-            },
-            rope: None,
-            score: 0,
+            vel: Vec2::ZERO,
+            grounded: true,
+            hold: false,
+            air_time: 0.0,
+            streak: 0,
+            mult_level: 0,
+            dig_time: 0.0,
+            best_streak: 0,
+            sack_points: 0,
+            sack_count: 0,
+            banked: 0,
+            stashes_reached: 0,
             gifts_collected: 0,
-            flow: 0,
-            best_flow: 0,
-            stream_combo: 0,
-            stream_timer: 0.0,
-            max_altitude: start.y,
-            top_speed: 0.0,
+            spilled_points: 0,
+            wipeouts: 0,
+            slicks: 0,
+            avalanche_x: -START_LEAD,
+            respite: 0.0,
+            stagger: 0.0,
             distance: 0.0,
+            top_speed: 0.0,
             elapsed: 0.0,
-            best_zone: 1,
-            plow_active: false,
-            plow_x: -40.0,
-            stuck_timer: 0.0,
-            current_target: None,
-            last_anchor: 0,
-            last_anchor_timer: 0.0,
+            tumble: 0.0,
             events: Vec::new(),
-        };
-        sim.current_target = sim.compute_target_anchor().map(|a| a.id);
-        sim
+        }
     }
 
     pub fn drain_events(&mut self) -> Vec<HeistEvent> {
         std::mem::take(&mut self.events)
     }
 
-    /// How far the rope is stretched past its rest length right now.
-    pub fn rope_stretch(&self) -> f32 {
-        self.rope
-            .map(|r| ((self.yeti.pos - r.anchor).length() - r.len).max(0.0))
-            .unwrap_or(0.0)
+    pub fn mult(&self) -> u32 {
+        multiplier(self.mult_level)
     }
 
-    /// 0..=1 warning intensity when hanging too long on a single star.
-    pub fn rope_snap_warning(&self) -> f32 {
-        self.rope
-            .map(|r| ((r.age - (STAR_MAX_HOLD - 1.8)) / 1.8).clamp(0.0, 1.0))
-            .unwrap_or(0.0)
+    pub fn speed(&self) -> f32 {
+        self.vel.length()
     }
 
-    /// The star a tap/hold would hook right now: 2D velocity-aware targeting that seamlessly
-    /// grabs high stars when climbing steeply and far-forward stars when racing horizontally.
-    pub fn target_anchor(&self) -> Option<Anchor> {
-        self.compute_target_anchor()
+    /// Metres between the yeti and the avalanche front.
+    pub fn lead(&self) -> f32 {
+        self.pos.x - self.avalanche_x
     }
 
-    fn compute_target_anchor(&self) -> Option<Anchor> {
-        if self.rope.is_some() || matches!(self.phase, Phase::Stuck | Phase::Over) {
-            return None;
-        }
-        let p = self.yeti.pos;
-        let v = self.yeti.vel;
-        // 2D short lookahead: judge the swing from where momentum is carrying the yeti.
-        let pred = p + Vec2::new(v.x.clamp(-6.0, 34.0), v.y.clamp(-14.0, 26.0)) * 0.16;
-
-        // Detect whether the player is climbing steeply vs. racing horizontally.
-        let climbing = v.y > 5.5 && v.y > v.x * 0.65;
-        let ideal_dx = if climbing {
-            (4.2 + v.x.clamp(0.0, 20.0) * 0.14).clamp(2.5, 10.5)
-        } else {
-            (7.5 + v.x.clamp(0.0, 34.0) * 0.16).clamp(7.0, 13.5)
-        };
-        let ideal_dy = if climbing { 10.5 } else { 8.8 };
-
-        let score = |a: &Anchor| {
-            let rel = a.pos - pred;
-            let raw_dx = a.pos.x - p.x;
-            let raw_dy = a.pos.y - p.y;
-
-            let horiz = if raw_dx >= -1.5 {
-                -(rel.x - ideal_dx).abs()
-            } else {
-                // Stars behind are a recovery fallback so you can save a stall.
-                raw_dx * 2.4 - ideal_dx - 5.0
-            };
-
-            let vert = -(rel.y - ideal_dy).abs() * 0.72;
-            // Gently prefer stars above the yeti rather than at eye-level.
-            let below_pen = if raw_dy < 1.5 { (1.5 - raw_dy) * 3.0 } else { 0.0 };
-            // Slight reward for higher stars when climbing & for Boost Comet Stars.
-            let climb_bonus = if climbing && raw_dy > 4.0 {
-                (raw_dy - 4.0).min(10.0) * 0.22
-            } else {
-                0.0
-            };
-            let boost_bonus = if a.kind == StarKind::Boost { 0.9 } else { 0.0 };
-            let sticky_bonus = if self.current_target == Some(a.id) {
-                1.1
-            } else {
-                0.0
-            };
-
-            horiz + vert - below_pen + climb_bonus + boost_bonus + sticky_bonus
-        };
-
-        let pick = |min_dy: f32| {
-            self.world
-                .anchors
-                .iter()
-                .filter(|a| {
-                    let d = a.pos - p;
-                    d.y >= min_dy
-                        && d.length() <= MAX_REACH
-                        && !(a.id == self.last_anchor && self.last_anchor_timer > 0.0)
-                })
-                .max_by(|a, b| score(a).total_cmp(&score(b)))
-                .copied()
-        };
-
-        // First look for stars comfortably above/ahead; fall back to level stars if desperate.
-        pick(-1.0).or_else(|| pick(-4.5))
+    /// Current avalanche speed, including the slow restart after a stash.
+    pub fn avalanche_speed_now(&self) -> f32 {
+        let ease = 1.0 - 0.8 * (self.respite / STASH_RESPITE).clamp(0.0, 1.0);
+        let chase = CHASE_NEAR + (CHASE_FAR - CHASE_NEAR) * (self.lead() / MAX_LEAD).clamp(0.0, 1.0);
+        let stall = if self.stagger > STAGGER_COOLDOWN - STAGGER_TIME { 0.3 } else { 1.0 };
+        avalanche_speed(self.stashes_reached) * ease * chase * stall
     }
 
-    /// Hook the targeted star if currently airborne/ready. Returns true if hooked.
-    pub fn hook(&mut self) -> bool {
-        if self.rope.is_some() || matches!(self.phase, Phase::Stuck | Phase::Over) {
-            return false;
-        }
-        let Some(a) = self.target_anchor() else {
-            self.events.push(HeistEvent::Whiff);
-            return false;
-        };
-        let dist = a.pos.distance(self.yeti.pos);
-        let rest_max = if a.kind == StarKind::Boost {
-            ROPE_REST_MAX - 1.2
-        } else {
-            ROPE_REST_MAX
-        };
-        let len = (dist * ROPE_PRELOAD).clamp(ROPE_MIN, rest_max);
-        self.rope = Some(Rope {
-            anchor_id: a.id,
-            anchor: a.pos,
-            kind: a.kind,
-            len,
-            age: 0.0,
-        });
-        // Opening leap off the snowy peak (or from near-standstill) gives instant energy!
-        if self.phase == Phase::Ready {
-            self.yeti.vel = Vec2::new(8.5, 4.5);
-            self.sack.vel = self.yeti.vel;
-            self.phase = Phase::Playing;
-        } else if self.yeti.vel.length() < 3.0 {
-            self.yeti.vel += (a.pos - self.yeti.pos).normalize_or_zero() * 6.5;
-        }
-        self.events.push(HeistEvent::Hooked {
-            anchor: a.pos,
-            kind: a.kind,
-            stretch: (dist - len).max(0.0),
-        });
-        true
+    pub fn next_stash(&self) -> Option<Stash> {
+        self.world
+            .stashes
+            .iter()
+            .find(|s| s.number > self.stashes_reached)
+            .copied()
     }
 
-    /// Let go of the rope if currently hooked, applying a momentum fling boost on an upswing.
-    pub fn release(&mut self) -> bool {
-        let Some(rope) = self.rope.take() else {
-            return false;
-        };
-        self.last_anchor = rope.anchor_id;
-        self.last_anchor_timer = 0.30;
-
-        let v = self.yeti.vel;
-        let speed = v.length();
-        let sin_angle = if speed > 1e-4 { v.y / speed } else { 0.0 };
-        let is_boost = rope.kind == StarKind::Boost;
-        // Both forward arcs AND steep vertical launches count as flings!
-        let fling = speed >= FLING_MIN_SPEED && sin_angle >= 0.20 && v.x > -3.5;
-        let vertical = sin_angle >= 0.72;
-
-        if fling {
-            self.flow += 1;
-            self.best_flow = self.best_flow.max(self.flow);
-            let boost = fling_boost(self.flow, is_boost);
-            let new_speed = (speed * boost).min(MAX_SPEED);
-            let scale = new_speed / speed.max(1e-4);
-            self.yeti.vel *= scale;
-            self.sack.vel *= scale;
-            let mult = altitude_multiplier(self.yeti.pos.y);
-            self.score += 10 * self.flow.min(10) * mult;
-        } else {
-            self.flow = 0;
-        }
-
-        self.events.push(HeistEvent::Released {
-            flow: self.flow,
-            speed: self.yeti.vel.length(),
-            boosted: is_boost && fling,
-            vertical,
-        });
-        true
+    /// Height of the sled above the snow.
+    pub fn altitude(&self) -> f32 {
+        (self.pos.y - self.world.height(self.pos.x)).max(0.0)
     }
 
-    /// Toggle button: hook the targeted star if free, or let go if currently swinging.
-    pub fn tap(&mut self) {
+    /// Press (true) or release (false) the one button. The first press starts the getaway.
+    pub fn set_hold(&mut self, hold: bool) {
         match self.phase {
-            Phase::Stuck | Phase::Over => {}
-            Phase::Ready | Phase::Playing => {
-                if self.rope.is_some() {
-                    self.release();
-                } else {
-                    self.hook();
+            Phase::Ready => {
+                if hold {
+                    self.phase = Phase::Playing;
+                    self.hold = true;
+                    self.vel = tangent(self.world.slope(self.pos.x)) * 7.0;
+                    self.events.push(HeistEvent::Started);
                 }
             }
+            Phase::Playing => self.hold = hold,
+            Phase::Buried => self.hold = false,
         }
+    }
+
+    /// If airborne: where a dive held from this instant would come down, and how.
+    pub fn dive_forecast(&self) -> Option<DiveForecast> {
+        self.dive_forecast_after(0.0)
+    }
+
+    /// Like [`Self::dive_forecast`], for a dive that starts after floating `float_time` more
+    /// seconds — what a player reading the marker's approach is anticipating.
+    pub fn dive_forecast_after(&self, float_time: f32) -> Option<DiveForecast> {
+        if self.grounded || self.phase != Phase::Playing {
+            return None;
+        }
+        let h = 1.0 / 240.0;
+        let mut pos = self.pos;
+        let mut vel = self.vel;
+        let mut t = 0.0;
+        while t < 4.0 {
+            let diving = t >= float_time;
+            vel.y -= if diving { DIVE_GRAVITY } else { GRAVITY } * h;
+            vel -= vel * (vel.length() * AIR_DRAG * h);
+            pos += vel * h;
+            t += h;
+            let ground = self.world.height(pos.x);
+            if pos.y <= ground {
+                let (kind, _) = classify_landing(
+                    vel,
+                    self.world.slope(pos.x),
+                    diving,
+                    self.air_time + t,
+                );
+                return Some(DiveForecast {
+                    pos: Vec2::new(pos.x, ground),
+                    kind,
+                    time: t,
+                });
+            }
+        }
+        None
+    }
+
+    /// What a competent player would be doing with the button right now: dive on the way
+    /// down, and in the air dive only when the landing marker promises a slick. Drives the
+    /// `?demo` attract mode and the bots in the tests.
+    /// If airborne: where the sled comes down if the button stays up, and how.
+    pub fn float_forecast(&self) -> Option<DiveForecast> {
+        self.dive_forecast_after(f32::INFINITY)
+    }
+
+    pub fn autopilot_hold(&self) -> bool {
+        if self.grounded {
+            self.world.slope(self.pos.x) < -0.03
+        } else {
+            matches!(self.dive_forecast(), Some(f) if f.kind == Landing::Slick)
+        }
+    }
+
+    /// Slowest the yeti ever scoots on the snow this leg.
+    pub fn scramble_speed(&self) -> f32 {
+        (avalanche_speed(self.stashes_reached) * SCRAMBLE_FRACTION).max(MIN_SPEED)
     }
 
     pub fn step(&mut self, dt: f32) {
-        if self.phase == Phase::Ready {
-            self.current_target = self.compute_target_anchor().map(|a| a.id);
-            return;
-        }
-        self.elapsed += dt;
-        self.last_anchor_timer = (self.last_anchor_timer - dt).max(0.0);
-        if self.stream_timer > 0.0 {
-            self.stream_timer = (self.stream_timer - dt).max(0.0);
-            if self.stream_timer <= 0.0 {
-                self.stream_combo = 0;
-            }
-        }
-
         match self.phase {
             Phase::Ready => {}
             Phase::Playing => {
+                self.elapsed += dt;
+                self.tumble = (self.tumble - dt).max(0.0);
+                self.respite = (self.respite - dt).max(0.0);
+                self.stagger = (self.stagger - dt).max(0.0);
                 let h = dt / SUBSTEPS as f32;
                 for _ in 0..SUBSTEPS {
-                    self.substep_playing(h);
-                    if self.phase != Phase::Playing {
-                        break;
-                    }
+                    self.substep(h);
                 }
-                if self.phase == Phase::Playing {
-                    self.distance = self.distance.max(self.yeti.pos.x);
-                    self.max_altitude = self.max_altitude.max(self.yeti.pos.y);
-                    self.top_speed = self.top_speed.max(self.yeti.vel.length());
-                    self.check_altitude_zone();
-                    self.collect_gifts();
-                    self.world
-                        .extend(self.yeti.pos.x + 85.0, self.max_altitude.max(self.yeti.pos.y));
-                    let prune_x = (self.yeti.pos.x - 95.0).max(self.distance - 150.0);
-                    self.world.prune(prune_x);
-                    self.current_target = self.compute_target_anchor().map(|a| a.id);
+                self.distance = self.distance.max(self.pos.x);
+                self.top_speed = self.top_speed.max(self.speed());
+                self.collect_gifts();
+                self.check_stash();
+
+                self.avalanche_x += self.avalanche_speed_now() * dt;
+                self.avalanche_x = self.avalanche_x.max(self.pos.x - MAX_LEAD);
+                if self.avalanche_x >= self.pos.x - 0.5 {
+                    self.phase = Phase::Buried;
+                    self.hold = false;
+                    let lost = self.sack_points;
+                    self.events.push(HeistEvent::Buried {
+                        pos: self.pos,
+                        lost,
+                    });
                 }
+                self.world.extend(self.pos.x + 170.0);
+                self.world.prune(self.avalanche_x.min(self.pos.x) - 130.0);
             }
-            Phase::Stuck => {
-                self.stuck_timer += dt;
-                self.plow_x += PLOW_SPEED * dt;
-                if self.plow_x >= self.yeti.pos.x - 2.1 {
-                    self.phase = Phase::Over;
-                    // Popped comical cartoon-style out of the snowbank as the plow blasts through!
-                    self.yeti.pos.y = SNOW_Y + YETI_R;
-                    self.yeti.vel = Vec2::new(15.0, 10.5);
-                    self.sack.vel = Vec2::new(10.0, 12.5);
-                    self.events.push(HeistEvent::RunOver { pos: self.yeti.pos });
-                }
-            }
-            Phase::Over => {
-                self.stuck_timer += dt;
-                if self.plow_active {
-                    self.plow_x += PLOW_SPEED * dt;
-                }
-                // Let the bonked yeti & sack tumble and settle comically in the snow.
-                let h = dt / SUBSTEPS as f32;
-                for _ in 0..SUBSTEPS {
-                    self.substep_over(h);
-                }
+            Phase::Buried => {
+                self.elapsed += dt;
+                // The avalanche rolls on over the yeti, then settles.
+                let over = self.avalanche_x - self.pos.x;
+                let v = (16.0 * (1.0 - over / 28.0)).clamp(0.0, 16.0);
+                self.avalanche_x += v * dt;
+                self.vel = Vec2::ZERO;
+                self.grounded = true;
+                self.pos.y = self.world.height(self.pos.x);
             }
         }
     }
 
-    fn substep_playing(&mut self, h: f32) {
-        let gravity = Vec2::new(0.0, -GRAVITY);
-        let mut accel = gravity;
-        let mut snapped: Option<Vec2> = None;
-
-        if let Some(rope) = &mut self.rope {
-            rope.age += h;
-            if rope.age >= STAR_MAX_HOLD {
-                snapped = Some(rope.anchor);
+    fn substep(&mut self, h: f32) {
+        let g = if self.hold { DIVE_GRAVITY } else { GRAVITY };
+        if self.grounded {
+            let slope = self.world.slope(self.pos.x);
+            let t = tangent(slope);
+            let mut s = self.vel.dot(t).max(0.0);
+            let mut a = -g * t.y - GROUND_DRAG * s * s - SNOW_FRICTION;
+            if self.hold && slope > 0.0 {
+                self.dig_time += h;
+                let bite = ((self.dig_time - DIG_GRACE) / 0.15).clamp(0.0, 1.0);
+                a -= DIG_BRAKE * bite * slope * s;
             } else {
-                let d = self.yeti.pos - rope.anchor;
-                let dist = d.length();
-                let stretch = (dist - rope.len).max(0.0);
-                let boost_mult = if rope.kind == StarKind::Boost { 1.35 } else { 1.0 };
-
-                // Continuous reel-in pumps energy into the swing.
-                rope.len = (rope.len - (1.15 * boost_mult) * (1.0 + SQUEEZE * stretch) * h)
-                    .max(ROPE_MIN);
-                // Winch eliminates slack instantaneously.
-                if dist < rope.len {
-                    rope.len = (rope.len - WINCH_SPEED * h).max(dist).max(ROPE_MIN);
-                }
-                if dist > ROPE_MIN && dist > 1e-4 {
-                    let n = d / dist;
-                    let spring =
-                        ROPE_K * boost_mult * (dist - rope.len) + ROPE_C * self.yeti.vel.dot(n);
-                    let pull = spring.max(WINCH_PULL * boost_mult);
-                    accel -= n * (pull / YETI_MASS);
-
-                    // Tangential swing pump: actively builds speed & upward arc while swinging!
-                    let t_ccw = Vec2::new(-n.y, n.x);
-                    let tang_v = self.yeti.vel.dot(t_ccw);
-                    if n.y < 0.45 && tang_v > -1.0 {
-                        let speed_fade = (1.0 - (tang_v / 38.0).clamp(0.0, 0.85)).max(0.15);
-                        accel += t_ccw * (PUMP_ACCEL * boost_mult * speed_fade);
-                    }
+                self.dig_time = 0.0;
+            }
+            s += a * h;
+            if self.tumble > 0.0 {
+                s = s.min(self.scramble_speed() * 0.6);
+            } else {
+                let floor = self.scramble_speed();
+                if s < floor {
+                    // Paddle back up to a scoot so a botched hill never strands the yeti.
+                    s = (s.max(0.0) + 30.0 * h).min(floor);
                 }
             }
-        }
+            s = s.min(MAX_SPEED);
 
-        if let Some(anchor) = snapped {
-            if let Some(r) = self.rope.take() {
-                self.last_anchor = r.anchor_id;
-                self.last_anchor_timer = 0.65;
-            }
-            self.flow = 0;
-            self.events.push(HeistEvent::RopeSnapped { anchor });
-        }
-
-        let speed = self.yeti.vel.length();
-        accel -= self.yeti.vel * (speed * AIR_DRAG);
-        self.yeti.vel += accel * h;
-        let new_speed = self.yeti.vel.length();
-        if new_speed > MAX_SPEED {
-            self.yeti.vel *= MAX_SPEED / new_speed;
-        }
-
-        self.sack.vel += gravity * h;
-        let drag = 1.0 - 0.025 * h;
-        self.yeti.vel *= drag;
-        self.sack.vel *= drag;
-
-        let mut yp = self.yeti.pos + self.yeti.vel * h;
-        let mut sp = self.sack.pos + self.sack.vel * h;
-
-        // Featherweight slapstick sack link: whips cheerfully behind without dragging you down.
-        let d = sp - yp;
-        let dist = d.length();
-        let link = 1.15;
-        if dist > link && dist > 1e-4 {
-            let n = d / dist;
-            let c = dist - link;
-            // Mostly pull the sack so the yeti's flight arc stays silky smooth.
-            yp += n * (c * 0.05);
-            sp -= n * (c * 0.95);
-        }
-        self.yeti.vel = (yp - self.yeti.pos) / h;
-        self.sack.vel = (sp - self.sack.pos) / h;
-        self.yeti.pos = yp;
-        self.sack.pos = sp;
-
-        // Fail condition: miss the stars and plummet into the snowbank!
-        if self.yeti.pos.y <= SNOW_Y + YETI_R {
-            self.phase = Phase::Stuck;
-            self.rope = None;
-            self.flow = 0;
-            self.yeti.pos.y = SNOW_Y;
-            self.yeti.vel = Vec2::ZERO;
-            self.sack.pos = Vec2::new(self.yeti.pos.x - 1.15, SNOW_Y + 0.45);
-            self.sack.vel = Vec2::ZERO;
-            self.stuck_timer = 0.0;
-            self.plow_active = true;
-            self.plow_x = self.yeti.pos.x - 28.0;
-            self.events.push(HeistEvent::StuckInSnow { pos: self.yeti.pos });
-        }
-    }
-
-    fn substep_over(&mut self, h: f32) {
-        let g = Vec2::new(0.0, -GRAVITY);
-        self.yeti.vel += g * h;
-        self.sack.vel += g * h;
-        self.yeti.pos += self.yeti.vel * h;
-        self.sack.pos += self.sack.vel * h;
-
-        for (body, r) in [(&mut self.yeti, YETI_R), (&mut self.sack, 0.45)] {
-            if body.pos.y < SNOW_Y + r {
-                body.pos.y = SNOW_Y + r;
-                if body.vel.y < 0.0 {
-                    body.vel.y = -body.vel.y * 0.28;
+            // Stay on the snow only while it can push back: over a crest at speed, the slope
+            // falls away faster than the sled does and the yeti takes off.
+            let curv = self.world.second_derivative(self.pos.x) * t.x * t.x * t.x;
+            let normal_accel = s * s * curv + g * t.x;
+            if normal_accel < 0.0 {
+                self.grounded = false;
+                self.air_time = 0.0;
+                self.vel = t * s;
+                if self.vel.y > 4.0 {
+                    self.events.push(HeistEvent::Launched {
+                        pos: self.pos,
+                        speed: s,
+                    });
                 }
-                body.vel.x *= (1.0 - 5.5 * h).max(0.0);
+                self.pos += self.vel * h;
+            } else {
+                self.pos.x += s * t.x * h;
+                self.pos.y = self.world.height(self.pos.x);
+                self.vel = tangent(self.world.slope(self.pos.x)) * s;
+            }
+        } else {
+            self.air_time += h;
+            self.vel.y -= g * h;
+            let speed = self.vel.length();
+            self.vel -= self.vel * (speed * AIR_DRAG * h);
+            self.pos += self.vel * h;
+            let ground = self.world.height(self.pos.x);
+            if self.pos.y <= ground {
+                self.pos.y = ground;
+                self.land();
             }
         }
     }
 
-    fn check_altitude_zone(&mut self) {
-        let mult = altitude_multiplier(self.yeti.pos.y);
-        if mult > self.best_zone {
-            self.best_zone = mult;
-            let bonus = 50 * mult;
-            self.score += bonus;
-            self.events.push(HeistEvent::ZoneReached {
-                pos: self.yeti.pos,
-                mult,
-                name: altitude_zone_name(self.yeti.pos.y),
-                bonus,
-            });
+    fn land(&mut self) {
+        let slope = self.world.slope(self.pos.x);
+        let (kind, after) = classify_landing(self.vel, slope, self.hold, self.air_time);
+        let air_time = self.air_time;
+        let skim = air_time < MIN_AIR_TIME;
+        self.grounded = true;
+        self.air_time = 0.0;
+        let s = after.clamp(0.0, MAX_SPEED);
+        self.vel = tangent(slope) * s;
+
+        match kind {
+            Landing::Slick => {
+                self.streak += 1;
+                self.mult_level = (self.mult_level + 1).min(MAX_MULT - 1);
+                self.slicks += 1;
+                self.best_streak = self.best_streak.max(self.streak);
+            }
+            Landing::Soft => {}
+            Landing::Bump => {}
+            Landing::Thud => {
+                self.streak = 0;
+                self.mult_level = self.mult_level.saturating_sub(1);
+            }
+            Landing::Wipeout => {
+                self.streak = 0;
+                self.mult_level = 0;
+                self.wipeouts += 1;
+                self.tumble = TUMBLE_TIME;
+                if self.stagger <= 0.0 {
+                    self.stagger = STAGGER_COOLDOWN;
+                }
+                self.spill();
+            }
         }
+        if skim && kind == Landing::Soft {
+            return;
+        }
+        // Hang-time bonus, paid only for sticking a slick landing at the end of it.
+        let mut air_bonus = 0;
+        if kind == Landing::Slick && air_time > 0.8 {
+            air_bonus = 10 * ((air_time - 0.8) * 10.0).round() as u32 * self.mult();
+            self.sack_points += air_bonus;
+        }
+        self.events.push(HeistEvent::Landed {
+            pos: self.pos,
+            kind,
+            mult: self.mult(),
+            speed: s,
+            air_time,
+            air_bonus,
+        });
+    }
+
+    fn spill(&mut self) {
+        if self.sack_count == 0 && self.sack_points == 0 {
+            return;
+        }
+        let count = ((self.sack_count as f32 * SPILL_FRACTION).ceil() as u32).min(self.sack_count);
+        let points = (self.sack_points as f32 * SPILL_FRACTION).ceil() as u32;
+        self.sack_count -= count;
+        self.sack_points -= points.min(self.sack_points);
+        self.spilled_points += points;
+        self.events.push(HeistEvent::Spilled {
+            pos: self.pos,
+            count,
+            points,
+        });
     }
 
     fn collect_gifts(&mut self) {
-        let yeti = self.yeti.pos;
-        let sack = self.sack.pos;
-        let sack_r = sack_visual_radius(self.gifts_collected);
+        let centre = self.pos + Vec2::Y * 0.9;
+        let mult = self.mult();
         let mut taken = Vec::new();
         self.world.gifts.retain(|g| {
-            let r = g.kind.radius();
-            let hit =
-                g.pos.distance(yeti) < GRAB_REACH + r || g.pos.distance(sack) < sack_r + r + 0.35;
+            let hit = g.pos.distance_squared(centre) < GRAB_RADIUS * GRAB_RADIUS;
             if hit {
                 taken.push(*g);
             }
             !hit
         });
         for g in taken {
+            let points = if g.gold { GOLD_POINTS } else { GIFT_POINTS } * mult;
+            self.sack_points += points;
+            self.sack_count += 1;
             self.gifts_collected += 1;
-            self.stream_combo += 1;
-            self.stream_timer = 1.25;
-            let mult = altitude_multiplier(g.pos.y);
-            let streak_bonus = 5 * self.stream_combo.saturating_sub(1).min(12);
-            let points = g.kind.value() * mult + streak_bonus;
-            self.score += points;
-
-            // Present streams gently fuel your flight speed instead of weighing you down!
-            let spd = self.yeti.vel.length();
-            if spd > 6.0 && spd < 46.0 {
-                let kick = 1.028;
-                self.yeti.vel *= kick;
-                self.sack.vel *= kick;
-            }
-
             self.events.push(HeistEvent::Collected {
                 pos: g.pos,
-                kind: g.kind,
+                gold: g.gold,
                 style: g.style,
                 points,
                 mult,
-                combo: self.stream_combo,
             });
         }
+    }
+
+    fn check_stash(&mut self) {
+        let Some(stash) = self.next_stash() else {
+            return;
+        };
+        if self.pos.x < stash.x {
+            return;
+        }
+        let bonus = 100 * stash.number;
+        let loot = self.sack_points;
+        let count = self.sack_count;
+        self.banked += loot + bonus;
+        self.sack_points = 0;
+        self.sack_count = 0;
+        self.stashes_reached = stash.number;
+        self.respite = STASH_RESPITE;
+        self.events.push(HeistEvent::Stashed {
+            number: stash.number,
+            pos: Vec2::new(stash.x, stash.y),
+            loot,
+            bonus,
+            count,
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::sim::Rng;
 
     const DT: f32 = 1.0 / 120.0;
 
-    /// Autopilot that swings forward and releases on high upswings to climb & build speed.
-    fn bot_wants_tap(sim: &HeistSim, release_sin: f32, hook_vy_max: f32) -> bool {
-        match sim.rope {
-            Some(r) => {
-                let v = sim.yeti.vel;
-                let spd = v.length();
-                let d = sim.yeti.pos - r.anchor;
-                (spd > 9.0 && v.y / spd >= release_sin && d.x > 0.0)
-                    || (d.x > 1.0 && v.x < 0.5)
-            }
-            None => match sim.target_anchor() {
-                Some(a) => {
-                    let d = a.pos - sim.yeti.pos;
-                    sim.phase == Phase::Ready
-                        || (sim.yeti.vel.y < hook_vy_max && d.x < 11.0 && d.y > 1.5)
-                        || (sim.yeti.pos.y < 11.5 && d.y > 2.0)
+    #[derive(Clone, Copy, Debug)]
+    enum Bot {
+        Never,
+        Always,
+        Mash,
+        /// Dives on downslopes and whenever falling; never looks ahead.
+        Naive,
+        /// Holds always, except while climbing on the snow (reaction delay in seconds).
+        Simple(f32),
+        /// Follows the landing marker, with a human reaction delay in seconds.
+        Marker(f32),
+        /// Anticipates like a person watching the marker approach: timing error of ± this
+        /// many seconds on every press and release.
+        Human(f32),
+    }
+
+    fn wants_hold(sim: &HeistSim, bot: Bot, rng: &mut Rng, current: bool) -> bool {
+        match bot {
+            Bot::Never => sim.phase == Phase::Ready,
+            Bot::Always => true,
+            Bot::Mash => {
+                if rng.next_f32() < 0.035 {
+                    !current
+                } else {
+                    current
                 }
-                None => false,
-            },
+            }
+            Bot::Naive => {
+                if sim.grounded {
+                    sim.world.slope(sim.pos.x) < -0.03
+                } else {
+                    sim.vel.y < -2.0
+                }
+            }
+            Bot::Simple(_) => !(sim.grounded && sim.world.slope(sim.pos.x) > 0.0),
+            Bot::Marker(_) => sim.autopilot_hold(),
+            Bot::Human(err) => {
+                let off = rng.range_f32(0.0, 2.0 * err);
+                if sim.grounded {
+                    sim.world.slope(sim.pos.x + sim.speed() * off) < -0.03
+                } else {
+                    let slick = |t: f32| {
+                        matches!(sim.dive_forecast_after(t), Some(f) if f.kind == Landing::Slick)
+                    };
+                    // Aim a little inside the green zone, not at its very edge.
+                    slick(off) && (current || slick(off + 0.08))
+                }
+            }
         }
     }
 
-    fn run_bot(seed: u64, secs: f32, release_sin: f32, hook_vy_max: f32) -> HeistSim {
+    fn run_bot(seed: u64, bot: Bot, max_secs: f32) -> HeistSim {
+        run_bot_traced(seed, bot, max_secs, None).0
+    }
+
+    /// Runs a bot, sampling the lead every step. `wipe_leg` forces one dive into the first
+    /// uphill landing found a little way into that leg.
+    fn run_bot_traced(seed: u64, bot: Bot, max_secs: f32, wipe_leg: Option<u32>) -> (HeistSim, Vec<f32>) {
+        let mut leads = Vec::new();
+        let mut leg_start = 0.0;
+        let mut last_leg = 0;
         let mut sim = HeistSim::new(seed);
-        for _ in 0..(secs / DT) as usize {
-            if bot_wants_tap(&sim, release_sin, hook_vy_max) {
-                sim.tap();
+        let mut rng = Rng::new(seed * 7919 + 13);
+        let delay = match bot {
+            Bot::Marker(d) | Bot::Simple(d) | Bot::Human(d) => d,
+            Bot::Naive => 0.10,
+            _ => 0.0,
+        };
+        let mut hold = true;
+        let mut pending: Option<(bool, f32)> = None;
+        sim.set_hold(true);
+        for _ in 0..(max_secs / DT) as usize {
+            let want = wants_hold(&sim, bot, &mut rng, hold);
+            if want != hold {
+                match pending {
+                    Some((w, _)) if w == want => {}
+                    _ => {
+                        let jitter = if matches!(bot, Bot::Human(_)) { 1.0 } else { rng.range_f32(0.7, 1.4) };
+                        pending = Some((want, delay * jitter));
+                    }
+                }
+            } else {
+                pending = None;
             }
+            if let Some((w, t)) = pending {
+                if t <= 0.0 {
+                    hold = w;
+                    pending = None;
+                } else {
+                    pending = Some((w, t - DT));
+                }
+            }
+            let mut press = hold;
+            if sim.stashes_reached != last_leg {
+                last_leg = sim.stashes_reached;
+                leg_start = sim.pos.x;
+            }
+            if wipe_leg == Some(sim.stashes_reached) && sim.wipeouts == 0 && sim.pos.x > leg_start + 60.0 {
+                if matches!(sim.dive_forecast(), Some(f) if f.kind == Landing::Wipeout) {
+                    press = true;
+                }
+            }
+            sim.set_hold(press);
             sim.step(DT);
-            if matches!(sim.phase, Phase::Stuck | Phase::Over) {
+            leads.push(sim.lead());
+            sim.drain_events();
+            if sim.phase == Phase::Buried {
                 break;
             }
         }
-        sim
+        (sim, leads)
+    }
+
+    struct Stats {
+        stashes: f32,
+        secs: f32,
+        banked: f32,
+        speed: f32,
+        wipeouts: f32,
+        slicks: f32,
+        best_streak: f32,
+        min_stashes: u32,
+        max_stashes: u32,
+    }
+
+    fn stats(bot: Bot, seeds: std::ops::RangeInclusive<u64>, max_secs: f32) -> Stats {
+        let n = seeds.clone().count() as f32;
+        let mut s = Stats {
+            stashes: 0.0,
+            secs: 0.0,
+            banked: 0.0,
+            speed: 0.0,
+            wipeouts: 0.0,
+            slicks: 0.0,
+            best_streak: 0.0,
+            min_stashes: u32::MAX,
+            max_stashes: 0,
+        };
+        for seed in seeds {
+            let sim = run_bot(seed, bot, max_secs);
+            s.stashes += sim.stashes_reached as f32 / n;
+            s.secs += sim.elapsed / n;
+            s.banked += sim.banked as f32 / n;
+            s.speed += sim.distance / sim.elapsed.max(0.1) / n;
+            s.wipeouts += sim.wipeouts as f32 / n;
+            s.slicks += sim.slicks as f32 / n;
+            s.best_streak += sim.best_streak as f32 / n;
+            s.min_stashes = s.min_stashes.min(sim.stashes_reached);
+            s.max_stashes = s.max_stashes.max(sim.stashes_reached);
+        }
+        s
     }
 
     #[test]
-    fn waits_on_peak_until_first_tap_then_hooks_star() {
+    fn waits_at_the_summit_until_the_first_press() {
         let mut sim = HeistSim::new(1);
-        let start = sim.yeti.pos;
-        for _ in 0..120 {
+        let start = sim.pos;
+        for _ in 0..240 {
             sim.step(DT);
         }
         assert_eq!(sim.phase, Phase::Ready);
-        assert_eq!(sim.yeti.pos, start);
-        assert!(sim.target_anchor().is_some(), "first star must be in reach");
-        sim.tap();
+        assert_eq!(sim.pos, start);
+        assert_eq!(sim.avalanche_x, -START_LEAD);
+        sim.set_hold(false);
+        assert_eq!(sim.phase, Phase::Ready);
+        sim.set_hold(true);
         assert_eq!(sim.phase, Phase::Playing);
-        assert!(sim.rope.is_some());
+        assert_eq!(sim.drain_events(), vec![HeistEvent::Started]);
     }
 
     #[test]
-    fn winch_keeps_rope_taut_and_pump_builds_speed() {
-        let mut sim = HeistSim::new(1);
-        sim.tap();
-        let mut max_speed: f32 = 0.0;
-        let mut max_slack: f32 = 0.0;
-        for _ in 0..180 {
-            sim.step(DT);
-            max_speed = max_speed.max(sim.yeti.vel.length());
-            if let Some(r) = sim.rope {
-                let dist = sim.yeti.pos.distance(r.anchor);
-                if dist > ROPE_MIN {
-                    max_slack = max_slack.max(r.len - dist);
-                }
+    fn diving_downhill_is_much_faster_than_coasting() {
+        let run = |hold: bool| {
+            let mut sim = HeistSim::new(3);
+            sim.set_hold(true);
+            sim.set_hold(hold);
+            let mut v: f32 = 0.0;
+            while sim.pos.x < 26.0 {
+                sim.step(DT);
+                v = v.max(sim.speed());
             }
-        }
-        assert!(max_slack < 0.12, "rope went slack by {max_slack}");
-        assert!(max_speed > 14.0, "swing should build brisk speed: {max_speed}");
-    }
-
-    #[test]
-    fn both_horizontal_and_steep_vertical_releases_trigger_fling() {
-        let test_release = |vel: Vec2, kind: StarKind| {
-            let mut sim = HeistSim::new(1);
-            sim.phase = Phase::Playing;
-            sim.rope = Some(Rope {
-                anchor_id: 99,
-                anchor: sim.yeti.pos + Vec2::new(-1.0, 6.0),
-                kind,
-                len: 6.0,
-                age: 0.5,
-            });
-            sim.yeti.vel = vel;
-            sim.release();
-            (sim.flow, sim.yeti.vel.length(), sim.drain_events())
+            v
         };
-        // Forward arc fling
-        let (flow, spd, evs) = test_release(Vec2::new(14.0, 10.0), StarKind::Normal);
-        assert_eq!(flow, 1);
-        assert!(spd > Vec2::new(14.0, 10.0).length() * 1.08);
-        assert!(matches!(
-            evs[0],
-            HeistEvent::Released {
-                flow: 1,
-                vertical: false,
-                ..
-            }
-        ));
-
-        // Steep vertical sky-launch fling off a Boost Star!
-        let (flow, spd, evs) = test_release(Vec2::new(2.0, 18.0), StarKind::Boost);
-        assert_eq!(flow, 1);
-        assert!(spd > Vec2::new(2.0, 18.0).length() * 1.18);
-        assert!(matches!(
-            evs[0],
-            HeistEvent::Released {
-                flow: 1,
-                boosted: true,
-                vertical: true,
-                ..
-            }
-        ));
+        let (dive, coast) = (run(true), run(false));
+        assert!(dive > coast * 1.35, "dive {dive} vs coast {coast}");
+        assert!(dive > 24.0, "opening plunge should feel fast: {dive}");
     }
 
     #[test]
-    fn targeting_picks_higher_star_when_climbing_steeply() {
-        let mut sim = HeistSim::new(1);
-        sim.phase = Phase::Playing;
-        sim.yeti.pos = Vec2::new(40.0, 22.0);
-        sim.yeti.vel = Vec2::new(6.0, 18.0);
-        sim.world.anchors = vec![
-            Anchor {
-                id: 1,
-                pos: Vec2::new(48.0, 24.0),
-                kind: StarKind::Normal,
-            },
-            Anchor {
-                id: 2,
-                pos: Vec2::new(46.0, 35.0),
-                kind: StarKind::Boost,
-            },
-        ];
-        assert_eq!(sim.target_anchor().map(|a| a.id), Some(2));
+    fn diving_uphill_digs_in_and_releasing_takes_off() {
+        let run = |hold_up: bool| {
+            let mut sim = HeistSim::new(3);
+            sim.set_hold(true);
+            let mut launched = false;
+            while sim.pos.x < 47.0 && sim.grounded {
+                let uphill = sim.world.slope(sim.pos.x) > 0.0;
+                sim.set_hold(!uphill || hold_up);
+                sim.step(DT);
+                launched |= sim
+                    .drain_events()
+                    .iter()
+                    .any(|e| matches!(e, HeistEvent::Launched { .. }));
+            }
+            (launched, sim.speed())
+        };
+        let (launched_release, v_release) = run(false);
+        let (_, v_hold) = run(true);
+        assert!(launched_release, "letting go up the ramp must launch the yeti");
+        assert!(v_release > v_hold + 4.0, "release {v_release} vs hold {v_hold}");
     }
 
     #[test]
-    fn missing_stars_sticks_in_snow_then_gets_run_over_by_snowplow() {
-        let mut sim = HeistSim::new(1);
-        sim.tap();
-        sim.step(DT);
-        sim.release();
-        sim.world.anchors.clear();
-
-        let mut saw_stuck = false;
-        let mut saw_run_over = false;
-        for _ in 0..800 {
-            sim.step(DT);
-            for ev in sim.drain_events() {
-                if matches!(ev, HeistEvent::StuckInSnow { .. }) {
-                    saw_stuck = true;
-                    assert_eq!(sim.phase, Phase::Stuck);
-                    assert!(sim.plow_active);
-                    assert!(sim.plow_x < sim.yeti.pos.x - 10.0);
-                }
-                if matches!(ev, HeistEvent::RunOver { .. }) {
-                    saw_run_over = true;
-                    assert_eq!(sim.phase, Phase::Over);
-                }
-            }
-            if saw_run_over {
-                break;
-            }
-        }
-        assert!(saw_stuck, "yeti must stick into the snowbank first");
-        assert!(saw_run_over, "snowplow must barrel in and run over the stuck yeti");
+    fn landing_classes_follow_the_rules() {
+        // Dive aligned onto a downslope: slick, all speed kept plus a kick.
+        let v = Vec2::new(22.0, -16.0);
+        let (kind, s) = classify_landing(v, -0.5, true, 1.0);
+        assert_eq!(kind, Landing::Slick);
+        assert!(s > v.length());
+        // Same touchdown without diving is merely soft/thud and only keeps the tangent part.
+        let (kind, s) = classify_landing(v, -0.5, false, 1.0);
+        assert_ne!(kind, Landing::Slick);
+        assert!(s < v.length());
+        // Diving into an uphill face: wipeout. Floating into it is only a thud.
+        let (kind, s) = classify_landing(v, 0.45, true, 1.0);
+        assert_eq!(kind, Landing::Wipeout);
+        assert!(s < 12.0);
+        assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Bump);
+        // A float into a hill is forgiving: at least 84% of the speed survives.
+        let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, false, 1.0);
+        assert_eq!(kind, Landing::Bump);
+        assert!(s >= Vec2::new(24.0, -14.0).length() * BUMP_KEEP - 1e-3);
+        // A quick hop onto a downslope is no slick.
+        assert_ne!(classify_landing(v, -0.5, true, 0.3).0, Landing::Slick);
+        // Belly-flop on the flat: thud, most of the horizontal speed survives.
+        let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
+        assert_eq!(kind, Landing::Thud);
+        assert!((s - 20.0 * THUD_KEEP).abs() < 1e-3);
+        // Tiny skims never count against you.
+        let (kind, _) = classify_landing(Vec2::new(20.0, -18.0), 0.4, true, 0.1);
+        assert_eq!(kind, Landing::Soft);
     }
 
     #[test]
-    fn hanging_forever_on_one_star_eventually_snaps() {
+    fn slick_streak_multiplies_loot_and_wipeout_spills_it() {
         let mut sim = HeistSim::new(1);
-        sim.tap();
-        let mut snapped = false;
-        for _ in 0..((STAR_MAX_HOLD + 1.0) / DT) as usize {
-            sim.step(DT);
-            if sim
-                .drain_events()
-                .iter()
-                .any(|e| matches!(e, HeistEvent::RopeSnapped { .. }))
-            {
-                snapped = true;
-                break;
-            }
-        }
-        assert!(snapped, "hanging indefinitely on one star should snap the tether");
-        assert!(sim.rope.is_none());
-    }
-
-    #[test]
-    fn high_presents_score_higher_and_fuel_momentum() {
-        let mut sim = HeistSim::new(1);
-        sim.phase = Phase::Playing;
-        sim.yeti.pos = Vec2::new(50.0, 75.0);
-        sim.yeti.vel = Vec2::new(18.0, 4.0);
-        sim.sack.pos = sim.yeti.pos - Vec2::X;
+        sim.set_hold(true);
+        sim.mult_level = 2;
         sim.world.gifts.clear();
         sim.world.gifts.push(crate::world::Gift {
-            id: 500,
-            pos: sim.yeti.pos,
-            kind: GiftKind::Big,
+            id: 9000,
+            pos: sim.pos + Vec2::Y,
+            gold: true,
             style: 0,
-            stream_id: 1,
         });
-        let spd0 = sim.yeti.vel.length();
         sim.step(DT);
-        assert_eq!(sim.gifts_collected, 1);
-        // Aurora altitude (75m) gives 4x multiplier on Big (80) = 320 + zone bonus!
-        assert!(sim.score >= 320, "expected aurora multiplier score: {}", sim.score);
-        assert!(
-            sim.yeti.vel.length() > spd0,
-            "stream presents should lightly fuel speed rather than drag"
-        );
+        assert_eq!(sim.sack_points, GOLD_POINTS * 3);
+        assert_eq!(sim.sack_count, 1);
+        assert_eq!(sim.banked, 0, "loot is not score until it is stashed");
+
+        sim.sack_points = 1000;
+        sim.sack_count = 20;
+        sim.spill();
+        assert_eq!(sim.sack_count, 13);
+        assert_eq!(sim.sack_points, 650);
+        assert_eq!(sim.spilled_points, 350);
     }
 
     #[test]
-    fn autopilot_builds_speed_climbs_high_and_grabs_presents() {
-        let mut total_dist = 0.0;
-        let mut total_alt = 0.0;
-        let mut total_spd = 0.0;
-        let mut total_gifts = 0u32;
-        for seed in 1..=12 {
-            let sim = run_bot(seed, 45.0, 0.45, 2.0);
-            total_dist += sim.distance;
-            total_alt += sim.max_altitude;
-            total_spd += sim.top_speed;
-            total_gifts += sim.gifts_collected;
+    fn reaching_a_stash_banks_the_sack_and_holds_up_the_avalanche() {
+        let mut sim = HeistSim::new(4);
+        sim.set_hold(true);
+        let stash = sim.next_stash().expect("first stash exists");
+        sim.pos = Vec2::new(stash.x - 1.0, stash.y);
+        sim.vel = Vec2::new(20.0, 0.0);
+        sim.avalanche_x = sim.pos.x - 30.0;
+        sim.sack_points = 420;
+        sim.sack_count = 12;
+        sim.world.gifts.clear();
+        let before = sim.avalanche_speed_now();
+        for _ in 0..12 {
+            sim.step(DT);
         }
-        let avg_dist = total_dist / 12.0;
-        let avg_alt = total_alt / 12.0;
-        let avg_spd = total_spd / 12.0;
-        let avg_gifts = total_gifts as f32 / 12.0;
-        assert!(avg_dist > 180.0, "avg dist {avg_dist}");
-        assert!(avg_alt > 34.0, "bot should reach upper tiers: avg max alt {avg_alt}");
-        assert!(avg_spd > 24.0, "bot should build exciting speed: avg top speed {avg_spd}");
-        assert!(avg_gifts >= 3.0, "bot should surf through presents: avg gifts {avg_gifts}");
+        assert_eq!(sim.stashes_reached, 1);
+        let evs = sim.drain_events();
+        assert_eq!(sim.banked, 420 + 100, "{evs:?}");
+        assert_eq!(sim.sack_points, 0);
+        assert!(sim.avalanche_speed_now() < before * 0.5, "avalanche should be held up");
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, HeistEvent::Stashed { number: 1, loot: 420, .. }))
+        );
+        sim.world.extend(sim.pos.x + 900.0);
+        assert_eq!(sim.next_stash().map(|s| s.number), Some(2));
     }
 
     #[test]
-    #[ignore = "tuning aid: cargo test -p yeti-heist tuning_sky -- --ignored --nocapture"]
-    fn tuning_sky() {
-        for (rs, hvy) in [(0.35, 1.0), (0.48, 2.0), (0.62, 4.0), (0.72, 6.0)] {
-            let (mut dist, mut alt, mut spd, mut gifts, mut score, mut flow, mut alive) =
-                (0.0, 0.0, 0.0, 0u32, 0u32, 0u32, 0u32);
-            for seed in 1..=12 {
-                let sim = run_bot(seed, 45.0, rs, hvy);
-                dist += sim.distance;
-                alt += sim.max_altitude;
-                spd += sim.top_speed;
-                gifts += sim.gifts_collected;
-                score += sim.score;
-                flow += sim.best_flow;
-                if sim.phase == Phase::Playing {
-                    alive += 1;
+    fn avalanche_buries_a_dawdler_and_the_sack_is_lost() {
+        let mut sim = HeistSim::new(2);
+        sim.set_hold(true);
+        sim.sack_points = 230;
+        sim.avalanche_x = sim.pos.x - 2.0;
+        let mut lost = None;
+        for _ in 0..240 {
+            sim.step(DT);
+            for e in sim.drain_events() {
+                if let HeistEvent::Buried { lost: l, .. } = e {
+                    lost = Some(l);
                 }
             }
+        }
+        assert_eq!(sim.phase, Phase::Buried);
+        assert_eq!(lost, Some(230));
+        assert_eq!(sim.banked, 0);
+    }
+
+    #[test]
+    fn avalanche_gets_faster_every_leg_and_never_trails_too_far() {
+        for leg in 0..12 {
+            assert!(avalanche_speed(leg + 1) > avalanche_speed(leg));
+        }
+        let sim = run_bot(6, Bot::Marker(0.0), 20.0);
+        assert!(sim.lead() <= MAX_LEAD + 0.01);
+    }
+
+    #[test]
+    fn dive_forecast_matches_what_actually_happens() {
+        let mut checked = 0;
+        let mut agreed = 0;
+        for seed in 1..=6 {
+            let mut sim = HeistSim::new(seed);
+            sim.set_hold(true);
+            let mut forecast: Option<DiveForecast> = None;
+            for _ in 0..(25.0 / DT) as usize {
+                if sim.grounded {
+                    sim.set_hold(sim.world.slope(sim.pos.x) < 0.0);
+                    forecast = None;
+                } else if forecast.is_none() && sim.vel.y < 0.0 && sim.air_time > 0.3 {
+                    forecast = sim.dive_forecast();
+                    sim.set_hold(true);
+                }
+                sim.step(DT);
+                for e in sim.drain_events() {
+                    if let (HeistEvent::Landed { pos, kind, .. }, Some(f)) = (&e, forecast) {
+                        assert!((pos.x - f.pos.x).abs() < 1.0, "landing spot drifted");
+                        agreed += (*kind == f.kind) as u32;
+                        checked += 1;
+                    }
+                    if matches!(e, HeistEvent::Landed { .. }) {
+                        forecast = None;
+                        sim.set_hold(false);
+                    }
+                }
+                if sim.phase == Phase::Buried {
+                    break;
+                }
+            }
+        }
+        assert!(checked >= 10, "only {checked} forecasts verified");
+        assert!(agreed * 20 >= checked * 19, "forecast kind wrong: {agreed}/{checked}");
+    }
+
+    #[test]
+    fn doing_nothing_or_mashing_loses_and_skill_goes_far() {
+        let seeds = 1..=16;
+        let never = stats(Bot::Never, seeds.clone(), 600.0);
+        let always = stats(Bot::Always, seeds.clone(), 600.0);
+        let mash = stats(Bot::Mash, seeds.clone(), 600.0);
+        let human = stats(Bot::Marker(0.25), seeds.clone(), 600.0);
+        let ace = stats(Bot::Marker(0.03), seeds.clone(), 600.0);
+        assert!(never.stashes < 1.0, "coasting reached {}", never.stashes);
+        assert!(always.stashes < 1.0, "always-hold reached {}", always.stashes);
+        assert!(mash.stashes < 1.6, "mashing reached {}", mash.stashes);
+        assert!(human.min_stashes >= 1, "a decent player always banks once");
+        assert!(human.stashes >= 3.0, "decent play reached {}", human.stashes);
+        assert!(ace.stashes > human.stashes + 1.0, "skill ceiling too low");
+        assert!(ace.banked > mash.banked * 8.0 + 500.0);
+        assert!(ace.max_stashes < 40, "every run must end eventually");
+        // Soaring and reading the marker must beat staying low, on survival and on score.
+        let low = stats(Bot::Simple(0.1), seeds.clone(), 600.0);
+        let reader = stats(Bot::Human(0.12), seeds.clone(), 600.0);
+        assert!(reader.stashes > low.stashes + 2.0, "{} vs {}", reader.stashes, low.stashes);
+        assert!(reader.banked > low.banked * 3.0);
+    }
+
+    #[test]
+    #[ignore = "tuning aid: cargo test -p yeti-heist tuning_table -- --ignored --nocapture"]
+    fn tuning_table() {
+        for bot in [
+            Bot::Never,
+            Bot::Always,
+            Bot::Mash,
+            Bot::Naive,
+            Bot::Simple(0.2),
+            Bot::Simple(0.1),
+            Bot::Human(0.12),
+            Bot::Human(0.08),
+            Bot::Human(0.04),
+            Bot::Marker(0.30),
+            Bot::Marker(0.25),
+            Bot::Marker(0.20),
+            Bot::Marker(0.16),
+            Bot::Marker(0.08),
+            Bot::Marker(0.0),
+        ] {
+            let s = stats(bot, 1..=24, 900.0);
             println!(
-                "rs={rs:.2} hvy={hvy:.1}: dist={:.0}m alt={:.1}m top={:.1}m/s gifts={:.1} score={:.0} flow={:.1} alive={alive}/12",
-                dist / 12.0,
-                alt / 12.0,
-                spd / 12.0,
-                gifts as f32 / 12.0,
-                score as f32 / 12.0,
-                flow as f32 / 12.0,
+                "{:<14} stashes={:>5.2} [{:>2}..{:>2}] secs={:>6.1} banked={:>7.0} avg_v={:>5.1} wipeouts={:>5.1} slicks={:>6.1} streak={:>5.1}",
+                format!("{bot:?}"),
+                s.stashes,
+                s.min_stashes,
+                s.max_stashes,
+                s.secs,
+                s.banked,
+                s.speed,
+                s.wipeouts,
+                s.slicks,
+                s.best_streak,
             );
+        }
+        // Chase feel: how the lead is spread, and whether one wipeout is survivable.
+        for bot in [Bot::Human(0.12), Bot::Marker(0.16), Bot::Marker(0.03)] {
+            let (mut capped, mut close, mut total, mut sum) = (0.0, 0.0, 0.0, 0.0);
+            for seed in 1..=12u64 {
+                let (_, leads) = run_bot_traced(seed, bot, 900.0, None);
+                for l in leads {
+                    total += 1.0;
+                    sum += l;
+                    capped += (l > MAX_LEAD - 0.5) as u32 as f32;
+                    close += (l < 16.0) as u32 as f32;
+                }
+            }
+            println!("{:<14} mean_lead={:.1} capped={:.0}% close={:.0}%", format!("{bot:?}"), sum / total, 100.0 * capped / total, 100.0 * close / total);
+        }
+        for leg in [0u32, 2, 4, 6, 8, 10] {
+            let mut ok = 0;
+            let mut n = 0;
+            for seed in 1..=30u64 {
+                let (sim, _) = run_bot_traced(seed, Bot::Marker(0.10), 900.0, Some(leg));
+                if sim.wipeouts > 0 {
+                    n += 1;
+                    ok += (sim.stashes_reached > leg) as u32;
+                }
+            }
+            println!("forced wipeout in leg {leg}: survived to next cave {ok}/{n}");
         }
     }
 }

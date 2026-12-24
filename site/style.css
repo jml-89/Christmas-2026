@@ -844,6 +844,114 @@ body {
   text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95);
 }
 
+/* Santa's Chimney Drop: message card sized to its text on any screen, never the 50vw the
+   shared scoreboard shrinks to, and click-through so taps still reach the canvas. */
+.scoreboard-wrap.drop-card {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100vw - 1.2rem);
+  transform: none;
+  pointer-events: none;
+}
+
+/* Toasts ride just above the status banner, clear of the sleigh's flight band. */
+.scoreboard-wrap.drop-card.is-toast {
+  top: auto;
+  bottom: calc(5.6rem + env(safe-area-inset-bottom, 0px));
+  background: rgba(10, 19, 32, 0.74);
+}
+
+.drop-toy .pill-btn {
+  white-space: nowrap;
+}
+
+.drop-toy .pill-alley {
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-toy .toy-topbar-actions {
+  flex-shrink: 0;
+}
+
+.drop-toy .toy-topbar-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-toy .score-pop {
+  text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95), 1px 0 0 rgba(6, 12, 24, 0.8),
+    -1px 0 0 rgba(6, 12, 24, 0.8), 0 -1px 0 rgba(6, 12, 24, 0.8), 0 0 12px rgba(255, 196, 83, 0.6);
+}
+
+@media (max-width: 720px) {
+  /* Slimmer pills so the whole top bar, Restart included, fits one row on a phone. */
+  .drop-toy .toy-topbar {
+    gap: 0.3rem;
+  }
+
+  .drop-toy .toy-topbar .pill-btn {
+    padding-inline: 0.55rem;
+    font-size: 0.72rem;
+  }
+
+  .drop-toy .pill-alley {
+    max-width: 27vw;
+  }
+
+  /* Results sit below the top bar's pills, which can wrap to two rows on a phone. */
+  .scoreboard-wrap.drop-card:not(.is-toast) {
+    top: calc(6.4rem + env(safe-area-inset-top, 0px));
+  }
+
+  .scoreboard-wrap.drop-card.is-toast {
+    bottom: calc(6.6rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Perk signs over the elf depot chimneys (Santa's Chimney Drop night route) */
+.perk-tag {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  width: max-content;
+  max-width: min(9.5rem, 30vw);
+  padding: 0.3rem 0.55rem 0.36rem;
+  border-radius: 10px;
+  background: rgba(10, 19, 32, 0.9);
+  border: 1px solid rgba(246, 196, 83, 0.7);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  color: #fff6d8;
+  font-size: 0.8rem;
+  line-height: 1.25;
+  text-align: center;
+  pointer-events: none;
+}
+
+.perk-tag b {
+  display: block;
+  font-weight: 900;
+}
+
+.perk-tag small {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #b9cdf0;
+}
+
+.perk-tag.is-chosen {
+  border-color: #9ff5c4;
+  box-shadow: 0 0 18px rgba(159, 245, 196, 0.7);
+}
+
+.perk-tag.is-passed {
+  opacity: 0.35;
+}
+
 .result-card {
   padding: 0.55rem 1.4rem 0.65rem;
   text-align: center;
@@ -3619,5 +3727,234 @@ body {
   .toy-siege .toy-topbar-left,
   .toy-siege .toy-topbar-actions {
     gap: 0.25rem;
+  }
+}
+
+/* --- The Great Yeti Heist: getaway HUD --- */
+.toy-heist-hud .timing-meter {
+  display: none !important;
+}
+
+.toy-heist-hud .hud-banner {
+  padding: 0.34rem 0.85rem;
+  font-size: 0.78rem;
+  background: rgba(7, 13, 24, 0.72);
+  border-width: 1px;
+}
+
+.toy-heist-hud .scoreboard-wrap {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+}
+
+.heist-hud {
+  position: fixed;
+  top: calc(3.7rem + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(430px, calc(100vw - 1.4rem));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  z-index: 9;
+  color: #f4f8ff;
+  font-weight: 800;
+}
+
+.heist-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.heist-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0.28rem 0.7rem 0.34rem;
+  border-radius: 12px;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.heist-stat small {
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #9fb4d6;
+}
+
+.heist-stat b {
+  font-size: 1.3rem;
+  font-weight: 900;
+  line-height: 1.1;
+  color: #9ff5c4;
+  font-variant-numeric: tabular-nums;
+}
+
+.heist-stat-sack b {
+  color: #ffe27a;
+}
+
+.heist-mult {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.4rem;
+  border-radius: 12px;
+  font-size: 1.35rem;
+  font-weight: 900;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #d2e6ff;
+}
+
+.heist-mult-2 { color: #8cf2ff; border-color: #8cf2ff; }
+.heist-mult-3 { color: #7dffb3; border-color: #7dffb3; }
+.heist-mult-4 { color: #ffdc59; border-color: #ffdc59; }
+.heist-mult-5 {
+  color: #ff8cd9;
+  border-color: #ff8cd9;
+  box-shadow: 0 0 16px rgba(255, 140, 217, 0.6);
+}
+
+.heist-track {
+  position: relative;
+  height: 1.05rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.heist-track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 999px;
+}
+
+.heist-track span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.heist-danger i {
+  background: linear-gradient(90deg, #dfeaff, #ff6a5c);
+}
+
+.heist-danger.is-close {
+  border-color: #ff6a5c;
+  animation: heist-pulse 0.4s ease-in-out infinite alternate;
+}
+
+.heist-leg i {
+  background: linear-gradient(90deg, #2c7a55, #9ff5c4);
+}
+
+@keyframes heist-pulse {
+  from { box-shadow: 0 0 0 rgba(255, 106, 92, 0); }
+  to { box-shadow: 0 0 18px rgba(255, 106, 92, 0.9); }
+}
+
+.heist-coach {
+  position: fixed;
+  left: 50%;
+  bottom: calc(5.2rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  padding: 0.4rem 1.3rem 0.5rem;
+  border-radius: 16px;
+  text-align: center;
+  font-size: 1.7rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+  z-index: 9;
+  color: #06101f;
+}
+
+.heist-coach:empty {
+  display: none;
+}
+
+.heist-coach small {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+  font-weight: 800;
+}
+
+.heist-coach.is-hold {
+  background: #9ff5c4;
+  box-shadow: 0 0 22px rgba(159, 245, 196, 0.7);
+}
+
+.heist-coach.is-release {
+  background: #ffe27a;
+  box-shadow: 0 0 22px rgba(255, 226, 122, 0.7);
+}
+
+.score-pop.tone-bad {
+  font-size: 1.15rem;
+  color: #ff9a8c;
+}
+
+.result-card .result-lost {
+  color: #ff9a8c;
+}
+
+.result-card .result-tip {
+  margin-top: 0.3rem;
+  color: #9fd8ff;
+}
+
+.result-card .result-again {
+  margin-top: 0.35rem;
+  font-size: 0.74rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9fb4d6;
+}
+
+@media (max-width: 640px) {
+  .heist-stat b { font-size: 1.05rem; }
+  .heist-mult { font-size: 1.1rem; min-width: 2.8rem; }
+  .heist-coach { font-size: 1.3rem; }
+}
+
+.toy-heist-hud .hud-banner[hidden] {
+  display: none;
+}
+
+@media (max-height: 480px) {
+  .heist-hud {
+    top: calc(3.3rem + env(safe-area-inset-top, 0px));
+    width: min(340px, calc(100vw - 1.4rem));
+    gap: 3px;
+  }
+  .heist-stat { padding: 0.12rem 0.6rem 0.16rem; flex-direction: row; align-items: baseline; gap: 0.4rem; }
+  .heist-stat b { font-size: 0.95rem; }
+  .heist-mult { font-size: 1rem; min-width: 2.6rem; }
+  .heist-track { height: 0.85rem; }
+  .heist-coach { bottom: calc(2.6rem + env(safe-area-inset-bottom, 0px)); font-size: 1.2rem; }
+}
+
+@media (max-width: 520px) {
+  .toy-heist-hud .score-pop {
+    white-space: normal;
+    max-width: 88vw;
+    text-align: center;
+  }
+  .toy-heist-hud .score-pop.tone-big {
+    font-size: 1.15rem;
   }
 }

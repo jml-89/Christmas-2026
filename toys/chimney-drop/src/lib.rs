@@ -1,4 +1,5 @@
 pub mod courses;
+pub mod route;
 pub mod sim;
 
 #[cfg(target_arch = "wasm32")]

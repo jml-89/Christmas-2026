@@ -1,8 +1,8 @@
 slug = "chimney-drop"
 crate = "chimney-drop"
 title = "Santa's Chimney Drop"
-tagline = "Glide Santa's sleigh over a snowy village and drop tumbling gifts down smoking chimneys — ride the wind, bank shots off roofs and snowmen, and chain combos to light up every house."
+tagline = "Fly Santa's Christmas Eve route: time gift drops down chimneys, light street after street before dawn, and pick perks at the elf depot with a well-aimed gift."
 badge = "WebGL2 • One-Button Physics"
 accent = "#f6c453"
-controls_hint = "Tap or Space: Drop a gift • 1-4 Switch Course • R Restart"
+controls_hint = "Tap or Space: Drop a gift • 0 Night Route • 1-4 Practice Streets • N Next • R Restart • M Mute"
 order = 3
