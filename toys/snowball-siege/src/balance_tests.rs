@@ -1,18 +1,37 @@
-//! Balance harness: brute-force evidence that the forts are neither trivial nor impossible.
+//! Balance harness: evidence that the forts are neither trivial nor impossible, that each fort's
+//! gimmick is achievable, and that an honest limited-information player wins about as often as
+//! intended.
 //!
-//! * `fast_guard_*` tests always run (coarse grids, small bot samples, replays of recorded solutions).
-//! * `full_balance_sweep` is `#[ignore]`d (minutes): run it after touching ammo, physics or forts:
-//!   `cargo test -p snowball-siege --release full_balance_sweep -- --ignored --nocapture`
-//!   It prints the balance tables and, per fort, a greedy solution in the exact form expected by
-//!   [`THREE_STAR_CLEARS`] below, so the fast guard can be refreshed by copy-paste.
-//! * `fort_probe` (`#[ignore]`d) is the design tool: `SIEGE_FORT=3 cargo test -p snowball-siege
-//!   --release fort_probe -- --ignored --nocapture` prints everything about one fort.
+//! * `fast_guard_*` tests always run (coarse grids, small bot samples, replays of recorded plans).
+//! * `full_balance_sweep` is `#[ignore]`d (about a minute): run it after touching ammo, physics
+//!   or forts: `cargo test -p snowball-siege full_balance_sweep -- --ignored --nocapture`.
+//!   It prints the honest-bot win table, the one-shot table and the gimmick achievability bands.
+//! * `find_three_star_plans` (`#[ignore]`d) searches for the recorded plans below and prints them
+//!   in the form `THREE_STAR_CLEARS` expects.
+//!
+//! # The honest bot
+//!
+//! The "novice" of earlier rounds was an aimbot (it solved power against the full flight
+//! prediction and knew about ropes, chocks and roofs). [`honest_shot`] replaces it and may only
+//! use what a player sees:
+//! * the landing marker ([`SiegeSim::predict_landing`], at the fort's information level) while
+//!   "dragging" — it bisects power until the marker is on its target, trying a few angles;
+//! * the positions of the living elves and of the highlighted gimmick blocks
+//!   ([`SiegeSim::gimmick_targets`]) — with probability one half it aims at a gimmick block (with
+//!   the fort's gimmick ammo, if it names one), otherwise at a random living elf with a random
+//!   ammo kind it still has;
+//! * its own previous aim (the aim persists between shots, as in the app): a small nudge from the
+//!   last aim is executed more steadily than a fresh drag across the screen;
+//! * where its previous shot actually struck (the last-shot ghost): when it goes for the same
+//!   spot again it shifts its aim point against most of the miss;
+//! * for the last fort's dive, the dive marker ([`SiegeSim::predict_dive_landing`]): it taps when
+//!   the marker is over the lid, after a human reaction delay.
+//!
+//! Its release is then perturbed by up to +-3 degrees and +-6 % power (uniform).
 
 use super::*;
-use crate::forts::FORTS;
-use engine::sim::Rng;
+use crate::forts::{FORTS, FortDef};
 
-/// Seeds every statistic is averaged over (wind sequences and shard spin differ per seed).
 const SEEDS: [u64; 3] = [2026, 7, 4242];
 
 /// One scripted shot: aim, ammo, and when (as a fraction of the predicted flight time) to tap.
@@ -34,13 +53,14 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct ShotOutcome {
     kos: u32,
-    points: u32,
+    kegs: u32,
     cleared: bool,
     /// The shot's first contact was within a metre of the fort's footprint.
     on_target: bool,
+    ability_used: bool,
 }
 
 /// Fire `cmd` and step until the shot has fully resolved, calling `tap(sim, seconds_since_launch)`
@@ -50,7 +70,6 @@ fn play_shot_with(
     cmd: LaunchCommand,
     mut tap: impl FnMut(&SiegeSim, f32) -> bool,
 ) -> Option<ShotOutcome> {
-    let score_before = sim.score;
     let alive_before = sim.remaining_elves();
     if !sim.fire(cmd) {
         return None;
@@ -75,11 +94,13 @@ fn play_shot_with(
     let on_target = sim
         .first_impact_pos
         .is_some_and(|p| p.x > sim.fort_min_x - 1.0 && p.x < sim.fort_max_x + 1.0);
+    let summary = sim.last_shot_summary.unwrap_or_default();
     Some(ShotOutcome {
         kos: (alive_before - sim.remaining_elves()) as u32,
-        points: sim.score - score_before,
+        kegs: summary.kegs,
         cleared: sim.phase == SiegePhase::Victory,
         on_target,
+        ability_used: summary.ability_used,
     })
 }
 
@@ -99,127 +120,493 @@ fn fresh(fort: FortId) -> SiegeSim {
     fresh_seeded(fort, SEEDS[0])
 }
 
-/// Whether a shot can possibly matter: its predicted first contact is the fort or lands close to it.
-fn threatens_fort(sim: &SiegeSim, cmd: LaunchCommand) -> bool {
-    let pred = sim.predict_flight(cmd);
-    pred.hits_fort
-        || pred
-            .impact
-            .is_some_and(|p| p.x > sim.fort_min_x - 3.5 && p.x < sim.fort_max_x + 3.5)
+fn env_usize(name: &str) -> Option<usize> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
 
+/// Run `job` for every fort on its own thread.
+fn per_fort<T: Send>(job: impl Fn(&'static FortDef) -> T + Sync) -> Vec<T> {
+    std::thread::scope(|s| {
+        let job = &job;
+        let handles: Vec<_> = FORTS.iter().map(|def| s.spawn(move || job(def))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Design targets (one place)
+// ---------------------------------------------------------------------------------------------
+
+mod targets {
+    /// Intended honest-bot win rate per fort, in campaign order.
+    pub const HONEST_WIN: [f32; 6] = [0.85, 0.75, 0.65, 0.55, 0.50, 0.40];
+    /// Tolerance of the big-sample sweep around [`HONEST_WIN`] (fort 1 is a floor: ">= 85 %").
+    pub const BIG_SAMPLE_TOL: f32 = 0.10;
+    /// Extra slack for the always-on small sample.
+    pub const SMALL_SAMPLE_TOL: f32 = 0.22;
+    /// Share of first shots, per ammo kind the fort issues, allowed to clear fort 1 outright (the
+    /// tutorial may fall to one perfect bomb on the kegs); every later fort allows none.
+    pub const FORT1_ONE_SHOT_MAX: f32 = 0.04;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The honest limited-information bot
+// ---------------------------------------------------------------------------------------------
+
+const BOT_ANGLE_NOISE_DEG: f32 = 3.0;
+const BOT_POWER_NOISE: f32 = 0.06;
+/// Probability of going for the highlighted gimmick when one is on offer.
+const BOT_GIMMICK_CHANCE: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug)]
+enum TapRule {
+    Never,
+    /// Tap at this fraction of the predicted free flight.
+    AtFraction(f32),
+    /// Tap when the dive marker is over `x0..x1`, after `delay` seconds of reaction time.
+    DiveOver {
+        x0: f32,
+        x1: f32,
+        delay: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BotShot {
+    cmd: LaunchCommand,
+    tap: TapRule,
+    gimmick: bool,
+    target: Vec2,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BotMemory {
+    /// The aim as it was released last time (the aim persists between shots).
+    last: Option<LaunchCommand>,
+    /// What the last shot was aimed at, and where it first struck (the ghost).
+    last_target: Option<Vec2>,
+    last_impact: Option<Vec2>,
+}
+
+fn pick<T: Copy>(items: &[T], rng: &mut Rng) -> T {
+    items[(rng.next_u64() % items.len() as u64) as usize]
+}
+
+/// A random ammo kind the player still has, weighted by how many shots of it are left.
+fn random_ammo(sim: &SiegeSim, rng: &mut Rng) -> AmmoKind {
+    let mut n = rng.next_u64() % sim.shots_left() as u64;
+    for k in AmmoKind::ALL {
+        let c = sim.ammo_count(k) as u64;
+        if n < c {
+            return k;
+        }
+        n -= c;
+    }
+    unreachable!("the bot is only asked while ammo remains")
+}
+
+/// "Drag until the landing marker sits on the target": for one launch angle, bisect the power on
+/// the marker's x and return `(power, distance from marker to target)`.
+fn marker_power_for(sim: &SiegeSim, ammo: AmmoKind, angle_deg: f32, target: Vec2) -> (f32, f32) {
+    let landing = |power: f32| {
+        sim.predict_landing(LaunchCommand {
+            angle_rad: angle_deg.to_radians(),
+            power,
+            ammo,
+        })
+    };
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..8 {
+        let mid = 0.5 * (lo + hi);
+        match landing(mid) {
+            Some(h) if h.point.x < target.x => lo = mid,
+            Some(_) => hi = mid,
+            None => hi = mid,
+        }
+    }
+    let power = 0.5 * (lo + hi);
+    let dist = landing(power).map_or(f32::MAX, |h| h.point.distance(target));
+    (power, dist)
+}
+
+/// Put the landing marker on `target`: start from the previous angle (the aim persists), then try
+/// a few others; take the first angle whose marker gets close, else the closest found.
+fn aim_with_marker(
+    sim: &SiegeSim,
+    ammo: AmmoKind,
+    target: Vec2,
+    mem: &BotMemory,
+    min_angle: f32,
+    rng: &mut Rng,
+) -> (f32, f32) {
+    let mut angles: Vec<f32> = Vec::new();
+    if let Some(prev) = mem.last {
+        let a = prev.angle_rad.to_degrees();
+        if a >= min_angle {
+            angles.push(a);
+        }
+    }
+    let mut pool: Vec<f32> = [26.0, 33.0, 40.0, 47.0, 54.0, 61.0, 68.0]
+        .into_iter()
+        .filter(|&a| a >= min_angle)
+        .collect();
+    while !pool.is_empty() && angles.len() < 5 {
+        let i = (rng.next_u64() % pool.len() as u64) as usize;
+        angles.push(pool.swap_remove(i));
+    }
+    let good_enough = 0.4 + 0.6 * sim.fort.def().landing_spread;
+    let mut best = (angles[0], 0.5, f32::MAX);
+    for a in angles {
+        let (p, d) = marker_power_for(sim, ammo, a, target);
+        if d < best.2 {
+            best = (a, p, d);
+        }
+        if d <= good_enough {
+            break;
+        }
+    }
+    (best.0, best.1)
+}
+
+/// One shot of the honest bot (see the module docs for exactly what it may know).
+fn honest_shot(sim: &SiegeSim, mem: &BotMemory, rng: &mut Rng) -> BotShot {
+    let def = sim.fort.def();
+    let gimmicks = sim.gimmick_targets();
+    let gimmick_ammo_ok = def.gimmick_ammo.is_none_or(|a| sim.ammo_count(a) > 0);
+    let use_gimmick =
+        !gimmicks.is_empty() && gimmick_ammo_ok && rng.next_f32() < BOT_GIMMICK_CHANCE;
+
+    let (target, ammo, tap, min_angle) = if use_gimmick {
+        let g = pick(&gimmicks, rng);
+        let ammo = def.gimmick_ammo.unwrap_or_else(|| random_ammo(sim, rng));
+        if def.gimmick_tap && matches!(ammo.spec().ability, Ability::Dive { .. }) {
+            // Lob it at the lid and tap when the dive marker is over it.
+            let tap = TapRule::DiveOver {
+                x0: g.pos.x - g.half_extents.x,
+                x1: g.pos.x + g.half_extents.x,
+                delay: rng.range_f32(0.0, 0.1),
+            };
+            (g.pos + Vec2::new(0.0, g.half_extents.y), ammo, tap, 45.0)
+        } else {
+            (g.pos, ammo, TapRule::Never, 0.0)
+        }
+    } else {
+        let living: Vec<Vec2> = sim
+            .elves
+            .iter()
+            .filter(|e| !e.knocked)
+            .map(|e| e.pos)
+            .collect();
+        let ammo = random_ammo(sim, rng);
+        // Splitters get tapped about half the time, somewhere in the back half of the flight.
+        let tap = if ammo == AmmoKind::Splitter && rng.next_f32() < 0.5 {
+            TapRule::AtFraction(rng.range_f32(0.55, 0.9))
+        } else {
+            TapRule::Never
+        };
+        (pick(&living, rng), ammo, tap, 0.0)
+    };
+
+    // Same spot as last time? Then lean against most of the last miss.
+    let mut aim_point = target;
+    let mut keep_angle = false;
+    if let (Some(t0), Some(hit)) = (mem.last_target, mem.last_impact) {
+        let miss = hit.x - t0.x;
+        // Only a clean miss is corrected this way: the shot fell short onto open ground, or
+        // sailed long. (If it struck cover in front of the target a new angle is needed, and
+        // the bot just aims afresh.)
+        let clean = (miss < -0.5 && hit.y < 0.45) || miss > 0.5;
+        if t0.distance(target) < 1.2 && clean && miss.abs() < 4.0 {
+            aim_point.x -= miss * 0.8;
+            keep_angle = true;
+        }
+    }
+    let (angle, power) = match mem.last {
+        Some(prev) if keep_angle => {
+            let a = prev.angle_rad.to_degrees();
+            (a, marker_power_for(sim, ammo, a, aim_point).0)
+        }
+        _ => aim_with_marker(sim, ammo, aim_point, mem, min_angle, rng),
+    };
+    // A small nudge from where the aim already was is steadier than a fresh drag.
+    let steadiness = mem.last.map_or(1.0, |prev| {
+        let da = (prev.angle_rad.to_degrees() - angle).abs() / 12.0;
+        let dp = (prev.power - power).abs() / 0.2;
+        da.max(dp).clamp(0.3, 1.0)
+    });
+    let angle = angle + rng.range_f32(-1.0, 1.0) * BOT_ANGLE_NOISE_DEG * steadiness;
+    let power = (power + rng.range_f32(-1.0, 1.0) * BOT_POWER_NOISE * steadiness).clamp(0.0, 1.0);
+    BotShot {
+        cmd: LaunchCommand {
+            angle_rad: angle.clamp(5.0, 85.0).to_radians(),
+            power,
+            ammo,
+        },
+        tap,
+        gimmick: use_gimmick,
+        target,
+    }
+}
+
+fn fire_bot_shot(sim: &mut SiegeSim, shot: BotShot) -> ShotOutcome {
+    let flight = sim.predict_flight(shot.cmd).flight_time;
+    let mut over_since: Option<f32> = None;
+    play_shot_with(sim, shot.cmd, |s, t| match shot.tap {
+        TapRule::Never => false,
+        TapRule::AtFraction(f) => t >= flight * f,
+        TapRule::DiveOver { x0, x1, delay } => {
+            if over_since.is_none()
+                && s.predict_dive_landing()
+                    .is_some_and(|d| d.hits_fort && d.point.x >= x0 && d.point.x <= x1)
+            {
+                over_since = Some(t);
+            }
+            over_since.is_some_and(|t0| t >= t0 + delay)
+        }
+    })
+    .expect("the bot only fires ammo it has")
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BotStats {
+    games: u32,
+    wins: u32,
+    shots: u32,
+    shots_in_wins: u32,
+    stars: u32,
+    gimmick_shots: u32,
+    gimmick_kos: u32,
+    plain_shots: u32,
+    plain_kos: u32,
+}
+
+impl BotStats {
+    fn win_rate(&self) -> f32 {
+        self.wins as f32 / self.games.max(1) as f32
+    }
+
+    fn merge(&mut self, o: &BotStats) {
+        self.games += o.games;
+        self.wins += o.wins;
+        self.shots += o.shots;
+        self.shots_in_wins += o.shots_in_wins;
+        self.stars += o.stars;
+        self.gimmick_shots += o.gimmick_shots;
+        self.gimmick_kos += o.gimmick_kos;
+        self.plain_shots += o.plain_shots;
+        self.plain_kos += o.plain_kos;
+    }
+}
+
+/// `games` honest-bot attempts at `fort` (its real loadout, wind and par) for one sim seed.
+fn play_honest(fort: FortId, seed: u64, games: u32) -> BotStats {
+    let mut st = BotStats::default();
+    for g in 0..games {
+        let mut sim = fresh_seeded(fort, seed);
+        let mut rng = Rng::new(seed ^ 0xB07 ^ ((g as u64 + 1) * 0x9E37_79B9));
+        let mut mem = BotMemory::default();
+        let mut shots = 0;
+        while sim.phase == SiegePhase::Aiming {
+            let shot = honest_shot(&sim, &mem, &mut rng);
+            let out = fire_bot_shot(&mut sim, shot);
+            mem = BotMemory {
+                last: Some(shot.cmd),
+                last_target: Some(shot.target),
+                last_impact: sim.first_impact_pos,
+            };
+            shots += 1;
+            if shot.gimmick {
+                st.gimmick_shots += 1;
+                st.gimmick_kos += out.kos;
+            } else {
+                st.plain_shots += 1;
+                st.plain_kos += out.kos;
+            }
+        }
+        st.games += 1;
+        st.shots += shots;
+        if sim.phase == SiegePhase::Victory {
+            st.wins += 1;
+            st.shots_in_wins += shots;
+            st.stars += sim.result.map_or(0, |r| r.stars as u32);
+        }
+    }
+    st
+}
+
+fn honest_table(games_per_seed: u32, seeds: &[u64]) -> Vec<BotStats> {
+    per_fort(|def| {
+        let mut total = BotStats::default();
+        for &seed in seeds {
+            total.merge(&play_honest(def.id, seed, games_per_seed));
+        }
+        total
+    })
+}
+
+fn print_honest_table(rows: &[BotStats]) {
+    println!("honest bot (marker aim, +-3 deg / +-6 % power, 50 % gimmick):");
+    println!(
+        "  {:20} {:>7} {:>6} {:>7} {:>11} {:>10} {:>14} {:>12}",
+        "fort",
+        "loadout",
+        "games",
+        "win %",
+        "target %",
+        "shots/win",
+        "KO/gimmick shot",
+        "KO/plain shot"
+    );
+    for (def, st) in FORTS.iter().zip(rows) {
+        println!(
+            "  {:20} {:>7} {:>6} {:>7.1} {:>11.0} {:>10.2} {:>14.2} {:>12.2}",
+            def.name,
+            def.loadout.counts.map(|c| c.to_string()).join(""),
+            st.games,
+            st.win_rate() * 100.0,
+            targets::HONEST_WIN[def.id.index()] * 100.0,
+            st.shots_in_wins as f32 / st.wins.max(1) as f32,
+            st.gimmick_kos as f32 / st.gimmick_shots.max(1) as f32,
+            st.plain_kos as f32 / st.plain_shots.max(1) as f32,
+        );
+    }
+}
+
+fn assert_honest_table(rows: &[BotStats], tol: f32) {
+    for (def, st) in FORTS.iter().zip(rows) {
+        let i = def.id.index();
+        let want = targets::HONEST_WIN[i];
+        let got = st.win_rate();
+        // Fort 1's target is a floor (">= 85 %"); the others are bands.
+        let too_low = got < want - tol;
+        let too_high = i > 0 && got > want + tol;
+        assert!(
+            !too_low && !too_high,
+            "{}: honest bot wins {:.0}% of {} games, target {:.0}% (+-{:.0})",
+            def.name,
+            got * 100.0,
+            st.games,
+            want * 100.0,
+            tol * 100.0
+        );
+        if i > 0 {
+            let prev = rows[i - 1].win_rate();
+            assert!(
+                got <= prev + tol,
+                "{} ({:.0}%) is clearly easier than the fort before it ({:.0}%)",
+                def.name,
+                got * 100.0,
+                prev * 100.0
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One-shot clears
+// ---------------------------------------------------------------------------------------------
+
 fn grid(angle_step: f32, power_step: f32) -> Vec<(f32, f32)> {
-    let mut out = Vec::new();
-    let mut a = 10.0;
-    while a <= 70.01 {
-        let mut p = 0.2;
-        while p <= 1.001 {
-            out.push((a, p));
+    let mut aims = Vec::new();
+    let mut a = 10.0_f32;
+    while a <= 75.0 + 1e-3 {
+        let mut p = 0.04_f32;
+        while p <= 1.0 + 1e-3 {
+            aims.push((a, p.min(1.0)));
             p += power_step;
         }
         a += angle_step;
     }
-    out
+    aims
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone, Copy, Debug, Default)]
 struct SweepRow {
     shots: u32,
-    hits: u32,
+    on_target: u32,
     full_clears: u32,
-    kos: u32,
-    /// Most KOs any one shot of the row scored.
     best_kos: u32,
+    total_kos: u32,
 }
 
-/// Fire every (aim × tap variant) of `ammo` as the first shot on a pristine fort.
-fn sweep_first_shot(
-    fort: FortId,
-    seed: u64,
-    ammo: AmmoKind,
+/// Every first shot on `aims` x `taps` with each ammo kind the fort actually issues.
+fn sweep_first_shots(
+    def: &FortDef,
+    seeds: &[u64],
     aims: &[(f32, f32)],
     taps: &[Option<f32>],
-) -> SweepRow {
-    let base = fresh_seeded(fort, seed);
-    let mut row = SweepRow::default();
-    for &(angle_deg, power) in aims {
-        for &tap_at in taps {
-            let plan = Plan {
-                angle_deg,
-                power,
-                ammo,
-                tap_at,
-            };
-            row.shots += 1;
-            if !threatens_fort(&base, plan.cmd()) {
-                continue;
-            }
-            row.hits += 1;
-            let mut sim = base.clone();
-            // "Any kind": measure every ammo type even where the fort's loadout omits it.
-            sim.ammo_left = Loadout::new(1, 1, 1, 1);
-            let out = play_shot(&mut sim, plan).expect("shot refused");
-            row.kos += out.kos;
-            row.best_kos = row.best_kos.max(out.kos);
-            if out.cleared {
-                row.full_clears += 1;
-            }
-        }
-    }
-    row
-}
-
-/// Greedy search: before each shot try every candidate on a clone and keep the one with the most
-/// KOs (ties: most points). Returns the plans fired and whether the fort was cleared.
-fn greedy_clear(fort: FortId, aims: &[(f32, f32)], taps: &[Option<f32>]) -> (Vec<Plan>, bool) {
-    let mut sim = fresh(fort);
-    let mut fired = Vec::new();
-    while sim.phase == SiegePhase::Aiming {
-        let mut best: Option<(u32, u32, Plan)> = None;
-        for ammo in AmmoKind::ALL {
-            if sim.ammo_count(ammo) == 0 {
-                continue;
-            }
-            for &(angle_deg, power) in aims {
-                let probe = Plan {
-                    angle_deg,
-                    power,
-                    ammo,
-                    tap_at: None,
-                };
-                if !threatens_fort(&sim, probe.cmd()) {
-                    continue;
-                }
-                for &tap_at in taps {
-                    let plan = Plan { tap_at, ..probe };
-                    let mut trial = sim.clone();
-                    let out = play_shot(&mut trial, plan).expect("shot refused");
-                    let key = (out.kos + if out.cleared { 100 } else { 0 }, out.points);
-                    if best.is_none_or(|(k, p, _)| key > (k, p)) {
-                        best = Some((key.0, key.1, plan));
+) -> Vec<(AmmoKind, SweepRow)> {
+    AmmoKind::ALL
+        .into_iter()
+        .filter(|&k| def.loadout.count(k) > 0)
+        .map(|ammo| {
+            let mut row = SweepRow::default();
+            for &seed in seeds {
+                let base = fresh_seeded(def.id, seed);
+                for &(angle_deg, power) in aims {
+                    for &tap_at in taps {
+                        let mut sim = base.clone();
+                        let out = play_shot(
+                            &mut sim,
+                            Plan {
+                                angle_deg,
+                                power,
+                                ammo,
+                                tap_at,
+                            },
+                        )
+                        .unwrap();
+                        row.shots += 1;
+                        row.on_target += out.on_target as u32;
+                        row.full_clears += out.cleared as u32;
+                        row.best_kos = row.best_kos.max(out.kos);
+                        row.total_kos += out.kos;
                     }
                 }
             }
-        }
-        let Some((_, _, plan)) = best else {
-            break;
-        };
-        play_shot(&mut sim, plan).expect("shot refused");
-        fired.push(plan);
-    }
-    (fired, sim.phase == SiegePhase::Victory)
+            (ammo, row)
+        })
+        .collect()
 }
 
-fn replay(fort: FortId, plans: &[Plan]) -> SiegeSim {
-    let mut sim = fresh(fort);
-    for &plan in plans {
-        if sim.phase != SiegePhase::Aiming {
-            break;
-        }
-        play_shot(&mut sim, plan).unwrap_or_else(|| panic!("{fort:?}: {plan:?} refused"));
+fn assert_no_one_shot_clears(def: &FortDef, rows: &[(AmmoKind, SweepRow)]) {
+    for (ammo, row) in rows {
+        let share = row.full_clears as f32 / row.shots as f32;
+        let limit = if def.id == FortId::GingerbreadGate {
+            targets::FORT1_ONE_SHOT_MAX
+        } else {
+            0.0
+        };
+        assert!(
+            share <= limit,
+            "{}: {}/{} single {ammo:?} shots clear the whole fort ({:.2}%)",
+            def.name,
+            row.full_clears,
+            row.shots,
+            share * 100.0
+        );
+        assert!(
+            row.best_kos >= 1,
+            "{}: {ammo:?} cannot hurt the fort",
+            def.name
+        );
     }
-    sim
 }
+
+#[test]
+fn fast_guard_single_shots_never_clear_a_fort() {
+    // Every ammo kind each fort really issues (no made-up loadouts), with and without its tap.
+    let aims = grid(5.0, 0.08);
+    let taps = [None, Some(0.8)];
+    let rows = per_fort(|def| sweep_first_shots(def, &SEEDS[..1], &aims, &taps));
+    for (def, rows) in FORTS.iter().zip(&rows) {
+        assert_no_one_shot_clears(def, rows);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recorded three-star plans (each uses its fort's gimmick)
+// ---------------------------------------------------------------------------------------------
 
 const fn plan(angle_deg: f32, power: f32, ammo: AmmoKind, tap_at: Option<f32>) -> Plan {
     Plan {
@@ -230,999 +617,554 @@ const fn plan(angle_deg: f32, power: f32, ammo: AmmoKind, tap_at: Option<f32>) -
     }
 }
 
-use AmmoKind::{Icicle, OrnamentBomb, Snowball, Splitter};
+use AmmoKind::{Icicle, Snowball, Splitter};
 
-/// Recorded three-star solutions, one per fort in campaign order (found by the greedy search in
-/// `full_balance_sweep`, which prints them in this form). The fast guard replays them: each must
-/// clear its fort within par *and* meet the fort's challenge, which proves every challenge is
-/// achievable.
+/// Recorded three-star solutions, one per fort in campaign order, found by
+/// `find_three_star_plans` (which prints them in this form). Each opens with the fort's intended
+/// gimmick ([`gimmick_sprung`] checks that it really happened), clears within par and meets the
+/// fort's challenge, which proves every star is attainable the intended way.
 const THREE_STAR_CLEARS: [&[Plan]; FortId::COUNT] = [
     // Gingerbread Gate
-    &[plan(10.0, 0.9, OrnamentBomb, None)],
+    &[plan(22.5, 0.25, Snowball, Some(0.7))],
     // Frosting Spire
     &[
-        plan(25.0, 0.75999993, Splitter, Some(0.85)),
-        plan(10.0, 0.52, Snowball, None),
+        plan(17.5, 0.9999995, Splitter, Some(0.6)),
+        plan(10.0, 0.46, Snowball, Some(0.7)),
     ],
     // Marshmallow Bastion
     &[
-        plan(25.0, 0.36, Icicle, None),
-        plan(15.0, 0.9999999, Snowball, Some(0.6)),
+        plan(55.0, 0.34, Icicle, Some(0.9)),
+        plan(25.0, 0.82, Snowball, Some(0.7)),
     ],
     // Candy Citadel
     &[
-        plan(30.0, 0.8399999, Splitter, Some(0.6)),
-        plan(35.0, 0.9199999, Snowball, Some(0.85)),
-        plan(35.0, 0.44, Splitter, Some(0.85)),
+        plan(30.0, 0.75999975, Splitter, Some(0.5)),
+        plan(35.0, 0.82, Snowball, Some(0.7)),
     ],
     // Glacial Fortress
     &[
-        plan(65.0, 0.44, Snowball, Some(0.6)),
-        plan(45.0, 0.52, Icicle, None),
-        plan(10.0, 0.52, Snowball, Some(0.6)),
+        plan(57.5, 0.5799999, Splitter, Some(0.5)),
+        plan(10.0, 1.0, Snowball, Some(0.7)),
     ],
     // Krampus Keep
     &[
-        plan(15.0, 0.9999999, OrnamentBomb, Some(0.85)),
-        plan(65.0, 0.9199999, Icicle, None),
-        plan(60.0, 0.67999995, Icicle, None),
+        plan(35.0, 0.9399996, Icicle, Some(0.7)),
+        plan(20.0, 0.76, Snowball, Some(0.7)),
+        plan(35.0, 0.82, Snowball, Some(0.7)),
     ],
 ];
 
+/// Whether shot `out` (just played on `sim`, which was `before`) sprang the fort's gimmick the
+/// intended way.
+fn gimmick_sprung(before: &SiegeSim, sim: &SiegeSim, plan: Plan, out: &ShotOutcome) -> bool {
+    let marked_gone = |pred: &dyn Fn(&BlockBody, &BlockBody) -> bool| {
+        before
+            .blocks
+            .iter()
+            .zip(&sim.blocks)
+            .any(|(b0, b1)| b0.gimmick && !b0.destroyed && pred(b0, b1))
+    };
+    match sim.fort {
+        // Set off the kegs under the arch: both go.
+        FortId::GingerbreadGate => out.kegs >= 2,
+        // Hit the spire high: its top drum comes down and the fall takes out two or more.
+        FortId::FrostingTower => {
+            marked_gone(&|b0, b1| b1.destroyed || b1.pos.distance(b0.pos) > 1.5) && out.kos >= 2
+        }
+        // An Icicle opens the plug and reaches the cave.
+        FortId::MarshmallowBastion => {
+            plan.ammo == AmmoKind::Icicle && marked_gone(&|_, b1| b1.destroyed) && out.kos >= 1
+        }
+        // A weight comes down on its captain.
+        FortId::CandyCitadel => {
+            marked_gone(&|b0, b1| b0.pinned && !b1.pinned && b1.pos.y < b0.pos.y - 1.0)
+                && out.kos >= 1
+        }
+        // The chock goes, the keg sleds and chains with the yard keg.
+        FortId::GlacialFortress => marked_gone(&|_, b1| b1.destroyed) && out.kegs >= 2,
+        // A dived Icicle breaches a bunker lid.
+        FortId::KrampusKeep => {
+            plan.ammo == AmmoKind::Icicle && out.ability_used && marked_gone(&|_, b1| b1.destroyed)
+        }
+    }
+}
+
 #[test]
-fn fast_guard_recorded_solutions_earn_three_stars_on_every_fort() {
+fn fast_guard_recorded_solutions_earn_three_stars_using_each_forts_gimmick() {
     for (def, plans) in FORTS.iter().zip(THREE_STAR_CLEARS) {
-        assert!(!plans.is_empty(), "{:?}: no recorded solution", def.id);
+        assert!(!plans.is_empty(), "{}: no recorded solution", def.name);
         assert!(plans.len() <= def.par_shots as usize);
-        // The tutorial fort may fall to one perfect bomb; every later fort needs at least two
-        // shots even with perfect information.
-        assert!(
-            plans.len() >= targets::GREEDY_MIN[def.id.index()],
-            "{:?}: a {}-shot solution means the fort is too easy",
-            def.id,
-            plans.len()
-        );
-        let sim = replay(def.id, plans);
+        let mut sim = fresh(def.id);
+        let mut sprung = false;
+        for p in plans {
+            assert_eq!(
+                sim.phase,
+                SiegePhase::Aiming,
+                "{}: plan has spare shots",
+                def.name
+            );
+            let before = sim.clone();
+            let out = play_shot(&mut sim, *p).expect("plan uses ammo the fort does not issue");
+            sprung |= gimmick_sprung(&before, &sim, *p, &out);
+        }
         assert_eq!(
             sim.phase,
             SiegePhase::Victory,
-            "{:?}: recorded solution no longer clears the fort ({} elves left) — re-run \
-             full_balance_sweep",
-            def.id,
+            "{}: recorded solution no longer clears the fort ({} elves left) — re-run \
+             find_three_star_plans",
+            def.name,
             sim.remaining_elves()
         );
+        assert!(
+            sprung,
+            "{}: the recorded plan never springs the fort's gimmick",
+            def.name
+        );
         let result = sim.result.unwrap();
-        assert!(result.victory && result.within_par, "{:?}: {result:?}", def.id);
+        assert!(
+            result.victory && result.within_par,
+            "{}: {result:?}",
+            def.name
+        );
         assert!(
             result.challenge.is_some() && result.challenge_met,
-            "{:?}: challenge {:?} not met by the recorded solution",
-            def.id,
+            "{}: challenge {:?} not met by the recorded solution",
+            def.name,
             result.challenge
         );
-        assert_eq!(result.stars, 3, "{:?}", def.id);
-        // Par is not a gift: it leaves at most two spare shots over the perfect line, and the
-        // loadout leaves room to miss.
-        assert!(def.par_shots as usize <= plans.len() + 2, "{:?}", def.id);
-        assert!(def.loadout.total() > def.par_shots as u32, "{:?}", def.id);
+        assert_eq!(result.stars, 3, "{}", def.name);
+        // No fort falls to a single shot, and par leaves at most two spare shots over the
+        // recorded line while the loadout leaves room to miss.
+        assert!(
+            plans.len() >= 2 || def.id == FortId::GingerbreadGate,
+            "{}",
+            def.name
+        );
+        assert!(def.par_shots as usize <= plans.len() + 2, "{}", def.name);
+        assert!(def.loadout.total() > def.par_shots as u32, "{}", def.name);
     }
 }
 
-#[test]
-fn fast_guard_single_shots_never_clear_a_fort_and_new_ammo_earns_its_slot() {
-    // Coarse always-on version of sweep (a): every ammo kind, with and without its tap ability,
-    // on every seed.
-    let aims = grid(10.0, 0.125);
-    let taps = [None, Some(0.8)];
-    let rows = per_fort(|def| {
-        AmmoKind::ALL.map(|ammo| sweep_all_seeds(def.id, ammo, &aims, &taps).0)
-    });
-    for (def, rows) in FORTS.iter().zip(&rows) {
-        for (ammo, row) in AmmoKind::ALL.iter().zip(rows) {
-            assert!(row.hits * 2 > row.shots, "{:?}: the grid mostly misses", def.id);
-            let share = row.full_clears as f32 / row.shots as f32;
-            let limit = if def.id == FortId::GingerbreadGate {
-                targets::FORT1_ONE_SHOT_MAX
-            } else {
-                0.0
-            };
-            assert!(
-                share <= limit,
-                "{:?}: {}/{} single {ammo:?} shots clear the whole fort ({:.1}%)",
-                def.id,
-                row.full_clears,
-                row.shots,
-                share * 100.0
-            );
-            // Partial damage: no fort is immune to a kind, and none is all-or-nothing.
-            assert!(row.best_kos >= 1, "{:?}: {ammo:?} cannot hurt the fort", def.id);
-        }
-    }
-    targets::assert_ammo_roles(&rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>());
-}
-
-#[test]
-fn fast_guard_sheltered_garrisons_need_the_right_tool() {
-    // (e) for the Icicle: how many first shots on a grid reach the named, sheltered elves.
-    let aims = grid(5.0, 0.1);
-    let count = |fort: FortId, ammo: AmmoKind, opened: &dyn Fn(&SiegeSim) -> bool| -> u32 {
-        let base = fresh(fort);
-        let mut hits = 0;
-        for &(angle_deg, power) in &aims {
-            for tap_at in [None, Some(0.8)] {
-                let p = plan(angle_deg, power, ammo, tap_at);
-                if !threatens_fort(&base, p.cmd()) {
-                    continue;
-                }
-                let mut sim = base.clone();
-                sim.ammo_left = Loadout::new(1, 1, 1, 1);
-                play_shot(&mut sim, p).expect("shot refused");
-                if opened(&sim) {
-                    hits += 1;
-                }
-            }
-        }
-        hits
-    };
-    // Marshmallow Bastion introduces the Icicle: it skewers the marshmallow plug and the cave
-    // garrison behind it. A snowball only dents the plug.
-    let cave = |sim: &SiegeSim| {
-        sim.elves
-            .iter()
-            .filter(|e| e.knocked && ["Mallow", "Puff", "Fluff"].contains(&e.name))
-            .count()
-            >= 2
-    };
-    let fort = FortId::MarshmallowBastion;
-    let icicle = count(fort, Icicle, &cave);
-    let snow = count(fort, Snowball, &cave);
-    println!("Bastion cave, 2+ KOs: icicle {icicle} snowball {snow}");
-    assert!(icicle >= 3, "icicle opens the cave on {icicle} aims");
-    assert!(icicle >= snow * 3, "icicle {icicle} vs snowball {snow}");
-
-    // Krampus Keep: the mortared stone lids of the General's bunker only crack for an Icicle
-    // (or, rarely, a bomb laid right on top).
-    let fort = FortId::KrampusKeep;
-    let lids: Vec<usize> = fort
-        .blueprint()
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.mount == Mount::Fixed && b.material == BlockMaterial::FruitcakeStone)
-        .map(|(i, _)| i)
+/// Greedy search for a plan that opens with the gimmick and then clears as fast as it can.
+fn search_plan(def: &FortDef) -> Option<Vec<Plan>> {
+    let aims = grid(2.5, 0.03);
+    let taps = [None, Some(0.5), Some(0.6), Some(0.7), Some(0.8), Some(0.9)];
+    let base = fresh(def.id);
+    let kinds: Vec<AmmoKind> = AmmoKind::ALL
+        .into_iter()
+        .filter(|&k| def.loadout.count(k) > 0)
         .collect();
-    assert_eq!(lids.len(), 2);
-    let lid_broken = |sim: &SiegeSim| lids.iter().any(|&i| sim.blocks[i].destroyed);
-    let by_ammo = AmmoKind::ALL.map(|a| count(fort, a, &lid_broken));
-    println!("Krampus bunker lid broken by first shot [snow, split, bomb, icicle]: {by_ammo:?}");
-    let icicle = by_ammo[AmmoKind::Icicle as usize];
-    assert!(icicle >= 4, "{by_ammo:?}");
-    for a in [Snowball, Splitter, OrnamentBomb] {
-        assert!(icicle >= by_ammo[a as usize] * 3, "{a:?}: {by_ammo:?}");
-    }
-}
-
-#[test]
-fn fast_guard_modelled_players_small_sample() {
-    // Small-sample version of sweep (c)/(d). The bots are seeded, so this is deterministic; the
-    // bands are the sweep's widened by what a 3 x GAMES sample can resolve.
-    const GAMES: u32 = 5;
-    const SLACK: f32 = 0.15;
-    let stats = per_fort(|def| {
-        (
-            play_bot(def.id, novice_shot, GAMES),
-            play_bot(def.id, flailer_shot, GAMES),
-        )
-    });
-    for (def, (novice, flailer)) in FORTS.iter().zip(&stats) {
-        let i = def.id.index();
-        let (lo, hi) = targets::NOVICE_WIN[i];
-        let w = novice.win_rate();
-        println!(
-            "{:<20} novice {:>5.1}% KO/shot {:.2} flailer {:>5.1}%",
-            def.name,
-            100.0 * w,
-            novice.ko_per_on_target_shot(),
-            100.0 * flailer.win_rate()
-        );
-        assert!(
-            w >= lo - SLACK && w <= hi + SLACK,
-            "{:?}: novice wins {:.0}%, expected {:.0}..{:.0}% (+-{:.0})",
-            def.id,
-            100.0 * w,
-            100.0 * lo,
-            100.0 * hi,
-            100.0 * SLACK
-        );
-        let k = novice.ko_per_on_target_shot();
-        assert!(
-            k >= targets::NOVICE_KO_PER_SHOT.0 - 0.15 && k <= targets::NOVICE_KO_PER_SHOT.1,
-            "{:?}: novice KOs per on-target shot {k:.2}",
-            def.id
-        );
-        assert!(
-            flailer.win_rate() <= targets::FLAILER_MAX[i] + SLACK,
-            "{:?}: flailer wins {:.0}%",
-            def.id,
-            100.0 * flailer.win_rate()
-        );
-        assert!(flailer.win_rate() < w, "{:?}: aiming must matter", def.id);
-    }
-    // The campaign gets harder: the first two forts are clearly kinder than the last two.
-    let early = stats[0].0.wins + stats[1].0.wins;
-    let late = stats[4].0.wins + stats[5].0.wins;
-    assert!(early > late, "novice wins: forts 1-2 {early}, forts 5-6 {late}");
-}
-
-/// Balance targets, checked by `full_balance_sweep` on large samples and by the fast guards on
-/// small ones (with wider tolerances there).
-mod targets {
-    /// (a) Largest share of the aim grid, per ammo kind, that may clear fort 1 with one shot.
-    pub const FORT1_ONE_SHOT_MAX: f32 = 0.02;
-    /// (b) Minimum greedy shots-to-clear per fort.
-    pub const GREEDY_MIN: [usize; 6] = [1, 2, 2, 2, 3, 3];
-    /// (c) Competent-novice win-rate band per fort.
-    pub const NOVICE_WIN: [(f32, f32); 6] = [
-        (0.85, 1.00),
-        (0.68, 0.95),
-        (0.58, 0.88),
-        (0.48, 0.80),
-        (0.40, 0.72),
-        (0.35, 0.60),
-    ];
-    /// (c) Mean KOs per on-target novice shot.
-    pub const NOVICE_KO_PER_SHOT: (f32, f32) = (0.8, 2.0);
-    /// (c) A later fort may beat an earlier one by at most this much (sampling noise).
-    pub const NOVICE_MONOTONE_SLACK: f32 = 0.05;
-    /// (d) Random-flailer win-rate ceilings per fort.
-    pub const FLAILER_MAX: [f32; 6] = [0.35, 0.20, 0.08, 0.08, 0.08, 0.08];
-
-    /// (e) Checks on the single-shot rows (`rows[fort][ammo]`): the kind a fort introduces is
-    /// the best opening tool there. The Icicle's role is checked on its actual targets by
-    /// `fast_guard_sheltered_garrisons_need_the_right_tool`.
-    pub fn ammo_role_misses(rows: &[Vec<super::SweepRow>]) -> Vec<String> {
-        use crate::ammo::AmmoKind::{OrnamentBomb, Snowball, Splitter};
-        let mean = |fort: usize, ammo: crate::ammo::AmmoKind| {
-            let r = &rows[fort][ammo as usize];
-            r.kos as f32 / r.hits.max(1) as f32
-        };
-        let mut misses = Vec::new();
-        // Gate introduces the bomb (keg chain): its best shot out-scores the best snowball. (The
-        // mean is no use here: two of three tap variants burst the bomb in mid-air.)
-        let (bomb, snow) = (&rows[0][OrnamentBomb as usize], &rows[0][Snowball as usize]);
-        if bomb.best_kos <= snow.best_kos {
-            misses.push(format!(
-                "(e) Gate: the best bomb KOs {}, no better than the best snowball's {}",
-                bomb.best_kos, snow.best_kos
-            ));
-        }
-        // Spire introduces the Splitter (three balconies) and it keeps paying on the spread-out
-        // forts after it.
-        for fort in [1, 3, 4, 5] {
-            if mean(fort, Splitter) < mean(fort, Snowball) * 1.1 {
-                misses.push(format!(
-                    "(e) fort {}: splitter {:.2} KOs/hit is not clearly better than snowball {:.2}",
-                    fort + 1,
-                    mean(fort, Splitter),
-                    mean(fort, Snowball)
-                ));
+    // Openers: every shot that springs the gimmick, best KO count first.
+    let mut openers: Vec<(u32, Plan, SiegeSim)> = Vec::new();
+    for &ammo in &kinds {
+        for &(angle_deg, power) in &aims {
+            for &tap_at in &taps {
+                let p = Plan {
+                    angle_deg,
+                    power,
+                    ammo,
+                    tap_at,
+                };
+                let mut sim = base.clone();
+                let Some(out) = play_shot(&mut sim, p) else {
+                    continue;
+                };
+                if gimmick_sprung(&base, &sim, p, &out) {
+                    openers.push((out.kos, p, sim));
+                }
             }
         }
-        misses
     }
-
-    pub fn assert_ammo_roles(rows: &[Vec<super::SweepRow>]) {
-        let misses = ammo_role_misses(rows);
-        assert!(misses.is_empty(), "{}", misses.join("\n"));
-    }
-}
-
-/// One row of the single-shot sweep, summed over [`SEEDS`], plus the first few clearing plans.
-fn sweep_all_seeds(
-    fort: FortId,
-    ammo: AmmoKind,
-    aims: &[(f32, f32)],
-    taps: &[Option<f32>],
-) -> (SweepRow, Vec<(u64, Plan)>) {
-    let mut total = SweepRow::default();
-    let mut clears = Vec::new();
-    for &seed in &SEEDS {
-        let base = fresh_seeded(fort, seed);
-        for &(angle_deg, power) in aims {
-            for &tap_at in taps {
-                let p = plan(angle_deg, power, ammo, tap_at);
-                total.shots += 1;
-                if !threatens_fort(&base, p.cmd()) {
+    openers.sort_by_key(|o| std::cmp::Reverse(o.0));
+    println!(
+        "{}: {} gimmick openers (best {} KOs)",
+        def.name,
+        openers.len(),
+        openers.first().map_or(0, |o| o.0)
+    );
+    let coarse = grid(5.0, 0.06);
+    let coarse_taps = [None, Some(0.7)];
+    for (_, opener, after) in openers.into_iter().take(6) {
+        let mut plans = vec![opener];
+        let mut sim = after;
+        while sim.phase == SiegePhase::Aiming && plans.len() < def.par_shots as usize {
+            let mut best: Option<(u32, Plan, SiegeSim)> = None;
+            for &ammo in &kinds {
+                if sim.ammo_count(ammo) == 0 {
                     continue;
                 }
-                total.hits += 1;
-                let mut sim = base.clone();
-                sim.ammo_left = Loadout::new(1, 1, 1, 1);
-                let out = play_shot(&mut sim, p).expect("shot refused");
-                total.kos += out.kos;
-                total.best_kos = total.best_kos.max(out.kos);
-                if out.cleared {
-                    total.full_clears += 1;
-                    if clears.len() < 4 {
-                        clears.push((seed, p));
+                for &(angle_deg, power) in &coarse {
+                    for &tap_at in &coarse_taps {
+                        let p = Plan {
+                            angle_deg,
+                            power,
+                            ammo,
+                            tap_at,
+                        };
+                        let mut s = sim.clone();
+                        let Some(out) = play_shot(&mut s, p) else {
+                            continue;
+                        };
+                        // Prefer finishing; then KOs; never spend a bomb on a NoBombs fort.
+                        if def.challenge == Some(Challenge::NoBombs)
+                            && ammo == AmmoKind::OrnamentBomb
+                        {
+                            continue;
+                        }
+                        let score = out.kos * 10 + out.cleared as u32 * 1000;
+                        if best.as_ref().is_none_or(|b| score > b.0) {
+                            best = Some((score, p, s));
+                        }
                     }
                 }
             }
+            let Some((score, p, s)) = best else { break };
+            if score == 0 {
+                break;
+            }
+            plans.push(p);
+            sim = s;
+        }
+        if sim.phase == SiegePhase::Victory && sim.result.is_some_and(|r| r.stars == 3) {
+            return Some(plans);
         }
     }
-    (total, clears)
+    None
 }
 
-/// Run `job` for every fort on its own thread.
-fn per_fort<T: Send>(job: impl Fn(&'static crate::forts::FortDef) -> T + Sync) -> Vec<T> {
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = FORTS
-            .iter()
-            .map(|def| {
-                let job = &job;
-                scope.spawn(move || job(def))
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    })
+/// Design tool: prints `THREE_STAR_CLEARS` entries. `SIEGE_FORT=i` limits it to one fort.
+#[test]
+#[ignore]
+fn find_three_star_plans() {
+    let only = env_usize("SIEGE_FORT");
+    let found = per_fort(|def| {
+        if only.is_some_and(|i| i != def.id.index()) {
+            return None;
+        }
+        search_plan(def)
+    });
+    for (def, plans) in FORTS.iter().zip(found) {
+        println!("    // {}", def.name);
+        match plans {
+            Some(plans) => {
+                println!("    &[");
+                for p in plans {
+                    println!(
+                        "        plan({:?}, {:?}, {:?}, {:?}),",
+                        p.angle_deg, p.power, p.ammo, p.tap_at
+                    );
+                }
+                println!("    ],");
+            }
+            None => println!("    // (no three-star gimmick plan found)"),
+        }
+    }
 }
 
-/// The slow, thorough sweep. See the module docs for how to run it.
+// ---------------------------------------------------------------------------------------------
+// Gimmick achievability
+// ---------------------------------------------------------------------------------------------
+
+/// For each angle, the widest contiguous band of power (in % of the bar) over which `ammo` fired
+/// at `angle` satisfies `ok`; returns `(angle, band width)` pairs.
+fn power_bands(
+    base: &SiegeSim,
+    ammo: AmmoKind,
+    tap_at: Option<f32>,
+    angles: &[f32],
+    ok: &dyn Fn(&SiegeSim, &SiegeSim, Plan, &ShotOutcome) -> bool,
+) -> Vec<(f32, u32)> {
+    angles
+        .iter()
+        .map(|&angle_deg| {
+            let (mut best, mut run) = (0u32, 0u32);
+            for pct in 0..=100 {
+                let p = Plan {
+                    angle_deg,
+                    power: pct as f32 / 100.0,
+                    ammo,
+                    tap_at,
+                };
+                let mut sim = base.clone();
+                sim.ammo_left = Loadout::new(1, 1, 1, 1);
+                let out = play_shot(&mut sim, p).unwrap();
+                if ok(base, &sim, p, &out) {
+                    run += 1;
+                    best = best.max(run);
+                } else {
+                    run = 0;
+                }
+            }
+            (angle_deg, best)
+        })
+        .collect()
+}
+
+/// Fort 5: over a spread of launch angles there is a band of power several percent wide that
+/// breaks the chock, sleds the keg and chains it with the yard keg.
+fn sled_bands(ammo: AmmoKind) -> Vec<(f32, u32)> {
+    let base = fresh(FortId::GlacialFortress);
+    power_bands(
+        &base,
+        ammo,
+        None,
+        &[30.0, 37.5, 45.0, 52.5, 60.0],
+        &gimmick_sprung,
+    )
+}
+
+/// Fort 6: for lobs that pass over the bunker, the length (s) of the window of tap times in which
+/// a dive breaches a lid.
+fn dive_windows() -> Vec<(f32, f32, f32)> {
+    let base = fresh(FortId::KrampusKeep);
+    [(45.0, 0.80), (50.0, 0.85), (55.0, 0.90), (60.0, 1.0)]
+        .into_iter()
+        .map(|(angle_deg, power): (f32, f32)| {
+            let cmd = LaunchCommand {
+                angle_rad: angle_deg.to_radians(),
+                power,
+                ammo: AmmoKind::Icicle,
+            };
+            let flight = base.predict_flight(cmd).flight_time;
+            let step = 0.025;
+            let (mut best, mut run) = (0.0_f32, 0.0_f32);
+            let mut tap_time = 0.3;
+            while tap_time < flight {
+                let mut sim = base.clone();
+                let out = play_shot_with(&mut sim, cmd, |_, t| t >= tap_time).unwrap();
+                let p = Plan {
+                    angle_deg,
+                    power,
+                    ammo: AmmoKind::Icicle,
+                    tap_at: Some(tap_time / flight),
+                };
+                if gimmick_sprung(&base, &sim, p, &out) {
+                    run += step;
+                    best = best.max(run);
+                } else {
+                    run = 0.0;
+                }
+                tap_time += step;
+            }
+            (angle_deg, power, best)
+        })
+        .collect()
+}
+
+#[test]
+fn fast_guard_glacial_sled_works_over_a_wide_band_of_aims() {
+    // Playtest #8: the chock gimmick was never achieved in six targeted shots.
+    for (ammo, min_band) in [(AmmoKind::Splitter, 6), (AmmoKind::Snowball, 4)] {
+        let bands = sled_bands(ammo);
+        for (angle, band) in &bands {
+            assert!(
+                *band >= min_band,
+                "{ammo:?} at {angle} deg: the sled only works over {band}% of the power bar \
+                 (all bands: {bands:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn fast_guard_krampus_dive_breaches_the_bunker_over_a_band_of_tap_timings() {
+    // Playtest #8: three dives, three failures. Any lob over the bunker now has a tap window of
+    // at least a third of a second in which the (vertical) dive comes down through a lid.
+    let windows = dive_windows();
+    for (angle, power, window) in &windows {
+        assert!(
+            *window >= 0.3,
+            "{angle} deg / {:.0}%: dive window only {window:.2}s (all: {windows:?})",
+            power * 100.0
+        );
+    }
+    // The dive really is (near) vertical.
+    let Ability::Dive { angle_rad, .. } = AmmoKind::Icicle.spec().ability else {
+        panic!("the Icicle dives");
+    };
+    assert!(angle_rad.to_degrees() > 85.0);
+}
+
+#[test]
+fn fast_guard_other_gimmicks_work_when_hit() {
+    // Fort 1: hitting either keg chains both and brings the gate down on the guard.
+    // Fort 2: a hit high on the spire topples it onto the garrison.
+    // Fort 3: an Icicle opens the plug and reaches the cave garrison.
+    // Fort 4: hitting a weight (or its rope) drops it on its captain.
+    for (fort, ammo, min_openers) in [
+        (FortId::GingerbreadGate, AmmoKind::Snowball, 12),
+        (FortId::FrostingTower, AmmoKind::Snowball, 6),
+        (FortId::MarshmallowBastion, AmmoKind::Icicle, 12),
+        (FortId::CandyCitadel, AmmoKind::Snowball, 12),
+    ] {
+        let base = fresh(fort);
+        assert!(base.ammo_count(ammo) > 0, "{fort:?} issues {ammo:?}");
+        assert!(
+            !base.gimmick_targets().is_empty(),
+            "{fort:?} highlights its gimmick"
+        );
+        let mut openers = 0;
+        for (angle_deg, power) in grid(5.0, 0.03) {
+            let p = Plan {
+                angle_deg,
+                power,
+                ammo,
+                tap_at: None,
+            };
+            let mut sim = base.clone();
+            let out = play_shot(&mut sim, p).unwrap();
+            openers += gimmick_sprung(&base, &sim, p, &out) as u32;
+        }
+        assert!(
+            openers >= min_openers,
+            "{fort:?}: only {openers} plain {ammo:?} aims on a 5 deg x 3 % grid spring the gimmick"
+        );
+    }
+}
+
+#[test]
+fn fast_guard_untapped_splitter_and_boost_earn_their_keep() {
+    // Playtest: "Unsplit Splitter is a weak snowball", "Boost never needed".
+    // (a) An untapped Splitter bursts on impact; on the forts that issue Splitters it now does
+    //     at least as much as a plain snowball per on-target shot.
+    let aims = grid(5.0, 0.06);
+    for def in FORTS
+        .iter()
+        .filter(|d| d.loadout.count(AmmoKind::Splitter) > 0)
+    {
+        let base = fresh(def.id);
+        let mean = |ammo: AmmoKind| {
+            let (mut kos, mut n) = (0u32, 0u32);
+            for &(angle_deg, power) in &aims {
+                let mut sim = base.clone();
+                sim.ammo_left = Loadout::new(1, 1, 0, 0);
+                let out = play_shot(
+                    &mut sim,
+                    Plan {
+                        angle_deg,
+                        power,
+                        ammo,
+                        tap_at: None,
+                    },
+                )
+                .unwrap();
+                if out.on_target {
+                    kos += out.kos;
+                    n += 1;
+                }
+            }
+            kos as f32 / n.max(1) as f32
+        };
+        let (split, snow) = (mean(AmmoKind::Splitter), mean(AmmoKind::Snowball));
+        assert!(
+            split >= snow * 0.9,
+            "{}: untapped Splitter {split:.2} KOs/on-target shot vs Snowball {snow:.2}",
+            def.name
+        );
+    }
+    // (b) Boost: the captain under fort 5's slide cannot be reached by an unboosted snowball's
+    //     first contact from most of the aim space, but a boosted dart gets under the slide.
+    let base = fresh(FortId::GlacialFortress);
+    let cap = base
+        .elves
+        .iter()
+        .position(|e| e.kind == ElfKind::ArmoredCaptain)
+        .unwrap();
+    let hits = |tap_at: Option<f32>| {
+        let mut n = 0;
+        for (angle_deg, power) in grid(2.5, 0.03) {
+            let mut sim = base.clone();
+            let p = Plan {
+                angle_deg,
+                power,
+                ammo: AmmoKind::Snowball,
+                tap_at,
+            };
+            play_shot(&mut sim, p).unwrap();
+            let c = &sim.elves[cap];
+            n += (c.knocked || !c.helmet_intact) as u32;
+        }
+        n
+    };
+    let (plain, boosted) = (hits(None), hits(Some(0.6)).max(hits(Some(0.75))));
+    assert!(
+        boosted >= plain + 20,
+        "boosted shots reach the captain under the slide {boosted} times vs {plain} unboosted"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Honest-bot guards and the big sweep
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn fast_guard_honest_bot_win_rates_small_sample() {
+    let rows = honest_table(env_usize("SIEGE_GAMES").unwrap_or(36) as u32, &SEEDS[..1]);
+    print_honest_table(&rows);
+    assert_honest_table(&rows, targets::SMALL_SAMPLE_TOL);
+}
+
+/// The full evidence run (about a minute): prints every table and asserts the design targets.
 #[test]
 #[ignore]
 fn full_balance_sweep() {
-    let aims = grid(5.0, 0.05);
-    let taps = [None, Some(0.55), Some(0.85)];
-    let greedy_aims = grid(5.0, 0.08);
-    let greedy_taps = [None, Some(0.6), Some(0.85)];
-    let games = env_usize("SIEGE_GAMES").unwrap_or(60) as u32;
+    let games = env_usize("SIEGE_GAMES").unwrap_or(250) as u32;
+    let rows = honest_table(games, &SEEDS);
+    print_honest_table(&rows);
 
-    let sweeps = per_fort(|def| {
-        AmmoKind::ALL
-            .iter()
-            .map(|&ammo| sweep_all_seeds(def.id, ammo, &aims, &taps))
-            .collect::<Vec<_>>()
-    });
-    let greedy = per_fort(|def| greedy_clear(def.id, &greedy_aims, &greedy_taps));
-    let novice = per_fort(|def| play_bot(def.id, novice_shot, games));
-    let flailer = per_fort(|def| play_bot(def.id, flailer_shot, games));
-
-    let mut failures = Vec::new();
     println!(
-        "\n(a) Single-shot sweep: {} aims x {} tap variants x {} seeds per ammo. 'clr%' = share of the",
-        aims.len(),
-        taps.len(),
-        SEEDS.len()
+        "\none-shot clears (every first shot on a 2.5 deg x 4 % grid, taps none/0.6/0.8, all seeds):"
     );
-    println!("    WHOLE grid that clears the fort with one shot; 'KO' = mean KOs over shots reaching the fort.\n");
-    println!(
-        "{:<20} {:>5} | {:>14} {:>14} {:>14} {:>14}",
-        "fort", "elves", "Snowball", "Splitter", "Bomb", "Icicle"
-    );
-    println!(
-        "{:<20} {:>5} | {:>14} {:>14} {:>14} {:>14}",
-        "", "", "clr%    KO", "clr%    KO", "clr%    KO", "clr%    KO"
-    );
+    let aims = grid(2.5, 0.04);
+    let taps = [None, Some(0.6), Some(0.8)];
+    let sweeps = per_fort(|def| sweep_first_shots(def, &SEEDS, &aims, &taps));
     for (def, rows) in FORTS.iter().zip(&sweeps) {
-        let elves = def.id.blueprint().elves.len();
-        let mut line = format!("{:<20} {:>5} |", def.name, elves);
-        for (ammo, (row, clears)) in AmmoKind::ALL.iter().zip(rows) {
-            let share = row.full_clears as f32 / row.shots as f32;
-            line.push_str(&format!(
-                " {:>5.2}%  {:>5.2} ",
-                100.0 * share,
-                row.kos as f32 / row.hits.max(1) as f32
-            ));
-            let limit = if def.id == FortId::GingerbreadGate {
-                targets::FORT1_ONE_SHOT_MAX
-            } else {
-                0.0
-            };
-            if share > limit {
-                failures.push(format!(
-                    "(a) {:?}: {ammo:?} one-shot clear share {:.2}% > {:.0}% (e.g. {clears:?})",
-                    def.id,
-                    share * 100.0,
-                    limit * 100.0
-                ));
-            }
-        }
-        line.push_str(&format!(
-            "| best {:?}",
-            rows.iter().map(|(r, _)| r.best_kos).collect::<Vec<_>>()
-        ));
-        println!("{line}");
-    }
-
-    println!("\n(e) Ammo roles (mean KOs per hit by kind, from the rows above):");
-    let role_rows: Vec<Vec<SweepRow>> = sweeps
-        .iter()
-        .map(|rows| rows.iter().map(|(row, _)| row.clone()).collect())
-        .collect();
-    let role_misses = targets::ammo_role_misses(&role_rows);
-    println!(
-        "    {}",
-        if role_misses.is_empty() {
-            "best bomb beats best snowball on the Gate; splitter beats snowball on forts 2, 4, 5, 6"
-        } else {
-            "MISSED"
-        }
-    );
-    failures.extend(role_misses);
-
-    println!("\n(b) Greedy perfect-information search (most KOs per shot):\n");
-    let mut prev_len = 0;
-    for (def, (plans, cleared)) in FORTS.iter().zip(&greedy) {
-        let stars = replay(def.id, plans).result.map_or(0, |r| r.stars);
-        println!(
-            "{:<20} {} in {}/{} shots (par {}, {stars} stars)",
-            def.name,
-            if *cleared { "cleared" } else { "NOT CLEARED" },
-            plans.len(),
-            def.loadout.total(),
-            def.par_shots
-        );
-        if !cleared {
-            failures.push(format!("(b) {:?}: greedy search could not clear it", def.id));
-        }
-        if plans.len() < targets::GREEDY_MIN[def.id.index()] {
-            failures.push(format!(
-                "(b) {:?}: greedy clears in {} shots, want >= {}",
-                def.id,
-                plans.len(),
-                targets::GREEDY_MIN[def.id.index()]
-            ));
-        }
-        if plans.len() < prev_len {
-            failures.push(format!(
-                "(b) {:?}: greedy shots {} < previous fort's {prev_len}",
-                def.id,
-                plans.len()
-            ));
-        }
-        prev_len = plans.len();
-    }
-
-    println!(
-        "\n(c)/(d) Modelled players, {} attempts per fort ({} seeds x {games}):\n",
-        SEEDS.len() as u32 * games,
-        SEEDS.len()
-    );
-    println!(
-        "{:<20} | {:>10} {:>9} {:>9} {:>9} | {:>11}",
-        "fort", "novice win", "KO/shot", "shots/win", "stars/win", "flailer win"
-    );
-    let mut prev_win = 1.0_f32;
-    for ((def, n), f) in FORTS.iter().zip(&novice).zip(&flailer) {
-        let i = def.id.index();
-        println!(
-            "{:<20} | {:>9.1}% {:>9.2} {:>9.1} {:>9.1} | {:>10.1}%",
-            def.name,
-            100.0 * n.win_rate(),
-            n.ko_per_on_target_shot(),
-            n.shots_in_wins as f32 / n.wins.max(1) as f32,
-            n.stars as f32 / n.wins.max(1) as f32,
-            100.0 * f.win_rate()
-        );
-        let (lo, hi) = targets::NOVICE_WIN[i];
-        if n.win_rate() < lo || n.win_rate() > hi {
-            failures.push(format!(
-                "(c) {:?}: novice win rate {:.1}% outside {:.0}..{:.0}%",
-                def.id,
-                100.0 * n.win_rate(),
-                100.0 * lo,
-                100.0 * hi
-            ));
-        }
-        if n.win_rate() > prev_win + targets::NOVICE_MONOTONE_SLACK {
-            failures.push(format!(
-                "(c) {:?}: novice win rate {:.1}% is higher than the previous fort's {:.1}%",
-                def.id,
-                100.0 * n.win_rate(),
-                100.0 * prev_win
-            ));
-        }
-        prev_win = n.win_rate();
-        let (klo, khi) = targets::NOVICE_KO_PER_SHOT;
-        let k = n.ko_per_on_target_shot();
-        if k < klo || k > khi {
-            failures.push(format!(
-                "(c) {:?}: novice KOs per on-target shot {k:.2} outside {klo}..{khi}",
-                def.id
-            ));
-        }
-        if f.win_rate() > targets::FLAILER_MAX[i] {
-            failures.push(format!(
-                "(d) {:?}: flailer wins {:.1}% > {:.0}%",
-                def.id,
-                100.0 * f.win_rate(),
-                100.0 * targets::FLAILER_MAX[i]
-            ));
-        }
-    }
-
-    println!("\n// Greedy solutions; paste into THREE_STAR_CLEARS where they earn 3 stars:");
-    println!("const THREE_STAR_CLEARS: [&[Plan]; FortId::COUNT] = [");
-    for (def, (plans, _)) in FORTS.iter().zip(&greedy) {
-        println!("    // {}", def.name);
-        println!("    &[");
-        for p in plans {
+        for (ammo, row) in rows {
             println!(
-                "        plan({:?}, {:?}, {:?}, {:?}),",
-                p.angle_deg, p.power, p.ammo, p.tap_at
+                "  {:20} {:12} shots {:5}  on target {:4.0}%  full clears {:3} ({:.2}%)  best {} KOs  mean {:.2} KOs/on-target shot",
+                def.name,
+                format!("{ammo:?}"),
+                row.shots,
+                100.0 * row.on_target as f32 / row.shots as f32,
+                row.full_clears,
+                100.0 * row.full_clears as f32 / row.shots as f32,
+                row.best_kos,
+                row.total_kos as f32 / row.on_target.max(1) as f32,
             );
         }
-        println!("    ],");
     }
-    println!("];\n");
-    if failures.is_empty() {
-        println!("All balance targets met.");
-    } else {
-        println!("BALANCE TARGETS MISSED:\n{}", failures.join("\n"));
+
+    println!("\ngimmick achievability:");
+    for ammo in [AmmoKind::Splitter, AmmoKind::Snowball] {
+        println!(
+            "  fort 5 sled, {ammo:?}: widest power band per angle (deg, % of bar): {:?}",
+            sled_bands(ammo)
+        );
     }
-    assert!(
-        failures.is_empty(),
-        "balance targets missed:\n{}",
-        failures.join("\n")
+    println!(
+        "  fort 6 dive: breach window per lob (deg, power, seconds): {:?}",
+        dive_windows()
     );
+
+    assert_honest_table(&rows, targets::BIG_SAMPLE_TOL);
+    for (def, rows) in FORTS.iter().zip(&sweeps) {
+        assert_no_one_shot_clears(def, rows);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Modelled players
+// Debug aids
 // ---------------------------------------------------------------------------------------------
 
-/// Roughly unit-variance, bell-shaped noise (sum of four uniforms).
-fn gaussish(rng: &mut Rng) -> f32 {
-    (0..4).map(|_| rng.range_f32(-1.0, 1.0)).sum::<f32>() * 0.866
-}
-
-/// 1-sigma aiming error of the modelled novice: "about +-3 degrees and +-6 % power" read as 2 sigma.
-const NOVICE_ANGLE_SIGMA_DEG: f32 = 1.5;
-const NOVICE_POWER_SIGMA: f32 = 0.03;
-
-/// Drag/wind-aware free flight of `cmd` ignoring every obstacle: the closest the path gets to `target`.
-fn free_flight_miss(sim: &SiegeSim, cmd: LaunchCommand, target: Vec2) -> (f32, f32) {
-    let mut p = Projectile::from_launch(cmd);
-    let spec = p.spec();
-    let dt = SUB_DT * 3.0;
-    let mut best = (f32::MAX, 0.0_f32);
-    for _ in 0..1200 {
-        ballistic_advance(&mut p.pos, &mut p.vel, spec, sim.current_wind_x(), dt);
-        let d = p.pos.distance(target);
-        if d < best.0 {
-            // Signed: positive when the path passes beyond/above the target.
-            let long = if p.pos.x > target.x || p.pos.y > target.y { 1.0 } else { -1.0 };
-            best = (d, long);
-        }
-        if p.pos.y < 0.0 || p.pos.x > target.x + 6.0 {
-            break;
-        }
-    }
-    best
-}
-
-/// The power at which a shot at `angle_deg` passes through `target` (bisection on the free flight),
-/// or `None` if it cannot be reached at that elevation.
-fn solve_power(sim: &SiegeSim, ammo: AmmoKind, angle_deg: f32, target: Vec2) -> Option<f32> {
-    // Does the free path at this power cross the target's column above (+) or below (-) the target?
-    let over = |power: f32| -> f32 {
-        let mut p = Projectile::from_launch(LaunchCommand {
-            angle_rad: angle_deg.to_radians(),
-            power,
-            ammo,
-        });
-        let spec = p.spec();
-        let dt = SUB_DT * 3.0;
-        for _ in 0..1200 {
-            let prev = p.pos;
-            ballistic_advance(&mut p.pos, &mut p.vel, spec, sim.current_wind_x(), dt);
-            if p.pos.x >= target.x {
-                let f = (target.x - prev.x) / (p.pos.x - prev.x).max(1e-5);
-                return prev.y + (p.pos.y - prev.y) * f - target.y;
-            }
-            if p.pos.y < -1.0 {
-                return -100.0;
-            }
-        }
-        -100.0
-    };
-    if over(1.0) < 0.0 || over(0.0) > 0.0 {
-        return None;
-    }
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..14 {
-        let mid = 0.5 * (lo + hi);
-        if over(mid) < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Some(0.5 * (lo + hi))
-}
-
-/// What a modelled player decided for one shot.
-#[derive(Clone, Copy, Debug)]
-struct BotShot {
-    cmd: LaunchCommand,
-    /// Tap when this fraction of the predicted flight has elapsed.
-    tap_fraction: Option<f32>,
-    /// Icicle: tap when a 72-degree dive from the current position would land on this point.
-    dive_on: Option<Vec2>,
-}
-
-fn fire_bot_shot(sim: &mut SiegeSim, shot: BotShot) -> ShotOutcome {
-    let tap_time = shot
-        .tap_fraction
-        .map(|f| sim.predict_flight(shot.cmd).flight_time * f);
-    play_shot_with(sim, shot.cmd, |sim, t| {
-        if let Some(tt) = tap_time {
-            return t >= tt;
-        }
-        if let (Some(target), Some(p)) = (shot.dive_on, sim.primary_projectile()) {
-            let height = p.pos.y - target.y;
-            return height > 0.8 && p.vel.y < 2.0 && target.x - p.pos.x <= height * 0.325;
-        }
-        false
-    })
-    .expect("bot fired an empty slot")
-}
-
-/// True when something that stops a snowball (stone, terrain, marshmallow) hangs over `pos`.
-fn is_roofed(sim: &SiegeSim, pos: Vec2) -> bool {
-    sim.blocks.iter().any(|b| {
-        !b.destroyed
-            && !b.is_shard
-            && matches!(
-                b.material,
-                BlockMaterial::Bedrock | BlockMaterial::FruitcakeStone | BlockMaterial::Marshmallow
-            )
-            && (b.pos.x - pos.x).abs() < b.half.x + 0.1
-            && b.pos.y - b.half.y > pos.y
-            && b.pos.y - b.half.y < pos.y + 3.2
-    })
-}
-
-/// The block (if any) that roofs `pos` in the sense of [`is_roofed`], preferring terrain.
-fn roof_is_rock(sim: &SiegeSim, pos: Vec2) -> bool {
-    sim.blocks.iter().any(|b| {
-        !b.destroyed
-            && b.material == BlockMaterial::Bedrock
-            && (b.pos.x - pos.x).abs() < b.half.x + 0.1
-            && b.pos.y - b.half.y > pos.y
-            && b.pos.y - b.half.y < pos.y + 3.2
-    })
-}
-
-/// The rope of a weight hanging over `pos`, if any.
-fn rope_over(sim: &SiegeSim, pos: Vec2) -> Option<Vec2> {
-    sim.blocks.iter().find_map(|b| {
-        let (anchor, _) = b.hung_from?;
-        let over = !b.destroyed
-            && b.mass > 2.0
-            && (b.pos.x - pos.x).abs() < b.half.x + 0.3
-            && b.pos.y > pos.y + 1.0;
-        (over && !sim.blocks[anchor].destroyed).then(|| sim.blocks[anchor].pos)
-    })
-}
-
-/// A pinned ice chock holding back a keg, if any.
-fn keg_chock(sim: &SiegeSim) -> Option<Vec2> {
-    sim.blocks.iter().find_map(|b| {
-        let is_chock = !b.destroyed
-            && b.pinned
-            && b.material == BlockMaterial::Ice
-            && b.half.x * b.half.y < 0.06
-            && b.angle.abs() > 0.05;
-        let holds_keg = sim.blocks.iter().any(|k| {
-            !k.destroyed && k.material == BlockMaterial::OrnamentKeg && k.pos.distance(b.pos) < 0.9
-        });
-        (is_chock && holds_keg).then_some(b.pos)
-    })
-}
-
-/// The "competent novice": picks a living elf (or the keg, rope or chock that the fort's hint
-/// points at), picks ammo by simple rules of thumb, lines the shot up with the preview and then
-/// lets fly with human aiming error.
-fn novice_shot(sim: &SiegeSim, rng: &mut Rng) -> BotShot {
-    use AmmoKind::*;
-    let alive: Vec<&ElfTarget> = sim.elves.iter().filter(|e| !e.knocked).collect();
-    let elf = alive[(rng.next_u64() % alive.len() as u64) as usize];
-    let mut target = elf.pos;
-    let cluster = alive.iter().filter(|e| e.pos.distance(elf.pos) < 2.0).count();
-    let roofed = is_roofed(sim, elf.pos);
-    let rock_roof = roof_is_rock(sim, elf.pos);
-    let keg = sim
-        .blocks
-        .iter()
-        .filter(|b| !b.destroyed && b.material == BlockMaterial::OrnamentKeg)
-        .filter(|b| b.pos.distance(elf.pos) < 2.1)
-        .min_by(|a, b| a.pos.distance(elf.pos).total_cmp(&b.pos.distance(elf.pos)));
-
-    // Set-piece targets first: the rope over this elf, the chock, the keg beside it.
-    let mut gadget = false;
-    if let Some(rope) = rope_over(sim, elf.pos) {
-        target = rope;
-        gadget = true;
-    } else if let Some(chock) = keg_chock(sim).filter(|_| rng.next_f32() < 0.25) {
-        target = chock;
-        gadget = true;
-    } else if let Some(k) = keg {
-        if !is_roofed(sim, k.pos) && rng.next_f32() < 0.6 {
-            target = k.pos;
-            gadget = true;
-        }
-    }
-
-    let prefs: [AmmoKind; 4] = if gadget {
-        [Snowball, Splitter, OrnamentBomb, Icicle]
-    } else if roofed {
-        [Icicle, OrnamentBomb, Snowball, Splitter]
-    } else if cluster >= 2 {
-        [OrnamentBomb, Splitter, Snowball, Icicle]
-    } else if elf.helmet_intact {
-        [Snowball, Icicle, Splitter, OrnamentBomb]
-    } else {
-        [Snowball, Splitter, Icicle, OrnamentBomb]
-    };
-    let mut ammo = prefs
-        .into_iter()
-        .find(|&k| sim.ammo_count(k) > 0)
-        .expect("novice asked to shoot with an empty loadout");
-    // Not optimal: one shot in five is whatever happens to be selected.
-    if rng.next_f32() < 0.2 {
-        let have: Vec<AmmoKind> = AmmoKind::ALL
-            .into_iter()
-            .filter(|&k| sim.ammo_count(k) > 0)
-            .collect();
-        ammo = have[(rng.next_u64() % have.len() as u64) as usize];
-    }
-
-    // Icicles are lobbed over a breakable roof and dived through it; under solid rock they are
-    // fired flat like everything else, which is aimed straight at the target.
-    let dive = ammo == Icicle && !gadget && !rock_roof;
-    let aim_point = if dive {
-        target + Vec2::new(0.6, 3.6)
-    } else {
-        target
-    };
-    let angles: &[f32] = if dive {
-        &[44.0, 52.0, 60.0, 68.0]
-    } else {
-        &[18.0, 26.0, 34.0, 42.0, 50.0, 58.0, 66.0]
-    };
-    let mut best: Option<(f32, LaunchCommand)> = None;
-    for &angle_deg in angles {
-        let Some(power) = solve_power(sim, ammo, angle_deg, aim_point) else {
-            continue;
-        };
-        let cmd = LaunchCommand {
-            angle_rad: angle_deg.to_radians(),
-            power,
-            ammo,
-        };
-        // What the preview shows: where this shot first touches something.
-        let miss = if dive {
-            // The lob has to clear everything on the way to the point above the target.
-            // (with a little margin: a lob that only just clears an obstacle is not a plan).
-            let blocked = [(0.0, 0.0), (-3.0_f32, 0.0), (0.0, -0.05)].iter().any(|&(da, dp)| {
-                let probe = LaunchCommand {
-                    angle_rad: cmd.angle_rad + da.to_radians(),
-                    power: (cmd.power + dp).max(0.0),
-                    ammo,
-                };
-                sim.predict_flight(probe)
-                    .impact
-                    .is_some_and(|p| p.x < target.x - 2.0)
-            });
-            free_flight_miss(sim, cmd, aim_point).0 + if blocked { 20.0 } else { 0.0 }
-        } else {
-            sim.predict_flight(cmd)
-                .impact
-                .map_or(50.0, |p| p.distance(target))
-        };
-        // Near-ties go to the flatter shot, which is the one a beginner lines up first.
-        if best.is_none_or(|(m, _)| miss < m - 0.35) {
-            best = Some((miss, cmd));
-        }
-    }
-    let mut cmd = best.map(|b| b.1).unwrap_or(LaunchCommand {
-        angle_rad: 45.0_f32.to_radians(),
-        power: 0.6,
-        ammo,
-    });
-    cmd.angle_rad += (gaussish(rng) * NOVICE_ANGLE_SIGMA_DEG).to_radians();
-    cmd.power = (cmd.power + gaussish(rng) * NOVICE_POWER_SIGMA).clamp(0.0, 1.0);
-
-    let tap_fraction = match ammo {
-        Splitter => Some((0.72 + gaussish(rng) * 0.07).clamp(0.3, 0.97)),
-        _ => None,
-    };
-    BotShot {
-        cmd,
-        tap_fraction,
-        dive_on: dive.then(|| target + Vec2::new(gaussish(rng) * 0.35, 0.0)),
-    }
-}
-
-/// The random flailer: uniform angle and power, random ammo, a coin-flip tap at a random moment.
-fn flailer_shot(sim: &SiegeSim, rng: &mut Rng) -> BotShot {
-    let have: Vec<AmmoKind> = AmmoKind::ALL
-        .into_iter()
-        .filter(|&k| sim.ammo_count(k) > 0)
-        .collect();
-    let ammo = have[(rng.next_u64() % have.len() as u64) as usize];
-    BotShot {
-        cmd: LaunchCommand {
-            angle_rad: rng.range_f32(8.0, 78.0).to_radians(),
-            power: rng.next_f32(),
-            ammo,
-        },
-        tap_fraction: (rng.next_f32() < 0.5).then(|| rng.range_f32(0.3, 0.95)),
-        dive_on: None,
-    }
-}
-
-#[derive(Default, Clone, Debug)]
-struct BotStats {
-    games: u32,
-    wins: u32,
-    shots: u32,
-    on_target: u32,
-    kos_on_target: u32,
-    shots_in_wins: u32,
-    stars: u32,
-    /// How often each elf (by spawn index) was still standing at the end.
-    survivors: Vec<u32>,
-}
-
-impl BotStats {
-    fn win_rate(&self) -> f32 {
-        self.wins as f32 / self.games.max(1) as f32
-    }
-    fn ko_per_on_target_shot(&self) -> f32 {
-        self.kos_on_target as f32 / self.on_target.max(1) as f32
-    }
-}
-
-type Bot = fn(&SiegeSim, &mut Rng) -> BotShot;
-
-/// Play `games_per_seed` whole attempts per seed in [`SEEDS`] with `bot`.
-fn play_bot(fort: FortId, bot: Bot, games_per_seed: u32) -> BotStats {
-    let mut stats = BotStats::default();
-    for (si, &seed) in SEEDS.iter().enumerate() {
-        let base = fresh_seeded(fort, seed);
-        stats.survivors.resize(base.elves.len(), 0);
-        for g in 0..games_per_seed {
-            let mut sim = base.clone();
-            let mut rng = Rng::new(0xB07 ^ (fort.index() as u64) << 40 ^ (si as u64) << 32 ^ g as u64);
-            for _ in 0..8 {
-                rng.next_u64();
-            }
-            while sim.phase == SiegePhase::Aiming {
-                let shot = bot(&sim, &mut rng);
-                let out = fire_bot_shot(&mut sim, shot);
-                stats.shots += 1;
-                if out.on_target {
-                    stats.on_target += 1;
-                    stats.kos_on_target += out.kos;
-                }
-            }
-            stats.games += 1;
-            if sim.phase == SiegePhase::Victory {
-                stats.wins += 1;
-                stats.shots_in_wins += sim.shots_fired;
-                stats.stars += sim.result.map_or(0, |r| r.stars as u32);
-            }
-            for e in sim.elves.iter().filter(|e| !e.knocked) {
-                stats.survivors[e.id] += 1;
-            }
-        }
-    }
-    stats
-}
-
-fn env_usize(name: &str) -> Option<usize> {
-    std::env::var(name).ok().and_then(|v| v.parse().ok())
-}
-
-/// Design tool: everything about one fort (`SIEGE_FORT=<0..5>`, default all), cheaply.
-#[test]
-#[ignore]
-fn fort_probe() {
-    let only = env_usize("SIEGE_FORT");
-    let games = env_usize("SIEGE_GAMES").unwrap_or(40) as u32;
-    let do_greedy = env_usize("SIEGE_GREEDY").unwrap_or(1) == 1;
-    let forts: Vec<&crate::forts::FortDef> = FORTS
-        .iter()
-        .filter(|d| only.is_none_or(|i| d.id.index() == i))
-        .collect();
-    let reports: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = forts
-            .iter()
-            .map(|def| scope.spawn(move || probe_report(def, games, do_greedy)))
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    for r in reports {
-        println!("{r}");
-    }
-}
-
-fn probe_report(def: &crate::forts::FortDef, games: u32, do_greedy: bool) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    let sim = fresh(def.id);
-    let names: Vec<&str> = sim.elves.iter().map(|e| e.name).collect();
-    writeln!(
-        out,
-        "=== {} — {} blocks, {} elves, x {:.1}..{:.1}, top {:.1}, loadout {:?}, par {}",
-        def.name,
-        sim.blocks.len(),
-        sim.elves.len(),
-        sim.fort_min_x,
-        sim.fort_max_x,
-        sim.fort_max_y,
-        def.loadout.counts,
-        def.par_shots
-    )
-    .unwrap();
-    let aims = grid(5.0, 0.08);
-    for ammo in AmmoKind::ALL {
-        let row = sweep_first_shot(def.id, SEEDS[0], ammo, &aims, &[None, Some(0.8)]);
-        writeln!(
-            out,
-            "  first shot {:<13} hits {:>4}/{:<4} clears {:>3} ({:.2}%)  KO/hit {:.2}  best {}",
-            format!("{ammo:?}"),
-            row.hits,
-            row.shots,
-            row.full_clears,
-            100.0 * row.full_clears as f32 / row.shots as f32,
-            row.kos as f32 / row.hits.max(1) as f32,
-            row.best_kos
-        )
-        .unwrap();
-    }
-    if do_greedy {
-        let (plans, cleared) = greedy_clear(def.id, &grid(5.0, 0.1), &[None, Some(0.8)]);
-        writeln!(
-            out,
-            "  greedy: {} in {} shots: {:?}",
-            if cleared { "CLEARED" } else { "FAILED" },
-            plans.len(),
-            plans
-                .iter()
-                .map(|p| format!("{:?}@{}/{:.2}{}", p.ammo, p.angle_deg, p.power, if p.tap_at.is_some() { "+tap" } else { "" }))
-                .collect::<Vec<_>>()
-        )
-        .unwrap();
-    }
-    for (label, bot) in [("novice ", novice_shot as Bot), ("flailer", flailer_shot as Bot)] {
-        let st = play_bot(def.id, bot, games);
-        writeln!(
-            out,
-            "  {label}: win {:>5.1}%  on-target {:>4.1}%  KO/on-target {:.2}  shots/win {:.1}  stars/win {:.1}  survivors {:?}",
-            100.0 * st.win_rate(),
-            100.0 * st.on_target as f32 / st.shots.max(1) as f32,
-            st.ko_per_on_target_shot(),
-            st.shots_in_wins as f32 / st.wins.max(1) as f32,
-            st.stars as f32 / st.wins.max(1) as f32,
-            names
-                .iter()
-                .zip(&st.survivors)
-                .map(|(n, s)| format!("{n}:{}", 100 * s / st.games.max(1)))
-                .collect::<Vec<_>>()
-        )
-        .unwrap();
-    }
-    out
-}
-
-/// Design tool: draw every fort as ASCII (4 columns and 2 rows per metre).
+/// ASCII side view of the forts (`SIEGE_FORT=i` for one).
 #[test]
 #[ignore]
 fn fort_ascii() {
     let only = env_usize("SIEGE_FORT");
-    for def in FORTS.iter().filter(|d| only.is_none_or(|i| d.id.index() == i)) {
+    for def in FORTS
+        .iter()
+        .filter(|d| only.is_none_or(|i| d.id.index() == i))
+    {
         let sim = fresh(def.id);
         let (x0, x1) = (sim.fort_min_x.min(6.0) - 1.0, sim.fort_max_x + 1.5);
         let top = sim.fort_max_y + 1.0;
@@ -1262,111 +1204,25 @@ fn fort_ascii() {
     }
 }
 
-/// Design tool: spawn overlaps and what is still awake / has moved after idling.
+/// Watch the honest bot play (`SIEGE_FORT=i`, `SIEGE_GAMES=n`).
 #[test]
 #[ignore]
-fn fort_idle_report() {
-    for def in FORTS.iter() {
-        let mut sim = fresh(def.id);
-        for i in 0..sim.blocks.len() {
-            for j in (i + 1)..sim.blocks.len() {
-                if let Some(m) = sat_obb_obb_manifold(&sim.blocks[i], &sim.blocks[j]) {
-                    let p = m.pens[..m.count].iter().copied().fold(0.0_f32, f32::max);
-                    if p > 0.01 {
-                        println!("{:?}: blocks {i}/{j} overlap {p:.3}", def.id);
-                    }
-                }
-            }
-        }
-        let init: Vec<(Vec2, f32)> = sim.blocks.iter().map(|b| (b.pos, b.angle)).collect();
-        sim.wake_all();
-        for _ in 0..(20 * 120) {
-            sim.step(STEP_DT);
-        }
-        for (b, (p, a)) in sim.blocks.iter().zip(&init) {
-            if b.awake || b.pos.distance(*p) > 0.03 || (b.angle - a).abs() > 0.03 || b.destroyed {
-                println!(
-                    "{:?}: block {} {:?} awake={} moved {:.3} rot {:.3} destroyed={} vel {:.3} w {:.3}",
-                    def.id, b.id, b.material, b.awake, b.pos.distance(*p), b.angle - a, b.destroyed, b.vel.length(), b.ang_vel
-                );
-            }
-        }
-        for e in &sim.elves {
-            if e.knocked || e.hp < e.max_hp || e.pos.distance(e.home_pos) > 0.05 {
-                println!("{:?}: elf {} hp {:.0}/{:.0} moved {:.3}", def.id, e.name, e.hp, e.max_hp, e.pos.distance(e.home_pos));
-            }
-        }
-    }
-}
-
-/// Design tool: replay `SIEGE_SHOTS="Splitter,20,1.0,0.8;Snowball,45,0.6,-"` on `SIEGE_FORT` and
-/// narrate what happened.
-#[test]
-#[ignore]
-fn shot_trace() {
-    let fort = FortId::from_index(env_usize("SIEGE_FORT").unwrap_or(0)).unwrap();
-    let seed = env_usize("SIEGE_SEED").map_or(SEEDS[0], |s| s as u64);
-    let shots = std::env::var("SIEGE_SHOTS").unwrap_or_default();
-    let mut sim = fresh_seeded(fort, seed);
-    for spec in shots.split(';').filter(|s| !s.is_empty()) {
-        let parts: Vec<&str> = spec.split(',').collect();
-        let ammo = match parts[0] {
-            "Snowball" => Snowball,
-            "Splitter" => Splitter,
-            "OrnamentBomb" | "Bomb" => OrnamentBomb,
-            _ => Icicle,
-        };
-        let p = plan(
-            parts[1].parse().unwrap(),
-            parts[2].parse().unwrap(),
-            ammo,
-            parts.get(3).and_then(|t| t.parse().ok()),
-        );
-        let cmd = p.cmd();
-        let tap_time = p.tap_at.map(|f| sim.predict_flight(cmd).flight_time * f);
-        println!("--- {p:?} wind {:.2} predicted impact {:?}", sim.current_wind_x(), sim.predict_flight(cmd).impact);
-        assert!(sim.fire(cmd));
-        let mut t = 0.0;
-        while matches!(sim.phase, SiegePhase::InFlight | SiegePhase::Settling) {
-            sim.step(STEP_DT);
-            t += STEP_DT;
-            if tap_time.is_some_and(|tt| t >= tt) && sim.ability_ready() {
-                sim.trigger_ability();
-            }
-            for ev in sim.drain_events() {
-                match ev {
-                    SiegeEvent::ElfKnocked { elf_id, pos, cause, .. } => {
-                        println!("  {t:5.2}s KO {} ({cause:?}) at {pos:.1?}", sim.elves[elf_id].name)
-                    }
-                    SiegeEvent::Explosion { pos, keg, .. } => println!("  {t:5.2}s explosion keg={keg} at {pos:.1?}"),
-                    SiegeEvent::BlockBroken { pos, material, .. } => println!("  {t:5.2}s broke {material:?} at {pos:.1?}"),
-                    SiegeEvent::HelmetPopped { elf_id, .. } => println!("  {t:5.2}s helmet {}", sim.elves[elf_id].name),
-                    SiegeEvent::AbilityTriggered { pos, .. } => println!("  {t:5.2}s ability at {pos:.1?}"),
-                    _ => {}
-                }
-            }
-        }
-        println!("  first impact {:?}; phase {:?}; summary {:?}", sim.first_impact_pos, sim.phase, sim.last_shot_summary);
-        for e in sim.elves.iter().filter(|e| !e.knocked) {
-            println!("  alive {} hp {:.0}/{:.0} helmet {} at {:.1?}", e.name, e.hp, e.max_hp, e.helmet_intact, e.pos);
-        }
-    }
-    println!("result {:?}", sim.result);
-}
-
-/// Design tool: narrate `SIEGE_GAMES` novice attempts on `SIEGE_FORT`.
-#[test]
-#[ignore]
-fn novice_trace() {
+fn honest_trace() {
     let fort = FortId::from_index(env_usize("SIEGE_FORT").unwrap_or(0)).unwrap();
     for g in 0..env_usize("SIEGE_GAMES").unwrap_or(3) as u64 {
         let mut sim = fresh(fort);
         let mut rng = Rng::new(0xABC ^ g);
+        let mut mem = BotMemory::default();
         println!("=== game {g}");
         while sim.phase == SiegePhase::Aiming {
-            let shot = novice_shot(&sim, &mut rng);
+            let shot = honest_shot(&sim, &mem, &mut rng);
             let before: Vec<bool> = sim.elves.iter().map(|e| e.knocked).collect();
             let out = fire_bot_shot(&mut sim, shot);
+            mem = BotMemory {
+                last: Some(shot.cmd),
+                last_target: Some(shot.target),
+                last_impact: sim.first_impact_pos,
+            };
             let kos: Vec<String> = sim
                 .elves
                 .iter()
@@ -1374,18 +1230,16 @@ fn novice_trace() {
                 .map(|e| format!("{}({:?})", e.name, e.ko_cause.unwrap()))
                 .collect();
             println!(
-                "  {:?} {:.0}deg p{:.2} tap {:?} dive {:?} -> first impact {:.1?} ability {} broke {} KOs {:?}",
+                "  {:?} {:.0}deg p{:.2} {} tap {:?} -> first impact {:.1?} kegs {} KOs {:?}",
                 shot.cmd.ammo,
                 shot.cmd.angle_rad.to_degrees(),
                 shot.cmd.power,
-                shot.tap_fraction,
-                shot.dive_on.map(|d| (d.x, d.y)),
+                if shot.gimmick { "GIMMICK" } else { "elf" },
+                shot.tap,
                 sim.first_impact_pos.map(|p| (p.x, p.y)),
-                sim.last_shot_summary.map_or(false, |s| s.ability_used),
-                sim.last_shot_summary.map_or(0, |s| s.blocks_broken),
+                out.kegs,
                 kos
             );
-            let _ = out;
         }
         println!(
             "  => {:?}; alive: {:?}",

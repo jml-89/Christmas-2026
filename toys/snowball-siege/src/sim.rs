@@ -16,8 +16,8 @@ use engine::sim::Rng;
 use glam::Vec2;
 
 pub use crate::ammo::{
-    AMMO_KINDS, Ability, AmmoKind, AmmoSpec, BOMB_BLAST, BlastSpec, KEG_BLAST, Loadout,
-    SPLITTER_FRAGMENT, launch_speed,
+    AMMO_KINDS, Ability, AmmoKind, AmmoSpec, BOMB_BLAST, BlastSpec, DIVE_SHATTER,
+    DIVE_SHATTER_SPEED, KEG_BLAST, Loadout, SPLITTER_FRAGMENT, launch_speed,
 };
 use crate::forts::{BlockMaterial, BlockSpec, ElfKind, FortId, Mount};
 use crate::scoring::DAMAGE_SLOTS;
@@ -73,10 +73,20 @@ pub const MIN_ELF_HIT_SPEED: f32 = 1.5;
 pub const SAFE_LANDING_SPEED: f32 = 5.0;
 /// Tilt (radians from upright) beyond which an elf has lost its footing and counts as lying down.
 pub const ELF_LYING_ANGLE: f32 = 0.48;
-/// A living elf lying down (and not pinned) starts clambering back up after this long.
-pub const GET_UP_DELAY: f32 = 0.6;
-/// A living elf pinned on its side under rubble for this long is knocked out (crushed).
-pub const PINNED_KO_TIME: f32 = 1.5;
+/// "Knocked down = out": a living elf that has been lying (tilted past [`ELF_LYING_ANGLE`]) and
+/// slow for this long is knocked out. The one exception is a captain's helmet (see
+/// [`HELMET_SAVE_TIME`]).
+pub const KNOCKDOWN_KO_TIME: f32 = 0.4;
+/// A living elf with at least [`PIN_MIN_MASS`] of blocks resting on it for this long is crushed.
+pub const PINNED_KO_TIME: f32 = 0.6;
+/// A captain whose helmet is still on when he is floored loses the helmet instead and clambers
+/// back up; a helmet popped by a hit likewise saves him from a knock-down for this long after.
+pub const HELMET_SAVE_TIME: f32 = 3.0;
+/// A saved captain who cannot get back on his feet within this long (wedged, buried) is out.
+pub const GET_UP_LIMIT: f32 = 2.5;
+/// An elf that comes to rest this far (m) or more below where it last stood has fallen off its
+/// perch and is out, however gently the rubble let it down.
+pub const PERCH_FALL_KO: f32 = 1.5;
 /// Blocks lying on a downed elf must weigh at least this much in total to pin it.
 pub const PIN_MIN_MASS: f32 = 2.0;
 /// Fall damage is `(landing speed - FALL_DMG_BASE_SPEED) * FALL_DMG_PER_MPS` above the safe speed.
@@ -105,15 +115,53 @@ const SHATTER_SHOVE: f32 = 0.35;
 const STATIC_MASS: f32 = 1.0e4;
 /// A hung block lets go once its anchor has moved this far from where it was built.
 const ANCHOR_SLACK: f32 = 0.22;
+/// ...after this short beat.
+pub const HUNG_RELEASE_DELAY: f32 = 0.3;
 /// Share of a blast's damage / shove that gets through Bedrock or Fruitcake Stone cover (applies
 /// to elves and to blocks alike).
 pub const BLAST_COVER_DAMAGE: f32 = 0.3;
 pub const BLAST_COVER_SHOVE: f32 = 0.45;
 
 /// The shot resolves once everything has been calm for this long...
-const SETTLE_QUIET_TIME: f32 = 0.6;
-/// ...or nothing noteworthy (impact, break, blast, KO) has happened for this long...
-const SETTLE_STALL_TIME: f32 = 5.0;
+const SETTLE_QUIET_TIME: f32 = 0.5;
+/// ...or nothing noteworthy (impact, break, blast, KO, anything moving at more than a crawl)
+/// has happened for this long...
+const SETTLE_STALL_TIME: f32 = 1.2;
+/// ...(the last shot of the loadout waits longer: its resolution is final)...
+const SETTLE_STALL_TIME_LAST_SHOT: f32 = 3.0;
+/// ...though a stall never ends the shot while a living elf is still off its feet or in the air,
+/// until this much time has passed without anything noteworthy.
+const SETTLE_STALL_UNSTABLE: f32 = 4.0;
+/// A projectile that has hit something and then stayed slower than [`SPENT_SPEED`] for this long
+/// is spent: it stops where it is and no longer holds the shot open.
+/// A fast body is "significant motion" only once it has travelled this far (m) or turned this
+/// much (rad) since it last counted.
+const MOTION_MIN_TRAVEL: f32 = 0.07;
+/// Seconds after the last real event (impact, break, hit, knock-out, flight) for which motion
+/// alone may still hold the shot open.
+const MOTION_ONLY_LIMIT: f32 = 4.0;
+const MOTION_MIN_TURN: f32 = 0.12;
+const SPENT_TIME: f32 = 0.4;
+const SPENT_SPEED: f32 = 1.5;
+/// Below this speed a projectile that has already hit something no longer holds the shot open.
+const HARMLESS_SPEED: f32 = 2.0;
+/// Knocked-out elves only hold the shot open while tumbling faster than this.
+const KO_TUMBLE_SPEED: f32 = 2.5;
+/// A block slower than this (m/s and rad/s) counts as still (see `SiegeSim::is_calm`).
+const STILL_SPEED: f32 = 0.2;
+const STILL_SPIN: f32 = 0.3;
+/// An untapped Splitter bursts on impact into a fan this wide (rad between fragments), each
+/// fragment at least this fast.
+const IMPACT_BURST_FAN: f32 = 0.55;
+const IMPACT_BURST_MIN_SPEED: f32 = 6.5;
+/// A projectile hitting a hung block (a weight on a rope, an icicle) with at least this much
+/// momentum (kg·m/s) tears it loose.
+const HUNG_SNAP_MOMENTUM: f32 = 7.0;
+/// Support skin: an elf within this distance of a surface counts as standing on / touching it.
+const ELF_SKIN: f32 = 0.006;
+/// A body that goes back to sleep within this distance (m, and radians) of where it last slept
+/// snaps back to exactly that pose, so harmless nudges leave the fort bit-identical.
+const REST_SNAP: f32 = 0.012;
 /// ...or, as a last resort, this long after launch.
 const SHOT_HARD_CAP: f32 = 30.0;
 
@@ -258,6 +306,17 @@ pub struct LandingHint {
     pub flight_time: f32,
 }
 
+/// One highlighted gimmick block (see [`SiegeSim::gimmick_targets`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GimmickTarget {
+    /// Index into [`SiegeSim::blocks`].
+    pub block: usize,
+    /// Centre of the block.
+    pub pos: Vec2,
+    /// Half-size of its axis-aligned bounding box.
+    pub half_extents: Vec2,
+}
+
 /// Result of [`SiegeSim::predict_dive_landing`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiveLanding {
@@ -302,6 +361,10 @@ pub struct Projectile {
     pub ability_used: bool,
     pub age: f32,
     pierce_left: u8,
+    /// An untapped Splitter has just hit something: it bursts into its fragments this step.
+    burst_pending: bool,
+    /// A dived Icicle: shatters (a small burst) where its dive ends.
+    dived: bool,
     rest_timer: f32,
     /// (elf id, seconds left) — once-per-contact damage guard.
     recent_elf_hits: Vec<(usize, f32)>,
@@ -329,6 +392,8 @@ impl Projectile {
             ability_used: is_fragment,
             age: 0.0,
             pierce_left: spec.max_pierce,
+            burst_pending: false,
+            dived: false,
             rest_timer: 0.0,
             recent_elf_hits: Vec::new(),
         }
@@ -405,6 +470,16 @@ pub struct BlockBody {
     pub pinned: bool,
     /// Index of the block this one hangs from, and where that anchor was when the fort loaded.
     pub hung_from: Option<(usize, Vec2)>,
+    /// Pose in which it last slept (see `REST_SNAP`).
+    rest_pose: (Vec2, f32),
+    /// Seconds until a hung block whose anchor has gone lets go (`None`: still held).
+    release_in: Option<f32>,
+    /// Part of the fort's highlighted gimmick (see [`SiegeSim::gimmick_targets`]).
+    pub gimmick: bool,
+    /// Where it stood when the fort was built.
+    home: Vec2,
+    /// Pose at its last significant movement (see `SiegeSim::significant_motion`).
+    motion_ref: (Vec2, f32),
 }
 
 impl BlockBody {
@@ -422,7 +497,7 @@ impl BlockBody {
         let inertia = mass * (spec.w * spec.w + spec.h * spec.h) / 12.0;
         // Scale HP gently with cross-section so stout piers survive more than thin slats
         let area_scale = area.sqrt().clamp(0.75, 1.38);
-        let hp = props.base_hp * area_scale;
+        let hp = props.base_hp * area_scale * spec.hp_scale.max(0.01);
         Self {
             id,
             pos: Vec2::new(spec.x, spec.y),
@@ -433,11 +508,7 @@ impl BlockBody {
             material: spec.material,
             mass,
             inv_mass: if frozen { 0.0 } else { 1.0 / mass },
-            inv_inertia: if frozen {
-                0.0
-            } else {
-                1.0 / inertia.max(0.02)
-            },
+            inv_inertia: if frozen { 0.0 } else { 1.0 / inertia.max(0.02) },
             hp,
             max_hp: hp,
             destroyed: false,
@@ -452,6 +523,31 @@ impl BlockBody {
                 Mount::HungFrom(anchor) if pinned => Some((anchor, Vec2::ZERO)),
                 _ => None,
             },
+            rest_pose: (Vec2::new(spec.x, spec.y), spec.angle),
+            release_in: None,
+            gimmick: spec.gimmick,
+            home: Vec2::new(spec.x, spec.y),
+            motion_ref: (Vec2::new(spec.x, spec.y), spec.angle),
+        }
+    }
+
+    /// Fall asleep; if it has barely moved since it last slept, return to exactly that pose.
+    fn go_to_sleep(&mut self) {
+        self.vel = Vec2::ZERO;
+        self.ang_vel = 0.0;
+        self.awake = false;
+        self.settle_pose();
+    }
+
+    fn settle_pose(&mut self) {
+        let (rp, ra) = self.rest_pose;
+        if self.pos.distance_squared(rp) < REST_SNAP * REST_SNAP
+            && (self.angle - ra).abs() < REST_SNAP
+        {
+            self.pos = rp;
+            self.angle = ra;
+        } else {
+            self.rest_pose = (self.pos, self.angle);
         }
     }
 
@@ -488,6 +584,11 @@ impl BlockBody {
             self.awake = true;
             self.sleep_timer = 0.0;
         }
+    }
+
+    /// Slow enough to be put to sleep when the shot resolves.
+    fn is_still(&self) -> bool {
+        self.vel.length_squared() < STILL_SPEED * STILL_SPEED && self.ang_vel.abs() < STILL_SPIN
     }
 
     fn is_moving(&self) -> bool {
@@ -577,6 +678,15 @@ pub struct ElfTarget {
     /// Seconds a living elf has been lying down (drives getting back up).
     pub down_timer: f32,
     pub pinned_timer: f32,
+    /// A helmet-saved captain is clambering back to his feet.
+    pub getting_up: bool,
+    /// Seconds left of the grace a just-popped helmet gives against a knock-down.
+    pub helmet_save: f32,
+    /// Height (centre y) at which it last stood at rest (see [`PERCH_FALL_KO`]).
+    pub perch_y: f32,
+    /// Pose at its last significant movement (see `SiegeSim::significant_motion`).
+    motion_ref: (Vec2, f32),
+    rest_pose: (Vec2, f32),
     /// Per-`DamageSource` cooldowns.
     dmg_cooldown: [f32; DAMAGE_SLOTS],
     /// Most recent damage source and how long ago.
@@ -623,6 +733,11 @@ impl ElfTarget {
             idle_phase,
             down_timer: 0.0,
             pinned_timer: 0.0,
+            getting_up: false,
+            helmet_save: 0.0,
+            perch_y: p.y,
+            motion_ref: (p, 0.0),
+            rest_pose: (p, 0.0),
             dmg_cooldown: [0.0; DAMAGE_SLOTS],
             last_hit: None,
         }
@@ -632,6 +747,22 @@ impl ElfTarget {
     pub fn wake(&mut self) {
         self.awake = true;
         self.sleep_timer = 0.0;
+    }
+
+    /// Fall asleep; if it has barely moved since it last slept, return to exactly that pose.
+    fn go_to_sleep(&mut self) {
+        self.vel = Vec2::ZERO;
+        self.ang_vel = 0.0;
+        self.awake = false;
+        let (rp, ra) = self.rest_pose;
+        if self.pos.distance_squared(rp) < (REST_SNAP * 3.0) * (REST_SNAP * 3.0)
+            && (self.angle - ra).abs() < REST_SNAP
+        {
+            self.pos = rp;
+            self.angle = ra;
+        } else {
+            self.rest_pose = (self.pos, self.angle);
+        }
     }
 
     #[inline]
@@ -810,6 +941,18 @@ pub struct SiegeSim {
     pending_blasts: Vec<PendingBlast>,
     events: Vec<SiegeEvent>,
     rng: Rng,
+    /// The world is frozen between shots (see [`SiegeSim::world_held`]).
+    hold: bool,
+    /// Seconds since the last real event of the shot (see `MOTION_ONLY_LIMIT`).
+    event_timer: f32,
+}
+
+/// SplitMix64 finaliser: a full-avalanche 64-bit mixer (consecutive inputs give independent outputs).
+fn splitmix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 fn mix_seed(seed: u64, a: u64, b: u64) -> u64 {
@@ -852,6 +995,8 @@ impl SiegeSim {
             pending_blasts: Vec::new(),
             events: Vec::new(),
             rng: Rng::new(seed),
+            hold: false,
+            event_timer: 0.0,
         };
         sim.load_fort(FortId::GingerbreadGate);
         sim
@@ -871,6 +1016,7 @@ impl SiegeSim {
         self.quiet_timer = 0.0;
         self.shot_timer = 0.0;
         self.activity_timer = 0.0;
+        self.event_timer = 0.0;
         self.path_tick = 0;
         self.catapult_arm_anim = 0.0;
         self.last_shot = None;
@@ -884,6 +1030,7 @@ impl SiegeSim {
         self.shot_open = false;
         self.pending_blasts.clear();
         self.events.clear();
+        self.hold = false;
         self.rng = Rng::new(mix_seed(self.seed, fort.index() as u64, 0x5EED));
 
         let bp = fort.blueprint();
@@ -922,21 +1069,31 @@ impl SiegeSim {
             })
             .collect();
 
+        // The first wind of the attempt is announced like every later one.
         self.latch_wind();
-        self.events.clear();
     }
 
     /// The wind for shot number `shot_index` (0-based) of `fort` under `seed`. Pure.
+    ///
+    /// Forts with [`FortDef::wind_per_shot`](crate::forts::FortDef) `== false` have one wind for
+    /// the whole attempt (so the last shot's ghost trail stays a valid reference); the others draw
+    /// an independent, uniformly distributed value from the fort's range for every shot.
     pub fn wind_for_shot(seed: u64, fort: FortId, shot_index: u32) -> f32 {
         let def = fort.def();
         if (def.wind_max - def.wind_min).abs() < 1e-6 {
             return def.wind_min;
         }
-        let mut r = Rng::new(mix_seed(seed, fort.index() as u64, shot_index as u64));
-        for _ in 0..8 {
-            r.next_u64();
-        }
-        r.range_f32(def.wind_min, def.wind_max)
+        let idx = if def.wind_per_shot {
+            shot_index as u64
+        } else {
+            0
+        };
+        let h = splitmix64(
+            splitmix64(seed ^ splitmix64(fort.index() as u64 + 1)) ^ (idx + 0x57_494E_44),
+        );
+        // 24 high bits -> uniform in [0, 1).
+        let u = (h >> 40) as f32 / (1u64 << 24) as f32;
+        def.wind_min + u * (def.wind_max - def.wind_min)
     }
 
     fn latch_wind(&mut self) {
@@ -1003,6 +1160,21 @@ impl SiegeSim {
         }
     }
 
+    /// True between shots (after [`SiegeEvent::ShotResolved`] until the next [`SiegeSim::fire`],
+    /// and for good after [`SiegeEvent::OutOfAmmo`]): [`SiegeSim::step`] then moves nothing, so
+    /// an attempt's outcome depends only on the shots fired (not on time spent aiming) and no
+    /// knock-out or score change can happen after a shot has resolved. Not set after a victory
+    /// (the rubble keeps falling for the celebration) or before the first shot.
+    pub fn world_held(&self) -> bool {
+        self.hold
+    }
+
+    /// Override the between-shots freeze (tests and debugging: lets the world keep simulating
+    /// while aiming to check that everything really had come to rest).
+    pub fn set_world_hold(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
     /// Launch a shot. Refused (returns false, nothing changes) unless the sim is in
     /// [`SiegePhase::Aiming`] and the loadout still has a shot of `cmd.ammo`.
     pub fn fire(&mut self, cmd: LaunchCommand) -> bool {
@@ -1032,9 +1204,11 @@ impl SiegeSim {
         self.projectiles.clear();
         self.projectiles.push(Projectile::from_launch(cmd));
         self.phase = SiegePhase::InFlight;
+        self.hold = false;
         self.shot_timer = 0.0;
         self.quiet_timer = 0.0;
         self.activity_timer = 0.0;
+        self.event_timer = 0.0;
         self.catapult_arm_anim = 1.0;
         self.events
             .push(SiegeEvent::CatapultFired { ammo: cmd.ammo });
@@ -1057,41 +1231,22 @@ impl SiegeSim {
         let speed = vel.length();
         self.projectiles[idx].ability_used = true;
         match spec.ability {
-            Ability::Boost { mult, max_speed } => {
+            Ability::Boost {
+                mult,
+                min_speed,
+                max_speed,
+            } => {
                 if speed < 1e-3 {
                     return false;
                 }
-                let new_speed = (speed * mult).min(max_speed.max(speed));
+                let new_speed = (speed * mult).max(min_speed).min(max_speed.max(speed));
                 self.projectiles[idx].vel = vel * (new_speed / speed);
             }
             Ability::Split { count, fan_rad } => {
                 if count == 0 {
                     return false;
                 }
-                let heading = vel.y.atan2(vel.x);
-                let parent = self.projectiles[idx].clone();
-                let mid = (count as f32 - 1.0) * 0.5;
-                let mut fragments: Vec<Projectile> = (0..count)
-                    .map(|i| {
-                        let off = (i as f32 - mid) * fan_rad;
-                        let a = heading + off;
-                        let dir = Vec2::new(a.cos(), a.sin());
-                        let side = Vec2::new(-heading.sin(), heading.cos());
-                        let mut f = Projectile::with_spec(
-                            &SPLITTER_FRAGMENT,
-                            true,
-                            pos + side * ((i as f32 - mid) * 0.16),
-                            dir * speed,
-                        );
-                        f.age = parent.age;
-                        f.ang_vel = parent.ang_vel * 1.4;
-                        f
-                    })
-                    .collect();
-                // The middle fragment takes the parent's slot so it stays the primary projectile.
-                let mid_idx = (count as usize) / 2;
-                self.projectiles[idx] = fragments.swap_remove(mid_idx);
-                self.projectiles.extend(fragments);
+                self.split_projectile(idx, count, fan_rad, 0.0);
             }
             Ability::Detonate => {
                 let Some(blast) = spec.blast else {
@@ -1110,15 +1265,53 @@ impl SiegeSim {
                 min_speed,
             } => {
                 self.projectiles[idx].vel = dive_velocity(vel, angle_rad, min_speed);
+                self.projectiles[idx].dived = true;
             }
         }
         self.shot.ability_used = true;
         self.activity_timer = 0.0;
+        self.event_timer = 0.0;
         self.events.push(SiegeEvent::AbilityTriggered {
             ammo: spec.kind,
             pos,
         });
         true
+    }
+
+    /// Replace projectile `idx` by `count` fragments fanned `fan_rad` apart around its heading,
+    /// each at its speed (but at least `min_speed`).
+    fn split_projectile(&mut self, idx: usize, count: u8, fan_rad: f32, min_speed: f32) {
+        let parent = self.projectiles[idx].clone();
+        let (pos, vel) = (parent.pos, parent.vel);
+        let speed = vel.length().max(min_speed);
+        let heading = if vel.length_squared() > 1e-4 {
+            vel.y.atan2(vel.x)
+        } else {
+            std::f32::consts::FRAC_PI_2
+        };
+        let mid = (count as f32 - 1.0) * 0.5;
+        let mut fragments: Vec<Projectile> = (0..count)
+            .map(|i| {
+                let off = (i as f32 - mid) * fan_rad;
+                let a = heading + off;
+                let dir = Vec2::new(a.cos(), a.sin());
+                let side = Vec2::new(-heading.sin(), heading.cos());
+                let mut f = Projectile::with_spec(
+                    &SPLITTER_FRAGMENT,
+                    true,
+                    pos + side * ((i as f32 - mid) * 0.16),
+                    dir * speed,
+                );
+                f.pos.y = f.pos.y.max(f.radius);
+                f.age = parent.age;
+                f.ang_vel = parent.ang_vel * 1.4;
+                f
+            })
+            .collect();
+        // The middle fragment takes the parent's slot so it stays the primary projectile.
+        let mid_idx = (count as usize) / 2;
+        self.projectiles[idx] = fragments.swap_remove(mid_idx);
+        self.projectiles.extend(fragments);
     }
 
     fn note_first_impact(&mut self, pos: Vec2) {
@@ -1127,6 +1320,7 @@ impl SiegeSim {
             self.last_impact_pos = Some(pos);
         }
         self.activity_timer = 0.0;
+        self.event_timer = 0.0;
     }
 
     fn add_score(&mut self, pts: u32, popup: Option<(Vec2, &'static str)>) {
@@ -1151,6 +1345,14 @@ impl SiegeSim {
             if e.knocked {
                 e.ko_time += dt;
             }
+        }
+
+        if self.hold {
+            // Between shots the world holds its breath: nothing moves, nothing is scored, and
+            // no gameplay timer runs (only the cosmetic ones above).
+            return;
+        }
+        for e in &mut self.elves {
             for cd in &mut e.dmg_cooldown {
                 *cd = (*cd - dt).max(0.0);
             }
@@ -1158,6 +1360,7 @@ impl SiegeSim {
                 *age += dt;
             }
         }
+        self.wake_unsupported_sleepers();
 
         let sub_dt = dt / (SUBSTEPS as f32);
         for _ in 0..SUBSTEPS {
@@ -1170,7 +1373,7 @@ impl SiegeSim {
             self.integrate_positions(sub_dt);
             self.update_sleep_states(sub_dt);
             self.cleanup_destroyed_blocks();
-            self.release_unanchored_blocks();
+            self.release_unanchored_blocks(sub_dt);
             self.record_flight_path();
         }
 
@@ -1192,15 +1395,18 @@ impl SiegeSim {
         }
     }
 
-    /// Living elves that were merely bowled over clamber back to their feet; elves pinned on their
-    /// side under rubble are crushed; elves hurled out of the world are out.
+    /// "Knocked down = out": a living elf left lying is knocked out after [`KNOCKDOWN_KO_TIME`]
+    /// (a captain's helmet buys exactly one reprieve), an elf that comes to rest well below its
+    /// perch is out, and so is one hurled out of the world.
     fn update_elf_recovery(&mut self, dt: f32) {
         let right_oob = self.fort_max_x + 16.0;
         let mut kos: Vec<(usize, KoCause)> = Vec::new();
+        let mut saves: Vec<usize> = Vec::new();
         for e in &mut self.elves {
             if e.knocked {
                 continue;
             }
+            e.helmet_save = (e.helmet_save - dt).max(0.0);
             if e.pos.x < -18.0 || e.pos.x > right_oob || e.pos.y < -2.0 {
                 kos.push((e.id, KoCause::Fall));
                 continue;
@@ -1209,35 +1415,154 @@ impl SiegeSim {
                 continue;
             }
             let slow = e.vel.length_squared() < 1.2 * 1.2 && e.ang_vel.abs() < 5.0;
-            if e.grounded && slow {
+            if slow {
                 // Keep the angle in (-pi, pi] so "which way is up" is well defined after tumbling.
                 e.angle = wrap_pi(e.angle);
             }
-            let lying = e.angle.abs() > 0.48;
-            if lying && e.grounded && slow {
+            // Bearing a real load (standing or lying) for a moment is fatal: crushed.
+            if e.pinned {
+                e.pinned_timer += dt;
+                if e.pinned_timer >= PINNED_KO_TIME {
+                    kos.push((e.id, KoCause::Crushed));
+                    continue;
+                }
+            } else {
+                e.pinned_timer = (e.pinned_timer - dt).max(0.0);
+            }
+            let lying = wrap_pi(e.angle).abs() > ELF_LYING_ANGLE;
+            if lying && slow {
                 e.down_timer += dt;
-                if e.pinned {
-                    e.pinned_timer += dt;
-                    if e.pinned_timer >= PINNED_KO_TIME {
-                        kos.push((e.id, KoCause::Crushed));
+                if !e.getting_up && e.down_timer >= KNOCKDOWN_KO_TIME {
+                    if e.helmet_intact || e.helmet_save > 0.0 {
+                        e.getting_up = true;
+                        e.helmet_save = 0.0;
+                        if e.helmet_intact {
+                            saves.push(e.id);
+                        }
+                    } else {
+                        let recent = e.last_hit.filter(|h| h.1 < 4.0).map(|h| h.0);
+                        let cause = match recent {
+                            _ if e.pinned => KoCause::Crushed,
+                            Some(src) => KoCause::from_source(src),
+                            None => KoCause::Fall,
+                        };
+                        kos.push((e.id, cause));
                     }
-                } else {
-                    e.pinned_timer = (e.pinned_timer - dt).max(0.0);
-                    if e.down_timer >= GET_UP_DELAY {
+                }
+                if e.getting_up {
+                    if e.down_timer >= GET_UP_LIMIT {
+                        kos.push((
+                            e.id,
+                            if e.pinned {
+                                KoCause::Crushed
+                            } else {
+                                KoCause::Fall
+                            },
+                        ));
+                    } else if e.grounded && !e.pinned {
                         e.ang_vel = -e.angle.signum() * 3.4;
                     }
                 }
             } else if !lying {
                 e.down_timer = 0.0;
-                e.pinned_timer = 0.0;
+                e.getting_up = false;
+                if e.grounded && slow {
+                    if e.perch_y - e.pos.y >= PERCH_FALL_KO {
+                        kos.push((e.id, KoCause::Fall));
+                    } else {
+                        e.perch_y = e.pos.y;
+                    }
+                }
             }
+        }
+        for id in saves {
+            let e = &mut self.elves[id];
+            e.helmet_intact = false;
+            let pos = e.head_world_pos();
+            self.shot.helmets_popped += 1;
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+            self.events
+                .push(SiegeEvent::HelmetPopped { elf_id: id, pos });
+            self.add_score(HELMET_POP_POINTS, Some((pos, "HELMET OFF!")));
         }
         for (id, cause) in kos {
             self.knock_out(id, cause);
         }
     }
 
+    /// Sleeping bodies are not simulated, so make sure none is left hanging in the air when its
+    /// support has crept or been taken away without a noticeable shove: a sleeping elf with
+    /// nothing under it wakes up (and falls).
+    fn wake_unsupported_sleepers(&mut self) {
+        for i in 0..self.elves.len() {
+            if self.elves[i].awake {
+                continue;
+            }
+            let e = &self.elves[i];
+            let (foot, head) = e.capsule_endpoints();
+            let reach = e.radius + 0.03;
+            let low = if foot.y <= head.y { foot } else { head };
+            let supported = foot.y < reach
+                || head.y < reach
+                || self.blocks.iter().any(|b| {
+                    if b.destroyed {
+                        return false;
+                    }
+                    let (bmin, bmax) = b.aabb();
+                    if bmax.x < low.x - reach
+                        || bmin.x > low.x + reach
+                        || bmax.y < low.y - reach
+                        || bmin.y > low.y + reach
+                    {
+                        return false;
+                    }
+                    [foot, head]
+                        .iter()
+                        .any(|&c| circle_vs_obb(c, reach, b).is_some_and(|(n, _, _)| n.y < -0.3))
+                });
+            if !supported {
+                self.elves[i].wake();
+            }
+        }
+        // A spent projectile whose resting place has gone falls again.
+        for p in &mut self.projectiles {
+            if !p.active || !p.resting || p.pos.y <= p.radius + 0.05 {
+                continue;
+            }
+            let reach = p.radius + 0.06;
+            let held = self
+                .blocks
+                .iter()
+                .any(|b| !b.destroyed && circle_vs_obb(p.pos, reach, b).is_some());
+            if !held {
+                p.resting = false;
+                p.rest_timer = 0.0;
+            }
+        }
+    }
+
     fn update_projectile_lifecycle(&mut self, dt: f32) {
+        // An untapped Splitter is not a dud: it bursts into its fragments on its first impact.
+        while let Some(idx) = self
+            .projectiles
+            .iter()
+            .position(|p| p.active && p.burst_pending)
+        {
+            self.projectiles[idx].burst_pending = false;
+            if let Ability::Split { count, .. } = self.projectiles[idx].spec().ability
+                && count > 0
+            {
+                let pos = self.projectiles[idx].pos;
+                self.split_projectile(idx, count, IMPACT_BURST_FAN, IMPACT_BURST_MIN_SPEED);
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                self.events.push(SiegeEvent::AbilityTriggered {
+                    ammo: AmmoKind::Splitter,
+                    pos,
+                });
+            }
+        }
         let right_oob = self.fort_max_x + 14.0;
         let mut blasts: Vec<PendingBlast> = Vec::new();
         for p in &mut self.projectiles {
@@ -1251,6 +1576,18 @@ impl SiegeSim {
 
             let spec = p.spec();
             let oob = p.pos.x > right_oob || p.pos.x < -16.5 || p.pos.y < -3.0;
+            // A dive ends in a shatter: once the diving Icicle has been stopped (by the floor of
+            // the bunker it has just opened, usually) it bursts into shards that catch whoever
+            // is standing next to it. Rock and stone still shield, as from any blast.
+            if p.dived && p.impacted && p.vel.length() < DIVE_SHATTER_SPEED {
+                blasts.push(PendingBlast {
+                    pos: Vec2::new(p.pos.x, p.pos.y.max(p.radius)),
+                    spec: DIVE_SHATTER,
+                    keg: false,
+                });
+                p.active = false;
+                continue;
+            }
             if oob || p.age > 9.0 {
                 // A bomb is never silently wasted: it goes off where it left play.
                 if let Some(blast) = spec.blast {
@@ -1266,9 +1603,9 @@ impl SiegeSim {
             if p.resting {
                 continue;
             }
-            if p.impacted && p.vel.length_squared() < 0.38 * 0.38 {
+            if p.impacted && p.vel.length_squared() < SPENT_SPEED * SPENT_SPEED {
                 p.rest_timer += dt;
-                if p.rest_timer > 0.2 {
+                if p.rest_timer > SPENT_TIME {
                     if let Some(blast) = spec.blast {
                         // Dud guard: a bomb that somehow came to rest still explodes.
                         blasts.push(PendingBlast {
@@ -1297,21 +1634,74 @@ impl SiegeSim {
         if self
             .blocks
             .iter()
-            .any(|b| !b.destroyed && b.fuse_timer.is_some())
+            .any(|b| !b.destroyed && (b.fuse_timer.is_some() || b.release_in.is_some()))
         {
             return false;
         }
+        // Calm means *still*, not merely slow: a stack in the slow first phase of toppling
+        // doubles its speed several times within the quiet period and so never passes for calm.
         let blocks_calm = self
             .blocks
             .iter()
             .filter(|b| !b.destroyed && b.awake)
-            .all(|b| b.vel.length() + b.ang_vel.abs() * 0.35 < 0.30);
-        let elves_calm = self.elves.iter().filter(|e| e.awake).all(|e| {
-            e.vel.length() + e.ang_vel.abs() * 0.22 < 0.32
-                && e.grounded
-                && (e.knocked || e.angle.abs() <= 0.48)
-        });
-        blocks_calm && elves_calm
+            .all(BlockBody::is_still);
+        blocks_calm && self.elves_stable(0.32)
+    }
+
+    /// Every living elf that is awake is on its feet, supported and slower than `max_speed`
+    /// (knocked-out elves only need to have stopped tumbling).
+    fn elves_stable(&self, max_speed: f32) -> bool {
+        self.elves.iter().filter(|e| e.awake).all(|e| {
+            let speed = e.vel.length() + e.ang_vel.abs() * 0.22;
+            if e.knocked {
+                speed < KO_TUMBLE_SPEED
+            } else {
+                speed < max_speed && e.grounded && e.angle.abs() <= ELF_LYING_ANGLE
+            }
+        })
+    }
+
+    /// Something is visibly still going on (a collapse in progress, an elf in the air or on its
+    /// back awaiting the count): keeps the stall timer from ending the shot.
+    fn significant_motion(&mut self) -> bool {
+        // A body counts only if it is fast *and* has actually gone somewhere since it last
+        // counted: a block wedged against something and twitching in place (a contact limit
+        // cycle) must not hold the shot open for ever.
+        fn travelled(reference: &mut (Vec2, f32), pos: Vec2, angle: f32) -> bool {
+            let moved = pos.distance(reference.0) > MOTION_MIN_TRAVEL
+                || (angle - reference.1).abs() > MOTION_MIN_TURN;
+            if moved {
+                *reference = (pos, angle);
+            }
+            moved
+        }
+        let mut any = false;
+        for b in &mut self.blocks {
+            if !b.destroyed
+                && b.awake
+                && b.vel.length() + b.ang_vel.abs() * 0.35 > 0.8
+                && travelled(&mut b.motion_ref, b.pos, b.angle)
+            {
+                any = true;
+            }
+        }
+        for e in &mut self.elves {
+            if !e.awake {
+                continue;
+            }
+            let speed = e.vel.length() + e.ang_vel.abs() * 0.22;
+            if e.knocked {
+                if speed > KO_TUMBLE_SPEED && travelled(&mut e.motion_ref, e.pos, e.angle) {
+                    any = true;
+                }
+            } else if e.angle.abs() > ELF_LYING_ANGLE && !e.getting_up {
+                // A living elf on its way down: its fate is still open.
+                any = true;
+            } else if speed > 1.0 && travelled(&mut e.motion_ref, e.pos, e.angle) {
+                any = true;
+            }
+        }
+        any
     }
 
     fn update_phase(&mut self, dt: f32) {
@@ -1329,22 +1719,61 @@ impl SiegeSim {
         self.shot_timer += dt;
         self.activity_timer += dt;
 
-        let flying = self.projectiles.iter().any(|p| p.active && !p.resting);
+        self.event_timer += dt;
+        let flying = self.projectile_live();
+        if flying {
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+        }
         if self.phase == SiegePhase::InFlight && !flying {
             self.phase = SiegePhase::Settling;
         }
         if self.phase != SiegePhase::Settling {
             return;
         }
+        // Motion alone (no impact, break, hit or knock-out) keeps the shot open only for so
+        // long: a body hopping on an edge for ever is not a collapse.
+        if self.significant_motion() && self.event_timer < MOTION_ONLY_LIMIT {
+            self.activity_timer = 0.0;
+        }
         if !flying && self.is_calm() {
             self.quiet_timer += dt;
         } else {
             self.quiet_timer = 0.0;
         }
-        let stalled = !flying && self.activity_timer > SETTLE_STALL_TIME;
+        let stall_time = if self.ammo_left.is_empty() {
+            SETTLE_STALL_TIME_LAST_SHOT
+        } else {
+            SETTLE_STALL_TIME
+        };
+        let stalled = !flying
+            && self.activity_timer > stall_time
+            && (self.elves_stable(1.0) || self.activity_timer > SETTLE_STALL_UNSTABLE);
         if self.quiet_timer >= SETTLE_QUIET_TIME || stalled || self.shot_timer > SHOT_HARD_CAP {
             self.resolve_shot();
         }
+    }
+
+    /// Whether block `idx` has something (ground, another block, an elf) within a few centimetres
+    /// beneath it.
+    fn block_is_supported(&self, idx: usize) -> bool {
+        const REACH: f32 = 0.04;
+        let b = &self.blocks[idx];
+        if b.is_frozen() || b.world_corners().iter().any(|c| c.y < REACH) {
+            return true;
+        }
+        let mut lowered = b.clone();
+        lowered.pos.y -= REACH;
+        self.blocks
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != idx && !o.destroyed && sat_obb_obb_manifold(&lowered, o).is_some())
+            || self.elves.iter().any(|e| {
+                let (foot, head) = e.capsule_endpoints();
+                [foot, head, e.pos]
+                    .iter()
+                    .any(|&c| circle_vs_obb(c, e.radius + REACH, &lowered).is_some())
+            })
     }
 
     fn close_shot(&mut self) {
@@ -1359,6 +1788,31 @@ impl SiegeSim {
     fn resolve_shot(&mut self) {
         self.projectiles.clear();
         self.close_shot();
+        // Freeze the world until the next shot: the outcome of an attempt depends only on the
+        // shots fired, never on how long the player spends aiming, and nothing is knocked out or
+        // scored between shots. Bodies still awake pick up where they left off on the next fire.
+        // Everything that has come to rest is put to sleep, all at once (bodies in a pile
+        // otherwise keep nudging each other awake), so the fort the player aims at is exactly the
+        // fort the next shot meets.
+        self.hold = true;
+        for i in 0..self.blocks.len() {
+            let b = &self.blocks[i];
+            // (A block caught momentarily still in mid-air stays awake and falls on next fire.)
+            if !b.destroyed
+                && b.awake
+                && b.fuse_timer.is_none()
+                && b.is_still()
+                && self.block_is_supported(i)
+            {
+                self.blocks[i].go_to_sleep();
+            }
+        }
+        for e in &mut self.elves {
+            let still = e.vel.length() + e.ang_vel.abs() * 0.22 < 0.32;
+            if e.awake && still && (e.knocked || (e.grounded && e.angle.abs() < ELF_LYING_ANGLE)) {
+                e.go_to_sleep();
+            }
+        }
         if self.ammo_left.is_empty() {
             self.phase = SiegePhase::OutOfAmmo;
             let result = self.make_result(false, 0);
@@ -1486,6 +1940,7 @@ impl SiegeSim {
             let src = DamageSource::Blast { keg: blast.keg };
             self.last_impact_pos = Some(origin);
             self.activity_timer = 0.0;
+            self.event_timer = 0.0;
             self.events.push(SiegeEvent::Explosion {
                 pos: origin,
                 radius,
@@ -1540,10 +1995,8 @@ impl SiegeSim {
                         * shove_scale
                         * (1.0 / b.mass.sqrt().max(0.6));
                 }
-                let dmg = blast.spec.block_dmg
-                    * falloff
-                    * dmg_scale
-                    * b.material.props().blast_dmg_mult;
+                let dmg =
+                    blast.spec.block_dmg * falloff * dmg_scale * b.material.props().blast_dmg_mult;
                 self.damage_block(idx, dmg, src);
             }
 
@@ -1642,6 +2095,7 @@ impl SiegeSim {
         let mut popped = None;
         if e.helmet_intact && src.helmet_blocks() && amount >= HELMET_POP_THRESHOLD {
             e.helmet_intact = false;
+            e.helmet_save = HELMET_SAVE_TIME;
             dmg = (amount - HELMET_ABSORB).max(0.0);
             popped = Some(e.head_world_pos());
         }
@@ -1651,6 +2105,7 @@ impl SiegeSim {
         if let Some(pos) = popped {
             self.shot.helmets_popped += 1;
             self.activity_timer = 0.0;
+            self.event_timer = 0.0;
             self.events.push(SiegeEvent::HelmetPopped { elf_id, pos });
             if hp > 0.0 {
                 // (A blow that goes straight through the helmet to a KO just pays the KO.)
@@ -1663,6 +2118,7 @@ impl SiegeSim {
         } else {
             if dmg >= HURT_EVENT_MIN && src != DamageSource::Crush {
                 self.activity_timer = 0.0;
+                self.event_timer = 0.0;
                 self.events.push(SiegeEvent::ElfHurt {
                     elf_id,
                     pos: head,
@@ -1699,6 +2155,7 @@ impl SiegeSim {
         }
         self.stats.best_multi_ko = self.stats.best_multi_ko.max(nth);
         self.activity_timer = 0.0;
+        self.event_timer = 0.0;
         self.events.push(SiegeEvent::ElfKnocked {
             elf_id,
             pos,
@@ -2069,6 +2526,7 @@ impl SiegeSim {
                 self.damage_block(c.body, dmg, DamageSource::BlockImpact);
                 if impact > 4.8 {
                     self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
                     self.events.push(SiegeEvent::BlockImpact {
                         pos: c.point,
                         intensity: (impact / 11.0).clamp(0.2, 0.9),
@@ -2105,6 +2563,7 @@ impl SiegeSim {
 
                 if impact > 3.4 {
                     self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
                     let mat = if pb.impact_dmg_mult >= pa.impact_dmg_mult {
                         self.blocks[c.b].material
                     } else {
@@ -2163,9 +2622,7 @@ impl SiegeSim {
             if b.vel.length_squared() < 0.012 && b.ang_vel.abs() < 0.06 {
                 b.sleep_timer += dt;
                 if b.sleep_timer > 0.65 {
-                    b.vel = Vec2::ZERO;
-                    b.ang_vel = 0.0;
-                    b.awake = false;
+                    b.go_to_sleep();
                 }
             } else if b.vel.length_squared() < 0.05 && b.ang_vel.abs() < 0.25 {
                 // Micro-rocking (a pillar chattering on its two contact points) only drains the
@@ -2182,13 +2639,11 @@ impl SiegeSim {
             }
             // Only sleep when grounded and nearly motionless. Living elves must be on their feet
             // (inside the balance zone): one lying down is either getting up or pinned.
-            let can_sleep = e.knocked || e.angle.abs() < 0.48;
+            let can_sleep = e.knocked || e.angle.abs() < ELF_LYING_ANGLE;
             if can_sleep && e.grounded && e.vel.length_squared() < 0.016 && e.ang_vel.abs() < 0.09 {
                 e.sleep_timer += dt;
                 if e.sleep_timer > 0.58 {
-                    e.vel = Vec2::ZERO;
-                    e.ang_vel = 0.0;
-                    e.awake = false;
+                    e.go_to_sleep();
                 }
             } else {
                 e.sleep_timer = 0.0;
@@ -2272,6 +2727,21 @@ impl SiegeSim {
                 continue;
             }
             let hit_speed = -vn;
+            if let Some((anchor, _)) = self.blocks[idx].hung_from
+                && hit_speed * proj.mass >= HUNG_SNAP_MOMENTUM
+            {
+                // A solid hit on the weight itself tears it off its rope (the rope goes too).
+                self.blocks[idx].release();
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                if let Some(a) = self.blocks.get_mut(anchor)
+                    && a.pinned
+                    && !a.is_static()
+                    && a.half.x <= 0.16
+                {
+                    a.hp = 0.0;
+                }
+            }
             let mass_scale = (proj.mass / proj.base_mass).clamp(0.55, 1.0);
             let dmg = hit_speed
                 * spec.block_dmg_per_mps
@@ -2341,6 +2811,7 @@ impl SiegeSim {
             }
             if hit_speed > 1.6 {
                 self.activity_timer = 0.0;
+                self.event_timer = 0.0;
                 self.events.push(SiegeEvent::BlockImpact {
                     pos: contact,
                     intensity: (hit_speed / 12.0).clamp(0.24, 1.0),
@@ -2392,6 +2863,7 @@ impl SiegeSim {
                     continue;
                 }
                 let hit_speed = -vn;
+                e.last_hit = Some((src, 0.0));
                 let re = contact - e.pos;
                 let rne = cross2(re, normal);
                 let denom = proj.inv_mass + ELF_INV_MASS + rne * rne * ELF_INV_INERTIA;
@@ -2414,6 +2886,15 @@ impl SiegeSim {
 
         for c in wake_centers {
             self.wake_region(c, 3.2);
+        }
+        if proj.active
+            && proj.impacted
+            && !proj.ability_used
+            && !proj.is_fragment
+            && matches!(spec.ability, Ability::Split { .. })
+        {
+            proj.ability_used = true;
+            proj.burst_pending = true;
         }
     }
 
@@ -2450,6 +2931,7 @@ impl SiegeSim {
             let mut down_crush_j = 0.0_f32;
             // Total mass of the blocks resting on top of this elf (light rubble does not pin).
             let mut pin_mass = 0.0_f32;
+            let mut on_snow = false;
 
             // 1. 2-Point Capsule (foot & head spheres) vs Snow Ground (`y = 0.0`)
             // Solving both endpoints makes toppled elves tumble & settle flat on their backs/bellies!
@@ -2473,6 +2955,7 @@ impl SiegeSim {
                 if end_idx == 0 || self.elves[i].angle.abs() > 0.9 {
                     self.elves[i].grounded = true;
                 }
+                on_snow = true;
 
                 if vn < 0.0 {
                     let impact = -vn;
@@ -2509,19 +2992,55 @@ impl SiegeSim {
                 let (foot, head) = self.elves[i].capsule_endpoints();
                 let mid = self.elves[i].pos;
                 let samples = [foot, mid, head];
+                {
+                    // Cheap reject (the capsule's bounding circle against the block's).
+                    let b = &self.blocks[b_idx];
+                    let reach = b.half.x + b.half.y + erad + 0.45;
+                    if (b.pos - mid).length_squared() > reach * reach {
+                        continue;
+                    }
+                }
+                let mut counted_pin = false;
 
                 for (s_idx, &sample_center) in samples.iter().enumerate() {
-                    let Some((normal, pen, contact)) =
-                        circle_vs_obb(sample_center, erad, &self.blocks[b_idx])
+                    // A thin skin around the capsule counts as touching, so an elf resting
+                    // exactly on a surface is reliably "grounded" (and can fall asleep).
+                    let Some((normal, skin_pen, contact)) =
+                        circle_vs_obb(sample_center, erad + ELF_SKIN, &self.blocks[b_idx])
                     else {
                         continue;
                     };
+                    let pen = skin_pen - ELF_SKIN;
                     // `normal` points from elf sphere -> block
-                    self.elves[i].pos -= normal * (pen * 0.78);
+                    if self.elves[i].knocked
+                        && on_snow
+                        && (normal.y > 0.5
+                            || (self.elves[i].vel.length_squared() < 1.0
+                                && self.elves[i].angle.sin().abs() > 0.8))
+                    {
+                        // Rubble settles over a knocked-out elf lying flat on the snow instead
+                        // of see-sawing on it (or being squeezed back out of it) for ever:
+                        // buried, not a fulcrum.
+                        continue;
+                    }
+                    if pen > 0.0 {
+                        let mut push = normal * (pen * 0.78);
+                        if on_snow && push.y > 0.0 {
+                            // Never push an elf lying on the snow into the ground: the block
+                            // gives way instead (if it can move).
+                            let b = &mut self.blocks[b_idx];
+                            if b.awake && !b.is_frozen() {
+                                b.pos.y += push.y;
+                            }
+                            push.y = 0.0;
+                        }
+                        self.elves[i].pos -= push;
+                    }
 
                     if -normal.y > 0.55 {
                         self.elves[i].grounded = true;
-                    } else if normal.y > 0.5 {
+                    } else if normal.y > 0.5 && !counted_pin {
+                        counted_pin = true;
                         pin_mass += self.blocks[b_idx].mass;
                     }
 
@@ -2548,10 +3067,16 @@ impl SiegeSim {
                         } else {
                             0.0
                         };
-                        let denom = ELF_INV_MASS
-                            + rne * rne * ELF_INV_INERTIA
-                            + blk_inv_m
-                            + rnb * rnb * blk_inv_i;
+                        // An elf lying on the snow under a block cannot give way: the block
+                        // lands on it as on solid ground (and squeezes it, see "Crush" below).
+                        let braced = on_snow && normal.y > 0.5 && blk_awake;
+                        let (elf_inv_m, elf_inv_i) = if braced {
+                            (0.0, 0.0)
+                        } else {
+                            (ELF_INV_MASS, ELF_INV_INERTIA)
+                        };
+                        let denom =
+                            elf_inv_m + rne * rne * elf_inv_i + blk_inv_m + rnb * rnb * blk_inv_i;
                         let rest = if impact > 1.9 {
                             (props.restitution * 0.55).max(0.14)
                         } else {
@@ -2560,9 +3085,14 @@ impl SiegeSim {
                         let jn = -(1.0 + rest) * vn / denom.max(1e-5);
                         let j_vec = normal * jn;
 
-                        self.elves[i].apply_impulse(-j_vec, contact);
-                        if blk_awake {
-                            self.blocks[b_idx].apply_impulse(j_vec * 0.45, contact);
+                        if braced {
+                            self.blocks[b_idx].apply_impulse(j_vec, contact);
+                            up_support_j += jn;
+                        } else {
+                            self.elves[i].apply_impulse(-j_vec, contact);
+                            if blk_awake {
+                                self.blocks[b_idx].apply_impulse(j_vec * 0.45, contact);
+                            }
                         }
 
                         if -normal.y > 0.55 {
@@ -2628,6 +3158,19 @@ impl SiegeSim {
                                 dmg_queue.push((i, dmg, DamageSource::Fall));
                             }
                         }
+                    }
+                }
+            }
+
+            // Whatever the blocks did, no part of the elf ends up under the snow.
+            {
+                let (foot, head) = self.elves[i].capsule_endpoints();
+                let erad = self.elves[i].radius;
+                let low = foot.y.min(head.y);
+                if low < erad {
+                    self.elves[i].pos.y += erad - low;
+                    if self.elves[i].vel.y < 0.0 && low < erad - 0.02 {
+                        self.elves[i].vel.y = 0.0;
                     }
                 }
             }
@@ -2698,6 +3241,15 @@ impl SiegeSim {
             }
         }
 
+        // Elves shoving each other apart must not end up under the snow either.
+        for e in self.elves.iter_mut().filter(|e| e.awake) {
+            let (foot, head) = e.capsule_endpoints();
+            let low = foot.y.min(head.y);
+            if low < e.radius {
+                e.pos.y += e.radius - low;
+            }
+        }
+
         for (elf_id, pos) in wobble_events {
             self.events.push(SiegeEvent::ElfWobbled { elf_id, pos });
         }
@@ -2706,8 +3258,9 @@ impl SiegeSim {
         }
     }
 
-    /// Hung blocks drop once their anchor is destroyed or has been knocked out of place.
-    fn release_unanchored_blocks(&mut self) {
+    /// Hung blocks drop [`HUNG_RELEASE_DELAY`] after their anchor is destroyed or knocked out of
+    /// place (the beat lets whatever broke the anchor get out of the way first).
+    fn release_unanchored_blocks(&mut self, dt: f32) {
         for i in 0..self.blocks.len() {
             let Some((anchor, home)) = self.blocks[i].hung_from else {
                 continue;
@@ -2715,14 +3268,29 @@ impl SiegeSim {
             if self.blocks[i].destroyed {
                 continue;
             }
+            if let Some(t) = self.blocks[i].release_in {
+                let t = t - dt;
+                if t > 0.0 {
+                    self.blocks[i].release_in = Some(t);
+                    self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
+                    continue;
+                }
+                self.blocks[i].release_in = None;
+                self.blocks[i].release();
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                let (pos, half_x) = (self.blocks[i].pos, self.blocks[i].half.x);
+                self.wake_above(pos.x, pos.y, half_x);
+                continue;
+            }
             let lost = self.blocks.get(anchor).is_none_or(|a| {
                 a.destroyed || a.pos.distance_squared(home) > ANCHOR_SLACK * ANCHOR_SLACK
             });
             if lost {
-                self.blocks[i].release();
+                self.blocks[i].release_in = Some(HUNG_RELEASE_DELAY);
                 self.activity_timer = 0.0;
-                let (pos, half_x) = (self.blocks[i].pos, self.blocks[i].half.x);
-                self.wake_above(pos.x, pos.y, half_x);
+                self.event_timer = 0.0;
             }
         }
     }
@@ -2762,6 +3330,7 @@ impl SiegeSim {
         if !newly_broken.is_empty() {
             self.shot.blocks_broken += newly_broken.len() as u32;
             self.activity_timer = 0.0;
+            self.event_timer = 0.0;
             self.add_score(broken_points, None);
         }
 
@@ -2840,6 +3409,11 @@ impl SiegeSim {
                         fuse_timer: None,
                         pinned: false,
                         hung_from: None,
+                        rest_pose: (centroid, angle),
+                        release_in: None,
+                        gimmick: false,
+                        home: centroid,
+                        motion_ref: (centroid, 0.0),
                     });
                     spawned_shards += 1;
                 }
@@ -2975,6 +3549,33 @@ impl SiegeSim {
         })
     }
 
+    /// The fort's highlighted "hit this" targets that are still worth hitting: the blocks its
+    /// blueprint marks as the gimmick (kegs under the gate, the spire's top drum, the cave plug,
+    /// the hanging weights, the keg slide's chock, the bunker lids) that are intact and still in
+    /// place. The UI may outline them; the test bot's only fort knowledge is "aim here" (with
+    /// [`FortDef::gimmick_ammo`](crate::forts::FortDef) if the fort names one). Empty once the
+    /// trick has been sprung.
+    pub fn gimmick_targets(&self) -> Vec<GimmickTarget> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.gimmick
+                    && !b.destroyed
+                    && b.fuse_timer.is_none()
+                    && b.pos.distance_squared(b.home) < 0.3 * 0.3
+            })
+            .map(|(block, b)| {
+                let (min, max) = b.aabb();
+                GimmickTarget {
+                    block,
+                    pos: b.pos,
+                    half_extents: (max - min) * 0.5,
+                }
+            })
+            .collect()
+    }
+
     /// True while a shot is in progress but nothing meaningful is moving any more: no live
     /// projectile, no lit fuse or pending blast, and no block or living elf moving faster than a
     /// slow settle. The UI may fast-forward (or simply not hold the camera) while this is true;
@@ -2998,7 +3599,15 @@ impl SiegeSim {
 
     /// A projectile is still doing something (flying, bouncing, rolling fast).
     fn projectile_live(&self) -> bool {
-        self.projectiles.iter().any(|p| p.active && !p.resting)
+        self.projectiles.iter().any(|p| {
+            // A bomb is live until it has gone off; anything else stops mattering once it has
+            // hit something and slowed to a crawl (it is then merely rolling to a halt).
+            p.active
+                && !p.resting
+                && (p.spec().blast.is_some()
+                    || !p.impacted
+                    || p.vel.length_squared() >= HARMLESS_SPEED * HARMLESS_SPEED)
+        })
     }
 
     /// The aim guide for `cmd`: the predicted flight truncated to the fort's `preview_fraction`
@@ -3288,3 +3897,7 @@ mod tests;
 #[cfg(test)]
 #[path = "balance_tests.rs"]
 mod balance_tests;
+
+#[cfg(test)]
+#[path = "fuzz_tests.rs"]
+mod fuzz_tests;

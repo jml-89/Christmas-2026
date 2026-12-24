@@ -1,7 +1,7 @@
 //! Fort level data: one [`FortDef`] per fort (name, wind, loadout, par, challenge, preview fraction,
 //! intro line and blueprint builder), block materials and blueprints. Pure data, no physics.
 
-use crate::ammo::Loadout;
+use crate::ammo::{AmmoKind, Loadout};
 use crate::scoring::Challenge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +27,9 @@ pub struct FortDef {
     /// Negative = headwind (pushes shots short), positive = tailwind.
     pub wind_min: f32,
     pub wind_max: f32,
+    /// True: every shot draws its own wind from the range (announced before the player aims).
+    /// False: one wind for the whole attempt, so the last shot's ghost trail stays a valid guide.
+    pub wind_per_shot: bool,
     /// Explicit ammunition for the fort.
     pub loadout: Loadout,
     /// Clearing in this many shots or fewer earns the second star.
@@ -39,6 +42,10 @@ pub struct FortDef {
     /// 0 = the exact predicted first contact; otherwise the marker is snapped to a grid of this
     /// pitch (m) and should be drawn as a tick of this half-width.
     pub landing_spread: f32,
+    /// The ammo the fort's gimmick is meant for (`None`: anything works), and whether its tap
+    /// ability is part of the trick (the Icicle's dive on the last fort).
+    pub gimmick_ammo: Option<AmmoKind>,
+    pub gimmick_tap: bool,
     pub blueprint: fn() -> FortBlueprint,
 }
 
@@ -51,11 +58,14 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         intro: "Drag back to aim. Hit a keg: it sets off its neighbour and the gate comes down.",
         wind_min: 0.0,
         wind_max: 0.0,
-        loadout: Loadout::new(5, 0, 1, 0),
+        wind_per_shot: false,
+        loadout: Loadout::new(6, 0, 1, 0),
         par_shots: 3,
         challenge: Some(Challenge::KegChain(2)),
         preview_fraction: 1.0,
         landing_spread: 0.0,
+        gimmick_ammo: None,
+        gimmick_tap: false,
         blueprint: build_gingerbread_gate,
     },
     FortDef {
@@ -65,67 +75,82 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
         intro: "Tap a Splitter in flight to rake the balconies. Hit the spire high: it falls on the bunker.",
         wind_min: -0.6,
         wind_max: -0.25,
-        loadout: Loadout::new(3, 2, 1, 0),
+        wind_per_shot: false,
+        loadout: Loadout::new(4, 2, 2, 0),
         par_shots: 4,
         challenge: Some(Challenge::MultiKo(2)),
-        preview_fraction: 0.7,
+        preview_fraction: 0.85,
         landing_spread: 0.0,
+        gimmick_ammo: None,
+        gimmick_tap: false,
         blueprint: build_frosting_tower,
     },
     FortDef {
         id: FortId::MarshmallowBastion,
         name: "Marshmallow Bastion",
         subtitle: "Mid Range • Marshmallow-Plugged Cave • Tailwind",
-        intro: "Snowballs bounce off marshmallow and rock. Icicles punch straight through the plug.",
+        intro: "Snowballs bounce off marshmallow and rock. An Icicle punches through the plug into the keg behind it.",
         wind_min: 0.3,
         wind_max: 0.7,
-        loadout: Loadout::new(3, 0, 1, 2),
+        wind_per_shot: false,
+        loadout: Loadout::new(4, 0, 1, 3),
         par_shots: 3,
         challenge: Some(Challenge::NoBombs),
-        preview_fraction: 0.65,
+        preview_fraction: 0.8,
         landing_spread: 0.0,
+        gimmick_ammo: Some(AmmoKind::Icicle),
+        gimmick_tap: false,
         blueprint: build_marshmallow_bastion,
     },
     FortDef {
         id: FortId::CandyCitadel,
         name: "Candy Citadel",
         subtitle: "Mid Range • Clifftop Gallows • Headwind",
-        intro: "Helmets shrug off one hit. Cut the ice ropes and drop the weights on the captains.",
+        intro: "Helmets shrug off one hit. Hit a hanging weight or its ice rope: it drops on the captains.",
         wind_min: -0.9,
         wind_max: -0.4,
-        loadout: Loadout::new(4, 2, 1, 0),
+        wind_per_shot: true,
+        loadout: Loadout::new(3, 2, 1, 0),
         par_shots: 4,
         challenge: Some(Challenge::MultiKo(3)),
-        preview_fraction: 0.6,
+        preview_fraction: 0.8,
         landing_spread: 0.5,
+        gimmick_ammo: None,
+        gimmick_tap: false,
         blueprint: build_candy_citadel,
     },
     FortDef {
         id: FortId::GlacialFortress,
         name: "Glacial Fortress",
         subtitle: "Long Range • Keg Slide & Ice Hall • Shifting Tailwind",
-        intro: "Break the ice chock and the keg sleds into the vault. Shards shred ice pillars.",
+        intro: "Smash the big ice chock on the slide: the keg sleds down onto the vault. Shards shred ice.",
         wind_min: 0.45,
         wind_max: 1.1,
-        loadout: Loadout::new(2, 3, 0, 1),
+        wind_per_shot: true,
+        loadout: Loadout::new(3, 3, 0, 2),
         par_shots: 4,
         challenge: Some(Challenge::KegChain(2)),
-        preview_fraction: 0.55,
+        preview_fraction: 0.75,
         landing_spread: 0.5,
+        gimmick_ammo: None,
+        gimmick_tap: false,
         blueprint: build_glacial_fortress,
     },
     FortDef {
         id: FortId::KrampusKeep,
         name: "Krampus Keep",
         subtitle: "Long Range • Clifftop Keep & Stone Bunker • Alpine Gale",
-        intro: "The General's stone bunker soaks up bombs. Tap to dive an Icicle through its lid.",
+        intro: "The General's stone bunker soaks up bombs. Tap an Icicle above it: it dives straight down through the lid.",
         wind_min: -1.2,
         wind_max: -0.5,
-        loadout: Loadout::new(2, 2, 2, 3),
+        wind_per_shot: true,
+        loadout: Loadout::new(3, 2, 1, 3),
         par_shots: 5,
         challenge: Some(Challenge::ShotsAtMost(4)),
-        preview_fraction: 0.55,
+        preview_fraction: 0.75,
         landing_spread: 0.5,
+        gimmick_ammo: Some(AmmoKind::Icicle),
+        gimmick_tap: true,
         blueprint: build_krampus_keep,
     },
 ];
@@ -295,9 +320,9 @@ impl BlockMaterial {
                 static_friction: 0.52,
                 dynamic_friction: 0.40,
                 restitution: 0.14,
-                base_hp: 13.0,
+                base_hp: 22.0,
                 blast_dmg_mult: 2.10,
-                impact_dmg_mult: 1.60,
+                impact_dmg_mult: 2.60,
                 crush_threshold: 10.0,
                 fracturable: false,
                 break_score: 300,
@@ -350,6 +375,11 @@ pub struct BlockSpec {
     /// Rotation in radians (counter-clockwise); 0 for ordinary upright masonry.
     pub angle: f32,
     pub mount: Mount,
+    /// Multiplier on the material's hit points (thick glacier ice for slides and the like).
+    pub hp_scale: f32,
+    /// Part of the fort's signature trick (see `SiegeSim::gimmick_targets`): the thing the
+    /// briefing tells the player to hit, which the UI may highlight.
+    pub gimmick: bool,
 }
 
 impl BlockSpec {
@@ -362,6 +392,8 @@ impl BlockSpec {
             material,
             angle: 0.0,
             mount: Mount::Free,
+            hp_scale: 1.0,
+            gimmick: false,
         }
     }
 
@@ -372,6 +404,18 @@ impl BlockSpec {
 
     pub const fn hung_from(mut self, anchor: usize) -> Self {
         self.mount = Mount::HungFrom(anchor);
+        self
+    }
+
+    /// Mark as (part of) the fort's highlighted gimmick target.
+    pub const fn gimmick(mut self) -> Self {
+        self.gimmick = true;
+        self
+    }
+
+    /// Multiply the block's hit points by `hp_scale`.
+    pub const fn sturdy(mut self, hp_scale: f32) -> Self {
+        self.hp_scale = hp_scale;
         self
     }
 
@@ -461,10 +505,19 @@ impl Builder {
 
     /// A weight on a rope: an ice rope of `rope_len` tied at `ceiling_y`, and a `w`×`h` block of
     /// `m` hanging from it. Cut the rope and the weight drops.
-    fn hang(&mut self, x: f32, ceiling_y: f32, rope_len: f32, w: f32, h: f32, m: BlockMaterial) {
+    /// Returns the weight's index.
+    fn hang(
+        &mut self,
+        x: f32,
+        ceiling_y: f32,
+        rope_len: f32,
+        w: f32,
+        h: f32,
+        m: BlockMaterial,
+    ) -> usize {
         let rope = self.fixed(x, ceiling_y - rope_len, 0.2, rope_len, BlockMaterial::Ice);
         let top = ceiling_y - rope_len;
-        self.push(BlockSpec::new(x, top - h * 0.5, w, h, m).hung_from(rope));
+        self.push(BlockSpec::new(x, top - h * 0.5, w, h, m).hung_from(rope))
     }
 
     /// A `w`×`h` block resting on the upper face of the tilted slab `ramp`, `along` metres from
@@ -481,6 +534,11 @@ impl Builder {
             m,
         )
         .tilted(r.angle)
+    }
+
+    /// Mark block `idx` as part of the fort's highlighted gimmick.
+    fn mark(&mut self, idx: usize) {
+        self.blocks[idx].gimmick = true;
     }
 
     fn elf(&mut self, x: f32, feet_y: f32, name: &'static str, archetype: u8, kind: ElfKind) {
@@ -521,8 +579,10 @@ fn build_gingerbread_gate() -> FortBlueprint {
     f.put(5.2, 0.0, 0.5, 2.2, Gingerbread);
     f.put(8.8, 0.0, 0.5, 2.2, Gingerbread);
     f.put(7.0, 2.2, 4.3, 0.36, CandyBeam);
-    f.put(6.2, 0.0, 0.68, 0.78, OrnamentKeg);
-    f.put(7.8, 0.0, 0.68, 0.78, OrnamentKeg);
+    let k = f.put(6.2, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.mark(k);
+    let k = f.put(7.8, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.mark(k);
     f.scout(7.0, 0.0, "Crumb", 0);
     // An ice belfry on the lintel.
     f.put(6.25, 2.56, 0.3, 1.1, Ice);
@@ -569,7 +629,8 @@ fn build_frosting_tower() -> FortBlueprint {
     // The spire: three slender drums and a crown.
     f.put(13.2, 0.0, 0.8, 2.0, Gingerbread);
     f.put(13.2, 2.0, 0.8, 2.0, Gingerbread);
-    f.put(13.2, 4.0, 0.8, 2.0, CandyBeam);
+    let top = f.put(13.2, 4.0, 0.8, 2.0, CandyBeam);
+    f.mark(top);
     f.put(13.2, 6.0, 1.2, 0.6, FruitcakeStone);
     f.scout(13.2, 6.6, "Jingle", 1);
 
@@ -593,24 +654,25 @@ fn build_marshmallow_bastion() -> FortBlueprint {
     use BlockMaterial::*;
     let mut f = Builder::default();
 
-    // Outer rampart of marshmallow bales; a sentry between it and the cave mouth.
+    // A low marshmallow bale; a sentry between it and the cave mouth.
     f.put(6.4, 0.0, 0.9, 0.8, Marshmallow);
-    f.put(6.4, 0.8, 0.9, 0.8, Marshmallow);
     f.scout(7.7, 0.0, "Toast", 1);
 
     // Cliff and overhanging shelf: a cave open to the west.
     f.rock(13.0, 14.4, 0.0, 5.0);
-    f.rock(8.4, 13.0, 2.4, 2.95);
+    f.rock(9.0, 13.0, 2.4, 2.95);
     // The marshmallow plug in the cave mouth.
-    f.put(8.95, 0.0, 1.0, 1.2, Marshmallow);
-    f.put(8.95, 1.2, 1.0, 1.18, Marshmallow);
-    f.scout(10.1, 0.0, "Mallow", 2);
-    f.scout(10.8, 0.0, "Puff", 0);
-    f.scout(11.5, 0.0, "Fluff", 3);
-    f.put(12.3, 0.0, 0.68, 0.78, OrnamentKeg);
+    // (It stands just proud of the shelf, so a lobbed Icicle can come down through its top.)
+    let plug = f.put(8.72, 0.0, 0.56, 2.38, Marshmallow);
+    f.mark(plug);
+    // Right behind the plug: the powder keg, then the garrison.
+    f.put(9.38, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.scout(10.3, 0.0, "Mallow", 2);
+    f.scout(11.0, 0.0, "Puff", 0);
+    f.scout(11.7, 0.0, "Fluff", 3);
 
     // The shelf: stone parapet, a scout, and a marshmallow pad on the cliff face behind him.
-    f.put(8.8, 2.95, 0.6, 1.1, FruitcakeStone);
+    f.put(9.4, 2.95, 0.6, 1.1, FruitcakeStone);
     f.scout(10.6, 2.95, "Glaze", 3);
     f.fixed(12.75, 2.95, 0.5, 2.05, Marshmallow);
 
@@ -628,9 +690,9 @@ fn build_candy_citadel() -> FortBlueprint {
     use BlockMaterial::*;
     let mut f = Builder::default();
 
-    // Picket in front of the cliff.
+    // Picket out in the open in front of the cliff, with an ice windbreak behind him.
+    f.scout(7.9, 0.0, "Fudge", 2);
     f.put(8.6, 0.0, 0.45, 1.2, Ice);
-    f.scout(9.3, 0.0, "Fudge", 2);
 
     // Plateau, gallows post and arm.
     f.rock(10.0, 18.6, 0.0, 1.6);
@@ -642,66 +704,75 @@ fn build_candy_citadel() -> FortBlueprint {
 
     // A captain and an aide under each weight, candy-cane posts between them.
     f.put(12.0, 1.6, 0.25, 0.8, CandyBeam);
-    f.hang(13.0, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    let w = f.hang(13.0, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    f.mark(w);
     f.scout(12.75, 1.6, "Gingersnap", 0);
     f.captain(13.3, 1.6, "Capt. Frost", 4);
     f.put(14.3, 1.6, 0.25, 0.8, CandyBeam);
-    f.hang(15.6, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    let w = f.hang(15.6, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    f.mark(w);
     f.captain(15.35, 1.6, "Capt. Mistle", 3);
     f.scout(15.9, 1.6, "Peppermint", 0);
 
-    // Crow's nest at the far end of the arm, behind a rock lip.
-    f.rock(11.8, 12.2, 8.5, 9.0);
+    // Crow's nest at the far end of the arm.
     f.put(16.9, 8.5, 0.3, 0.6, Ice);
     f.scout(17.7, 8.5, "Crackle", 1);
 
     f.build()
 }
 
-/// Fort 5: Glacial Fortress — ice everywhere. A keg waits at the top of an ice slide, held by an
-/// ice chock: break the chock and it sleds into the powder vault. Two scouts shelter in a hall
-/// whose stone roof rests on two ice pillars, and the captain holds a rock niche at the foot of
-/// the launch tower. Splitter shards are made for this.
+/// Fort 5: Glacial Fortress — ice everywhere. A keg waits near the top of an ice slide that
+/// runs down *towards* the catapult, held by a big ice chock on its downhill (near) side: break
+/// the chock and the keg sleds down onto the powder vault and sets off the keg inside. The captain
+/// shelters under the slide behind the vault, a lookout stands on the launch tower, and behind
+/// the tower two scouts sit in a hall whose stone roof rests on ice pillars. Splitter shards are
+/// made for this.
 fn build_glacial_fortress() -> FortBlueprint {
     use BlockMaterial::*;
     let mut f = Builder::default();
 
-    // Launch tower with the captain's niche under an overhang on its near side.
-    f.rock(7.4, 8.5, 0.0, 4.3);
-    f.rock(6.3, 7.4, 1.5, 1.9);
-    f.captain(6.85, 0.0, "Capt. Blizzard", 1);
-    f.scout(7.9, 4.3, "Flurry", 0);
+    // Powder yard at the foot of the slide: an ice wall towards the catapult, a taller one that
+    // carries the slide's lower end, two scouts and a keg between them.
+    f.put(8.6, 0.0, 0.4, 1.6, Ice);
+    f.put(11.75, 0.0, 0.4, 2.1, Ice);
+    f.put(9.4, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.scout(10.1, 0.0, "Brrrt", 4);
+    f.scout(10.8, 0.0, "Glacier", 2);
 
-    // The slide, its keg and the chock.
-    let ramp = f.push(BlockSpec::new(11.05, 3.2, 5.2, 0.3, Ice).tilted(-0.38).fixed());
-    let keg = f.on_ramp(ramp, -1.7, 0.68, 0.78, OrnamentKeg);
-    f.push(keg);
-    let chock = f.on_ramp(ramp, -1.7 + 0.34 + 0.14 + 0.012, 0.28, 0.5, Ice);
-    f.push(chock.fixed());
+    // Launch tower with a lookout; the captain stands under the slide in front of it.
+    f.rock(16.3, 17.5, 0.0, 3.95);
+    f.scout(17.0, 3.95, "Flurry", 0);
+    f.captain(13.9, 0.0, "Capt. Blizzard", 1);
 
-    // Powder vault at the foot of the slide.
-    f.put(13.7, 0.0, 0.4, 1.5, Ice);
-    f.put(16.3, 0.0, 0.4, 1.5, Ice);
-    f.put(15.0, 1.5, 3.0, 0.26, Ice);
-    f.put(15.0, 0.0, 0.68, 0.78, OrnamentKeg);
-    f.scout(14.3, 0.0, "Brrrt", 4);
-    f.scout(15.7, 0.0, "Glacier", 2);
+    // The slide (lower end on the yard wall, upper end on the tower), its keg, and the chock on
+    // the keg's downhill side: frozen to the slide, facing the catapult, taller than the keg.
+    let ramp = f.push(
+        BlockSpec::new(14.015, 3.214, 5.2, 0.3, Ice)
+            .tilted(0.38)
+            .fixed()
+            .sturdy(12.0),
+    );
+    // The keg is frozen to the chock: it lets go a moment after the chock is gone.
+    let chock = f.on_ramp(ramp, 1.75 - 0.34 - 0.3 - 0.012, 0.6, 1.5, Ice);
+    let chock = f.push(chock.hung_from(ramp).gimmick());
+    let keg = f.on_ramp(ramp, 1.75, 0.68, 0.78, OrnamentKeg);
+    f.push(keg.hung_from(chock));
 
-    // Pillared hall: stone roof on ice legs, an ice pinnacle and a lookout on top.
-    f.put(17.6, 0.0, 0.36, 2.0, Ice);
-    f.put(19.8, 0.0, 0.36, 2.0, Ice);
-    f.put(18.7, 2.0, 3.0, 0.45, FruitcakeStone);
-    f.put(18.2, 2.45, 0.5, 1.0, Ice);
-    f.scout(19.3, 2.45, "Rime", 3);
-    f.scout(18.3, 0.0, "Shiver", 2);
-    f.scout(19.1, 0.0, "Sleet", 1);
+    // Pillared hall behind the tower: stone roof on ice legs, an ice pinnacle and a lookout on top.
+    f.put(19.4, 0.0, 0.36, 2.0, Ice);
+    f.put(21.6, 0.0, 0.36, 2.0, Ice);
+    f.put(20.5, 2.0, 3.0, 0.45, FruitcakeStone);
+    f.put(20.0, 2.45, 0.5, 1.0, Ice);
+    f.scout(21.1, 2.45, "Rime", 3);
+    f.scout(20.1, 0.0, "Shiver", 2);
+    f.scout(20.9, 0.0, "Sleet", 1);
 
     f.build()
 }
 
 /// Fort 6: Krampus Keep — everything at once. A keg picket behind a marshmallow bale, a plateau
 /// with a parapet, a keg, a crow's nest and a captain under a hanging weight, and behind it the
-/// General in a rock-cut bunker under two mortared fruitcake-stone lids that shrug off snowballs
+/// General in a wide rock-cut bunker under three mortared fruitcake-stone lids that shrug off snowballs
 /// and soak up bombs: dive an Icicle through a lid, then finish him through the hole.
 fn build_krampus_keep() -> FortBlueprint {
     use BlockMaterial::*;
@@ -725,13 +796,16 @@ fn build_krampus_keep() -> FortBlueprint {
     f.put(12.0, 8.1, 0.3, 0.6, Ice);
     f.scout(13.4, 8.1, "Soot", 2);
 
-    // The General's bunker: a rock-cut vault under two mortared fruitcake-stone lids.
+    // The General's bunker: a wide rock-cut vault under three mortared fruitcake-stone lids
+    // (wide enough that a dive tapped anywhere above it comes down on a lid).
     f.rock(17.9, 18.5, 0.0, 1.9);
-    f.rock(22.1, 22.7, 0.0, 1.9);
-    f.fixed(19.4, 1.9, 1.8, 0.45, FruitcakeStone);
-    f.fixed(21.2, 1.9, 1.8, 0.45, FruitcakeStone);
-    f.scout(19.8, 0.0, "Ash", 3);
-    f.captain(20.8, 0.0, "Gen. Kramp", 1);
+    f.rock(23.3, 23.9, 0.0, 1.9);
+    for x in [19.3, 20.9, 22.5] {
+        let lid = f.fixed(x, 1.9, 1.6, 0.45, FruitcakeStone);
+        f.mark(lid);
+    }
+    f.scout(19.9, 0.0, "Ash", 3);
+    f.captain(21.5, 0.0, "Gen. Kramp", 1);
     // Roof watch.
     f.put(18.2, 1.9, 0.4, 0.6, Ice);
     f.scout(18.9, 2.35, "Grumble", 3);
@@ -749,14 +823,18 @@ mod tests {
             assert_eq!(def.id.index(), i, "FORTS must be ordered by FortId");
             assert_eq!(FortId::from_index(i), Some(def.id));
             assert!(def.wind_min <= def.wind_max);
-            assert!(def.preview_fraction > 0.3 && def.preview_fraction <= 1.0);
+            assert!(def.preview_fraction >= 0.75 && def.preview_fraction <= 1.0);
             assert!(def.par_shots >= 1 && (def.par_shots as u32) <= def.loadout.total());
             assert!(!def.name.is_empty() && !def.intro.is_empty());
             let bp = def.id.blueprint();
             assert!(!bp.blocks.is_empty() && !bp.elves.is_empty());
         }
         assert_eq!(FORTS[0].preview_fraction, 1.0, "fort 1 shows the full arc");
-        assert_eq!(FortId::KrampusKeep.next(), None, "no wrap from the last fort to the first");
+        assert_eq!(
+            FortId::KrampusKeep.next(),
+            None,
+            "no wrap from the last fort to the first"
+        );
         assert_eq!(FortId::GingerbreadGate.prev(), None);
         assert_eq!(FortId::from_index(FortId::COUNT), None);
         assert_eq!(FortId::GingerbreadGate.next(), Some(FortId::FrostingTower));

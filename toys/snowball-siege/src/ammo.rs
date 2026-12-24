@@ -23,13 +23,20 @@ pub enum AmmoKind {
 /// What a tap does while the projectile is in flight (see `SiegeSim::trigger_ability`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ability {
-    /// Multiply current speed once (capped at `max_speed`).
-    Boost { mult: f32, max_speed: f32 },
+    /// A dart along the current heading: speed is multiplied by `mult`, raised to at least
+    /// `min_speed` and capped at `max_speed`, so the rest of the flight is fast and nearly flat
+    /// (under overhangs, through gaps) and hits harder.
+    Boost {
+        mult: f32,
+        min_speed: f32,
+        max_speed: f32,
+    },
     /// Replace the projectile by `count` fragments fanned `fan_rad` apart around the current heading.
     Split { count: u8, fan_rad: f32 },
     /// Explode right here.
     Detonate,
-    /// Redirect the velocity to `angle_rad` below the horizon (keeping heading), at least `min_speed`.
+    /// Redirect the velocity to `angle_rad` below the horizon (keeping heading; the Icicle's is
+    /// within a couple of degrees of straight down), at least `min_speed`.
     Dive { angle_rad: f32, min_speed: f32 },
 }
 
@@ -51,6 +58,17 @@ pub const BOMB_BLAST: BlastSpec = BlastSpec {
     block_dmg: 54.0,
     elf_dmg: 62.0,
 };
+
+/// The burst of shards where a *dived* Icicle's dive ends (see `Ability::Dive`): small, but
+/// enough to knock out a scout standing next to it.
+pub const DIVE_SHATTER: BlastSpec = BlastSpec {
+    radius: 1.7,
+    force: 8.0,
+    block_dmg: 8.0,
+    elf_dmg: 50.0,
+};
+/// A dived Icicle shatters once something has slowed it below this speed (m/s).
+pub const DIVE_SHATTER_SPEED: f32 = 7.0;
 
 /// Blast of a fort Ornament Keg (deliberately smaller than the thrown bomb).
 pub const KEG_BLAST: BlastSpec = BlastSpec {
@@ -95,9 +113,9 @@ pub struct AmmoSpec {
 }
 
 //                                   Ginger  Ice   Candy Stone Marsh  Keg  Bedrock
-const VS_SNOWBALL: [f32; 7] = [1.00, 1.90, 0.90, 0.30, 0.15, 1.45, 0.0];
-const VS_SPLITTER: [f32; 7] = [0.80, 1.90, 0.70, 0.22, 0.12, 1.45, 0.0];
-const VS_FRAGMENT: [f32; 7] = [0.55, 2.60, 0.45, 0.12, 0.10, 1.60, 0.0];
+const VS_SNOWBALL: [f32; 7] = [1.00, 1.90, 0.90, 0.30, 0.15, 0.60, 0.0];
+const VS_SPLITTER: [f32; 7] = [0.80, 1.90, 0.70, 0.22, 0.12, 0.70, 0.0];
+const VS_FRAGMENT: [f32; 7] = [0.55, 2.60, 0.45, 0.12, 0.10, 1.00, 0.0];
 const VS_BOMB: [f32; 7] = [0.0; 7];
 const VS_ICICLE: [f32; 7] = [1.30, 2.00, 1.90, 1.70, 3.20, 1.50, 0.0];
 
@@ -105,11 +123,12 @@ const SNOWBALL: AmmoSpec = AmmoSpec {
     kind: AmmoKind::Snowball,
     name: "Snowball",
     short_name: "Snow",
-    role: "Generalist: cracks ice and gingerbread, bonks elves.",
+    role: "Generalist: cracks ice and gingerbread, bonks elves. Tap for a fast, flat dart.",
     ability_name: "Boost",
     ability: Ability::Boost {
-        mult: 1.35,
-        max_speed: 30.0,
+        mult: 1.5,
+        min_speed: 21.0,
+        max_speed: 32.0,
     },
     radius: 0.42,
     mass: 1.3,
@@ -129,7 +148,7 @@ const SPLITTER: AmmoSpec = AmmoSpec {
     kind: AmmoKind::Splitter,
     name: "Splitter",
     short_name: "Split",
-    role: "Tap to split into three: shreds ice and exposed elves, useless on stone.",
+    role: "Splits into three on tap (or on impact): shreds ice and exposed elves, useless on stone.",
     ability_name: "Split",
     ability: Ability::Split {
         count: 3,
@@ -199,11 +218,11 @@ const ICICLE: AmmoSpec = AmmoSpec {
     kind: AmmoKind::Icicle,
     name: "Icicle",
     short_name: "Icicle",
-    role: "Heavy piercer: breaks stone roofs and candy beams, punches through marshmallow.",
+    role: "Heavy piercer: punches through marshmallow and beams. Tap to dive straight down through stone.",
     ability_name: "Dive",
     ability: Ability::Dive {
-        angle_rad: 1.26,
-        min_speed: 17.0,
+        angle_rad: 1.535,
+        min_speed: 19.0,
     },
     radius: 0.27,
     mass: 2.4,
@@ -247,11 +266,23 @@ impl AmmoKind {
     }
 }
 
+/// Slowest and fastest catapult muzzle speeds (m/s).
+pub const LAUNCH_SPEED_MIN: f32 = 12.8;
+pub const LAUNCH_SPEED_MAX: f32 = 23.8;
+
 /// Catapult muzzle speed (m/s) for a normalised power in `[0, 1]`; identical for every ammo kind so
 /// the player's sense of range carries over between them.
+///
+/// The mapping is linear in speed *squared*, i.e. (drag aside) linear in range: every percent of
+/// power moves the landing point by about the same distance (~0.3 m at 45 degrees), with 0% landing
+/// just short of the nearest fort and 100% just past the farthest, so the whole bar is usable.
 #[inline]
 pub fn launch_speed(power: f32) -> f32 {
-    10.4 + power.clamp(0.0, 1.0) * 15.0
+    let (lo, hi) = (
+        LAUNCH_SPEED_MIN * LAUNCH_SPEED_MIN,
+        LAUNCH_SPEED_MAX * LAUNCH_SPEED_MAX,
+    );
+    (lo + power.clamp(0.0, 1.0) * (hi - lo)).sqrt()
 }
 
 /// Explicit per-fort ammunition: how many shots of each kind the player gets.
