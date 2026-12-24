@@ -12,6 +12,7 @@ members = [
     "toys/overloaded-sleigh-fable",
     "toys/elf-star-squad",
     "toys/silent-night",
+    "toys/gift-chute",
 ]
 
 [workspace.package]
@@ -60,6 +61,10 @@ codegen-units = 1
 # Snowball Siege's balance harness runs hundreds of full rigid-body shots as ordinary tests;
 # optimise just that crate (and the maths it leans on) in dev/test builds so they stay fast.
 [profile.dev.package.snowball-siege]
+opt-level = 2
+
+# Gift Chute's level tests brute-force every useful piece layout; keep that search quick.
+[profile.dev.package.gift-chute]
 opt-level = 2
 
 [profile.dev.package.glam]

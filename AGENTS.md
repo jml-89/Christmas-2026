@@ -1,11 +1,11 @@
 # Repository Rules for Agents
 
-## Pushing to `main` and GitHub Pages Reviews
+## Feature Branches, Pull Requests and GitHub Pages
 
-- **Push freely to `main` for human review:** Agents are free to commit and push directly to `main` whenever you want a human to review results. You do not need to open a PR or ask for permission before pushing to `main`.
-- **Automatic GitHub Pages deploys:** Pushing to `main` automatically triggers [`.github/workflows/pages.yml`](.github/workflows/pages.yml), which runs `cargo test --workspace`, builds the static site via `cargo xtask build-site`, and publishes to `https://jml-89.github.io/Christmas-2026/`.
-- **Verify before pushing:** Run `cargo test --workspace` and `cargo xtask build-site` (when code or site files change) before pushing to `main` so the Pages build stays green.
-- **Share the preview:** After pushing, you can monitor the Pages deploy with `gh run list` / `gh run watch` and include the live GitHub Pages URL (`https://jml-89.github.io/Christmas-2026/` or the relevant toy URL) for human review.
+- **Work on a feature branch and open a PR:** Commit your work to a feature branch, push it, and open a pull request against `main` for human review. Do not push directly to `main`.
+- **GitHub Pages deploys on merge:** Merging to `main` triggers [`.github/workflows/pages.yml`](.github/workflows/pages.yml), which runs `cargo test --workspace`, builds the static site via `cargo xtask build-site`, and publishes to `https://jml-89.github.io/Christmas-2026/`.
+- **Verify before opening the PR:** Run `cargo test --workspace` and `cargo xtask build-site` (when code or site files change) so the Pages build stays green after the merge.
+- **Help the reviewer:** There is no live preview before the merge, so say in the PR what you checked and attach screenshots where they help. The toy's URL after merging is `https://jml-89.github.io/Christmas-2026/<slug>/`.
 
 ## Repo Layout & Commands
 
