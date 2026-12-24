@@ -90,8 +90,8 @@ pub fn window_positions(spec: &LevelSpec) -> Vec<f32> {
 /// Everything in the room that never moves.
 pub fn build_room(spec: &LevelSpec) -> MeshData {
     let mut mb = MeshBuilder::new();
-    let x0 = -5.5;
-    let x1 = spec.goal_x + 6.5;
+    let x0 = -16.0;
+    let x1 = spec.goal_x + 18.0;
     let len = x1 - x0;
     let mid = (x0 + x1) * 0.5;
 
@@ -154,7 +154,7 @@ pub fn build_room(spec: &LevelSpec) -> MeshData {
 
     // Hiding places between the watched stretches
     for (i, &s) in spec.safe_spots.iter().enumerate().skip(1) {
-        if s > spec.goal_x - 1.2 {
+        if s > spec.goal_x - 2.4 {
             continue;
         }
         match i % 3 {
@@ -261,9 +261,9 @@ pub fn tree_top(spec: &LevelSpec) -> Vec3 {
 /// Garland bulbs swagged along the crown moulding.
 pub fn garland_bulbs(spec: &LevelSpec) -> Vec<(Vec3, usize)> {
     let mut out = Vec::new();
-    let mut x = -4.5;
+    let mut x = -12.0;
     let mut k = 0;
-    while x < spec.goal_x + 5.5 {
+    while x < spec.goal_x + 14.0 {
         let sag = 0.22 * (x * 1.4).sin().abs();
         out.push((Vec3::new(x, WALL_H - 0.32 - sag, WALL_Z + 0.14), k % BULB_COLORS.len()));
         x += 0.75;

@@ -30,7 +30,7 @@ pub const MOVING_EPS: f32 = 0.25;
 /// How long a watcher must see him moving before the game is up.
 pub const GRACE: f32 = 0.12;
 /// Stopping from above this speed sets the sack bells jingling.
-pub const JINGLE_SPEED: f32 = 1.75;
+pub const JINGLE_SPEED: f32 = 2.0;
 
 /// Seconds Santa can hold a pose before his balance starts to go.
 pub const WOBBLE_START: f32 = 5.0;
@@ -39,7 +39,11 @@ pub const WOBBLE_FALL: f32 = 8.0;
 const STUMBLE_TIME: f32 = 0.4;
 const STUMBLE_SPEED: f32 = 1.0;
 
-const CLOSE_WINDOW: f32 = 0.55;
+const CLOSE_WINDOW: f32 = 0.45;
+/// A freeze only counts as nerve if it ended at least this much honest walking.
+const EARNED_WALK: f32 = 0.4;
+/// Each watcher pays out at most this many close calls (and getaways) per run: no farming.
+const PAYOUTS_PER_WATCHER: u8 = 2;
 const SLICK_WINDOW: f32 = 0.4;
 const CAUGHT_TIME: f32 = 1.7;
 const DELIVER_TIME: f32 = 2.2;
@@ -126,6 +130,12 @@ pub struct Watcher {
     was_seeing: bool,
     cleared: bool,
     froze_inside: bool,
+    /// This look was provoked by a noise, so freezing before it is no feat.
+    noise_woken: bool,
+    /// Cat: eyes only half shut — a double-take is coming.
+    pub peeking: bool,
+    phews_paid: u8,
+    slicks_paid: u8,
 }
 
 impl Watcher {
@@ -145,6 +155,10 @@ impl Watcher {
             was_seeing: false,
             cleared: false,
             froze_inside: false,
+            noise_woken: false,
+            peeking: false,
+            phews_paid: 0,
+            slicks_paid: 0,
         };
         w.settle(rng);
         if spec.first_sleep > 0.0 {
@@ -156,6 +170,8 @@ impl Watcher {
     /// Back to sleep with a fresh timer (level start and after Santa is sent back).
     fn settle(&mut self, rng: &mut Rng) {
         self.was_seeing = false;
+        self.noise_woken = false;
+        self.peeking = false;
         self.investigate = 0.0;
         self.look_bonus = 0.0;
         self.next_telegraph = self.spec.telegraph;
@@ -244,7 +260,7 @@ impl Watcher {
             } else {
                 self.sweep_x()
             };
-            let max_step = 7.0 * dt;
+            let max_step = if self.investigate > 0.0 { 4.0 } else { 7.0 } * dt;
             let prev = self.beam_x;
             self.beam_x += (target - self.beam_x).clamp(-max_step, max_step);
             self.beam_v = (self.beam_x - prev) / dt;
@@ -256,6 +272,7 @@ impl Watcher {
         }
         match self.state {
             Gaze::Asleep => {
+                self.peeking = false;
                 self.set_state(Gaze::Stirring);
                 self.timer = self.next_telegraph;
                 self.next_telegraph = self.spec.telegraph;
@@ -269,10 +286,12 @@ impl Watcher {
             }
             Gaze::Alert => {
                 self.set_state(Gaze::Asleep);
+                self.noise_woken = false;
                 events.push(SneakEvent::LookEnd { idx });
                 if self.spec.fakeout > 0.0 && rng.next_f32() < self.spec.fakeout {
                     // Double-take: eyes barely shut before they snap open again.
                     self.timer = 0.45;
+                    self.peeking = true;
                     self.next_telegraph = (self.spec.telegraph * 0.7).max(0.4);
                     events.push(SneakEvent::DoubleTake { idx });
                 } else {
@@ -295,6 +314,7 @@ impl Watcher {
                         self.set_state(Gaze::Stirring);
                         self.timer = self.spec.telegraph.min(0.4);
                         self.look_bonus = 0.8;
+                        self.noise_woken = true;
                         events.push(SneakEvent::Stirring { idx });
                     }
                     Gaze::Stirring => self.look_bonus = 0.8,
@@ -354,6 +374,12 @@ pub struct SneakSim {
 
     seen_this_freeze: bool,
     close_awarded: bool,
+    /// The current freeze ended a real stretch of walking (not a stutter-step).
+    earned_freeze: bool,
+    /// Who looked at him during this freeze.
+    seen_by_idx: Option<usize>,
+    /// Just sent back to a hiding place: the clock and his balance wait for the next tap.
+    pub resting: bool,
     unseen_age: f32,
     wobble_warned: bool,
     attempts: u32,
@@ -400,6 +426,9 @@ impl SneakSim {
             loss: None,
             seen_this_freeze: false,
             close_awarded: false,
+            earned_freeze: false,
+            seen_by_idx: None,
+            resting: false,
             unseen_age: 10.0,
             wobble_warned: false,
             attempts: 0,
@@ -471,11 +500,16 @@ impl SneakSim {
         self.mode = Mode::Frozen;
         self.freeze_age = 0.0;
         self.seen_this_freeze = false;
+        self.seen_by_idx = None;
         self.close_awarded = false;
+        self.earned_freeze = self.walk_time >= EARNED_WALK;
         self.pose = (self.rng.next_u64() % 4) as u8;
         let loudness = ((self.speed - JINGLE_SPEED) / (SCURRY_SPEED - JINGLE_SPEED)).clamp(0.0, 1.0);
         let loudness = if self.speed > JINGLE_SPEED { 0.35 + 0.65 * loudness } else { 0.0 };
         if loudness > 0.0 {
+            // Jingling is the opposite of nerve: it breaks the streak and forfeits the close call.
+            self.combo = 0;
+            self.earned_freeze = false;
             self.make_noise(3.0 + 3.5 * loudness);
         }
         let x = self.x;
@@ -495,14 +529,20 @@ impl SneakSim {
         self.mode = Mode::Sneaking;
         self.walk_time = 0.0;
         self.attempts = self.attempts.max(1);
+        self.resting = false;
         let watched = self.watchers.iter().any(|w| w.sees(self.x));
-        if self.seen_this_freeze && !watched && self.unseen_age < SLICK_WINDOW {
-            let closeness = 1.0 - self.unseen_age / SLICK_WINDOW;
-            self.bump_combo();
-            let points = round10(30.0 + 90.0 * closeness) * self.multiplier();
-            self.score += points;
-            self.events.push(SneakEvent::Slick { points, combo: self.combo });
+        if let Some(idx) = self.seen_by_idx {
+            let payable = self.watchers[idx].slicks_paid < PAYOUTS_PER_WATCHER;
+            if self.earned_freeze && payable && !watched && self.unseen_age < SLICK_WINDOW {
+                self.watchers[idx].slicks_paid += 1;
+                let closeness = 1.0 - self.unseen_age / SLICK_WINDOW;
+                self.bump_combo();
+                let points = round10(30.0 + 90.0 * closeness) * self.multiplier();
+                self.score += points;
+                self.events.push(SneakEvent::Slick { points, combo: self.combo });
+            }
         }
+        self.seen_by_idx = None;
         self.seen_this_freeze = false;
         self.events.push(SneakEvent::Resumed);
         true
@@ -514,7 +554,7 @@ impl SneakSim {
     }
 
     fn multiplier(&self) -> u32 {
-        self.combo.clamp(1, 5)
+        self.combo.clamp(1, 3)
     }
 
     fn make_noise(&mut self, radius: f32) {
@@ -556,7 +596,9 @@ impl SneakSim {
             return;
         }
 
-        self.time_left -= dt;
+        if !self.resting {
+            self.time_left -= dt;
+        }
         if self.time_left <= 0.0 {
             self.time_left = 0.0;
             self.finish(false, Some(LossReason::Sunrise));
@@ -584,7 +626,7 @@ impl SneakSim {
             }
             Mode::Frozen => {
                 self.speed = (self.speed - BRAKE * dt).max(0.0);
-                if self.speed == 0.0 {
+                if self.speed == 0.0 && !self.resting {
                     self.hold_time += dt;
                     if self.hold_time > WOBBLE_START && !self.wobble_warned {
                         self.wobble_warned = true;
@@ -593,7 +635,8 @@ impl SneakSim {
                     // Nobody topples while being stared at: adrenaline holds the pose.
                     let watched = self.watchers.iter().any(|w| w.sees(self.x));
                     if watched {
-                        self.hold_time = self.hold_time.min(WOBBLE_FALL - 0.4);
+                        // ...and he gets his balance back for a moment once the stare lifts.
+                        self.hold_time = self.hold_time.min(WOBBLE_START + 0.5);
                     }
                     if self.hold_time >= WOBBLE_FALL {
                         self.mode = Mode::Stumbling;
@@ -633,7 +676,9 @@ impl SneakSim {
         }
 
         // --- Detection ---
-        let moving = self.is_moving();
+        // "Moving" means trying to move: a step that has barely started still counts, so
+        // drumming on the button under a stare gets him nowhere.
+        let moving = self.is_moving() || (self.mode == Mode::Sneaking && self.speed > 0.05);
         let mut seen_by = None;
         for idx in 0..self.watchers.len() {
             let sees = self.watchers[idx].sees(self.x);
@@ -643,12 +688,17 @@ impl SneakSim {
                 continue;
             }
             seen_by.get_or_insert(idx);
+            let w = &self.watchers[idx];
             if rising
                 && self.mode == Mode::Frozen
                 && !moving
+                && self.earned_freeze
                 && !self.close_awarded
+                && !w.noise_woken
+                && w.phews_paid < PAYOUTS_PER_WATCHER
                 && self.freeze_age < CLOSE_WINDOW
             {
+                self.watchers[idx].phews_paid += 1;
                 self.close_awarded = true;
                 self.close_calls += 1;
                 self.bump_combo();
@@ -658,23 +708,23 @@ impl SneakSim {
                 self.events.push(SneakEvent::CloseCall { points, combo: self.combo });
             }
         }
-        if seen_by.is_some() {
+        if let Some(idx) = seen_by {
             self.unseen_age = 0.0;
             if self.mode == Mode::Frozen {
                 self.seen_this_freeze = true;
+                self.seen_by_idx = Some(idx);
             }
-        } else {
-            self.unseen_age += dt;
-        }
-        match seen_by {
-            Some(idx) if moving => {
+            if moving {
                 self.exposure += dt;
                 if self.exposure >= GRACE {
                     self.get_caught(idx);
                     return;
                 }
             }
-            _ => self.exposure = (self.exposure - 2.0 * dt).max(0.0),
+            // No forgiveness while the stare lasts: glimpses add up.
+        } else {
+            self.unseen_age += dt;
+            self.exposure = (self.exposure - dt).max(0.0);
         }
 
         // --- Progress ---
@@ -722,6 +772,12 @@ impl SneakSim {
         self.combo = 0;
         self.cookies = self.cookies.saturating_sub(1);
         self.caught_by = Some(idx);
+        let x = self.x;
+        for w in &mut self.watchers {
+            if x > w.spec.zone.0 && x < w.spec.zone.1 {
+                w.froze_inside = true;
+            }
+        }
         // Everyone nearby sits bolt upright.
         let w = &mut self.watchers[idx];
         if w.spec.kind != WatcherKind::Kid {
@@ -743,6 +799,9 @@ impl SneakSim {
         self.hold_time = 0.0;
         self.wobble_warned = false;
         self.close_awarded = true;
+        self.earned_freeze = false;
+        self.seen_by_idx = None;
+        self.resting = true;
         self.seen_this_freeze = false;
         self.caught_by = None;
         for w in &mut self.watchers {
@@ -757,10 +816,10 @@ impl SneakSim {
         self.loss = reason;
         let (mut time_bonus, mut cookie_bonus) = (0, 0);
         if won {
-            time_bonus = round10(self.time_left * 20.0);
+            time_bonus = round10(self.time_left * 50.0);
             cookie_bonus = self.cookies as u32 * 300;
             self.score += time_bonus + cookie_bonus;
-            let brisk = self.time_left >= self.spec.time_limit * 0.4;
+            let brisk = self.time_left >= self.spec.time_limit * 0.36;
             self.stars = if self.cookies == START_COOKIES && brisk {
                 3
             } else if self.cookies >= START_COOKIES - 1 {
@@ -1018,7 +1077,7 @@ mod tests {
         let mut sim = room(vec![test_dog()]);
         sim.watchers[0].timer = 100.0;
         sim.tap();
-        run(&mut sim, 0.3);
+        run(&mut sim, 0.5);
         sim.x = 6.0;
         sim.watchers[0].state = Gaze::Stirring;
         sim.watchers[0].timer = 0.2;
@@ -1099,7 +1158,7 @@ mod tests {
 
         sim.x = 5.0;
         sim.make_noise(5.0);
-        for _ in 0..(1.4 / DT) as usize {
+        for _ in 0..(1.5 / DT) as usize {
             sim.watchers[0].step(0, DT, &mut Rng::new(1), &mut Vec::new());
         }
         assert!((sim.watchers[0].beam_x - 5.0).abs() < 0.1, "beam should point at the noise");
@@ -1135,6 +1194,92 @@ mod tests {
             let zone = sim.watchers[0].spec.zone;
             assert!(sim.x > zone.0 + 0.5 && sim.x < zone.1 - 3.0, "stirred with Santa at {}", sim.x);
         }
+    }
+
+    #[test]
+    fn drumming_on_the_button_under_a_stare_gets_caught() {
+        // 70 ms of go, 110 ms of stop, forever: the rhythm that used to slip past every look.
+        for (go, stop) in [(0.05, 0.1), (0.07, 0.11), (0.067, 0.2)] {
+            let mut sim = room(vec![test_dog()]);
+            sim.tap();
+            run(&mut sim, 0.1);
+            sim.x = 6.0;
+            sim.watchers[0].state = Gaze::Alert;
+            sim.watchers[0].timer = 30.0;
+            sim.tap();
+            run(&mut sim, 0.5);
+            let x0 = sim.x;
+            for _ in 0..60 {
+                sim.tap();
+                run(&mut sim, go);
+                sim.tap();
+                run(&mut sim, stop);
+                if sim.mode == Mode::Caught {
+                    break;
+                }
+            }
+            assert_eq!(sim.mode, Mode::Caught, "go {go}s / stop {stop}s crept {} m unseen", sim.x - x0);
+        }
+    }
+
+    #[test]
+    fn stutter_steps_and_jingles_earn_no_close_calls() {
+        // A tap-tap "freeze" with no real walking before it is not nerve.
+        let mut sim = room(vec![test_dog()]);
+        sim.watchers[0].timer = 100.0;
+        sim.tap();
+        run(&mut sim, 0.6);
+        sim.x = 6.0;
+        sim.tap();
+        run(&mut sim, 0.2);
+        sim.tap();
+        run(&mut sim, 0.07);
+        sim.watchers[0].state = Gaze::Stirring;
+        sim.watchers[0].timer = 0.15;
+        sim.tap();
+        run(&mut sim, 0.5);
+        assert_eq!(sim.watchers[0].state, Gaze::Alert);
+        assert_eq!(sim.close_calls, 0);
+
+        // Waking the dog with the bells and then "bravely" standing still pays nothing either.
+        let mut loud = room(vec![test_dog()]);
+        loud.watchers[0].timer = 100.0;
+        loud.tap();
+        run(&mut loud, 2.6);
+        loud.x = 6.0;
+        loud.combo = 2;
+        loud.tap();
+        assert_eq!(loud.combo, 0, "a jingle breaks the streak");
+        run(&mut loud, 1.0);
+        assert_eq!(loud.watchers[0].state, Gaze::Alert);
+        assert_eq!(loud.close_calls, 0);
+        assert_eq!(loud.score, 0);
+    }
+
+    #[test]
+    fn no_ghost_bonus_for_a_zone_he_was_caught_in() {
+        let mut sim = room(vec![test_dog()]);
+        sim.watchers[0].timer = 100.0;
+        sim.tap();
+        run(&mut sim, 0.1);
+        sim.x = 6.0;
+        sim.watchers[0].state = Gaze::Alert;
+        sim.watchers[0].timer = 1.0;
+        run(&mut sim, 0.5);
+        assert_eq!(sim.mode, Mode::Caught);
+        run(&mut sim, 3.0);
+        assert!(sim.resting);
+        let clock = sim.time_left;
+        run(&mut sim, 9.0);
+        assert_eq!(sim.time_left, clock, "the clock waits in the hiding place");
+        assert_eq!(sim.mode, Mode::Frozen, "and nobody topples while resting");
+        sim.watchers[0].timer = 100.0;
+        sim.watchers[0].state = Gaze::Asleep;
+        sim.tap();
+        sim.drain_events();
+        run(&mut sim, 8.0);
+        let evs = sim.drain_events();
+        assert!(evs.iter().any(|e| matches!(e, SneakEvent::ZoneCleared { ghosted: false, points: 100, .. })));
     }
 
     #[test]

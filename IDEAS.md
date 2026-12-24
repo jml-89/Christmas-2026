@@ -49,6 +49,13 @@ An independent second take on the same backlog idea, kept alongside toy 5 for co
 - **Loop:** Cottage Fir (6 elves) → Village Spruce → Workshop Pine → North Pole Giant (16 elves in a blizzard). Fairy lights switch on as the tower climbs; the final recruit is the Star Bearer who crowns the tree. Three spare elves, Perfect combos, 3-star ratings and per-tree best scores. Append `?demo` to the URL to watch the squad play itself.
 - **Future ideas:** Hold-to-parachute slow falls, reindeer fly-bys that buffet the tower, a co-op "lean left/right" counterbalance button, and an endless how-high-can-you-go mode.
 
+### 8. Not a Creature Was Stirring (`toys/silent-night`) — *Live (Vertical 1)*
+The arcade's first stealth toy, and the first where the button means *stop*.
+- **Interaction:** 1-button freeze. Santa tiptoes across the living room entirely on his own; tap and he strikes a pose mid-step, tap again and he sets off (holding the button works as "hold your breath"). Anything that looks at him while he is still moving catches him.
+- **Simulation:** Momentum is the whole game — the longer Santa walks the faster he scurries, the faster he scurries the further he skids when told to stop, and a hard stop sets the sleigh bells on his sack jingling. Dogs doze deeply but hear the bells; cats give short warnings and sometimes look twice; a kid on the landing sweeps a flashlight across the carpet and swings it toward any noise. Hold a pose too long and Santa's balance goes.
+- **Loop:** Cozy Cottage → Townhouse → Mistletoe Manor → Grand Lodge, each a longer room with more (and overlapping) watchers. Three cookies, a sunrise clock that turns the windows pink, "Phew!" / "Smooth!" streaks for cutting it fine, "Ghosted" bonuses for crossing a watched stretch without stopping, 3-star ratings and per-house best scores. Append `?demo` to the URL to watch Santa sneak by himself.
+- **Future ideas:** A cuckoo clock that masks noise while it chimes, creaky floorboards, a robot vacuum patrolling the runner, a return trip up the chimney, and a two-Santa relay.
+
 ---
 
 ## In Progress

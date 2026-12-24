@@ -28,7 +28,7 @@ const SOOT: [[f32; 3]; 2] = [[0.22, 0.2, 0.22], [0.4, 0.38, 0.4]];
 /// Floor height of the carpet runner's surface.
 const FLOOR_Y: f32 = 0.036;
 /// Holding the button this long turns a tap-to-freeze into hold-to-freeze (release resumes).
-const HOLD_MS: f64 = 350.0;
+const HOLD_MS: f64 = 600.0;
 /// How late the `?demo` autopilot's hands are, in fixed steps.
 const DEMO_REACTION: f32 = 0.2;
 
@@ -132,9 +132,9 @@ impl Pose {
 /// "I'm a coat rack", "I'm a sleepwalker", "I'm a disco trophy", "I'm a little teapot".
 const FREEZE_POSES: [Pose; 4] = [
     Pose { y: 0.0, lean: -0.05, yaw: 0.0, arm_l: 2.9, arm_r: -2.5, leg_l: 0.95, leg_r: 0.0 },
-    Pose { y: 0.0, lean: 0.10, yaw: 0.0, arm_l: 1.55, arm_r: 1.45, leg_l: -0.6, leg_r: 0.15 },
+    Pose { y: 0.0, lean: -0.04, yaw: 0.0, arm_l: 1.57, arm_r: 1.57, leg_l: 0.0, leg_r: 1.2 },
     Pose { y: 0.0, lean: -0.12, yaw: 0.0, arm_l: 2.6, arm_r: -0.7, leg_l: 0.0, leg_r: 0.95 },
-    Pose { y: 0.0, lean: 0.22, yaw: 0.0, arm_l: 0.9, arm_r: -1.9, leg_l: 0.5, leg_r: -0.35 },
+    Pose { y: 0.0, lean: 0.0, yaw: 0.0, arm_l: 3.0, arm_r: 3.0, leg_l: 0.0, leg_r: 0.0 },
 ];
 
 struct AppState {
@@ -157,11 +157,14 @@ struct AppState {
     finished_at_ms: f64,
     /// When the current press froze Santa (for hold-to-freeze).
     press_froze_ms: Option<f64>,
+    /// The finger currently on the glass; other fingers are ignored until it lifts.
+    active_pointer: Option<i32>,
     /// `?demo` in the URL lets Santa sneak by himself — handy for previews.
     demo: bool,
     demo_queue: VecDeque<bool>,
 
     cam_x: f32,
+    snap_camera: bool,
     cam_shake: f32,
     pose_blend: f32,
     caught_age: f32,
@@ -225,7 +228,7 @@ impl AppState {
             let _ = results.set_attribute("aria-label", "Delivery report");
         }
         if let Some(body) = document.body() {
-            body.set_class_name("toy-page toy-minimal-hud");
+            body.set_class_name("toy-page toy-minimal-hud toy-silent-night");
         }
 
         let url = document.url().unwrap_or_default();
@@ -292,9 +295,11 @@ impl AppState {
             last_time_ms: None,
             finished_at_ms: 0.0,
             press_froze_ms: None,
+            active_pointer: None,
             demo,
             demo_queue: VecDeque::new(),
             cam_x: 1.5,
+            snap_camera: true,
             cam_shake: 0.0,
             pose_blend: 0.0,
             caught_age: 0.0,
@@ -327,7 +332,7 @@ impl AppState {
             }
         }
         self.cam_shake = 0.0;
-        self.cam_x = 1.5;
+        self.snap_camera = true;
         self.new_best = false;
         self.pose_blend = 0.0;
         self.deliver_age = None;
@@ -405,13 +410,34 @@ impl AppState {
     /// ...and comes back up. A long press is "hold your breath": letting go sets Santa off again.
     fn release(&mut self, now_ms: f64) {
         if let Some(t) = self.press_froze_ms.take() {
-            if now_ms - t > HOLD_MS && self.sim.mode == Mode::Frozen {
+            // Letting go only sets him off if the coast is clear; otherwise he stays a statue
+            // and the next tap releases him.
+            let clear = self.sim.threat_ahead() == Threat::Clear;
+            if now_ms - t > HOLD_MS && self.sim.mode == Mode::Frozen && clear {
                 self.sim.resume();
             }
         }
     }
 
+    fn pointer_down(&mut self, id: i32, now_ms: f64) {
+        if self.active_pointer.is_some() {
+            return;
+        }
+        self.active_pointer = Some(id);
+        self.press(now_ms);
+    }
+
+    fn pointer_up(&mut self, id: i32, now_ms: f64) {
+        if self.active_pointer == Some(id) {
+            self.active_pointer = None;
+            self.release(now_ms);
+        }
+    }
+
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
+        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+            return;
+        }
         if ev.repeat() {
             if matches!(ev.key().as_str(), " " | "ArrowDown") {
                 ev.prevent_default();
@@ -419,7 +445,7 @@ impl AppState {
             return;
         }
         match ev.key().as_str() {
-            " " | "Enter" | "ArrowDown" => {
+            " " | "ArrowDown" => {
                 ev.prevent_default();
                 self.press(now_ms);
             }
@@ -435,7 +461,7 @@ impl AppState {
     }
 
     fn on_key_up(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        if matches!(ev.key().as_str(), " " | "Enter" | "ArrowDown") {
+        if matches!(ev.key().as_str(), " " | "ArrowDown") {
             self.release(now_ms);
         }
     }
@@ -617,10 +643,12 @@ impl AppState {
                     self.audio.play_snow_plop();
                     let p = Vec3::new(self.sim.x, 0.8, 0.0);
                     self.spawn_sparks(p, 16, &SOOT, 2.4, 1.0, 3.0);
-                    self.pose_blend = 1.0;
+                    self.pose_blend = 0.0;
+                    self.demo_queue.clear();
+                    self.snap_camera = true;
                     self.push_popup(
                         self.santa_head(),
-                        "Back to the last hiding place — tap to sneak".to_string(),
+                        "Tap to sneak again".to_string(),
                         "score-pop tone-miss",
                         1.8,
                     );
@@ -678,6 +706,14 @@ impl AppState {
                 None => String::new(),
             }
         };
+        let nerve_line = if self.sim.best_combo > 0 {
+            format!(
+                "<div>{} close calls • best nerve streak ×{}</div>",
+                self.sim.close_calls, self.sim.best_combo
+            )
+        } else {
+            String::new()
+        };
         let star_line = if won {
             format!("<div class=\"result-stars\">{star_str}</div>")
         } else {
@@ -688,10 +724,8 @@ impl AppState {
              <div>{verdict}</div>\
              <div class=\"result-score\">Score {}</div>\
              {bonus_line}{best_line}\
-             <div>{} close calls • best streak ×{}</div></div>",
+             {nerve_line}</div>",
             self.sim.score,
-            self.sim.close_calls,
-            self.sim.best_combo.max(1),
         ));
     }
 
@@ -718,13 +752,13 @@ impl AppState {
             }
             sim.step(dt);
         });
+        self.handle_events(now_ms);
         if demo && self.sim.mode == Mode::Finished && now_ms - self.finished_at_ms > 3500.0 {
             self.cycle_level();
         }
-        self.handle_events(now_ms);
 
         // Santa's pose eases between the walk cycle and whatever statue he is pretending to be.
-        let frozen = matches!(self.sim.mode, Mode::Frozen) && !self.sim.waiting_to_start();
+        let frozen = matches!(self.sim.mode, Mode::Frozen) && !self.sim.waiting_to_start() && !self.sim.resting;
         let target = if frozen { 1.0 } else { 0.0 };
         let k = (1.0 - (-18.0 * raw_dt).exp()).clamp(0.0, 1.0);
         self.pose_blend += (target - self.pose_blend) * k;
@@ -810,12 +844,20 @@ impl AppState {
                         format!("{} is stirring — tap to FREEZE!", watcher_name(kind))
                     }
                 }
-                _ if self.sim.jingle_risk() => "Scurrying… a sudden stop will jingle the bells".to_string(),
+                _ if self.sim.jingle_risk() => "Scurrying! A stop now jingles the bells (and breaks your streak)".to_string(),
                 _ => "Tiptoeing… tap to freeze".to_string(),
             },
+            Mode::Frozen if self.sim.resting => "Safe behind the furniture — tap to sneak again".to_string(),
             Mode::Frozen => {
-                if watched {
+                let hunted = self.sim.watchers.iter().any(|w| {
+                    w.investigate > 0.0 && (w.beam_x - self.sim.x).abs() < w.spec.beam_half + 3.5
+                });
+                if self.sim.is_moving() {
+                    "Skidding…".to_string()
+                } else if watched {
                     "Shhh… just a decoration. Hold still!".to_string()
+                } else if hunted {
+                    "The light is hunting that jingle — hold still!".to_string()
                 } else if self.sim.wobble() > 0.0 {
                     "Losing balance — tap to move!".to_string()
                 } else if worry.is_some() {
@@ -874,7 +916,8 @@ impl AppState {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(70.0, (vw - 70.0).max(70.0));
+            let half = (p.html.chars().count() as f32 * 4.6).clamp(40.0, vw * 0.5 - 6.0) + 8.0;
+            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(half, (vw - half).max(half));
             let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(70.0, (vh - 90.0).max(70.0));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
             let pop = 1.0 + 0.5 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
@@ -907,7 +950,7 @@ impl AppState {
             leg_r: -amp * s,
         };
         match sim.mode {
-            _ if sim.waiting_to_start() => Pose {
+            _ if sim.waiting_to_start() || sim.resting => Pose {
                 y: 0.012 * (t * 2.0).sin(),
                 arm_l: 0.15,
                 arm_r: -0.1,
@@ -971,7 +1014,13 @@ impl AppState {
         let root = Mat4::from_translation(Vec3::new(self.sim.x, FLOOR_Y + pose.y, 0.0))
             * Mat4::from_rotation_y(pose.yaw)
             * Mat4::from_rotation_z(-pose.lean);
-        let tint = [1.0 + lit * 0.5, 1.0 - lit * 0.35, 1.0 - lit * 0.35];
+        // A frozen Santa goes cool and still like a porcelain ornament.
+        let statue = self.pose_blend * (1.0 - lit);
+        let tint = [
+            1.0 + lit * 0.5 - 0.22 * statue,
+            1.0 - lit * 0.35 - 0.10 * statue,
+            1.0 - lit * 0.35 + 0.12 * statue,
+        ];
         let part = |mesh: &GpuMesh, model: Mat4, shadow: bool| {
             if shadow {
                 r.draw_shadow(mesh, model, FLOOR_Y);
@@ -1033,6 +1082,7 @@ impl AppState {
         let body = Mat4::from_translation(base) * Mat4::from_scale(Vec3::new(1.0, arch, 1.0));
         r.draw_mesh(&m.cat_body, body, WHITE, 0.2, 0.05);
         let (open, glow, tilt) = match w.state {
+            Gaze::Asleep if w.peeking => (0.5, 0.7, 0.0),
             Gaze::Asleep => (0.10 + 0.5 * (1.0 - ease), 0.25, 0.0),
             Gaze::Stirring => (0.35 + 0.25 * (t * 30.0).sin().abs(), 0.6, 0.12 * (t * 40.0).sin()),
             Gaze::Alert => (1.0, 1.0, 0.0),
@@ -1085,22 +1135,36 @@ impl AppState {
         let spec_goal = self.sim.spec.goal_x;
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
         // Pull back on narrow (portrait) screens so there is always floor ahead to read.
-        let dist = (9.4 / aspect).clamp(9.0, 14.5);
+        let portrait = aspect < 1.0;
+        let dist = (9.4 / aspect).clamp(9.0, 15.5);
         let half_w = dist * 25.0_f32.to_radians().tan() * aspect;
         let done = matches!(self.sim.mode, Mode::Delivering | Mode::Finished) && self.deliver_age.is_some();
         // The narrower the view, the further left Santa stands so the floor ahead stays readable.
-        let lead = if aspect < 1.0 { 0.55 } else { 0.38 };
-        let desired = if done { spec_goal + 0.6 } else { self.sim.x + half_w * lead };
+        let lead = if portrait { 0.64 } else { 0.38 };
+        // On short, wide screens the result card sits on the right, so frame the tree to the left.
+        let short = css_h < 480.0;
+        let desired = if done {
+            spec_goal + 0.6 + if short { half_w * 0.35 } else { 0.0 }
+        } else {
+            self.sim.x + half_w * lead
+        };
         let k = (1.0 - (-3.2 * raw_dt).exp()).clamp(0.0, 1.0);
-        self.cam_x += (desired - self.cam_x) * k;
+        if self.snap_camera {
+            self.snap_camera = false;
+            self.cam_x = desired;
+        } else {
+            self.cam_x += (desired - self.cam_x) * k;
+        }
 
         let shake = if self.cam_shake > 0.002 {
             Vec3::new((t * 58.0).sin(), (t * 49.0).cos() * 0.8, 0.0) * self.cam_shake
         } else {
             Vec3::ZERO
         };
-        let cam_pos = Vec3::new(self.cam_x, 4.5, dist * 0.95) + shake;
-        let cam_target = Vec3::new(self.cam_x, 1.45, -1.0) + shake * 0.4;
+        // Portrait looks further down so the room fills the tall screen instead of a thin band.
+        let (cam_h, look_y) = if portrait { (6.4, 0.2) } else { (4.5, 1.45) };
+        let cam_pos = Vec3::new(self.cam_x, cam_h, dist * 0.95) + shake;
+        let cam_target = Vec3::new(self.cam_x, look_y, -1.0) + shake * 0.4;
         let proj = glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
@@ -1266,7 +1330,22 @@ impl AppState {
             }
             let (_, torch) = self.kid_pose(w);
             let hot = caught_by == Some(idx) || (w.sees(santa_x) && self.sim.is_moving());
-            let tint = if hot { [1.0, 0.3, 0.22] } else { [1.0, 0.93, 0.62] };
+            let tint = if hot {
+                [1.0, 0.3, 0.22]
+            } else if w.investigate > 0.0 {
+                [1.0, 0.62, 0.2]
+            } else {
+                [1.0, 0.93, 0.62]
+            };
+            // A fading smear behind the pool of light shows which way it is travelling.
+            for i in 1..=3 {
+                let back = -w.beam_v * 0.11 * i as f32;
+                if back.abs() > 0.05 {
+                    let trail = Mat4::from_translation(Vec3::new(w.beam_x + back, strip_y + 0.006, 0.0))
+                        * Mat4::from_scale(Vec3::new(w.spec.beam_half, 1.0, LANE_HALF * 1.08));
+                    r.draw_translucent(&m.disc, trail, tint, 1.0, 0.12 - 0.03 * i as f32);
+                }
+            }
             let base = Vec3::new(w.beam_x, strip_y + 0.01, 0.0);
             let spot = Mat4::from_translation(base)
                 * Mat4::from_scale(Vec3::new(w.spec.beam_half, 1.0, LANE_HALF * 1.08));
@@ -1278,6 +1357,22 @@ impl AppState {
                 torch.extend(1.0),
             );
             r.draw_translucent(&m.cone, cone, tint, 1.0, 0.11);
+        }
+        // Statue ring: the unmistakable "he is frozen" cue, right at his feet.
+        if self.pose_blend > 0.05 && matches!(self.sim.mode, Mode::Frozen) {
+            let s = 0.62 + 0.04 * (t * 3.0).sin();
+            let model = Mat4::from_translation(Vec3::new(santa_x, strip_y + 0.04, 0.0))
+                * Mat4::from_scale(Vec3::new(s, 1.0, s * 0.8));
+            let w = self.sim.wobble();
+            let tint = [0.55 + 0.6 * w, 0.85 - 0.3 * w, 1.2 - 0.9 * w];
+            r.draw_translucent(&m.ring, model, tint, 1.0, 0.85 * self.pose_blend);
+        }
+        // Bell warning: a gold bell swings over the sack once a stop would jingle.
+        if self.sim.jingle_risk() {
+            let swing = (t * 16.0).sin() * 0.25;
+            let model = Mat4::from_translation(Vec3::new(santa_x - 0.45 + swing * 0.3, 2.05, 0.0))
+                * Mat4::from_scale(Vec3::splat(1.9 + 0.5 * (t * 16.0).cos().abs()));
+            r.draw_mesh(&m.bulb, model, [1.3, 0.95, 0.2], 0.0, 1.0);
         }
         for ring in &self.rings {
             let u = (ring.age / 0.6).min(1.0);
@@ -1300,6 +1395,7 @@ impl AppState {
             }
             let above = head + Vec3::new(0.0, 0.55, 0.0);
             match w.state {
+                Gaze::Asleep if w.peeking => {}
                 Gaze::Asleep => {
                     for i in 0..3 {
                         let u = (t * 0.45 + i as f32 / 3.0 + w.spec.x * 0.37).fract();
@@ -1308,7 +1404,7 @@ impl AppState {
                         self.draw_glyph(
                             &m.glyph_z,
                             pos,
-                            (0.35 + 0.45 * u) * fade.max(0.01),
+                            (0.5 + 0.55 * u) * fade.max(0.01),
                             0.2 * (t * 1.3 + i as f32).sin(),
                             [0.55, 0.72, 1.1],
                         );
@@ -1364,7 +1460,7 @@ pub fn run() -> Result<(), String> {
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
-                st.borrow_mut().press(now_ms());
+                st.borrow_mut().pointer_down(ev.pointer_id(), now_ms());
             }
         });
         canvas
@@ -1376,8 +1472,8 @@ pub fn run() -> Result<(), String> {
     for name in ["pointerup", "pointercancel"] {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
-            st.borrow_mut().release(now_ms());
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            st.borrow_mut().pointer_up(ev.pointer_id(), now_ms());
         });
         window
             .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
