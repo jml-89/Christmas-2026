@@ -112,7 +112,8 @@ pub enum SneakEvent {
     ZoneCleared { idx: usize, ghosted: bool, points: u32 },
     Wobble,
     Stumble,
-    Caught { idx: usize, cookies_left: u8 },
+    /// `skidding`: he had already been told to freeze but was still sliding.
+    Caught { idx: usize, cookies_left: u8, skidding: bool },
     Respawned,
     Arrived,
     Finished {
@@ -671,6 +672,8 @@ impl SneakSim {
                 self.mode_timer -= dt;
                 if self.mode_timer <= 0.0 {
                     self.mode = Mode::Frozen;
+                    // A stumbling step is slow: it stops dead, whatever the last skid was like.
+                    self.brake = BRAKE;
                     self.freeze_age = 0.0;
                     self.close_awarded = true;
                     self.hold_time = WOBBLE_START * 0.5;
@@ -786,6 +789,7 @@ impl SneakSim {
     }
 
     fn get_caught(&mut self, idx: usize) {
+        let skidding = self.mode == Mode::Frozen;
         self.mode = Mode::Caught;
         self.mode_timer = CAUGHT_TIME;
         self.speed = 0.0;
@@ -808,7 +812,7 @@ impl SneakSim {
             w.investigate = CAUGHT_TIME;
             w.investigate_x = self.x;
         }
-        self.events.push(SneakEvent::Caught { idx, cookies_left: self.cookies });
+        self.events.push(SneakEvent::Caught { idx, cookies_left: self.cookies, skidding });
     }
 
     fn respawn(&mut self) {
@@ -1302,6 +1306,23 @@ mod tests {
         run(&mut sim, 8.0);
         let evs = sim.drain_events();
         assert!(evs.iter().any(|e| matches!(e, SneakEvent::ZoneCleared { ghosted: false, points: 100, .. })));
+    }
+
+    #[test]
+    fn a_stumble_after_a_hard_stop_is_not_an_automatic_catch() {
+        let mut sim = room(vec![test_dog()]);
+        sim.watchers[0].timer = 100.0;
+        sim.tap();
+        run(&mut sim, 2.6);
+        sim.x = 6.0;
+        sim.tap();
+        // Let the dog's noise-woken look pass, then hold until he topples.
+        run(&mut sim, 0.1);
+        sim.watchers[0].state = Gaze::Asleep;
+        sim.watchers[0].timer = 100.0;
+        run(&mut sim, WOBBLE_FALL + 3.0);
+        assert!(sim.drain_events().contains(&SneakEvent::Stumble));
+        assert_eq!(sim.cookies, START_COOKIES, "the stumble's own noise must not be a death sentence");
     }
 
     #[test]

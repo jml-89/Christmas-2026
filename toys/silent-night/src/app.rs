@@ -341,6 +341,7 @@ impl AppState {
         self.deliver_age = None;
         self.press_froze_ms = None;
         self.active_pointer = None;
+        self.ignore_until_ms = 0.0;
         self.demo_queue.clear();
         self.sparks.clear();
         self.popups.clear();
@@ -420,7 +421,7 @@ impl AppState {
                 if self.sim.threat_ahead() == Threat::Clear {
                     self.sim.resume();
                 } else {
-                    self.ignore_until_ms = now_ms + 300.0;
+                    self.ignore_until_ms = now_ms + 700.0;
                     self.push_popup(
                         self.santa_head(),
                         "Still frozen — tap when it's clear".to_string(),
@@ -435,7 +436,11 @@ impl AppState {
     fn pointer_down(&mut self, id: i32, now_ms: f64) {
         // A second finger is ignored, but a press whose release got lost must not lock input.
         if let Some((_, since)) = self.active_pointer {
-            if now_ms - since < 1500.0 {
+            // ...and a new finger never un-freezes a hold that is still in progress.
+            if now_ms - since < 1500.0 || self.press_froze_ms.is_some() {
+                if now_ms - since >= 1500.0 {
+                    self.active_pointer = Some((id, now_ms));
+                }
                 return;
             }
         }
@@ -635,7 +640,7 @@ impl AppState {
                     );
                     self.cam_shake = 0.06;
                 }
-                SneakEvent::Caught { idx, cookies_left } => {
+                SneakEvent::Caught { idx, cookies_left, skidding } => {
                     let w = &self.sim.watchers[idx];
                     let (creature, shout) = match w.spec.kind {
                         WatcherKind::Dog => (0, "WOOF! WOOF!"),
@@ -648,10 +653,11 @@ impl AppState {
                     self.caught_age = 0.0;
                     self.cam_shake = 0.16;
                     self.push_popup(head + Vec3::Y * 0.4, shout.to_string(), "score-pop tone-big", 1.5);
+                    let how = if skidding { "Skidded into view" } else { "Spotted" };
                     let text = match cookies_left {
-                        0 => "Spotted — out of cookies!".to_string(),
-                        1 => "Spotted! One cookie left".to_string(),
-                        n => format!("Spotted! {n} cookies left"),
+                        0 => format!("{how} — out of cookies!"),
+                        1 => format!("{how}! One cookie left"),
+                        n => format!("{how}! {n} cookies left"),
                     };
                     self.push_popup(self.santa_head(), text, "score-pop tone-miss", 1.6);
                 }
@@ -723,10 +729,11 @@ impl AppState {
                 None => String::new(),
             }
         };
-        let nerve_line = if self.sim.best_combo > 0 {
+        let nerve_line = if self.sim.best_combo > 1 || self.sim.close_calls > 0 {
             format!(
-                "<div>{} close calls • best nerve streak ×{}</div>",
-                self.sim.close_calls, self.sim.best_combo
+                "<div>{} close calls • nerve streak ×{}</div>",
+                self.sim.close_calls,
+                self.sim.best_combo.max(1)
             )
         } else {
             String::new()
@@ -775,7 +782,15 @@ impl AppState {
         }
 
         // Santa's pose eases between the walk cycle and whatever statue he is pretending to be.
-        let frozen = matches!(self.sim.mode, Mode::Frozen) && !self.sim.waiting_to_start() && !self.sim.resting;
+        let frozen = matches!(self.sim.mode, Mode::Frozen)
+            && !self.sim.waiting_to_start()
+            && !self.sim.resting
+            && !self.sim.is_moving();
+        // Heels dug in, carpet dust flying: a skid has to look like a skid.
+        if self.sim.mode == Mode::Frozen && self.sim.is_moving() && self.fx_rng.next_f32() < raw_dt * 40.0 {
+            let p = Vec3::new(self.sim.x + 0.3, 0.12, 0.0);
+            self.spawn_sparks(p, 1, &[[0.85, 0.8, 0.75], [0.7, 0.62, 0.6]], 1.2, 0.4, 3.0);
+        }
         let target = if frozen { 1.0 } else { 0.0 };
         let k = (1.0 - (-18.0 * raw_dt).exp()).clamp(0.0, 1.0);
         self.pose_blend += (target - self.pose_blend) * k;
@@ -1016,6 +1031,19 @@ impl AppState {
                 place.lerp(cheer, smooth((u - 1.3) / 0.4))
             }
             Mode::Finished => Pose { lean: 0.35, arm_l: 0.2, arm_r: 0.1, ..Pose::default() },
+            Mode::Frozen if sim.is_moving() => {
+                // Leaning back on his heels, arms windmilling.
+                let skid = Pose {
+                    y: 0.0,
+                    lean: -0.38,
+                    yaw: 0.0,
+                    arm_l: -1.6 + (t * 26.0).sin() * 0.5,
+                    arm_r: 2.2 + (t * 23.0).cos() * 0.5,
+                    leg_l: 0.75,
+                    leg_r: 0.5,
+                };
+                walk.lerp(skid, smooth(sim.freeze_age / 0.07))
+            }
             _ => {
                 let mut pose = walk.lerp(FREEZE_POSES[sim.pose as usize % FREEZE_POSES.len()], self.pose_blend);
                 let w = sim.wobble();
