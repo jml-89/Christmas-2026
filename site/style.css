@@ -844,6 +844,75 @@ body {
   text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95);
 }
 
+/* Santa's Chimney Drop: message card sized to its text on any screen, never the 50vw the
+   shared scoreboard shrinks to, and click-through so taps still reach the canvas. */
+.scoreboard-wrap.drop-card {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
+  max-width: calc(100vw - 1.2rem);
+  transform: none;
+  pointer-events: none;
+}
+
+/* Toasts ride just above the status banner, clear of the sleigh's flight band. */
+.scoreboard-wrap.drop-card.is-toast {
+  top: auto;
+  bottom: calc(5.6rem + env(safe-area-inset-bottom, 0px));
+  background: rgba(10, 19, 32, 0.74);
+}
+
+.drop-toy .pill-btn {
+  white-space: nowrap;
+}
+
+.drop-toy .pill-alley {
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-toy .toy-topbar-actions {
+  flex-shrink: 0;
+}
+
+.drop-toy .toy-topbar-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drop-toy .score-pop {
+  text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95), 1px 0 0 rgba(6, 12, 24, 0.8),
+    -1px 0 0 rgba(6, 12, 24, 0.8), 0 -1px 0 rgba(6, 12, 24, 0.8), 0 0 12px rgba(255, 196, 83, 0.6);
+}
+
+@media (max-width: 720px) {
+  /* Slimmer pills so the whole top bar, Restart included, fits one row on a phone. */
+  .drop-toy .toy-topbar {
+    gap: 0.3rem;
+  }
+
+  .drop-toy .toy-topbar .pill-btn {
+    padding-inline: 0.55rem;
+    font-size: 0.72rem;
+  }
+
+  .drop-toy .pill-alley {
+    max-width: 27vw;
+  }
+
+  /* Results sit below the top bar's pills, which can wrap to two rows on a phone. */
+  .scoreboard-wrap.drop-card:not(.is-toast) {
+    top: calc(6.4rem + env(safe-area-inset-top, 0px));
+  }
+
+  .scoreboard-wrap.drop-card.is-toast {
+    bottom: calc(6.6rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
 /* Perk signs over the elf depot chimneys (Santa's Chimney Drop night route) */
 .perk-tag {
   position: fixed;

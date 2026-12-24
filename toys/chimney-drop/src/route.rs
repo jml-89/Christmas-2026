@@ -8,32 +8,33 @@
 use engine::sim::Rng;
 
 use crate::courses::{Course, CourseId, CourseSpec};
-use crate::sim::{DropPhase, DropSim, Loadout, Mods};
+use crate::sim::{DropPhase, DropSim, Loadout, MAGNET_PER_STACK, MAX_MULTIPLIER, Mods};
 
 /// Flying seconds on the clock when the night begins.
-pub const NIGHT_START: f32 = 80.0;
-/// The clock never banks more than this, however well the night is going.
-pub const CLOCK_CAP: f32 = 120.0;
-/// Seconds bought back by lighting a whole street early in the night.
-pub const STREET_TIME_BONUS: f32 = 10.0;
-/// Extra seconds for lighting a street without losing a single gift.
-pub const FLAWLESS_TIME_BONUS: f32 = 5.0;
-pub const FLAWLESS_GIFT_BONUS: u32 = 1;
-pub const STREET_POINTS: u32 = 200;
-pub const FLAWLESS_POINTS: u32 = 300;
+pub const NIGHT_START: f32 = 60.0;
+/// Street bonuses never bank the clock above this (a Night Owl perk may).
+pub const CLOCK_CAP: f32 = 90.0;
 /// Spare gifts in the sack before the first street's manifest is loaded.
 pub const START_SPARES: u32 = 3;
 /// Spares the elves add on top of one gift per house at every street.
 pub const STREET_SPARES: u32 = 1;
+/// Extra spares handed over after a street was left dark, to break a losing run.
+pub const CONSOLATION_SPARES: u32 = 2;
+pub const FLAWLESS_GIFT_BONUS: u32 = 1;
 pub const SACK_CAP: u32 = 30;
-pub const NIGHT_OWL_SECONDS: f32 = 20.0;
-pub const COOKIE_POINTS: u32 = 1000;
+pub const NIGHT_OWL_SECONDS: f32 = 15.0;
+/// Milk & Cookies pays this for every street fully lit so far tonight.
+pub const COOKIE_POINTS: u32 = 500;
 /// The last stretch of the night, when the sky starts to lighten.
 pub const DAWN_GLOW_SECONDS: f32 = 30.0;
+/// An idle depot waves the sleigh on after this long, so a night can't be parked forever.
+pub const DEPOT_PATIENCE: f32 = 45.0;
 const STREET_HOLD: f32 = 2.0;
 const DEPOT_HOLD: f32 = 1.6;
 /// A tap can cut an intermission short, but not before the result has registered.
 const MIN_HOLD_BEFORE_SKIP: f32 = 0.45;
+/// A skipped intermission still takes this long, so the picture can fade out.
+const SKIP_HOLD: f32 = 0.25;
 const DAWN_WARNINGS: [u32; 2] = [30, 10];
 
 const STREET_NAMES: [&str; 12] = [
@@ -53,68 +54,63 @@ const STREET_NAMES: [&str; 12] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Perk {
-    HeavyRibbons,
     ChimneyMagnets,
     DecafReindeer,
     ComboMittens,
-    HairpinHarness,
-    BottomlessSack,
     NightOwl,
     GoldenWrapping,
+    BiggerSack,
+    JingleBells,
     MilkAndCookies,
 }
 
 impl Perk {
-    pub const ALL: [Perk; 9] = [
-        Perk::HeavyRibbons,
+    pub const ALL: [Perk; 8] = [
         Perk::ChimneyMagnets,
         Perk::DecafReindeer,
         Perk::ComboMittens,
-        Perk::HairpinHarness,
-        Perk::BottomlessSack,
         Perk::NightOwl,
         Perk::GoldenWrapping,
+        Perk::BiggerSack,
+        Perk::JingleBells,
         Perk::MilkAndCookies,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Perk::HeavyRibbons => "Lead Ribbons",
             Perk::ChimneyMagnets => "Chimney Magnets",
             Perk::DecafReindeer => "Decaf Reindeer",
             Perk::ComboMittens => "Combo Mittens",
-            Perk::HairpinHarness => "Hairpin Harness",
-            Perk::BottomlessSack => "Bigger Sack",
             Perk::NightOwl => "Night Owl",
             Perk::GoldenWrapping => "Golden Wrapping",
+            Perk::BiggerSack => "Bigger Sack",
+            Perk::JingleBells => "Jingle Bells",
             Perk::MilkAndCookies => "Milk & Cookies",
         }
     }
 
     pub fn blurb(self) -> &'static str {
         match self {
-            Perk::HeavyRibbons => "Wind pushes gifts less",
-            Perk::ChimneyMagnets => "Chimneys pull gifts in",
-            Perk::DecafReindeer => "Slower, steadier sleigh",
-            Perk::ComboMittens => "A miss per street keeps the combo",
-            Perk::HairpinHarness => "Snappy turns at street ends",
-            Perk::BottomlessSack => "+4 gifts right now",
-            Perk::NightOwl => "+20 seconds before dawn",
-            Perk::GoldenWrapping => "Swishes score +100",
-            Perk::MilkAndCookies => "+1000 points right now",
+            Perk::ChimneyMagnets => "Near-misses curve into the chimney",
+            Perk::DecafReindeer => "Slower sleigh, and the clock slows with it",
+            Perk::ComboMittens => "One miss per street keeps the combo",
+            Perk::NightOwl => "+15 seconds before dawn",
+            Perk::GoldenWrapping => "Swishes score half as much again",
+            Perk::BiggerSack => "+1 spare gift at every street",
+            Perk::JingleBells => "Combo can climb one step higher",
+            Perk::MilkAndCookies => "+500 points per street lit so far",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
-            Perk::HeavyRibbons => "🎀",
             Perk::ChimneyMagnets => "🧲",
             Perk::DecafReindeer => "🦌",
             Perk::ComboMittens => "🧤",
-            Perk::HairpinHarness => "↩️",
-            Perk::BottomlessSack => "🎁",
             Perk::NightOwl => "🦉",
             Perk::GoldenWrapping => "✨",
+            Perk::BiggerSack => "🎁",
+            Perk::JingleBells => "🔔",
             Perk::MilkAndCookies => "🍪",
         }
     }
@@ -122,13 +118,11 @@ impl Perk {
     /// How many times the perk can be stacked; `None` means it never runs out.
     pub fn max_stacks(self) -> Option<u8> {
         match self {
-            Perk::HeavyRibbons
-            | Perk::ChimneyMagnets
-            | Perk::DecafReindeer
-            | Perk::ComboMittens
-            | Perk::NightOwl => Some(2),
-            Perk::HairpinHarness => Some(1),
-            Perk::BottomlessSack | Perk::GoldenWrapping | Perk::MilkAndCookies => None,
+            Perk::ChimneyMagnets | Perk::DecafReindeer | Perk::ComboMittens | Perk::NightOwl => {
+                Some(2)
+            }
+            Perk::GoldenWrapping => Some(3),
+            Perk::BiggerSack | Perk::JingleBells | Perk::MilkAndCookies => None,
         }
     }
 }
@@ -166,18 +160,24 @@ impl Perks {
 
     pub fn mods(&self) -> Mods {
         Mods {
-            wind_scale: 0.62_f32.powi(self.count(Perk::HeavyRibbons) as i32),
-            magnet: 14.0 * self.count(Perk::ChimneyMagnets) as f32,
+            magnet: MAGNET_PER_STACK * self.count(Perk::ChimneyMagnets) as f32,
             combo_guards: self.count(Perk::ComboMittens) as u32,
-            swish_bonus: 100 * self.count(Perk::GoldenWrapping) as u32,
-            quick_turn: self.count(Perk::HairpinHarness) > 0,
+            // The plain swish bonus is 50, so each stack is worth half of it again.
+            swish_bonus: 25 * self.count(Perk::GoldenWrapping) as u32,
+            max_multiplier: MAX_MULTIPLIER + self.count(Perk::JingleBells) as u32,
             // Unused gifts stay in the sack for the next street instead of cashing out.
             spare_bonus: 0,
         }
     }
 
-    fn sleigh_scale(&self) -> f32 {
+    /// Decaf slows the sleigh and the dawn clock by the same factor: every drop window
+    /// lasts longer, and a pass costs no more of the night than it did.
+    pub fn pace(&self) -> f32 {
         0.88_f32.powi(self.count(Perk::DecafReindeer) as i32)
+    }
+
+    fn street_spares(&self) -> u32 {
+        STREET_SPARES + self.count(Perk::BiggerSack) as u32
     }
 }
 
@@ -189,34 +189,35 @@ fn mix(seed: u64, salt: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// How many laps of the four street archetypes lie behind `stop` (0-based), capped.
-pub fn tier(stop: u32) -> u32 {
-    (stop / 4).min(6)
-}
-
-/// Seconds a fully lit street at 0-based `stop` puts back on the clock. Each lap of the
-/// archetypes buys a little less, so however sharp the timing, dawn always comes.
+/// Seconds a fully lit street at 0-based `stop` puts back on the clock. Every stop buys a
+/// little less, so however sharp the timing, dawn always comes.
 pub fn street_time_bonus(stop: u32, flawless: bool) -> f32 {
-    let lap = (stop / 4) as f32;
-    let base = (STREET_TIME_BONUS - 2.0 * lap).max(2.0);
-    let extra = (FLAWLESS_TIME_BONUS - 1.5 * lap).max(0.0);
+    let stop = stop as f32;
+    let base = (9.0 - 0.7 * stop).max(2.0);
+    let extra = (4.0 - 0.4 * stop).max(1.0);
     if flawless { base + extra } else { base }
 }
 
+/// Points for lighting the whole street at 0-based `stop`: worth more the deeper the night.
+pub fn street_points(stop: u32, flawless: bool) -> u32 {
+    (stop + 1) * if flawless { 500 } else { 200 }
+}
+
 /// The street flown at 0-based `stop` of a night: the four archetypes in rotation, a little
-/// longer each stop and a little meaner each lap.
+/// longer and a little quicker each stop. The ramp tops out so that late streets stay
+/// within human reach; from there the shrinking time bonus does the squeezing.
 pub fn street_spec(night_seed: u64, stop: u32, perks: &Perks) -> (CourseId, CourseSpec) {
     let id = CourseId::ALL[stop as usize % CourseId::ALL.len()];
-    let lap = tier(stop) as f32;
+    let ramp = (stop as f32 / 4.0).min(3.0);
     let mut spec = id.spec();
     spec.name = STREET_NAMES[stop as usize % STREET_NAMES.len()];
     spec.seed = mix(night_seed, stop as u64 + 1);
     spec.houses = (5 + (stop as usize + 1) / 2).min(9);
-    spec.spare_gifts = STREET_SPARES;
-    spec.sleigh_speed *= (1.0 + 0.08 * lap) * perks.sleigh_scale();
-    spec.wind_base *= 1.0 + 0.15 * lap;
-    spec.wind_gust += 0.5 * lap;
-    spec.chimney_w = (spec.chimney_w - 0.05 * lap).max(1.8);
+    spec.spare_gifts = perks.street_spares();
+    spec.sleigh_speed = (spec.sleigh_speed * (1.0 + 0.08 * ramp)).min(12.0) * perks.pace();
+    // Scaled, not added: a still street stays still, as its description promises.
+    spec.wind_base *= 1.0 + 0.15 * ramp;
+    spec.wind_gust *= 1.0 + 0.15 * ramp;
     (id, spec)
 }
 
@@ -236,7 +237,9 @@ pub enum NightEvent {
     },
     StreetLit {
         flawless: bool,
+        /// Seconds actually put back on the clock (less than the bonus if it was full).
         seconds: f32,
+        /// Bonus gifts actually added to the sack.
         gifts: u32,
         points: u32,
     },
@@ -280,8 +283,11 @@ pub struct Night {
     streak: u32,
     /// The active street's results are already folded into the totals.
     banked: bool,
+    /// The last street was left dark, so the next one comes with consolation spares.
+    consolation: bool,
     hold: f32,
     hold_elapsed: f32,
+    depot_time: f32,
     next: Stage,
     warned: usize,
     rng: Rng,
@@ -301,13 +307,15 @@ impl Night {
             streets_lit: 0,
             best_streak: 0,
             perks: Perks::default(),
-            offer: [Perk::BottomlessSack, Perk::GoldenWrapping, Perk::MilkAndCookies],
+            offer: [Perk::BiggerSack, Perk::JingleBells, Perk::MilkAndCookies],
             serial: 0,
             sack: START_SPARES,
             streak: 0,
             banked: false,
+            consolation: false,
             hold: 0.0,
             hold_elapsed: 0.0,
+            depot_time: 0.0,
             next: Stage::Street,
             warned: 0,
             rng: Rng::new(mix(seed, 0xD3_9A7)),
@@ -335,21 +343,26 @@ impl Night {
         }
     }
 
-    /// The combo multiplier the night is carrying (depot drops don't touch it).
-    pub fn multiplier(&self, sim: &DropSim) -> u32 {
-        if self.stage == Stage::Depot {
-            (self.streak + 1).min(crate::sim::MAX_MULTIPLIER)
-        } else {
-            sim.multiplier()
-        }
-    }
-
     /// Houses lit tonight including the street in progress.
     pub fn total_houses(&self, sim: &DropSim) -> u32 {
         if self.banked {
             self.houses_lit
         } else {
             self.houses_lit + sim.lit_count() as u32
+        }
+    }
+
+    /// Gifts in the sack right now (the depot's free gift is not part of it).
+    pub fn gifts(&self, sim: &DropSim) -> u32 {
+        if self.banked { self.sack } else { sim.gifts_left }
+    }
+
+    /// The combo multiplier the night is carrying (depot drops don't touch it).
+    pub fn multiplier(&self, sim: &DropSim) -> u32 {
+        if self.banked {
+            (self.streak + 1).min(self.perks.mods().max_multiplier)
+        } else {
+            sim.multiplier()
         }
     }
 
@@ -373,8 +386,11 @@ impl Night {
 
     /// Cuts the intermission short. Returns whether it did anything.
     pub fn skip_intermission(&mut self) -> bool {
-        if self.in_intermission() && self.hold_elapsed >= MIN_HOLD_BEFORE_SKIP {
-            self.hold = f32::MIN_POSITIVE;
+        if self.in_intermission()
+            && self.hold_elapsed >= MIN_HOLD_BEFORE_SKIP
+            && self.hold > SKIP_HOLD
+        {
+            self.hold = SKIP_HOLD;
             true
         } else {
             false
@@ -391,7 +407,7 @@ impl Night {
 
         // The clock only runs while there is still something to deliver on a street.
         if self.stage == Stage::Street && was_flying && !sim.is_closed() && !sim.all_lit() {
-            self.clock = (self.clock - dt).max(0.0);
+            self.clock = (self.clock - dt * self.perks.pace()).max(0.0);
             while self.warned < DAWN_WARNINGS.len()
                 && self.clock <= DAWN_WARNINGS[self.warned] as f32
             {
@@ -401,6 +417,14 @@ impl Night {
                 self.warned += 1;
             }
             if self.clock <= 0.0 {
+                sim.call_time();
+            }
+        }
+
+        // The depot is off the clock, but the elves won't wait all night.
+        if self.stage == Stage::Depot && was_flying && !sim.is_closed() {
+            self.depot_time += dt;
+            if self.depot_time >= DEPOT_PATIENCE {
                 sim.call_time();
             }
         }
@@ -439,25 +463,30 @@ impl Night {
 
         if sim.all_lit() {
             let flawless = sim.misses == 0;
-            let seconds = street_time_bonus(self.stop, flawless);
-            let (gifts, points) = if flawless {
-                (FLAWLESS_GIFT_BONUS, STREET_POINTS + FLAWLESS_POINTS)
+            let points = street_points(self.stop, flawless);
+            let before = self.clock;
+            self.clock = self
+                .clock
+                .max((self.clock + street_time_bonus(self.stop, flawless)).min(CLOCK_CAP));
+            self.rearm_warnings();
+            let gifts = if flawless {
+                self.add_gifts(FLAWLESS_GIFT_BONUS)
             } else {
-                (0, STREET_POINTS)
+                0
             };
             self.streets_lit += 1;
-            self.add_time(seconds);
-            self.sack = (self.sack + gifts).min(SACK_CAP);
             self.score += points;
+            self.consolation = false;
             self.events.push(NightEvent::StreetLit {
                 flawless,
-                seconds,
+                seconds: self.clock - before,
                 gifts,
                 points,
             });
             self.next = Stage::Depot;
         } else {
             let dark = (sim.lit.len() - sim.lit_count()) as u32;
+            self.consolation = true;
             self.events.push(NightEvent::StreetLeftDark { dark });
             self.next = Stage::Street;
         }
@@ -478,9 +507,12 @@ impl Night {
                 let perk = self.offer[hut.min(self.offer.len() - 1)];
                 self.perks.add(perk);
                 match perk {
-                    Perk::BottomlessSack => self.sack = (self.sack + 4).min(SACK_CAP),
-                    Perk::NightOwl => self.add_time(NIGHT_OWL_SECONDS),
-                    Perk::MilkAndCookies => self.score += COOKIE_POINTS,
+                    Perk::NightOwl => {
+                        // The owl is rare enough to be allowed past the cap.
+                        self.clock += NIGHT_OWL_SECONDS;
+                        self.rearm_warnings();
+                    }
+                    Perk::MilkAndCookies => self.score += COOKIE_POINTS * self.streets_lit,
                     _ => {}
                 }
                 self.events.push(NightEvent::PerkGained { perk, hut });
@@ -496,9 +528,15 @@ impl Night {
         self.hold_elapsed = 0.0;
     }
 
-    fn add_time(&mut self, seconds: f32) {
-        self.clock = (self.clock + seconds).min(CLOCK_CAP);
-        // Re-arm any warning the clock has climbed back above.
+    /// Adds to the sack up to its cap; returns how many actually went in.
+    fn add_gifts(&mut self, gifts: u32) -> u32 {
+        let before = self.sack;
+        self.sack = (self.sack + gifts).min(SACK_CAP);
+        self.sack - before
+    }
+
+    /// Re-arms any dawn warning the clock has climbed back above.
+    fn rearm_warnings(&mut self) {
         while self.warned > 0 && self.clock > DAWN_WARNINGS[self.warned - 1] as f32 {
             self.warned -= 1;
         }
@@ -507,7 +545,13 @@ impl Night {
     fn open_street(&mut self) -> DropSim {
         let (id, spec) = street_spec(self.seed, self.stop, &self.perks);
         let course = Course::from_spec(id, spec);
-        self.sack = (self.sack + course.houses.len() as u32 + spec.spare_gifts).min(SACK_CAP);
+        let mut manifest = course.houses.len() as u32 + spec.spare_gifts;
+        if std::mem::take(&mut self.consolation) {
+            manifest += CONSOLATION_SPARES;
+        }
+        self.add_gifts(manifest);
+        // Whatever the cap, a street always starts with a gift for every house.
+        self.sack = self.sack.max(course.houses.len() as u32);
         self.stage = Stage::Street;
         self.banked = false;
         self.serial += 1;
@@ -528,6 +572,7 @@ impl Night {
         self.offer = self.roll_offer();
         self.stage = Stage::Depot;
         self.banked = true;
+        self.depot_time = 0.0;
         self.serial += 1;
         self.events.push(NightEvent::DepotOpen);
         let course = Course::depot(mix(self.seed, 0xDE_907 + self.stop as u64));
@@ -575,26 +620,42 @@ mod tests {
         events
     }
 
-    /// Lights every house on the active street with teleported, perfectly aimed drops.
-    fn light_street(night: &mut Night, sim: &mut DropSim) -> Vec<NightEvent> {
+    fn run_until_swap(night: &mut Night, sim: &mut DropSim) -> Vec<NightEvent> {
         let serial = night.serial;
         let mut events = Vec::new();
-        for house in 0..sim.course.houses.len() {
-            assert!(aim_at(sim, house, 1.0), "house {house} unreachable");
-            assert!(sim.drop_gift());
-            events.extend(run(night, sim, 2.5));
-            if night.serial != serial {
-                return events;
-            }
-        }
-        for _ in 0..(6.0 / DT) as usize {
-            if night.serial != serial {
+        for _ in 0..(10.0 / DT) as usize {
+            if night.serial != serial || night.stage == Stage::Over {
                 break;
             }
             night.step(sim, DT);
             events.extend(night.drain_events());
         }
         events
+    }
+
+    /// Lights every house on the active street with teleported, perfectly aimed drops,
+    /// then flies on to whatever comes next.
+    fn light_street(night: &mut Night, sim: &mut DropSim) -> Vec<NightEvent> {
+        let mut events = Vec::new();
+        for house in 0..sim.course.houses.len() {
+            assert!(aim_at(sim, house, 1.0), "house {house} unreachable");
+            assert!(sim.drop_gift());
+            for _ in 0..(3.0 / DT) as usize {
+                night.step(sim, DT);
+                events.extend(night.drain_events());
+                if sim.lit[house] {
+                    break;
+                }
+            }
+        }
+        events.extend(run_until_swap(night, sim));
+        events
+    }
+
+    fn dump_one_in_the_snow(sim: &mut DropSim) -> bool {
+        sim.sleigh_x = -14.0;
+        sim.sleigh_vx = 0.0;
+        sim.drop_gift()
     }
 
     #[test]
@@ -608,42 +669,58 @@ mod tests {
 
     #[test]
     fn route_streets_are_well_formed_and_reachable_both_ways() {
-        let mut maxed = Perks::default();
+        let mut loaded = Perks::default();
         for p in [Perk::DecafReindeer, Perk::DecafReindeer, Perk::ChimneyMagnets, Perk::ChimneyMagnets] {
-            maxed.add(p);
+            loaded.add(p);
         }
-        for seed in 0..2u64 {
+        for (seed, perks) in [(1u64, Perks::default()), (7920, loaded)] {
             for stop in [0u32, 2, 3, 7, 14, 27] {
-                for perks in [Perks::default(), maxed] {
-                    let (id, spec) = street_spec(seed * 7919 + 1, stop, &perks);
-                    let course = Course::from_spec(id, spec);
-                    let mut prev_right = 0.0;
-                    for h in &course.houses {
-                        assert!(h.x - h.half_w > prev_right);
-                        prev_right = h.x + h.half_w;
-                        assert!((h.chimney_x - h.x).abs() + h.chimney_w * 0.5 <= h.half_w + 1e-3);
-                        assert!(h.chimney_top <= 10.6);
-                        assert!(h.flue_half() * 2.0 > 1.2);
-                        for edge in [-0.5, 0.5] {
-                            let x = h.chimney_x + edge * h.chimney_w;
-                            assert!(h.chimney_top > h.roof_y_at(x) + 0.9);
-                        }
+                let (id, spec) = street_spec(seed, stop, &perks);
+                assert!(spec.sleigh_speed <= 12.0);
+                let course = Course::from_spec(id, spec);
+                let mut prev_right = 0.0;
+                for h in &course.houses {
+                    assert!(h.x - h.half_w > prev_right);
+                    prev_right = h.x + h.half_w;
+                    assert!((h.chimney_x - h.x).abs() + h.chimney_w * 0.5 <= h.half_w + 1e-3);
+                    assert!(h.chimney_top <= 10.6);
+                    assert!(h.flue_half() * 2.0 > 1.2);
+                    for edge in [-0.5, 0.5] {
+                        let x = h.chimney_x + edge * h.chimney_w;
+                        assert!(h.chimney_top > h.roof_y_at(x) + 0.9);
                     }
-                    let mut sim = DropSim::from_course(
-                        course,
-                        Loadout { gifts: 9, streak: 0, mods: perks.mods() },
-                    );
-                    for house in 0..sim.course.houses.len() {
-                        for dir in [1.0, -1.0] {
-                            assert!(
-                                aim_at(&mut sim, house, dir),
-                                "seed {seed} stop {stop} house {house} dir {dir} unreachable"
-                            );
-                        }
+                }
+                let mut sim = DropSim::from_course(
+                    course,
+                    Loadout { gifts: 9, streak: 0, mods: perks.mods() },
+                );
+                for house in 0..sim.course.houses.len() {
+                    for dir in [1.0, -1.0] {
+                        assert!(
+                            aim_at(&mut sim, house, dir),
+                            "seed {seed} stop {stop} house {house} dir {dir} unreachable"
+                        );
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn calm_streets_stay_calm_and_late_streets_stay_within_reach() {
+        let perks = Perks::default();
+        for stop in (0..40).step_by(4) {
+            let (id, spec) = street_spec(5, stop, &perks);
+            assert_eq!(id, CourseId::CalmSuburbia);
+            assert_eq!((spec.wind_base, spec.wind_gust), (0.0, 0.0), "\"still air\" must stay true");
+        }
+        let early = street_spec(5, 3, &perks).1;
+        let late = street_spec(5, 39, &perks).1;
+        assert!(late.sleigh_speed >= early.sleigh_speed);
+        assert_eq!(late.chimney_w, early.chimney_w);
+        // The narrowest green window of the night is still several frames long.
+        let window = (late.chimney_w - 0.48) / late.sleigh_speed;
+        assert!(window > 0.12, "late Blitz window is only {window}s");
     }
 
     #[test]
@@ -675,21 +752,25 @@ mod tests {
         assert_eq!(sim.gifts_left, START_SPARES + houses + STREET_SPARES);
 
         let events = light_street(&mut night, &mut sim);
-        assert!(events.contains(&NightEvent::StreetLit {
-            flawless: true,
-            seconds: STREET_TIME_BONUS + FLAWLESS_TIME_BONUS,
-            gifts: FLAWLESS_GIFT_BONUS,
-            points: STREET_POINTS + FLAWLESS_POINTS,
-        }));
+        let lit = events
+            .iter()
+            .find_map(|e| match e {
+                NightEvent::StreetLit { flawless, seconds, gifts, points } => {
+                    Some((*flawless, *seconds, *gifts, *points))
+                }
+                _ => None,
+            })
+            .expect("street lit");
+        assert_eq!((lit.0, lit.2, lit.3), (true, FLAWLESS_GIFT_BONUS, street_points(0, true)));
+        assert!((lit.1 - street_time_bonus(0, true)).abs() < 1e-3);
         assert!(events.contains(&NightEvent::DepotOpen));
         assert_eq!(night.stage, Stage::Depot);
         assert!(sim.course.depot);
-        assert_eq!(night.streets_lit, 1);
-        assert_eq!(night.houses_lit, houses);
-        assert_eq!(night.best_streak, houses);
+        assert_eq!((night.streets_lit, night.houses_lit, night.best_streak), (1, houses, houses));
+        assert_eq!(night.gifts(&sim), START_SPARES + STREET_SPARES + FLAWLESS_GIFT_BONUS);
+        assert_eq!(night.multiplier(&sim), houses + 1);
         let score_before_depot = night.total_score(&sim);
         let clock = night.clock;
-        assert!(clock > NIGHT_START - 20.0 && clock <= CLOCK_CAP);
 
         // The depot is off the clock and its gift is free.
         run(&mut night, &mut sim, 5.0);
@@ -699,36 +780,55 @@ mod tests {
         let want = night.offer[1];
         assert!(aim_at(&mut sim, 1, 1.0));
         assert!(sim.drop_gift());
-        let events = run(&mut night, &mut sim, 6.0);
+        let events = run_until_swap(&mut night, &mut sim);
         assert!(events.contains(&NightEvent::PerkGained { perk: want, hut: 1 }));
         assert!(events.contains(&NightEvent::StreetStart { number: 2 }));
         assert_eq!(night.perks.count(want), 1);
         assert_eq!(night.stage, Stage::Street);
-        assert_eq!(night.total_score(&sim), score_before_depot, "depot drops score nothing");
+        let cookies = if want == Perk::MilkAndCookies { COOKIE_POINTS } else { 0 };
+        assert_eq!(night.total_score(&sim), score_before_depot + cookies, "depot drops score nothing");
 
         // Sack and combo carry on to street two.
-        let mut carried = START_SPARES + STREET_SPARES + FLAWLESS_GIFT_BONUS;
-        if want == Perk::BottomlessSack {
-            carried += 4;
-        }
-        assert_eq!(sim.gifts_left, carried + sim.course.houses.len() as u32 + STREET_SPARES);
+        let carried = START_SPARES + STREET_SPARES + FLAWLESS_GIFT_BONUS;
+        let spares = STREET_SPARES + u32::from(want == Perk::BiggerSack);
+        assert_eq!(sim.gifts_left, carried + sim.course.houses.len() as u32 + spares);
         assert_eq!(sim.streak, houses);
-        assert_eq!(sim.multiplier(), (houses + 1).min(crate::sim::MAX_MULTIPLIER));
     }
 
     #[test]
-    fn missing_the_depot_chimneys_earns_nothing_and_the_night_goes_on() {
+    fn a_fluffed_depot_drop_earns_nothing_and_costs_nothing() {
         let (mut night, mut sim) = Night::begin(42);
         light_street(&mut night, &mut sim);
         assert_eq!(night.stage, Stage::Depot);
-        sim.sleigh_x = -14.0;
-        sim.sleigh_vx = 0.0;
-        assert!(sim.drop_gift());
-        let events = run(&mut night, &mut sim, 8.0);
+        let combo = night.multiplier(&sim);
+        assert!(combo > 1);
+        assert!(dump_one_in_the_snow(&mut sim));
+
+        let mut missed = false;
+        let mut events = Vec::new();
+        while night.stage == Stage::Depot {
+            night.step(&mut sim, DT);
+            events.extend(night.drain_events());
+            if night.stage == Stage::Depot {
+                missed |= sim.drain_events().iter().any(|e| matches!(e, DropEvent::Missed { .. }));
+                assert_eq!(night.multiplier(&sim), combo, "the depot must not touch the combo");
+            }
+        }
+        assert!(missed);
         assert!(events.contains(&NightEvent::PerkMissed));
         assert_eq!(night.perks.total(), 0);
+        assert_eq!((night.stage, night.street_number()), (Stage::Street, 2));
+        assert_eq!(sim.multiplier(), combo);
+    }
+
+    #[test]
+    fn an_idle_depot_eventually_waves_the_sleigh_on() {
+        let (mut night, mut sim) = Night::begin(42);
+        light_street(&mut night, &mut sim);
+        assert_eq!(night.stage, Stage::Depot);
+        let events = run(&mut night, &mut sim, DEPOT_PATIENCE + 4.0);
+        assert!(events.contains(&NightEvent::PerkMissed));
         assert_eq!(night.stage, Stage::Street);
-        assert_eq!(night.street_number(), 2);
     }
 
     #[test]
@@ -756,30 +856,27 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_sack_moves_on_without_a_depot_or_a_bonus() {
+    fn an_empty_sack_moves_on_without_a_depot_or_a_bonus_but_with_consolation() {
         let (mut night, mut sim) = Night::begin(99);
-        let clock = night.clock;
+        let houses = sim.course.houses.len() as u32;
         let mut events = Vec::new();
-        // Dump the whole sack into the snow beside the street.
+        let mut flown = 0.0;
         while night.serial == 1 {
-            sim.sleigh_x = -14.0;
-            sim.sleigh_vx = 0.0;
-            sim.drop_gift();
+            if dump_one_in_the_snow(&mut sim) {
+                // Only the flight of each dumped gift is on the clock here.
+            }
             events.extend(run(&mut night, &mut sim, 0.5));
+            flown += 0.5;
         }
-        let dark = Course::from_spec(
-            street_spec(99, 0, &Perks::default()).0,
-            street_spec(99, 0, &Perks::default()).1,
-        )
-        .houses
-        .len() as u32;
-        assert!(events.contains(&NightEvent::StreetLeftDark { dark }));
-        assert!(!events.contains(&NightEvent::DepotOpen));
-        assert_eq!(night.stage, Stage::Street);
-        assert_eq!(night.street_number(), 2);
-        assert_eq!(night.streets_lit, 0);
-        assert!(night.clock < clock, "no time bonus for a dark street");
-        assert_eq!(sim.gifts_left, sim.course.houses.len() as u32 + STREET_SPARES);
+        assert!(events.contains(&NightEvent::StreetLeftDark { dark: houses }));
+        assert!(!events.iter().any(|e| matches!(e, NightEvent::DepotOpen | NightEvent::StreetLit { .. })));
+        assert_eq!((night.stage, night.street_number(), night.streets_lit), (Stage::Street, 2, 0));
+        assert!(night.clock <= NIGHT_START && night.clock > NIGHT_START - flown - 0.1);
+        assert_eq!(
+            sim.gifts_left,
+            sim.course.houses.len() as u32 + STREET_SPARES + CONSOLATION_SPARES
+        );
+        assert_eq!(sim.streak, 0);
     }
 
     #[test]
@@ -799,7 +896,57 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, NightEvent::StreetLit { .. })));
         assert!(!events.contains(&NightEvent::Dawn));
         assert_ne!(night.stage, Stage::Over);
-        assert!(night.clock >= STREET_TIME_BONUS);
+        assert!(night.clock >= street_time_bonus(0, true) - 0.01);
+    }
+
+    #[test]
+    fn bonuses_report_what_was_actually_banked() {
+        let (mut night, mut sim) = Night::begin(5);
+        night.clock = CLOCK_CAP - 2.0;
+        let events = light_street(&mut night, &mut sim);
+        let seconds = events
+            .iter()
+            .find_map(|e| match e {
+                NightEvent::StreetLit { seconds, .. } => Some(*seconds),
+                _ => None,
+            })
+            .unwrap();
+        assert!(seconds > 0.0 && seconds < street_time_bonus(0, true), "got {seconds}");
+        assert!((night.clock - CLOCK_CAP).abs() < 1e-3);
+
+        // A Night Owl is allowed to push past the cap, and a later street never claws it back.
+        night.offer = [Perk::NightOwl; 3];
+        assert!(aim_at(&mut sim, 0, 1.0));
+        assert!(sim.drop_gift());
+        run_until_swap(&mut night, &mut sim);
+        assert!((night.clock - (CLOCK_CAP + NIGHT_OWL_SECONDS)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn time_bonuses_shrink_with_every_stop_but_never_vanish() {
+        for stop in 0..40 {
+            for flawless in [false, true] {
+                let now = street_time_bonus(stop, flawless);
+                let next = street_time_bonus(stop + 1, flawless);
+                assert!(next <= now && next >= 2.0);
+            }
+            assert!(street_time_bonus(stop, true) > street_time_bonus(stop, false));
+            assert!(street_points(stop + 1, true) > street_points(stop, true));
+        }
+    }
+
+    #[test]
+    fn decaf_slows_the_sleigh_and_the_clock_together() {
+        let mut perks = Perks::default();
+        let plain = street_spec(3, 0, &perks).1.sleigh_speed;
+        perks.add(Perk::DecafReindeer);
+        assert!((street_spec(3, 0, &perks).1.sleigh_speed / plain - 0.88).abs() < 1e-4);
+
+        let (mut night, mut sim) = Night::begin(3);
+        night.perks.add(Perk::DecafReindeer);
+        let clock = night.clock;
+        run(&mut night, &mut sim, 10.0);
+        assert!((clock - night.clock - 8.8).abs() < 0.05);
     }
 
     #[test]
@@ -821,7 +968,8 @@ mod tests {
         run(&mut night, &mut sim, MIN_HOLD_BEFORE_SKIP + 0.05);
         assert_eq!(night.serial, serial);
         assert!(night.skip_intermission());
-        night.step(&mut sim, DT);
+        assert!(!night.skip_intermission(), "a second tap has nothing left to skip");
+        run(&mut night, &mut sim, SKIP_HOLD + 0.05);
         assert_eq!(night.serial, serial + 1);
         assert_eq!(night.stage, Stage::Depot);
     }
@@ -829,34 +977,46 @@ mod tests {
     #[test]
     fn offers_are_distinct_and_skip_maxed_perks() {
         let (mut night, _sim) = Night::begin(11);
-        night.perks.add(Perk::HairpinHarness);
-        night.perks.add(Perk::HeavyRibbons);
-        night.perks.add(Perk::HeavyRibbons);
+        for p in [Perk::GoldenWrapping, Perk::GoldenWrapping, Perk::GoldenWrapping] {
+            night.perks.add(p);
+        }
+        night.perks.add(Perk::ChimneyMagnets);
+        night.perks.add(Perk::ChimneyMagnets);
         for _ in 0..200 {
             let offer = night.roll_offer();
             assert!(offer[0] != offer[1] && offer[1] != offer[2] && offer[0] != offer[2]);
-            assert!(!offer.contains(&Perk::HairpinHarness));
-            assert!(!offer.contains(&Perk::HeavyRibbons));
+            assert!(!offer.contains(&Perk::GoldenWrapping));
+            assert!(!offer.contains(&Perk::ChimneyMagnets));
         }
     }
 
-    /// Plays whole nights with a bot that taps when the bombsight shows an unlit chimney,
-    /// up to `lag` seconds late (a different reaction time on every tap). Returns
-    /// `(streets started, streets lit, flying seconds)`.
-    fn bot_night(seed: u64, lag: f32) -> (u32, u32, f32) {
+    /// Plays a whole night with a bot that aims for the middle of each green window and
+    /// is off by up to `err` seconds either way on every tap. Returns
+    /// `(streets lit, flying seconds, whether dawn came)`.
+    fn bot_night(seed: u64, err: f32) -> (u32, f32, bool) {
         let (mut night, mut sim) = Night::begin(seed);
         let mut nerves = Rng::new(seed ^ 0xB07);
         let mut pending: Option<f32> = None;
+        // Houses a gift is already on its way to, so several can be in the air at once.
+        let mut claimed: Vec<bool> = Vec::new();
+        let mut serial = 0;
         let mut flown = 0.0;
-        while night.stage != Stage::Over && flown < 1200.0 {
-            if sim.phase == DropPhase::Flying && sim.can_drop() {
-                let green = match sim.predict_drop().outcome {
-                    PreviewOutcome::Chimney(i) => !sim.lit[i],
-                    _ => false,
-                };
-                // Don't throw a second gift at a house one is already falling toward.
-                if green && pending.is_none() && sim.live_gifts() == 0 {
-                    pending = Some(lag * nerves.next_f32());
+        let mut tick = 0u32;
+        while night.stage != Stage::Over && flown < 900.0 {
+            tick += 1;
+            if night.serial != serial || sim.live_gifts() == 0 {
+                serial = night.serial;
+                claimed = vec![false; sim.course.houses.len()];
+            }
+            // Polling the bombsight every other step is plenty for a bot.
+            if tick % 2 == 0 && pending.is_none() && sim.can_drop() {
+                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
+                    if !sim.lit[i] && !claimed[i] {
+                        claimed[i] = true;
+                        let speed = sim.sleigh_vx.abs().max(1.0);
+                        let half_window = sim.course.houses[i].flue_half() / speed;
+                        pending = Some((half_window + err * (2.0 * nerves.next_f32() - 1.0)).max(0.0));
+                    }
                 }
             }
             if let Some(t) = pending.as_mut() {
@@ -871,46 +1031,25 @@ mod tests {
             sim.drain_events();
             flown += DT;
         }
-        (night.street_number(), night.streets_lit, flown)
+        (night.streets_lit, flown, night.stage == Stage::Over)
     }
 
     #[test]
     fn every_night_reaches_dawn_and_sharper_timing_goes_further() {
-        let mut sharp_total = 0;
-        let mut sloppy_total = 0;
-        for seed in [2u64, 3] {
-            let (sharp_streets, sharp_lit, sharp_time) = bot_night(seed, 0.0);
-            let (sloppy_streets, _, sloppy_time) = bot_night(seed, 0.2);
-            assert!(sharp_time < 1200.0, "seed {seed}: even a frame-perfect bot must meet the dawn");
-            assert!(sloppy_time < 1200.0);
-            assert!(sharp_lit >= 4, "seed {seed}: a frame-perfect bot lit only {sharp_lit}");
-            sharp_total += sharp_streets;
-            sloppy_total += sloppy_streets;
+        let (mut sharp_total, mut sloppy_total) = (0, 0);
+        for seed in [2u64, 3, 5] {
+            let (sharp, sharp_time, sharp_over) = bot_night(seed, 0.0);
+            let (sloppy, sloppy_time, sloppy_over) = bot_night(seed, 0.2);
+            assert!(sharp_over && sloppy_over, "seed {seed}: dawn must always come");
+            assert!(sharp_time < 600.0, "seed {seed}: a perfect night ran {sharp_time}s");
+            assert!(sloppy_time >= NIGHT_START - 1.0);
+            assert!(sharp >= 6, "seed {seed}: a frame-perfect bot lit only {sharp} streets");
+            sharp_total += sharp;
+            sloppy_total += sloppy;
         }
         assert!(
-            sharp_total > sloppy_total,
+            sharp_total >= sloppy_total * 2,
             "timing should matter: sharp {sharp_total} vs sloppy {sloppy_total}"
         );
-    }
-
-    #[test]
-    fn depot_deliveries_never_touch_the_night_combo() {
-        let (mut night, mut sim) = Night::begin(21);
-        light_street(&mut night, &mut sim);
-        let streak = night.streak;
-        assert!(streak > 0);
-        sim.sleigh_x = -14.0;
-        sim.sleigh_vx = 0.0;
-        sim.drop_gift();
-        let mut missed = false;
-        for _ in 0..(8.0 / DT) as usize {
-            night.step(&mut sim, DT);
-            missed |= sim
-                .drain_events()
-                .iter()
-                .any(|e| matches!(e, DropEvent::Missed { .. }));
-        }
-        assert!(missed);
-        assert_eq!(sim.streak, streak, "a fluffed depot drop must not cost the combo");
     }
 }

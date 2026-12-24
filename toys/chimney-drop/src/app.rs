@@ -11,7 +11,7 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::courses::CourseId;
-use crate::route::{Night, NightEvent, Stage};
+use crate::route::{Night, NightEvent, Perk, Stage};
 use crate::scene;
 use crate::sim::{
     DropEvent, DropPhase, DropSim, GiftState, PreviewOutcome, ShotKind, SurfaceKind,
@@ -70,6 +70,13 @@ const NIGHT_BEST_KEY: &str = "chimney-drop.best.night";
 const FADE_IN: f32 = 0.35;
 /// The tail of an intermission over which the picture fades out.
 const FADE_OUT: f32 = 0.25;
+/// How long drops stay locked after the sleigh arrives at a new street or the depot.
+const ARRIVAL_LOCK_MS: f64 = 600.0;
+/// How long a results card must be up before a tap can dismiss it.
+const RESULTS_GUARD_MS: f64 = 900.0;
+const NIGHT_RESULTS_GUARD_MS: f64 = 2200.0;
+const CARD_CLASS: &str = "scoreboard-wrap drop-card";
+const TOAST_CLASS: &str = "scoreboard-wrap drop-card is-toast";
 
 const CONFETTI: [[f32; 3]; 5] = [
     [1.0, 0.24, 0.30],
@@ -113,6 +120,16 @@ struct AppState {
     dawn_vis: f32,
     /// `?demo` in the URL lets Santa fly himself — handy for previews.
     demo: bool,
+    /// Latest animation-frame timestamp: the one clock every tap guard is measured on.
+    now_ms: f64,
+    /// Drops are ignored until this time, so a tap that hurried the reindeer along can't
+    /// also throw a gift at a street the player hasn't seen yet.
+    input_lock_until_ms: f64,
+    /// Perk picked at the depot, announced again on the next street's card.
+    fresh_perk: Option<Perk>,
+    /// Set once the player has dropped a gift, to retire the "tap to drop" prompt.
+    has_dropped: bool,
+    last_perk_legend: String,
     best_scores: [Option<u32>; 4],
     new_best: bool,
     timestep: FixedTimestep,
@@ -168,7 +185,17 @@ impl AppState {
             reset_btn.set_text_content(Some("Restart"));
         }
         if let Some(results) = &hud.results {
-            let _ = results.set_attribute("aria-label", "Course results");
+            let _ = results.set_attribute("aria-label", "Game messages and results");
+            let _ = results.set_attribute("role", "status");
+            let _ = results.set_attribute("aria-live", "polite");
+            results.set_class_name(CARD_CLASS);
+        }
+        let _ = canvas.set_attribute(
+            "aria-label",
+            "Santa's Chimney Drop: tap or press Space to drop a gift from the sleigh",
+        );
+        if let Some(body) = document.body() {
+            body.set_class_name(&format!("{} drop-toy", body.class_name()));
         }
 
         let url = document.url().unwrap_or_default();
@@ -236,6 +263,11 @@ impl AppState {
             last_opacity: 1.0,
             dawn_vis: 0.0,
             demo,
+            now_ms: 0.0,
+            input_lock_until_ms: 0.0,
+            fresh_perk: None,
+            has_dropped: false,
+            last_perk_legend: String::new(),
             best_scores,
             new_best: false,
             timestep: FixedTimestep::new(1.0 / 120.0),
@@ -275,23 +307,46 @@ impl AppState {
     /// Resets everything that belongs to the street just left behind.
     fn enter_street(&mut self) {
         self.lit_age = vec![0.0; self.sim.course.houses.len()];
-        self.cam_x = self.sim.sleigh_x + 3.0;
+        self.cam_x = if self.sim.course.depot {
+            self.depot_centre()
+        } else {
+            self.sim.sleigh_x + 3.0
+        };
         self.cam_shake = 0.0;
         self.sparks.clear();
         self.popups.clear();
         self.fade_in = 1.0;
+        self.input_lock_until_ms = self.now_ms + ARRIVAL_LOCK_MS;
     }
 
-    fn set_results_html(&self, html: &str) {
+    /// Shows `html` in the card under the top bar (`toast` cards sit low, clear of the sleigh).
+    fn set_results_html(&self, html: &str, toast: bool) {
         if let Some(el) = &self.hud.results {
+            el.set_class_name(if toast { TOAST_CLASS } else { CARD_CLASS });
             el.set_inner_html(html);
         }
+    }
+
+    /// Leaving a night early still counts what it earned toward the best night.
+    fn bank_night_best(&mut self) -> bool {
+        let Some(night) = &self.night else {
+            return false;
+        };
+        let score = night.total_score(&self.sim);
+        let new_best = score > 0 && self.night_best.map(|b| score > b).unwrap_or(true);
+        if new_best {
+            self.night_best = Some(score);
+            save_best(&self.window, NIGHT_BEST_KEY, score);
+        }
+        new_best
     }
 
     /// Leaves the night route (if any) for a free-play practice street.
     fn select_course(&mut self, id: CourseId) {
         let rebuild = self.night.is_some() || id != self.sim.course.id;
+        self.bank_night_best();
         self.night = None;
+        self.fresh_perk = None;
         self.sim = DropSim::new(id);
         if rebuild {
             self.rebuild_course_meshes();
@@ -300,12 +355,14 @@ impl AppState {
         self.new_best = false;
         self.toast = None;
         self.timestep.reset();
-        self.set_results_html("");
+        self.set_results_html("", false);
         self.sync_course_button();
     }
 
     /// Starts a fresh Christmas Eve Route from its first street.
     fn start_night(&mut self) {
+        self.bank_night_best();
+        self.fresh_perk = None;
         let (night, sim) = Night::begin(night_seed(self.nights_started));
         self.nights_started += 1;
         self.sim = sim;
@@ -316,7 +373,7 @@ impl AppState {
         self.new_best = false;
         self.toast = None;
         self.timestep.reset();
-        self.set_results_html("");
+        self.set_results_html("", false);
         self.sync_course_button();
     }
 
@@ -339,6 +396,23 @@ impl AppState {
         }
     }
 
+    /// Street position midway between the outer depot chimneys.
+    fn depot_centre(&self) -> f32 {
+        let houses = &self.sim.course.houses;
+        match (houses.first(), houses.last()) {
+            (Some(a), Some(b)) => (a.chimney_x + b.chimney_x) * 0.5,
+            _ => self.sim.course.length * 0.5,
+        }
+    }
+
+    fn depot_half_span(&self) -> f32 {
+        let houses = &self.sim.course.houses;
+        match (houses.first(), houses.last()) {
+            (Some(a), Some(b)) => (b.chimney_x - a.chimney_x) * 0.5,
+            _ => 8.0,
+        }
+    }
+
     fn sync_course_button(&self) {
         let Some(btn) = &self.hud.course_btn else {
             return;
@@ -351,11 +425,11 @@ impl AppState {
             );
         } else {
             let id = self.sim.course.id;
-            btn.set_text_content(Some(&format!("Practice: {} ▸", id.name())));
+            btn.set_text_content(Some(&format!("{} ▸", id.name())));
             let _ = btn.set_attribute(
                 "title",
                 &format!(
-                    "{} — click or press 1-4 to switch street, 0 for the Night Route",
+                    "Practice street: {} — click or press 1-4 to switch street, 0 for the Night Route",
                     id.subtitle()
                 ),
             );
@@ -369,33 +443,38 @@ impl AppState {
         }
     }
 
-    fn handle_primary_tap(&mut self, now_ms: f64) {
+    fn handle_primary_tap(&mut self) {
+        let now_ms = self.now_ms;
         if now_ms - self.last_tap_ms < 60.0 {
             return;
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
+        let arriving = now_ms < self.input_lock_until_ms;
 
         if let Some(night) = &mut self.night {
             if night.stage == Stage::Over {
-                // Brief guard so a frantic last tap doesn't skip the results.
-                if now_ms - self.finished_at_ms > 900.0 {
+                // Guard so the taps of a frantic finish don't skip the results.
+                if now_ms - self.finished_at_ms > NIGHT_RESULTS_GUARD_MS {
                     self.start_night();
                     self.audio.play_meter_lock(0);
                 }
-            } else if !night.skip_intermission() {
-                let _ = self.sim.drop_gift();
+            } else if night.in_intermission() {
+                night.skip_intermission();
+            } else if !arriving && self.sim.drop_gift() {
+                self.has_dropped = true;
             }
             return;
         }
 
         match self.sim.phase {
             DropPhase::Flying => {
-                let _ = self.sim.drop_gift();
+                if !arriving && self.sim.drop_gift() {
+                    self.has_dropped = true;
+                }
             }
             DropPhase::Finished => {
-                // Brief guard so a frantic last tap doesn't skip the results.
-                if now_ms - self.finished_at_ms > 900.0 {
+                if now_ms - self.finished_at_ms > RESULTS_GUARD_MS {
                     if self.sim.stars >= 1 {
                         self.cycle_course();
                     } else {
@@ -408,18 +487,19 @@ impl AppState {
     }
 
     /// Demo pilot: drops whenever the bombsight shows a chimney still waiting for its gift.
-    fn demo_autopilot(&mut self, now_ms: f64) {
+    fn demo_autopilot(&mut self) {
+        let now_ms = self.now_ms;
         let finished = match &self.night {
             Some(night) => night.stage == Stage::Over,
             None => self.sim.phase == DropPhase::Finished,
         };
         if finished {
             if now_ms - self.finished_at_ms > 4000.0 {
-                self.handle_primary_tap(now_ms);
+                self.handle_primary_tap();
             }
             return;
         }
-        if !self.sim.can_drop() || self.sim.live_gifts() > 0 {
+        if now_ms < self.input_lock_until_ms || !self.sim.can_drop() || self.sim.live_gifts() > 0 {
             return;
         }
         if let PreviewOutcome::Chimney(i) = self.sim.predict_drop().outcome {
@@ -429,16 +509,26 @@ impl AppState {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
+    fn on_key_down(&mut self, ev: &KeyboardEvent) {
         if ev.repeat() || ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
             return;
         }
+        // A focused button or link keeps Space/Enter for itself.
+        let on_control = self
+            .window
+            .document()
+            .and_then(|d| d.active_element())
+            .map(|el| matches!(el.tag_name().as_str(), "BUTTON" | "A" | "INPUT" | "SELECT" | "TEXTAREA"))
+            .unwrap_or(false);
         match ev.key().as_str() {
             " " | "Enter" | "ArrowDown" => {
+                if on_control {
+                    return;
+                }
                 ev.prevent_default();
-                self.handle_primary_tap(now_ms);
+                self.handle_primary_tap();
             }
-            "0" | "e" | "E" => self.start_night(),
+            "0" => self.start_night(),
             "1" => self.select_course(CourseId::CalmSuburbia),
             "2" => self.select_course(CourseId::AlpineRoofs),
             "3" => self.select_course(CourseId::BlusteryAlley),
@@ -582,7 +672,10 @@ impl AppState {
                     } else if guarded {
                         "Missed — mittens saved the combo!".to_string()
                     } else if streak_lost >= 2 {
-                        format!("Missed — ×{} combo lost!", (streak_lost + 1).min(8))
+                        format!(
+                            "Missed — ×{} combo lost!",
+                            (streak_lost + 1).min(self.sim.mods.max_multiplier)
+                        )
                     } else {
                         "Missed!".to_string()
                     };
@@ -624,7 +717,7 @@ impl AppState {
     }
 
     fn show_toast(&mut self, html: String, ttl: f32) {
-        self.set_results_html(&format!("<div class=\"result-card\">{html}</div>"));
+        self.set_results_html(&format!("<div class=\"result-card\">{html}</div>"), true);
         self.toast = Some(ttl);
     }
 
@@ -633,6 +726,7 @@ impl AppState {
             return;
         };
         let events = night.drain_events();
+        let night_offer = night.offer;
         for ev in events {
             match ev {
                 NightEvent::StreetStart { number } => {
@@ -642,12 +736,28 @@ impl AppState {
                     } else {
                         spec.subtitle
                     };
+                    // Repeat the perk just picked: its own card is cut short by the flight on.
+                    let perk_line = match self.fresh_perk.take() {
+                        Some(perk) => format!(
+                            "<div class=\"result-new\">{} {}: {}</div>",
+                            perk.icon(),
+                            perk.name(),
+                            perk.blurb()
+                        ),
+                        None => String::new(),
+                    };
+                    let manifest = format!(
+                        "{} houses • {} gifts in the sack",
+                        self.sim.course.houses.len(),
+                        self.sim.gifts_left
+                    );
                     self.show_toast(
                         format!(
-                            "<div class=\"result-score\">Street {number} · {}</div><div>{goal}</div>",
+                            "<div class=\"result-score\">Street {number} · {}</div>\
+                             <div>{goal}</div><div>{manifest}</div>{perk_line}",
                             spec.name
                         ),
-                        2.6,
+                        3.2,
                     );
                 }
                 NightEvent::StreetLit {
@@ -664,16 +774,30 @@ impl AppState {
                     let c = Vec3::new(self.cam_x, 11.0, 0.0);
                     self.spawn_sparks(c, if flawless { 60 } else { 30 }, &CONFETTI, 8.0, 3.0, 6.0);
                     let title = if flawless { "Flawless street!" } else { "Street lit!" };
+                    let time_line = if seconds >= 0.5 {
+                        format!("+{seconds:.0}s before dawn")
+                    } else {
+                        "Clock already full".to_string()
+                    };
                     let gift_line = if gifts > 0 {
                         format!(" • +{gifts} gift")
                     } else {
                         String::new()
                     };
+                    let lost = self.sim.misses;
+                    let hint = if flawless {
+                        "Not a gift lost! Next stop: the elf depot".to_string()
+                    } else {
+                        format!(
+                            "{lost} gift{} lost — lose none for a bigger bonus. Next: the elf depot",
+                            if lost == 1 { "" } else { "s" }
+                        )
+                    };
                     self.show_toast(
                         format!(
                             "<div class=\"result-score\">{title}</div>\
-                             <div class=\"result-new\">+{seconds:.0}s before dawn • +{points}{gift_line}</div>\
-                             <div>Next stop: the elf depot</div>"
+                             <div class=\"result-new\">{time_line} • +{points}{gift_line}</div>\
+                             <div>{hint}</div>"
                         ),
                         3.0,
                     );
@@ -684,20 +808,29 @@ impl AppState {
                     self.show_toast(
                         format!(
                             "<div class=\"result-score\">Sack's empty!</div>\
-                             <div>{dark} {houses} left dark — no time bonus, no depot</div>"
+                             <div>{dark} {houses} left dark — no time bonus, no depot</div>\
+                             <div>The elves slip you 2 extra gifts for the next street</div>"
                         ),
                         3.0,
                     );
                 }
                 NightEvent::DepotOpen => {
+                    let offers: Vec<String> = night_offer
+                        .iter()
+                        .map(|p| format!("{} {}", p.icon(), p.name()))
+                        .collect();
                     self.show_toast(
-                        "<div class=\"result-score\">Elf Depot</div>\
-                         <div>One free gift: drop it down the chimney of the perk you want</div>"
-                            .to_string(),
-                        7.0,
+                        format!(
+                            "<div class=\"result-score\">Elf Depot</div>\
+                             <div>The clock is stopped — take a lap and read the signs</div>\
+                             <div>{}</div>",
+                            offers.join(" · ")
+                        ),
+                        5.0,
                     );
                 }
                 NightEvent::PerkGained { perk, hut } => {
+                    self.fresh_perk = Some(perk);
                     self.audio.play_fanfare(FanfareKind::Spare);
                     if let Some(h) = self.sim.course.houses.get(hut) {
                         let p = Vec3::new(h.chimney_x, h.chimney_top, 0.0);
@@ -741,14 +874,10 @@ impl AppState {
     }
 
     fn show_night_results(&mut self) {
+        let new_best = self.bank_night_best();
+        self.new_best = new_best;
         let Some(night) = &self.night else { return };
         let score = night.total_score(&self.sim);
-        let new_best = score > 0 && self.night_best.map(|b| score > b).unwrap_or(true);
-        if new_best {
-            self.night_best = Some(score);
-            save_best(&self.window, NIGHT_BEST_KEY, score);
-        }
-        self.new_best = new_best;
         self.audio.play_fanfare(if night.streets_lit >= 3 {
             FanfareKind::Strike
         } else if night.streets_lit >= 1 {
@@ -762,11 +891,7 @@ impl AppState {
             4..=7 => "Street after street aglow. Fine sleigh work!",
             _ => "A legendary Christmas Eve. Ho ho ho!",
         };
-        let perks: String = night
-            .perks
-            .owned()
-            .map(|(p, n)| p.icon().repeat(n as usize))
-            .collect();
+        let perks = perk_chips(night);
         let perk_line = if perks.is_empty() {
             String::new()
         } else {
@@ -781,18 +906,20 @@ impl AppState {
             }
         };
         let streets = if night.streets_lit == 1 { "street" } else { "streets" };
+        let reached = night.street_number();
         let html = format!(
             "<div class=\"result-card\"><div class=\"result-stars\">🌅</div>\
              <div>{verdict}</div>\
-             <div class=\"result-score\">{} houses lit • Score {score}</div>\
-             <div>{} {streets} fully lit • Best combo ×{}</div>\
+             <div class=\"result-score\">Score {score}</div>\
+             <div>{} houses lit • {} {streets} fully lit</div>\
+             <div>Reached street {reached} • Best combo ×{}</div>\
              {perk_line}{best_line}</div>",
             night.total_houses(&self.sim),
             night.streets_lit,
-            (night.best_streak + 1).min(crate::sim::MAX_MULTIPLIER),
+            night.best_streak.clamp(1, night.perks.mods().max_multiplier),
         );
         self.toast = None;
-        self.set_results_html(&html);
+        self.set_results_html(&html, false);
         if night.streets_lit >= 3 {
             let c = Vec3::new(self.cam_x, 11.0, 0.0);
             self.spawn_sparks(c, 70, &CONFETTI, 9.0, 3.0, 6.0);
@@ -821,12 +948,14 @@ impl AppState {
                 None => String::new(),
             }
         };
+        el.set_class_name(CARD_CLASS);
         el.set_inner_html(&format!(
             "<div class=\"result-card\"><div class=\"result-stars\">{star_str}</div>\
              <div>{verdict}</div>\
-             <div class=\"result-score\">{} / {} houses • Score {}</div>\
+             <div class=\"result-score\">Score {2}</div>\
+             <div>{0} / {1} houses lit</div>\
              {bonus_line}{best_line}\
-             <div>Best combo: ×{}</div></div>",
+             <div>Best combo: ×{3}</div></div>",
             self.sim.lit_count(),
             self.sim.lit.len(),
             self.sim.score,
@@ -840,9 +969,10 @@ impl AppState {
             None => 1.0 / 60.0,
         };
         self.last_time_ms = Some(now_ms);
+        self.now_ms = now_ms;
 
         if self.demo {
-            self.demo_autopilot(now_ms);
+            self.demo_autopilot();
         }
 
         let sim = &mut self.sim;
@@ -868,7 +998,7 @@ impl AppState {
             *ttl -= raw_dt;
             if *ttl <= 0.0 {
                 self.toast = None;
-                self.set_results_html("");
+                self.set_results_html("", true);
             }
         }
 
@@ -881,13 +1011,26 @@ impl AppState {
             _ => 0.0,
         };
         let opacity = 1.0 - self.fade_in.max(fade_out);
-        if (opacity - self.last_opacity).abs() > 0.004 {
-            let _ = self
-                .canvas
-                .set_attribute("style", &format!("opacity:{opacity:.3}"));
+        if opacity != self.last_opacity
+            && ((opacity - self.last_opacity).abs() > 0.004 || opacity >= 1.0)
+        {
+            // The canvas carries no other inline style, so the attribute is ours to own.
+            if opacity >= 1.0 {
+                let _ = self.canvas.remove_attribute("style");
+            } else {
+                let _ = self
+                    .canvas
+                    .set_attribute("style", &format!("opacity:{opacity:.3}"));
+            }
             self.last_opacity = opacity;
         }
-        let dawn_target = self.night.as_ref().map(|n| n.dawn_glow()).unwrap_or(0.0);
+        // Hold the sky short of full dawn while gifts can still be dropped, so the snow and
+        // smoke that telegraph the wind stay readable to the last second.
+        let dawn_target = match &self.night {
+            Some(n) if n.stage == Stage::Over => 1.0,
+            Some(n) => n.dawn_glow() * 0.7,
+            None => 0.0,
+        };
         self.dawn_vis += (dawn_target - self.dawn_vis) * (1.0 - (-1.5 * raw_dt).exp());
 
         let t = self.sim.elapsed;
@@ -904,7 +1047,12 @@ impl AppState {
         // Camera leads the sleigh in its direction of travel.
         let speed = self.sim.course.spec.sleigh_speed.max(0.1);
         let lead = (self.sim.sleigh_vx / speed).clamp(-1.0, 1.0) * 4.0;
-        let desired = (self.sim.sleigh_x + lead).clamp(-2.0, self.sim.course.length + 2.0);
+        let desired = if self.sim.course.depot {
+            // Hold all three huts and their signs in frame rather than chasing the sleigh.
+            self.depot_centre()
+        } else {
+            (self.sim.sleigh_x + lead).clamp(-2.0, self.sim.course.length + 2.0)
+        };
         let k = (1.0 - (-3.2 * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_x += (desired - self.cam_x) * k;
         self.cam_shake = (self.cam_shake - raw_dt * 0.9).max(0.0);
@@ -945,19 +1093,24 @@ impl AppState {
             format!("{}:{:02}", secs / 60, secs % 60)
         });
         let pins_text = if let (Some(night), Some(clock)) = (&self.night, &clock) {
-            let best_str = self
-                .night_best
-                .map(|b| b.to_string())
-                .unwrap_or_else(|| "—".to_string());
-            let perks: String = night
+            let perks = perk_chips(night);
+            // Spell the icons out for hover and assistive tech.
+            let legend = night
                 .perks
                 .owned()
-                .map(|(p, n)| p.icon().repeat(n as usize))
-                .collect();
+                .map(|(p, n)| format!("{} {} ×{n}: {}", p.icon(), p.name(), p.blurb()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if legend != self.last_perk_legend {
+                if let Some(el) = &self.hud.pins {
+                    let _ = el.set_attribute("title", &legend);
+                }
+                self.last_perk_legend = legend;
+            }
             format!(
-                "Street {} • Dawn in {clock} • Gifts: {} • Score: {} (Best: {best_str}) • Combo ×{} {perks}",
+                "Street {} • Dawn in {clock} • Gifts: {} • Score: {} • Combo ×{} {perks}",
                 night.street_number(),
-                if self.sim.course.depot { 1 } else { self.sim.gifts_left },
+                night.gifts(&self.sim),
                 night.total_score(&self.sim),
                 night.multiplier(&self.sim),
             )
@@ -982,13 +1135,13 @@ impl AppState {
         }
 
         let night_status = self.night.as_ref().and_then(|night| {
-            let ready = now_ms - self.finished_at_ms > 900.0;
+            let ready = now_ms - self.finished_at_ms > NIGHT_RESULTS_GUARD_MS;
             match night.stage {
                 Stage::Over if ready => Some("Tap or Space to fly a new night!".to_string()),
                 Stage::Over => Some("Dawn breaks!".to_string()),
                 Stage::Depot if self.sim.phase == DropPhase::Flying => Some(
                     if self.sim.gifts_left > 0 {
-                        "Elf Depot • One free gift — drop it down the chimney of the perk you want!"
+                        "Elf Depot • Clock stopped • One free gift — drop it down the chimney of the perk you want!"
                     } else {
                         "Elf Depot • Fingers crossed…"
                     }
@@ -1011,29 +1164,35 @@ impl AppState {
                 };
                 // Compact stats live here too: the top bar subtitle is hidden on phones.
                 let gifts = self.sim.gifts_left;
-                let lit = match &clock {
-                    Some(clock) => format!(
-                        "{}/{} lit • 🌅 {clock}",
-                        self.sim.lit_count(),
-                        self.sim.lit.len()
-                    ),
-                    None => format!("{}/{} lit", self.sim.lit_count(), self.sim.lit.len()),
-                };
-                if self.sim.is_closed() {
-                    format!("{wind_str} • {lit} • Dawn! Last gifts falling…")
+                let lit = format!("{}/{} lit", self.sim.lit_count(), self.sim.lit.len());
+                let combo = self.sim.multiplier();
+                if let (Some(night), Some(clock)) = (&self.night, &clock) {
+                    // The top bar subtitle is hidden on phones, so the whole night rides here.
+                    let head = format!(
+                        "Street {} • {} pts • 🌅 {clock}",
+                        night.street_number(),
+                        night.total_score(&self.sim)
+                    );
+                    let tail = if self.sim.is_closed() {
+                        "Dawn! Last gifts falling…".to_string()
+                    } else if gifts == 0 {
+                        "Sack's empty — fingers crossed!".to_string()
+                    } else if !self.has_dropped {
+                        format!("{gifts} gifts • Tap or Space to drop!")
+                    } else {
+                        format!("{gifts} gifts • Combo ×{combo}")
+                    };
+                    format!("{head} • {wind_str} • {lit} • {tail}")
                 } else if gifts == 0 {
                     format!("{wind_str} • {lit} • Sack's empty — fingers crossed!")
-                } else if self.sim.multiplier() > 1 {
-                    format!(
-                        "{wind_str} • {gifts} gifts • {lit} • Combo ×{} — tap to drop!",
-                        self.sim.multiplier()
-                    )
+                } else if combo > 1 {
+                    format!("{wind_str} • {gifts} gifts • {lit} • Combo ×{combo} — tap to drop!")
                 } else {
                     format!("{wind_str} • {gifts} gifts • {lit} • Tap or Space to drop!")
                 }
             }
             DropPhase::Finished => {
-                let ready = now_ms - self.finished_at_ms > 900.0;
+                let ready = now_ms - self.finished_at_ms > RESULTS_GUARD_MS;
                 if !ready {
                     "Ho ho ho!".to_string()
                 } else if self.sim.stars >= 1 {
@@ -1055,6 +1214,7 @@ impl AppState {
         let Some(layer) = &self.hud.popups else {
             return;
         };
+        let owned_perks = self.night.as_ref().map(|n| n.perks).unwrap_or_default();
         let depot_offer = match &self.night {
             Some(n) if n.stage == Stage::Depot && self.sim.course.depot => Some(n.offer),
             _ => None,
@@ -1079,10 +1239,10 @@ impl AppState {
                     continue;
                 }
                 let ndc = clip.truncate() / clip.w;
-                if ndc.x.abs() > 1.3 {
+                if ndc.x.abs() > 1.0 {
                     continue;
                 }
-                let px = (ndc.x * 0.5 + 0.5) * vw;
+                let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(70.0, (vw - 70.0).max(70.0));
                 let py = (1.0 - (ndc.y * 0.5 + 0.5)) * vh;
                 let state = if chosen == Some(i) {
                     " is-chosen"
@@ -1091,8 +1251,14 @@ impl AppState {
                 } else {
                     ""
                 };
+                let tick = if chosen == Some(i) { "✓ " } else { "" };
+                let stacks = match (owned_perks.count(perk), perk.max_stacks()) {
+                    (0, _) => String::new(),
+                    (n, Some(max)) => format!(" · have {n}/{max}"),
+                    (n, None) => format!(" · have {n}"),
+                };
                 html.push_str(&format!(
-                    r#"<div class="perk-tag{state}" style="left:{px:.1}px;top:{py:.1}px;"><b>{} {}</b><small>{}</small></div>"#,
+                    r#"<div class="perk-tag{state}" style="left:{px:.0}px;top:{py:.0}px;"><b>{tick}{} {}</b><small>{}{stacks}</small></div>"#,
                     perk.icon(),
                     perk.name(),
                     perk.blurb()
@@ -1147,7 +1313,12 @@ impl AppState {
 
         // Pull the camera back on narrow (portrait) screens so the drop arc stays in view.
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
-        let dist = 23.0 * (1.55 / aspect).clamp(1.0, 1.75);
+        let mut dist = 23.0 * (1.55 / aspect).clamp(1.0, 1.75);
+        if self.sim.course.depot {
+            // Far enough back that the outer huts' signs fit across a narrow screen.
+            let half_span = self.depot_half_span() + 3.2;
+            dist = dist.max(half_span / (25.0_f32.to_radians().tan() * aspect));
+        }
         let cam_pos = Vec3::new(self.cam_x, 9.8, dist) + shake;
         let cam_target = Vec3::new(self.cam_x, 8.1, 0.0) + shake * 0.4;
         let proj =
@@ -1205,22 +1376,23 @@ impl AppState {
             .draw_mesh(&self.course_meshes.world, Mat4::IDENTITY, white, 0.22, 0.0);
         // Stars and moon pale into the brightening sky with the dawn.
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
-        let sky_tint = mix(
-            [twinkle; 3],
-            env.clear_color.map(|c| c * 0.82 + 0.18),
-        );
-        self.renderer.draw_mesh(
-            &self.course_meshes.sky,
-            Mat4::IDENTITY,
-            sky_tint,
-            0.0,
-            1.0,
-        );
+        let sky_tint = mix([twinkle; 3], [1.0, 0.90, 0.84]);
+        if dawn < 0.85 {
+            self.renderer.draw_mesh(
+                &self.course_meshes.sky,
+                Mat4::IDENTITY,
+                sky_tint,
+                0.0,
+                1.0,
+            );
+        }
 
         // House windows + fairy lights: dim until delivered, then flash on and twinkle.
-        for (i, glow) in self.course_meshes.glows.iter().enumerate() {
-            if self.sim.lit[i] {
-                let flash = 1.0 + 0.9 * (-3.5 * self.lit_age[i]).exp();
+        // (Zipped so a failed mesh rebuild can never index past the new street's houses.)
+        let lit_flags = self.sim.lit.iter().zip(&self.lit_age);
+        for (i, (glow, (lit, age))) in self.course_meshes.glows.iter().zip(lit_flags).enumerate() {
+            if *lit {
+                let flash = 1.0 + 0.9 * (-3.5 * age).exp();
                 let tw = flash * (0.92 + 0.08 * (t * 5.0 + i as f32 * 1.7).sin());
                 self.renderer
                     .draw_mesh(glow, Mat4::IDENTITY, [tw, tw, tw], 0.1, 0.96);
@@ -1321,9 +1493,9 @@ impl AppState {
                 self.renderer.draw_translucent(
                     &self.puff_mesh,
                     m,
-                    [0.78, 0.82, 0.92],
+                    mix([0.78, 0.82, 0.92], [0.40, 0.34, 0.40]),
                     0.55,
-                    0.30 * (1.0 - phase),
+                    (0.30 + 0.25 * dawn) * (1.0 - phase),
                 );
             }
         }
@@ -1377,6 +1549,22 @@ impl AppState {
     }
 }
 
+/// Owned perks as compact chips: an icon, with a count once stacked.
+fn perk_chips(night: &Night) -> String {
+    night
+        .perks
+        .owned()
+        .map(|(p, n)| {
+            if n > 1 {
+                format!("{}×{n}", p.icon())
+            } else {
+                p.icon().to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn load_best(window: &Window, key: &str) -> Option<u32> {
     let storage = window.local_storage().ok()??;
     storage.get_item(key).ok()??.parse::<u32>().ok()
@@ -1405,19 +1593,12 @@ pub fn run() -> Result<(), String> {
         .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
-
     {
         let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
-                st.borrow_mut().handle_primary_tap(now_ms());
+                st.borrow_mut().handle_primary_tap();
             }
         });
         canvas
@@ -1438,9 +1619,8 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
+            st.borrow_mut().on_key_down(&ev);
         });
         window
             .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
