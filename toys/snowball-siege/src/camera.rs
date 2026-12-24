@@ -261,13 +261,13 @@ fn clamp_track(p: Vec2, d: &DirectorInput) -> Vec2 {
 /// filling a viewport of the given aspect.
 pub fn scout_pose(aspect: f32, fort_min: Vec2, fort_max: Vec2, extra: &[Vec2]) -> CameraPose {
     let mut pts: Vec<Vec3> = Vec::with_capacity(12);
-    box_points(Vec2::new(fort_min.x - 0.6, 0.0), Vec2::new(fort_max.x + 0.6, fort_max.y + 0.9), &mut pts);
+    box_points(Vec2::new(fort_min.x - 0.3, 0.0), Vec2::new(fort_max.x + 0.3, fort_max.y + 0.8), &mut pts);
     for e in extra {
         if e.x > fort_min.x - 4.0 && e.x < fort_max.x + 4.0 {
             pts.push(Vec3::new(e.x, e.y.clamp(0.0, fort_max.y + 3.0) + 0.4, 0.0));
         }
     }
-    let mut spec = FitSpec::side_on(aspect, ViewMargins { left: 0.03, right: 0.03, top: 0.04, bottom: 0.10 });
+    let mut spec = FitSpec::side_on(aspect, ViewMargins { left: 0.012, right: 0.012, top: 0.04, bottom: 0.09 });
     spec.yaw = 0.10;
     spec.pitch = 0.10;
     spec.fov_y_deg = 36.0;

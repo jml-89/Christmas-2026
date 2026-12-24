@@ -1790,6 +1790,9 @@ impl AppState {
                 let slot = self.scout_slot();
                 top_px = slot.y + slot.h + 4.0;
                 bottom_px += self.aim_row_px();
+                if let Some(h) = self.hint_slot() {
+                    bottom_px = bottom_px.max(vh - h.y + 6.0);
+                }
             }
             CameraBeat::Impact | CameraBeat::Flight => {
                 match self.hint_slot() {
