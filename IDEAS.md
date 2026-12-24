@@ -22,11 +22,11 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Modes:** Solo vs a CPU skip (Rookie or Champion) that plans by playing candidate shots out on a fork of the real simulation, or 2-player hot-seat. Four ends of four stones each with proper curling scoring, last-stone hammer, hog line, and an extra end to break ties.
 - **Future ideas:** Sleigh-bell stones with jingling collisions, free-guard-zone rule, sweeping the rival's stone past the tee line, online play, and a skins/tournament ladder.
 
-### 4. The Great Yeti Heist (`toys/yeti-heist`) — *Live (Vertical 1)*
-- **Interaction:** 1-button rope swing. Tap to lasso the highlighted star lantern, tap again to let go; presents are snatched automatically on contact. Tap from a standstill on a roof to hop.
-- **Simulation:** A yeti on a springy, self-reeling rope with a loot sack on a strap. Every present adds weight: the rope stretches further, the reel-in that pumps each swing slows down, and the fatter, lower sack tugs the yeti about and snags on roofs. Hard roof landings spill presents; the street ends the run.
-- **Loop:** Endless procedural skyline. Small / medium / big presents trade value against weight, getaway sleds bank the sack (with a bonus for bigger hauls) and reset the weight, and the waking town rolls up behind you to punish dawdling. Only banked loot scores.
-- **Future ideas:** Rope-snap when badly overloaded, guard-dog and chimney-smoke hazards, wind gusts, golden "whale" presents, daily seeded skylines, and unlockable thieves.
+### 4. The Great Yeti Heist (`toys/yeti-heist`) — *Live (Vertical 2 — Skyward Momentum Pivot)*
+- **Interaction:** 1-button rope swing (supports both tap-toggle and press-hold-release). Hook the highlighted sky star, pump your swing, and release on the upswing to fling faster and higher; streams of presents are snatched automatically on contact.
+- **Simulation:** Pure skyward bungee-and-winch momentum physics with tangential swing pumping, 2D velocity-aware star targeting (seamless horizontal & vertical climbing), and Comet Boost Stars. No rooftops or floor obstacles — missing all the stars drops you into the snowbank below, where you stick headfirst with your feet kicking until the North Pole Snowplow barrels in and runs you over.
+- **Loop:** Non-linear procedural alpine sky spanning Valley, Cloud Deck, High Sky, Aurora, and limitless Starlight bands. Vertical ladders, split highways, cathedral sky arches, diamonds, and aurora spires reward building speed and climbing higher with richer altitude-multiplied present streams that lightly fuel your speed.
+- **Future ideas:** Daily seeded sky constellations, wind-draft rings, trick-flip bonuses on steep vertical launches, and unlockable winter costumes.
 
 ---
 

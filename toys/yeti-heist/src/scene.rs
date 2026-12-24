@@ -3,54 +3,36 @@ use std::f32::consts::TAU;
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec3};
 
-use crate::world::{Building, GIFT_STYLES};
+use crate::world::{GIFT_STYLES, START_Y};
 
-/// Half depth of every building along Z (the gameplay plane is `z = 0`).
-pub const HALF_D: f32 = 1.7;
-/// Lamp posts stand just behind the buildings and reach an arm over the swing plane.
-pub const LAMP_Z: f32 = -2.5;
-pub const MOUNTAIN_PERIOD: f32 = 90.0;
-pub const TREE_PERIOD: f32 = 44.0;
+pub const MOUNTAIN_PERIOD: f32 = 110.0;
+pub const CLOUD_PERIOD: f32 = 120.0;
+pub const AURORA_PERIOD: f32 = 140.0;
 
-const SNOW_WHITE: [f32; 3] = [0.93, 0.96, 1.0];
-const SNOW_BLUE: [f32; 3] = [0.70, 0.80, 0.96];
+const SNOW_WHITE: [f32; 3] = [0.94, 0.97, 1.0];
+const SNOW_BLUE: [f32; 3] = [0.72, 0.82, 0.97];
+const ROCK_DARK: [f32; 3] = [0.18, 0.24, 0.38];
+const ROCK_MID: [f32; 3] = [0.28, 0.36, 0.52];
 const WOOD_DARK: [f32; 3] = [0.28, 0.17, 0.10];
-const WOOD_MID: [f32; 3] = [0.52, 0.33, 0.18];
-const BRICK: [f32; 3] = [0.62, 0.25, 0.20];
-const PINE_DARK: [f32; 3] = [0.09, 0.33, 0.21];
-const PINE_MID: [f32; 3] = [0.14, 0.45, 0.28];
-const GOLD: [f32; 3] = [0.98, 0.78, 0.22];
-const RED: [f32; 3] = [0.86, 0.12, 0.16];
-const WARM_WINDOW: [f32; 3] = [1.0, 0.80, 0.38];
-const FUR_WHITE: [f32; 3] = [0.90, 0.95, 1.0];
-const FUR_ICE: [f32; 3] = [0.66, 0.82, 0.96];
-const FUR_SHADE: [f32; 3] = [0.50, 0.66, 0.88];
+const PINE_DARK: [f32; 3] = [0.09, 0.35, 0.22];
+const PINE_MID: [f32; 3] = [0.14, 0.48, 0.30];
+const GOLD: [f32; 3] = [1.0, 0.82, 0.24];
+const CYAN_STAR: [f32; 3] = [0.42, 0.98, 0.92];
+const RED: [f32; 3] = [0.88, 0.14, 0.18];
+const FUR_WHITE: [f32; 3] = [0.92, 0.96, 1.0];
+const FUR_ICE: [f32; 3] = [0.68, 0.84, 0.98];
+const FUR_SHADE: [f32; 3] = [0.50, 0.68, 0.90];
 const YETI_SKIN: [f32; 3] = [0.24, 0.34, 0.56];
-const BURLAP: [f32; 3] = [0.56, 0.40, 0.22];
-const BURLAP_DARK: [f32; 3] = [0.42, 0.29, 0.15];
-
-const WALL_PALETTE: [([f32; 3], [f32; 3]); 5] = [
-    ([0.58, 0.30, 0.26], [0.90, 0.86, 0.78]), // brick red + cream trim
-    ([0.30, 0.44, 0.56], [0.92, 0.90, 0.84]), // slate blue
-    ([0.72, 0.64, 0.50], [0.40, 0.20, 0.14]), // sandstone + oxblood
-    ([0.40, 0.50, 0.38], [0.28, 0.18, 0.12]), // sage
-    ([0.50, 0.42, 0.60], [0.22, 0.18, 0.34]), // plum
-];
-
-const BULB_COLORS: [[f32; 3]; 4] = [
-    [1.0, 0.22, 0.24],
-    [1.0, 0.80, 0.20],
-    [0.22, 0.95, 0.50],
-    [0.35, 0.78, 1.0],
-];
+const BURLAP: [f32; 3] = [0.58, 0.41, 0.23];
+const BURLAP_DARK: [f32; 3] = [0.43, 0.30, 0.16];
 
 const GIFT_PALETTE: [([f32; 3], [f32; 3]); GIFT_STYLES as usize] = [
-    ([0.88, 0.14, 0.18], [0.98, 0.82, 0.26]),
-    ([0.14, 0.62, 0.34], [0.96, 0.96, 0.98]),
-    ([0.20, 0.46, 0.90], [0.98, 0.82, 0.26]),
-    ([0.96, 0.78, 0.20], [0.86, 0.14, 0.18]),
-    ([0.62, 0.26, 0.78], [0.80, 0.96, 0.98]),
-    ([0.96, 0.96, 0.98], [0.14, 0.62, 0.34]),
+    ([0.94, 0.16, 0.22], [1.0, 0.86, 0.26]), // crimson + gold
+    ([0.14, 0.72, 0.42], [1.0, 0.98, 0.96]), // emerald + white
+    ([0.22, 0.56, 0.98], [1.0, 0.86, 0.26]), // royal blue + gold
+    ([1.0, 0.80, 0.18], [0.90, 0.16, 0.22]), // gold + crimson
+    ([0.72, 0.30, 0.92], [0.70, 0.98, 1.0]), // violet + ice
+    ([0.98, 0.98, 1.0], [0.92, 0.16, 0.24]), // frost white + red
 ];
 
 struct Lcg(u32);
@@ -62,97 +44,6 @@ impl Lcg {
         self.0 ^= self.0 << 5;
         (self.0 as f32) / (u32::MAX as f32)
     }
-}
-
-/// Opaque body of one building: walls, snowy flat roof and chimney.
-pub fn build_building(b: &Building) -> MeshData {
-    let (wall, trim) = WALL_PALETTE[b.style as usize % WALL_PALETTE.len()];
-    let mut mb = MeshBuilder::new();
-    let w = b.x1 - b.x0;
-    let cx = (b.x0 + b.x1) * 0.5;
-    mb.add_box(
-        Vec3::new(cx, b.top * 0.5 - 1.0, 0.0),
-        Vec3::new(w, b.top + 2.0, HALF_D * 2.0),
-        wall,
-    );
-    // Cornice + snow slab whose top face is the collision surface.
-    mb.add_box(
-        Vec3::new(cx, b.top - 0.36, 0.0),
-        Vec3::new(w + 0.16, 0.24, HALF_D * 2.0 + 0.24),
-        trim,
-    );
-    mb.add_box(
-        Vec3::new(cx, b.top - 0.12, 0.0),
-        Vec3::new(w + 0.26, 0.24, HALF_D * 2.0 + 0.34),
-        SNOW_WHITE,
-    );
-    // Snow drifts so the roofs don't read as billiard tables.
-    let mut rng = Lcg(b.id.wrapping_mul(2654435761).max(1));
-    for _ in 0..3 {
-        let x = b.x0 + 0.8 + rng.next() * (w - 1.6).max(0.1);
-        let z = -HALF_D + 0.5 + rng.next() * 0.7;
-        mb.add_icosphere(Vec3::new(x, b.top - 0.12, z), 0.35 + rng.next() * 0.3, 0, SNOW_BLUE);
-    }
-    if let Some(c) = b.chimney {
-        mb.add_box(
-            Vec3::new(c.x, b.top + c.h * 0.5 - 0.1, 0.0),
-            Vec3::new(c.half_w * 2.0, c.h - 0.2, 1.3),
-            BRICK,
-        );
-        mb.add_box(
-            Vec3::new(c.x, b.top + c.h - 0.1, 0.0),
-            Vec3::new(c.half_w * 2.0 + 0.16, 0.2, 1.46),
-            SNOW_WHITE,
-        );
-    }
-    // Window frames (the glowing panes live in a separate mesh).
-    for p in window_spots(b) {
-        mb.add_box(p - Vec3::Z * 0.02, Vec3::new(0.84, 1.04, 0.06), trim);
-    }
-    mb.build()
-}
-
-fn window_spots(b: &Building) -> Vec<Vec3> {
-    let w = b.x1 - b.x0;
-    let cols = ((w - 0.8) / 1.5).floor().max(1.0) as i32;
-    let pitch = w / cols as f32;
-    let mut out = Vec::new();
-    let mut y = b.top - 1.5;
-    while y > 0.4 {
-        for c in 0..cols {
-            out.push(Vec3::new(b.x0 + pitch * (c as f32 + 0.5), y, HALF_D + 0.03));
-        }
-        y -= 1.7;
-    }
-    out
-}
-
-/// Window panes: dim while the house sleeps, blazing once the town wakes.
-pub fn build_building_windows(b: &Building) -> MeshData {
-    let mut mb = MeshBuilder::new();
-    for p in window_spots(b) {
-        mb.add_box(p + Vec3::Z * 0.02, Vec3::new(0.66, 0.86, 0.04), WARM_WINDOW);
-        mb.add_box(p + Vec3::Z * 0.05, Vec3::new(0.06, 0.86, 0.02), [0.3, 0.2, 0.1]);
-    }
-    mb.build()
-}
-
-/// Fairy lights strung along the front cornice (always twinkling).
-pub fn build_building_lights(b: &Building) -> MeshData {
-    let mut mb = MeshBuilder::new();
-    let w = b.x1 - b.x0;
-    let n = (w / 0.7).floor() as usize;
-    for i in 0..n {
-        let f = (i as f32 + 0.5) / n as f32;
-        let sag = 0.14 * (f * TAU * 2.0).cos();
-        mb.add_icosphere(
-            Vec3::new(b.x0 + w * f, b.top - 0.58 + sag, HALF_D + 0.18),
-            0.085,
-            0,
-            BULB_COLORS[(i + b.id as usize) % BULB_COLORS.len()],
-        );
-    }
-    mb.build()
 }
 
 /// The yeti, centred on its collision circle, facing +X with one arm raised along +Y.
@@ -179,7 +70,7 @@ pub fn build_yeti() -> MeshData {
     for z in [-0.2_f32, 0.2] {
         let m = Mat4::from_translation(Vec3::new(0.02, 0.66, z))
             * Mat4::from_rotation_x(z.signum() * 0.5);
-        mb.add_cylinder_transformed(m, 0.07, 0.0, 0.22, 5, [0.82, 0.76, 0.62]);
+        mb.add_cylinder_transformed(m, 0.07, 0.0, 0.22, 5, [0.84, 0.78, 0.64]);
     }
     // A Santa hat that is clearly too small
     let hat = Mat4::from_translation(Vec3::new(0.02, 0.70, 0.0)) * Mat4::from_rotation_z(0.5);
@@ -192,16 +83,25 @@ pub fn build_yeti() -> MeshData {
         7,
         RED,
     );
-    mb.add_icosphere(hat.transform_point3(Vec3::new(0.0, 0.43, 0.0)), 0.07, 0, SNOW_WHITE);
-    // Raised rope arm and a trailing arm that clutches the sack strap
+    mb.add_icosphere(
+        hat.transform_point3(Vec3::new(0.0, 0.43, 0.0)),
+        0.07,
+        0,
+        SNOW_WHITE,
+    );
+    // Raised rope arm and a trailing arm clutching the sack strap
     mb.add_box(Vec3::new(0.0, 0.62, 0.36), Vec3::new(0.18, 0.62, 0.18), FUR_ICE);
     mb.add_icosphere(Vec3::new(0.0, 0.95, 0.36), 0.13, 0, YETI_SKIN);
     let back = Mat4::from_translation(Vec3::new(-0.26, 0.02, -0.34)) * Mat4::from_rotation_z(0.9);
     mb.add_box_transformed(back, Vec3::new(0.18, 0.5, 0.18), FUR_SHADE);
-    // Dangling legs with big feet
+    // Dangling legs with big yeti feet (extra funny when sticking straight up out of snow!)
     for (x, z) in [(0.14_f32, 0.2_f32), (-0.1, -0.2)] {
-        mb.add_box(Vec3::new(x, -0.56, z), Vec3::new(0.2, 0.3, 0.2), FUR_ICE);
-        mb.add_box(Vec3::new(x + 0.08, -0.72, z), Vec3::new(0.34, 0.12, 0.24), YETI_SKIN);
+        mb.add_box(Vec3::new(x, -0.56, z), Vec3::new(0.22, 0.34, 0.22), FUR_ICE);
+        mb.add_box(
+            Vec3::new(x + 0.09, -0.74, z),
+            Vec3::new(0.38, 0.14, 0.26),
+            YETI_SKIN,
+        );
     }
     mb.build()
 }
@@ -211,66 +111,63 @@ pub fn build_sack() -> MeshData {
     let mut mb = MeshBuilder::new();
     let mut rng = Lcg(0x5AC0_0001);
     mb.add_icosphere_colored(Vec3::ZERO, 1.0, 1, |_| {
-        if rng.next() > 0.7 { BURLAP_DARK } else { BURLAP }
+        if rng.next() > 0.7 {
+            BURLAP_DARK
+        } else {
+            BURLAP
+        }
     });
     mb.add_cylinder(Vec3::new(0.0, 0.8, 0.0), 0.5, 0.26, 0.42, 6, BURLAP_DARK);
     mb.add_cylinder(Vec3::new(0.0, 1.16, 0.0), 0.3, 0.42, 0.22, 6, BURLAP);
-    mb.add_box(Vec3::new(0.2, -0.1, 0.9), Vec3::new(0.5, 0.5, 0.12), [0.80, 0.24, 0.22]);
+    mb.add_box(
+        Vec3::new(0.2, -0.1, 0.9),
+        Vec3::new(0.5, 0.5, 0.12),
+        [0.84, 0.24, 0.22],
+    );
     mb.build()
 }
 
 /// Unit rope segment along +X from the origin.
 pub fn build_rope() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.07, 0.07), [1.0, 1.0, 1.0]);
+    mb.add_box(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.09, 0.09), [1.0, 1.0, 1.0]);
     mb.build()
 }
 
-/// Candy-striped lamp post whose arm tip (the hook point) is the origin.
-pub fn build_lamp() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    let post_top = 0.7;
-    let segs = 15;
-    let seg_h = 1.3;
-    for i in 0..segs {
-        let col = if i % 2 == 0 { [0.94, 0.94, 0.96] } else { RED };
-        mb.add_cylinder(
-            Vec3::new(0.0, post_top - seg_h * (i as f32 + 1.0), LAMP_Z),
-            0.13,
-            0.13,
-            seg_h,
-            6,
-            col,
-        );
-    }
-    mb.add_box(
-        Vec3::new(0.0, post_top - 0.06, LAMP_Z * 0.5),
-        Vec3::new(0.12, 0.12, -LAMP_Z + 0.12),
-        WOOD_DARK,
-    );
-    mb.add_icosphere(Vec3::new(0.0, post_top + 0.1, LAMP_Z), 0.2, 0, SNOW_WHITE);
-    mb.add_box(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.04, 0.4, 0.04), WOOD_DARK);
-    mb.build()
-}
-
-/// Five-pointed star lantern centred on the origin.
+/// Radiant 5-pointed golden sky star centred on the origin.
 pub fn build_star() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_icosphere(Vec3::ZERO, 0.24, 0, [1.0, 0.95, 0.7]);
+    mb.add_icosphere(Vec3::ZERO, 0.30, 0, [1.0, 0.97, 0.76]);
     for i in 0..5 {
-        let m = Mat4::from_rotation_z(i as f32 / 5.0 * TAU) * Mat4::from_translation(Vec3::Y * 0.12);
-        mb.add_cylinder_transformed(m, 0.17, 0.0, 0.42, 4, GOLD);
+        let m = Mat4::from_rotation_z(i as f32 / 5.0 * TAU) * Mat4::from_translation(Vec3::Y * 0.14);
+        mb.add_cylinder_transformed(m, 0.21, 0.0, 0.56, 4, GOLD);
     }
     mb.build()
 }
 
-/// Segmented ring that marks the lantern a tap would hook.
+/// Super 8-pointed Comet Star: aqua-crystal core with alternating radiant cyan & gold rays.
+pub fn build_boost_star() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::ZERO, 0.38, 1, [0.85, 1.0, 0.98]);
+    for i in 0..8 {
+        let a = i as f32 / 8.0 * TAU;
+        let long = i % 2 == 0;
+        let len = if long { 0.78 } else { 0.52 };
+        let rad = if long { 0.22 } else { 0.16 };
+        let col = if long { CYAN_STAR } else { GOLD };
+        let m = Mat4::from_rotation_z(a) * Mat4::from_translation(Vec3::Y * 0.16);
+        mb.add_cylinder_transformed(m, rad, 0.0, len, 4, col);
+    }
+    mb.build()
+}
+
+/// Segmented ring marking the star a tap/hold will hook.
 pub fn build_reticle() -> MeshData {
     let mut mb = MeshBuilder::new();
     for i in 0..8 {
         let a = i as f32 / 8.0 * TAU;
-        let m = Mat4::from_rotation_z(a) * Mat4::from_translation(Vec3::X * 0.78);
-        mb.add_box_transformed(m, Vec3::new(0.09, 0.34, 0.05), [1.0, 1.0, 1.0]);
+        let m = Mat4::from_rotation_z(a) * Mat4::from_translation(Vec3::X * 0.96);
+        mb.add_box_transformed(m, Vec3::new(0.11, 0.42, 0.06), [1.0, 1.0, 1.0]);
     }
     mb.build()
 }
@@ -278,118 +175,13 @@ pub fn build_reticle() -> MeshData {
 /// Wrapped present sized for a radius of 1 (scale by the present's radius).
 pub fn build_gift(style: usize) -> MeshData {
     let (paper, ribbon) = GIFT_PALETTE[style % GIFT_PALETTE.len()];
-    let s = 1.62;
+    let s = 1.66;
     let mut mb = MeshBuilder::new();
     mb.add_box(Vec3::ZERO, Vec3::splat(s), paper);
-    mb.add_box(Vec3::ZERO, Vec3::new(s * 0.22, s * 1.04, s * 1.04), ribbon);
-    mb.add_box(Vec3::ZERO, Vec3::new(s * 1.04, s * 1.04, s * 0.22), ribbon);
-    for dx in [-0.3_f32, 0.3] {
-        mb.add_icosphere(Vec3::new(dx, s * 0.5 + 0.16, 0.0), 0.28, 0, ribbon);
-    }
-    mb.build()
-}
-
-/// Balloon + string; the present hangs at the origin.
-pub fn build_balloon() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.8, 0.0), Vec3::new(0.03, 1.0, 0.03), [0.9, 0.9, 0.95]);
-    mb.add_icosphere(Vec3::new(0.0, 1.7, 0.0), 0.48, 1, RED);
-    mb.add_cylinder(Vec3::new(0.0, 1.16, 0.0), 0.0, 0.1, 0.1, 5, RED);
-    mb.build()
-}
-
-/// The getaway sled with an open loot crate; origin on the roof surface.
-pub fn build_sled() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    for z in [-0.55_f32, 0.55] {
-        mb.add_box(Vec3::new(0.0, 0.08, z), Vec3::new(3.0, 0.1, 0.1), [0.75, 0.78, 0.84]);
-        let curl = Mat4::from_translation(Vec3::new(1.6, 0.26, z)) * Mat4::from_rotation_z(0.9);
-        mb.add_box_transformed(curl, Vec3::new(0.5, 0.1, 0.1), [0.75, 0.78, 0.84]);
-        for x in [-0.9_f32, 0.8] {
-            mb.add_box(Vec3::new(x, 0.24, z), Vec3::new(0.1, 0.3, 0.1), WOOD_DARK);
-        }
-    }
-    mb.add_box(Vec3::new(0.0, 0.44, 0.0), Vec3::new(2.7, 0.12, 1.3), WOOD_MID);
-    // Open crate
-    for (c, s) in [
-        (Vec3::new(-0.2, 0.9, 0.6), Vec3::new(1.7, 0.8, 0.1)),
-        (Vec3::new(-0.2, 0.9, -0.6), Vec3::new(1.7, 0.8, 0.1)),
-        (Vec3::new(-1.05, 0.9, 0.0), Vec3::new(0.1, 0.8, 1.2)),
-        (Vec3::new(0.65, 0.9, 0.0), Vec3::new(0.1, 0.8, 1.2)),
-    ] {
-        mb.add_box(c, s, WOOD_DARK);
-    }
-    mb.add_box(Vec3::new(-0.2, 0.92, 0.66), Vec3::new(0.9, 0.3, 0.04), [0.30, 0.95, 0.55]);
-    // A few presents already stashed
-    mb.add_box(Vec3::new(-0.6, 1.2, 0.1), Vec3::splat(0.5), RED);
-    mb.add_box(Vec3::new(0.1, 1.15, -0.1), Vec3::splat(0.42), [0.2, 0.46, 0.9]);
-    // Signal lantern on a pole
-    mb.add_box(Vec3::new(1.15, 1.3, 0.0), Vec3::new(0.08, 1.7, 0.08), WOOD_DARK);
-    mb.build()
-}
-
-/// Glowing parts of the sled: the green signal lantern.
-pub fn build_sled_glow() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_icosphere(Vec3::new(1.15, 2.3, 0.0), 0.26, 1, [0.35, 1.0, 0.6]);
-    mb.build()
-}
-
-/// Soft beacon column above the sled (drawn translucent).
-pub fn build_beam() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    // Matches the sim's homecoming zone (`SLED_HALF_W` x `SLED_BEAM_H`).
-    mb.add_cylinder(Vec3::new(0.0, 0.1, 0.0), 2.6, 2.2, 4.6, 12, [0.35, 1.0, 0.6]);
-    mb.build()
-}
-
-/// Curtain of lamplight marking the edge of the waking town (drawn translucent).
-pub fn build_wake_curtain() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    for (i, w) in [0.5_f32, 1.6, 3.4].into_iter().enumerate() {
-        mb.add_box(
-            Vec3::new(-w * 0.5, 14.0, 0.0),
-            Vec3::new(w, 32.0, 7.0 + i as f32),
-            [1.0, 0.82, 0.45],
-        );
-    }
-    mb.build()
-}
-
-/// Moon and stars; drawn glued to the camera so they sit at infinity.
-pub fn build_sky() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_icosphere(Vec3::new(16.0, 27.0, -58.0), 3.4, 1, [1.0, 0.97, 0.84]);
-    let mut rng = Lcg(0x51AB);
-    for _ in 0..150 {
-        let x = -85.0 + rng.next() * 170.0;
-        let y = 8.0 + rng.next() * 36.0;
-        let s = 0.10 + rng.next() * 0.17;
-        let col = if rng.next() > 0.8 { [1.0, 0.9, 0.7] } else { [0.85, 0.92, 1.0] };
-        mb.add_box(Vec3::new(x, y, -60.0), Vec3::new(s, s, 0.02), col);
-    }
-    mb.build()
-}
-
-/// One period of distant snowy peaks.
-pub fn build_mountains() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    let mut rng = Lcg(0xA1B2_C3D4);
-    let n = 9;
-    for i in 0..n {
-        let x = (i as f32 + 0.5) / n as f32 * MOUNTAIN_PERIOD + (rng.next() - 0.5) * 4.0;
-        let h = 10.0 + rng.next() * 9.0;
-        let r = 8.0 + rng.next() * 5.0;
-        let z = -40.0 - rng.next() * 8.0;
-        mb.add_cylinder(Vec3::new(x, -1.0, z), r, 0.0, h, 5, [0.16, 0.22, 0.40]);
-        mb.add_cylinder(
-            Vec3::new(x, -1.0 + h * 0.66, z),
-            r * 0.36,
-            0.0,
-            h * 0.36,
-            5,
-            [0.62, 0.72, 0.92],
-        );
+    mb.add_box(Vec3::ZERO, Vec3::new(s * 0.24, s * 1.05, s * 1.05), ribbon);
+    mb.add_box(Vec3::ZERO, Vec3::new(s * 1.05, s * 1.05, s * 0.24), ribbon);
+    for dx in [-0.32_f32, 0.32] {
+        mb.add_icosphere(Vec3::new(dx, s * 0.5 + 0.18, 0.0), 0.30, 0, ribbon);
     }
     mb.build()
 }
@@ -413,42 +205,238 @@ fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
     );
 }
 
-/// One period of the pine belt and far-off dark houses behind the street.
-pub fn build_backdrop() -> MeshData {
+/// Snowy alpine launch crag at x = 0 rising up to START_Y so the yeti leaps off into open sky.
+pub fn build_start_peak() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let mut rng = Lcg(0x7EE5_0001);
-    let n = 12;
-    for i in 0..n {
-        let x = (i as f32 + rng.next() * 0.7) / n as f32 * TREE_PERIOD;
-        let z = -9.0 - rng.next() * 9.0;
-        add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), 2.2 + rng.next() * 2.4);
-    }
-    for i in 0..4 {
-        let x = (i as f32 + 0.3 + rng.next() * 0.4) / 4.0 * TREE_PERIOD;
-        let h = 3.0 + rng.next() * 4.0;
-        let w = 4.0 + rng.next() * 3.0;
-        mb.add_box(Vec3::new(x, h * 0.5, -22.0), Vec3::new(w, h, 4.0), [0.14, 0.17, 0.30]);
-        mb.add_box(Vec3::new(x, h + 0.1, -22.0), Vec3::new(w + 0.3, 0.3, 4.3), SNOW_BLUE);
+    // Main faceted mountain crag rising from y = -1 to START_Y - 0.15
+    mb.add_cylinder(Vec3::new(0.0, -1.0, -0.3), 7.5, 2.2, START_Y + 0.6, 7, ROCK_DARK);
+    mb.add_cylinder(
+        Vec3::new(-1.8, -1.0, -1.6),
+        6.2,
+        1.4,
+        START_Y - 1.2,
+        6,
+        ROCK_MID,
+    );
+    // Snowy summit perch cap
+    mb.add_cylinder(
+        Vec3::new(0.0, START_Y - 1.3, -0.2),
+        2.6,
+        2.1,
+        1.3,
+        7,
+        SNOW_WHITE,
+    );
+    mb.add_icosphere(Vec3::new(-1.2, START_Y - 0.5, -0.8), 1.0, 0, SNOW_BLUE);
+    // A cozy snow-dusted pine clinging to the left flank
+    add_pine_tree(&mut mb, Vec3::new(-2.8, START_Y - 2.6, -1.3), 1.45);
+    mb.build()
+}
+
+/// Deep snowy valley floor at y = 0 (only seen when you plummet low or crash!).
+pub fn build_snow_floor() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -1.0, 6.0), Vec3::new(320.0, 2.0, 140.0), [0.76, 0.85, 0.98]);
+    // Packed snowy plow-track along z = 0
+    mb.add_box(Vec3::new(0.0, 0.02, 0.0), Vec3::new(300.0, 0.04, 4.6), [0.64, 0.74, 0.92]);
+    // Soft snowbanks along the track borders
+    let mut rng = Lcg(0x5A0B_0001);
+    for i in -18..=18 {
+        let x = i as f32 * 8.0 + (rng.next() - 0.5) * 2.5;
+        let r = 1.4 + rng.next() * 1.1;
+        mb.add_icosphere(Vec3::new(x, -0.2, -3.6 - rng.next() * 1.5), r, 0, SNOW_WHITE);
+        mb.add_icosphere(Vec3::new(x + 3.0, -0.3, 3.6 + rng.next() * 1.2), r * 0.85, 0, SNOW_BLUE);
     }
     mb.build()
 }
 
-/// Snowy street slab that slides along under the camera.
-pub fn build_ground() -> MeshData {
+/// The North Pole Snowplow: chunky red holiday plow with curved steel blade, treads & wreath!
+/// Origin sits on the snow floor (`y = 0`), facing `+X`.
+pub fn build_snowplow() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, -0.5, 10.0), Vec3::new(300.0, 1.0, 140.0), [0.66, 0.76, 0.94]);
-    mb.add_box(Vec3::new(0.0, 0.01, 0.0), Vec3::new(260.0, 0.02, 4.2), [0.50, 0.60, 0.82]);
+    let charcoal = [0.14, 0.16, 0.22];
+    let steel = [0.72, 0.78, 0.88];
+    let warn_yellow = [0.98, 0.76, 0.16];
+    let window_ice = [0.64, 0.88, 1.0];
+
+    // Heavy caterpillar treads / wheels on both sides
+    for z in [-1.15_f32, 1.15] {
+        mb.add_box(Vec3::new(-0.1, 0.42, z), Vec3::new(3.6, 0.78, 0.52), charcoal);
+        for wx in [-1.25_f32, -0.1, 1.05] {
+            let m = Mat4::from_translation(Vec3::new(wx, 0.42, z))
+                * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            mb.add_cylinder_transformed(m, 0.34, 0.34, 0.58, 8, [0.32, 0.36, 0.44]);
+        }
+    }
+    // Lower chassis + bumper
+    mb.add_box(Vec3::new(-0.1, 0.85, 0.0), Vec3::new(3.8, 0.42, 2.2), charcoal);
+    // Engine hood + festive crimson cab
+    mb.add_box(Vec3::new(1.05, 1.45, 0.0), Vec3::new(1.5, 0.95, 2.0), RED);
+    mb.add_box(Vec3::new(-0.1, 2.0, 0.0), Vec3::new(1.85, 1.75, 2.1), RED);
+    // Cab roof snow-cap + golden stripe
+    mb.add_box(Vec3::new(-0.1, 2.94, 0.0), Vec3::new(2.0, 0.22, 2.25), SNOW_WHITE);
+    mb.add_box(Vec3::new(0.2, 1.35, 0.0), Vec3::new(3.4, 0.16, 2.16), GOLD);
+    // Windshield & side windows
+    mb.add_box(Vec3::new(0.84, 2.22, 0.0), Vec3::new(0.12, 0.72, 1.72), window_ice);
+    mb.add_box(Vec3::new(-0.05, 2.22, 0.0), Vec3::new(1.1, 0.72, 2.16), window_ice);
+    // Rear snow-hopper bed
+    mb.add_box(Vec3::new(-1.55, 1.52, 0.0), Vec3::new(1.35, 1.05, 2.05), [0.68, 0.14, 0.18]);
+    mb.add_icosphere(Vec3::new(-1.55, 2.05, 0.0), 0.75, 0, SNOW_WHITE);
+    // Exhaust smokestack
+    mb.add_cylinder(Vec3::new(-0.92, 1.9, -0.92), 0.12, 0.15, 1.45, 6, charcoal);
+    // Holiday wreath on front grille
+    mb.add_icosphere(Vec3::new(1.82, 1.45, 0.0), 0.30, 0, PINE_MID);
+    mb.add_box(Vec3::new(1.94, 1.65, 0.0), Vec3::new(0.12, 0.18, 0.24), RED);
+    // Giant angled curved snowplow blade up front!
+    let blade_m = Mat4::from_translation(Vec3::new(2.35, 0.85, 0.0)) * Mat4::from_rotation_z(-0.28);
+    mb.add_box_transformed(blade_m, Vec3::new(0.32, 1.55, 2.95), warn_yellow);
+    let edge_m = Mat4::from_translation(Vec3::new(2.58, 0.24, 0.0)) * Mat4::from_rotation_z(-0.42);
+    mb.add_box_transformed(edge_m, Vec3::new(0.36, 0.45, 3.05), steel);
+    // Blade push struts
+    for z in [-0.75_f32, 0.75] {
+        mb.add_box(Vec3::new(1.9, 0.75, z), Vec3::new(0.95, 0.16, 0.16), charcoal);
+    }
+    mb.build()
+}
+
+/// Blazing headlights + rooftop spinning warning beacon for the North Pole Snowplow.
+pub fn build_snowplow_glow() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    for z in [-0.68_f32, 0.68] {
+        mb.add_icosphere(Vec3::new(1.85, 1.42, z), 0.22, 0, [1.0, 0.94, 0.55]);
+    }
+    mb.add_cylinder(Vec3::new(-0.05, 3.04, 0.0), 0.20, 0.16, 0.34, 7, [1.0, 0.35, 0.18]);
+    mb.build()
+}
+
+/// Translucent twin headlight beams projecting ahead of the oncoming snowplow.
+pub fn build_headlight_beam() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    for z in [-0.68_f32, 0.68] {
+        let m = Mat4::from_translation(Vec3::new(1.9, 1.38, z))
+            * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2 - 0.08);
+        mb.add_cylinder_transformed(m, 0.22, 1.9, 9.5, 8, [1.0, 0.94, 0.62]);
+    }
+    mb.build()
+}
+
+/// One repeating period of fluffy faceted low-poly clouds floating through the Cloud Deck.
+pub fn build_clouds() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let mut rng = Lcg(0xC10D_5555);
+    let col_hi = [0.68, 0.78, 0.96];
+    let col_lo = [0.46, 0.56, 0.78];
+    for i in 0..10 {
+        let cx = (i as f32 + 0.2 + rng.next() * 0.6) / 10.0 * CLOUD_PERIOD;
+        let cy = 24.0 + rng.next() * 24.0;
+        let cz = -12.0 - rng.next() * 16.0;
+        let scale = 1.6 + rng.next() * 1.9;
+        let puffs = [
+            (Vec3::new(-1.3, -0.1, 0.0), 0.85, col_lo),
+            (Vec3::new(0.0, 0.35, 0.2), 1.15, col_hi),
+            (Vec3::new(1.35, -0.05, -0.1), 0.90, col_lo),
+            (Vec3::new(0.55, 0.15, 0.35), 0.80, col_hi),
+        ];
+        for (off, r, col) in puffs {
+            mb.add_icosphere(Vec3::new(cx, cy, cz) + off * scale, r * scale, 0, col);
+        }
+    }
+    mb.build()
+}
+
+/// One repeating period of translucent shimmering Aurora Borealis curtains high in the sky!
+pub fn build_aurora() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let segs = 28;
+    let step = AURORA_PERIOD / segs as f32;
+    for ribbon in 0..2 {
+        let base_y = if ribbon == 0 { 58.0 } else { 88.0 };
+        let base_z = if ribbon == 0 { -34.0 } else { -42.0 };
+        let height = if ribbon == 0 { 26.0 } else { 32.0 };
+        let phase = ribbon as f32 * 2.1;
+        for i in 0..segs {
+            let x0 = i as f32 * step;
+            let x1 = (i + 1) as f32 * step;
+            let a0 = (i as f32 / segs as f32) * TAU * 2.0 + phase;
+            let a1 = ((i + 1) as f32 / segs as f32) * TAU * 2.0 + phase;
+            let y0 = base_y + a0.sin() * 5.5;
+            let y1 = base_y + a1.sin() * 5.5;
+            let z0 = base_z + (a0 * 1.5).cos() * 4.0;
+            let z1 = base_z + (a1 * 1.5).cos() * 4.0;
+
+            let blend = 0.5 + 0.5 * (a0 * 0.5).sin();
+            let col = if ribbon == 0 {
+                [0.14 + 0.22 * blend, 0.95 - 0.18 * blend, 0.62 + 0.32 * blend]
+            } else {
+                [0.42 + 0.38 * blend, 0.36 + 0.45 * (1.0 - blend), 0.98]
+            };
+            let p0 = Vec3::new(x0, y0, z0);
+            let p1 = Vec3::new(x1, y1, z1);
+            let p2 = Vec3::new(x1, y1 + height, z1);
+            let p3 = Vec3::new(x0, y0 + height, z0);
+            mb.push_quad(p0, p1, p2, p3, col);
+            mb.push_quad(p1, p0, p3, p2, col);
+        }
+    }
+    mb.build()
+}
+
+/// Moon and deep-sky starfield; drawn glued to the camera so they sit at infinity.
+pub fn build_sky() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::new(20.0, 26.0, -68.0), 4.2, 1, [1.0, 0.97, 0.85]);
+    let mut rng = Lcg(0x51AB_9999);
+    for _ in 0..220 {
+        let x = -110.0 + rng.next() * 220.0;
+        let y = -28.0 + rng.next() * 92.0;
+        let s = 0.11 + rng.next() * 0.20;
+        let col = match (rng.next() * 4.0) as u32 {
+            0 => [1.0, 0.90, 0.70],
+            1 => [0.72, 0.96, 1.0],
+            _ => [0.88, 0.94, 1.0],
+        };
+        mb.add_box(Vec3::new(x, y, -70.0), Vec3::new(s, s, 0.02), col);
+    }
+    mb.build()
+}
+
+/// One repeating period of distant snowy alpine peaks + twilight pine silhouettes.
+pub fn build_mountains() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let mut rng = Lcg(0xA1B2_C3D4);
+    let n = 10;
+    for i in 0..n {
+        let x = (i as f32 + 0.5) / n as f32 * MOUNTAIN_PERIOD + (rng.next() - 0.5) * 5.0;
+        let h = 13.0 + rng.next() * 14.0;
+        let r = 9.0 + rng.next() * 6.5;
+        let z = -44.0 - rng.next() * 10.0;
+        mb.add_cylinder(Vec3::new(x, -1.0, z), r, 0.0, h, 5, [0.15, 0.22, 0.40]);
+        mb.add_cylinder(
+            Vec3::new(x, -1.0 + h * 0.64, z),
+            r * 0.38,
+            0.0,
+            h * 0.38,
+            5,
+            [0.64, 0.75, 0.94],
+        );
+    }
+    // Distant alpine evergreen ridge along the valley floor
+    for i in 0..16 {
+        let x = (i as f32 + rng.next() * 0.7) / 16.0 * MOUNTAIN_PERIOD;
+        let z = -15.0 - rng.next() * 12.0;
+        add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), 2.0 + rng.next() * 2.2);
+    }
     mb.build()
 }
 
 pub fn build_snowflake() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::ZERO, Vec3::splat(0.07), [1.0, 1.0, 1.0]);
+    mb.add_box(Vec3::ZERO, Vec3::splat(0.08), [1.0, 1.0, 1.0]);
     mb.build()
 }
 
 pub fn build_spark() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::ZERO, Vec3::splat(0.13), [1.0, 1.0, 1.0]);
+    mb.add_box(Vec3::ZERO, Vec3::splat(0.14), [1.0, 1.0, 1.0]);
     mb.build()
 }
