@@ -1,16 +1,53 @@
-use engine::sim::Rng;
-use glam::{Vec2, Vec3};
+//! Pure, deterministic 2D rigid-body siege simulation and game rules.
+//!
+//! No `web_sys` here: everything is natively testable. The app drives it with a fixed 120 Hz
+//! [`SiegeSim::step`] (never change that rate: outcomes are chaotic across dt) and reads state and
+//! [`SiegeEvent`]s back.
+//!
+//! Map of the public surface:
+//! * aiming: [`LaunchCommand`], [`SiegeSim::fire`], [`SiegeSim::trigger_ability`],
+//!   [`SiegeSim::predict_flight`] / [`SiegeSim::preview_path`] (wind-aware, same integrator as the sim),
+//!   [`SiegeSim::current_wind_x`] (latched once per shot), [`SiegeSim::last_flight_path`];
+//! * ammo: [`AmmoKind::spec`], [`SiegeSim::ammo_left`], [`SiegeSim::primary_projectile`];
+//! * rules: [`SiegeSim::shot_summary`], [`SiegeSim::result`], [`SiegeEvent`];
+//! * damage: [`SiegeSim::damage_block`] / [`SiegeSim::damage_elf`] are the only places HP changes.
 
-use crate::forts::{BlockMaterial, BlockSpec, ElfKind, FortId};
+use engine::sim::Rng;
+use glam::Vec2;
+
+pub use crate::ammo::{
+    AMMO_KINDS, Ability, AmmoKind, AmmoSpec, BOMB_BLAST, BlastSpec, DIVE_SHATTER,
+    DIVE_SHATTER_SPEED, KEG_BLAST, Loadout, SPLITTER_FRAGMENT, launch_speed,
+};
+use crate::forts::{BlockMaterial, BlockSpec, ElfKind, FortId, Mount};
+use crate::scoring::DAMAGE_SLOTS;
+pub use crate::scoring::{
+    Challenge, DamageSource, KoCause, LevelResult, LevelStats, ShotSummary, star_rating,
+};
+use crate::scoring::{
+    HELMET_POP_POINTS, UNUSED_SHOT_BONUS, hurt_points, keg_chain_points, keg_chain_tag, ko_points,
+    ko_tag,
+};
 
 pub const GRAVITY: f32 = 12.4;
 pub const CATAPULT_PIVOT: Vec2 = Vec2::new(-10.8, 0.95);
 pub const LAUNCH_ORIGIN: Vec2 = Vec2::new(-10.2, 2.35);
 
-pub const SNOWBALL_RADIUS: f32 = 0.42;
-pub const SNOWBALL_MASS: f32 = 6.2;
-pub const BOMB_RADIUS: f32 = 0.37;
-pub const BOMB_MASS: f32 = 4.4;
+/// The fixed step the app must use. Outcomes are chaotic across dt, so this is part of the rules.
+pub const STEP_DT: f32 = 1.0 / 120.0;
+/// Physics substeps per [`SiegeSim::step`].
+pub const SUBSTEPS: usize = 3;
+/// Duration of one physics substep at the fixed step rate.
+pub const SUB_DT: f32 = STEP_DT / (SUBSTEPS as f32);
+/// Flight paths (predicted and recorded) hold one point every this many substeps...
+pub const PATH_SAMPLE_SUBSTEPS: usize = 9;
+/// ...i.e. every this many seconds (1/40 s).
+pub const PATH_SAMPLE_DT: f32 = SUB_DT * (PATH_SAMPLE_SUBSTEPS as f32);
+const MAX_PATH_POINTS: usize = 480;
+
+pub const SNOWBALL_RADIUS: f32 = AmmoKind::Snowball.spec().radius;
+pub const SNOWBALL_MASS: f32 = AmmoKind::Snowball.spec().mass;
+pub const BOMB_RADIUS: f32 = AmmoKind::OrnamentBomb.spec().radius;
 
 /// 2D capsule rigid-body elf dimensions aligned to the 3D elf mesh (boots at y=0, head top at y=0.74).
 pub const ELF_RADIUS: f32 = 0.175;
@@ -22,22 +59,116 @@ pub const ELF_INV_MASS: f32 = 1.0 / ELF_MASS;
 pub const ELF_INERTIA: f32 = 0.056;
 pub const ELF_INV_INERTIA: f32 = 1.0 / ELF_INERTIA;
 
+pub const SCOUT_HP: f32 = 26.0;
+pub const CAPTAIN_HP: f32 = 40.0;
+/// A helmet pops on the first blockable hit of at least this much damage...
+pub const HELMET_POP_THRESHOLD: f32 = 8.0;
+/// ...and soaks up this much of it.
+pub const HELMET_ABSORB: f32 = 34.0;
+/// Non-lethal hits below this many HP emit no [`SiegeEvent::ElfHurt`] (and score nothing).
+pub const HURT_EVENT_MIN: f32 = 2.0;
+/// Projectile contacts slower than this only shove an elf; they deal no damage.
+pub const MIN_ELF_HIT_SPEED: f32 = 1.5;
+/// Landing slower than this never hurts.
+pub const SAFE_LANDING_SPEED: f32 = 5.0;
+/// Tilt (radians from upright) beyond which an elf has lost its footing and counts as lying down.
+pub const ELF_LYING_ANGLE: f32 = 0.48;
+/// "Knocked down = out": a living elf that has been lying (tilted past [`ELF_LYING_ANGLE`]) and
+/// slow for this long is knocked out. The one exception is a captain's helmet (see
+/// [`HELMET_SAVE_TIME`]).
+pub const KNOCKDOWN_KO_TIME: f32 = 0.4;
+/// A living elf with at least [`PIN_MIN_MASS`] of blocks resting on it for this long is crushed.
+pub const PINNED_KO_TIME: f32 = 0.6;
+/// A captain whose helmet is still on when he is floored loses the helmet instead and clambers
+/// back up; a helmet popped by a hit likewise saves him from a knock-down for this long after.
+pub const HELMET_SAVE_TIME: f32 = 3.0;
+/// A saved captain who cannot get back on his feet within this long (wedged, buried) is out.
+pub const GET_UP_LIMIT: f32 = 2.5;
+/// An elf that comes to rest this far (m) or more below where it last stood has fallen off its
+/// perch and is out, however gently the rubble let it down.
+pub const PERCH_FALL_KO: f32 = 1.5;
+/// Blocks lying on a downed elf must weigh at least this much in total to pin it.
+pub const PIN_MIN_MASS: f32 = 2.0;
+/// Fall damage is `(landing speed - FALL_DMG_BASE_SPEED) * FALL_DMG_PER_MPS` above the safe speed.
+pub const FALL_DMG_BASE_SPEED: f32 = 4.4;
+pub const FALL_DMG_PER_MPS: f32 = 7.5;
+/// Blocks slower than this (relative closing speed) never hurt an elf.
+pub const BLOCK_HIT_MIN_SPEED: f32 = 3.2;
+pub const BLOCK_HIT_DMG_PER_MPS: f32 = 6.0;
+
+/// Explosions never change a block's velocity by more than this (m/s), however light it is.
+pub const MAX_BLAST_DV: f32 = 9.5;
+/// Same cap for elves.
+pub const MAX_BLAST_DV_ELF: f32 = 11.0;
+
 const MAX_ACTIVE_BLOCKS: usize = 96;
 const GROUND_STATIC_FRICTION: f32 = 0.68;
 const GROUND_DYNAMIC_FRICTION: f32 = 0.54;
-const SUBSTEPS: usize = 3;
 const VELOCITY_ITERATIONS: usize = 8;
 const POSITION_ITERATIONS: usize = 3;
+/// Exponential decay rate (1/s) of a projectile rolling along the snow (time-based, not per-substep).
+const GROUND_ROLL_DECAY: f32 = 9.0;
+const KEG_FUSE_TIME: f32 = 0.11;
+/// Share of the inelastic impact impulse a shattering block (and so its shards) inherits; the rest
+/// of the energy went into breaking it. Keeps shards from machine-gunning the next wall.
+const SHATTER_SHOVE: f32 = 0.35;
+const STATIC_MASS: f32 = 1.0e4;
+/// A hung block lets go once its anchor has moved this far from where it was built.
+const ANCHOR_SLACK: f32 = 0.22;
+/// ...after this short beat.
+pub const HUNG_RELEASE_DELAY: f32 = 0.3;
+/// Share of a blast's damage / shove that gets through Bedrock or Fruitcake Stone cover (applies
+/// to elves and to blocks alike).
+pub const BLAST_COVER_DAMAGE: f32 = 0.3;
+pub const BLAST_COVER_SHOVE: f32 = 0.45;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AmmoKind {
-    Snowball,
-    OrnamentBomb,
-}
+/// The shot resolves once everything has been calm for this long...
+const SETTLE_QUIET_TIME: f32 = 0.5;
+/// ...or nothing noteworthy (impact, break, blast, KO, anything moving at more than a crawl)
+/// has happened for this long...
+const SETTLE_STALL_TIME: f32 = 1.2;
+/// ...(the last shot of the loadout waits longer: its resolution is final)...
+const SETTLE_STALL_TIME_LAST_SHOT: f32 = 3.0;
+/// ...though a stall never ends the shot while a living elf is still off its feet or in the air,
+/// until this much time has passed without anything noteworthy.
+const SETTLE_STALL_UNSTABLE: f32 = 4.0;
+/// A projectile that has hit something and then stayed slower than [`SPENT_SPEED`] for this long
+/// is spent: it stops where it is and no longer holds the shot open.
+/// A fast body is "significant motion" only once it has travelled this far (m) or turned this
+/// much (rad) since it last counted.
+const MOTION_MIN_TRAVEL: f32 = 0.07;
+/// Seconds after the last real event (impact, break, hit, knock-out, flight) for which motion
+/// alone may still hold the shot open.
+const MOTION_ONLY_LIMIT: f32 = 4.0;
+const MOTION_MIN_TURN: f32 = 0.12;
+const SPENT_TIME: f32 = 0.4;
+const SPENT_SPEED: f32 = 1.5;
+/// Below this speed a projectile that has already hit something no longer holds the shot open.
+const HARMLESS_SPEED: f32 = 2.0;
+/// Knocked-out elves only hold the shot open while tumbling faster than this.
+const KO_TUMBLE_SPEED: f32 = 2.5;
+/// A block slower than this (m/s and rad/s) counts as still (see `SiegeSim::is_calm`).
+const STILL_SPEED: f32 = 0.2;
+const STILL_SPIN: f32 = 0.3;
+/// An untapped Splitter bursts on impact into a fan this wide (rad between fragments), each
+/// fragment at least this fast.
+const IMPACT_BURST_FAN: f32 = 0.55;
+const IMPACT_BURST_MIN_SPEED: f32 = 6.5;
+/// A projectile hitting a hung block (a weight on a rope, an icicle) with at least this much
+/// momentum (kg·m/s) tears it loose.
+const HUNG_SNAP_MOMENTUM: f32 = 7.0;
+/// Support skin: an elf within this distance of a surface counts as standing on / touching it.
+const ELF_SKIN: f32 = 0.006;
+/// A body that goes back to sleep within this distance (m, and radians) of where it last slept
+/// snaps back to exactly that pose, so harmless nudges leave the fort bit-identical.
+const REST_SNAP: f32 = 0.012;
+/// ...or, as a last resort, this long after launch.
+const SHOT_HARD_CAP: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LaunchCommand {
     pub angle_rad: f32,
+    /// Normalised catapult tension in `[0, 1]` (see [`launch_speed`]).
     pub power: f32,
     pub ammo: AmmoKind,
 }
@@ -53,16 +184,156 @@ pub enum SiegePhase {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SiegeEvent {
-    CatapultFired { ammo: AmmoKind },
-    BlockImpact { pos: Vec2, intensity: f32, material: BlockMaterial },
-    BlockBroken { pos: Vec2, material: BlockMaterial, fractured: bool },
-    KegPrimed { pos: Vec2 },
-    Explosion { pos: Vec2, radius: f32 },
-    HelmetPopped { elf_id: usize, pos: Vec2 },
-    ElfWobbled { elf_id: usize, pos: Vec2 },
-    ElfKnocked { elf_id: usize, pos: Vec2 },
-    Victory { bonus: u32 },
-    OutOfAmmo,
+    CatapultFired {
+        ammo: AmmoKind,
+    },
+    /// The tap ability of the projectile in flight was used.
+    AbilityTriggered {
+        ammo: AmmoKind,
+        pos: Vec2,
+    },
+    BlockImpact {
+        pos: Vec2,
+        intensity: f32,
+        material: BlockMaterial,
+    },
+    BlockBroken {
+        pos: Vec2,
+        material: BlockMaterial,
+        fractured: bool,
+    },
+    KegPrimed {
+        pos: Vec2,
+    },
+    Explosion {
+        pos: Vec2,
+        radius: f32,
+        keg: bool,
+    },
+    HelmetPopped {
+        elf_id: usize,
+        pos: Vec2,
+    },
+    ElfWobbled {
+        elf_id: usize,
+        pos: Vec2,
+    },
+    /// A living elf took `amount` damage and survived (non-lethal hit feedback: flash the elf,
+    /// update its HUD pip). `hp_frac` is its remaining health in `(0, 1]`. Emitted for every
+    /// discrete hit of at least [`HURT_EVENT_MIN`] after the helmet (so a hit fully soaked by a
+    /// helmet only emits [`SiegeEvent::HelmetPopped`]); continuous crushing is not reported.
+    /// A small [`SiegeEvent::ScorePopup`] ("OUCH!") accompanies it so a solid hit never reads "+0".
+    ElfHurt {
+        elf_id: usize,
+        pos: Vec2,
+        amount: f32,
+        hp_frac: f32,
+    },
+    /// `combo` is this KO's 1-based index within the current shot.
+    ElfKnocked {
+        elf_id: usize,
+        pos: Vec2,
+        cause: KoCause,
+        combo: u32,
+    },
+    /// Floating score text: KOs, combos and keg chains (block points are not popped).
+    ScorePopup {
+        pos: Vec2,
+        pts: u32,
+        tag: &'static str,
+    },
+    /// A new wind value was latched for the upcoming shot.
+    WindChanged {
+        wind_x: f32,
+    },
+    /// The shot finished settling (or the level ended mid-shot).
+    ShotResolved {
+        summary: ShotSummary,
+    },
+    /// Emitted the moment the last elf goes down, in any phase.
+    Victory {
+        result: LevelResult,
+    },
+    OutOfAmmo {
+        result: LevelResult,
+    },
+}
+
+/// The one ballistic integrator, shared by the live sim and the aim preview so they cannot diverge:
+/// gravity, wind (weaker when hugging the ground) and linear drag applied to `vel` over `dt`.
+#[inline]
+pub fn ballistic_accelerate(vel: &mut Vec2, pos_y: f32, spec: &AmmoSpec, wind_x: f32, dt: f32) {
+    vel.y -= GRAVITY * dt;
+    let wind_factor = if pos_y > spec.radius + 0.15 {
+        1.0
+    } else {
+        0.25
+    };
+    vel.x += wind_x * spec.wind_scale * wind_factor * dt;
+    *vel *= (1.0 - spec.drag * dt).max(0.0);
+}
+
+/// One free-flight substep: [`ballistic_accelerate`] then advance the position.
+#[inline]
+pub fn ballistic_advance(pos: &mut Vec2, vel: &mut Vec2, spec: &AmmoSpec, wind_x: f32, dt: f32) {
+    ballistic_accelerate(vel, pos.y, spec, wind_x, dt);
+    *pos += *vel * dt;
+}
+
+/// Result of [`SiegeSim::predict_flight`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlightPrediction {
+    /// Launch origin, then one point every [`PATH_SAMPLE_DT`], then the impact point (if any).
+    pub points: Vec<Vec2>,
+    /// Predicted first contact with a block, an elf or the snow (`None` if it flies out of bounds).
+    pub impact: Option<Vec2>,
+    /// Seconds from launch to `impact` (or to leaving the world).
+    pub flight_time: f32,
+    /// True when the first contact is a block or an elf rather than the snow.
+    pub hits_fort: bool,
+}
+
+/// Result of [`SiegeSim::predict_landing`]: what the aim UI may show about where a shot lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandingHint {
+    /// Predicted first contact (exact when `spread == 0`, otherwise snapped to a `spread` grid in x).
+    pub point: Vec2,
+    /// Half-width (m) of the uncertainty the UI should draw around `point`; 0 = exact.
+    pub spread: f32,
+    /// True when the first contact is a block or an elf rather than the snow.
+    pub hits_fort: bool,
+    /// Seconds from launch to the contact.
+    pub flight_time: f32,
+}
+
+/// One highlighted gimmick block (see [`SiegeSim::gimmick_targets`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GimmickTarget {
+    /// Index into [`SiegeSim::blocks`].
+    pub block: usize,
+    /// Centre of the block.
+    pub pos: Vec2,
+    /// Half-size of its axis-aligned bounding box.
+    pub half_extents: Vec2,
+}
+
+/// Result of [`SiegeSim::predict_dive_landing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiveLanding {
+    /// First contact of the dive if it were triggered this instant.
+    pub point: Vec2,
+    /// True when that contact is a block or an elf rather than the snow.
+    pub hits_fort: bool,
+    /// Seconds from the tap to the contact.
+    pub time_to_impact: f32,
+}
+
+/// Velocity after a Dive tap: `angle_rad` below the horizon, keeping the horizontal heading, at
+/// least `min_speed`. Shared by the live ability and [`SiegeSim::predict_dive_landing`].
+#[inline]
+pub fn dive_velocity(vel: Vec2, angle_rad: f32, min_speed: f32) -> Vec2 {
+    let sign = if vel.x < 0.0 { -1.0 } else { 1.0 };
+    Vec2::new(angle_rad.cos() * sign, -angle_rad.sin()) * vel.length().max(min_speed)
 }
 
 #[derive(Clone, Debug)]
@@ -78,44 +349,87 @@ pub struct Projectile {
     pub inv_mass: f32,
     pub inv_inertia: f32,
     pub ammo: AmmoKind,
+    /// True for the small balls produced by the Splitter's ability.
+    pub is_fragment: bool,
+    /// False once it exploded or left the world (no longer simulated or drawn).
     pub active: bool,
+    /// True after the first contact with anything.
     pub impacted: bool,
+    /// True once it has come to rest on the snow (still drawn until the shot resolves).
+    pub resting: bool,
+    /// The tap ability is spent (or not available, for fragments).
+    pub ability_used: bool,
     pub age: f32,
+    pierce_left: u8,
+    /// An untapped Splitter has just hit something: it bursts into its fragments this step.
+    burst_pending: bool,
+    /// A dived Icicle: shatters (a small burst) where its dive ends.
+    dived: bool,
+    rest_timer: f32,
+    /// (elf id, seconds left) — once-per-contact damage guard.
+    recent_elf_hits: Vec<(usize, f32)>,
 }
 
 impl Projectile {
-    fn from_launch(cmd: LaunchCommand) -> Self {
-        let power = cmd.power.clamp(0.0, 1.0);
-        // Wide dynamic launch speed range so close forts (~16m) use low-mid power
-        // and extreme long-range keeps (~34m into headwind) demand full catapult tension!
-        let speed = 10.4 + power * 15.0;
-        let dir = Vec2::new(cmd.angle_rad.cos(), cmd.angle_rad.sin());
-        let (radius, mass) = match cmd.ammo {
-            AmmoKind::Snowball => (SNOWBALL_RADIUS, SNOWBALL_MASS),
-            AmmoKind::OrnamentBomb => (BOMB_RADIUS, BOMB_MASS),
-        };
-        let inertia = 0.5 * mass * radius * radius;
+    fn with_spec(spec: &'static AmmoSpec, is_fragment: bool, pos: Vec2, vel: Vec2) -> Self {
+        let inertia = 0.5 * spec.mass * spec.radius * spec.radius;
         Self {
-            pos: LAUNCH_ORIGIN,
-            vel: dir * speed,
+            pos,
+            vel,
             angle: 0.0,
-            ang_vel: -4.8 - power * 5.6,
-            radius,
-            base_radius: radius,
-            mass,
-            base_mass: mass,
-            inv_mass: 1.0 / mass,
+            ang_vel: 0.0,
+            radius: spec.radius,
+            base_radius: spec.radius,
+            mass: spec.mass,
+            base_mass: spec.mass,
+            inv_mass: 1.0 / spec.mass,
             inv_inertia: 1.0 / inertia.max(0.02),
-            ammo: cmd.ammo,
+            ammo: spec.kind,
+            is_fragment,
             active: true,
             impacted: false,
+            resting: false,
+            ability_used: is_fragment,
             age: 0.0,
+            pierce_left: spec.max_pierce,
+            burst_pending: false,
+            dived: false,
+            rest_timer: 0.0,
+            recent_elf_hits: Vec::new(),
         }
     }
 
-    /// Snowball sheds a puff of snow on heavy hard impacts (retaining at least 55% mass).
+    /// A fresh projectile leaving the catapult.
+    pub fn from_launch(cmd: LaunchCommand) -> Self {
+        let power = cmd.power.clamp(0.0, 1.0);
+        let dir = Vec2::new(cmd.angle_rad.cos(), cmd.angle_rad.sin());
+        let mut p = Self::with_spec(
+            cmd.ammo.spec(),
+            false,
+            LAUNCH_ORIGIN,
+            dir * launch_speed(power),
+        );
+        p.ang_vel = -4.8 - power * 5.6;
+        p
+    }
+
+    /// The tuning table row governing this projectile (fragments have their own).
+    pub fn spec(&self) -> &'static AmmoSpec {
+        if self.is_fragment {
+            &SPLITTER_FRAGMENT
+        } else {
+            self.ammo.spec()
+        }
+    }
+
+    /// Whether a tap would do something right now (in flight, before the first contact, unused).
+    pub fn can_use_ability(&self) -> bool {
+        self.active && !self.impacted && !self.ability_used
+    }
+
+    /// Snow-based ammo sheds a puff of snow on heavy hard impacts (retaining at least 55% mass).
     fn shed_snow(&mut self, impact_speed: f32) {
-        if self.ammo != AmmoKind::Snowball || impact_speed < 4.5 {
+        if !matches!(self.ammo, AmmoKind::Snowball | AmmoKind::Splitter) || impact_speed < 4.5 {
             return;
         }
         let loss = ((impact_speed - 4.0) * 0.022).clamp(0.0, 0.14);
@@ -151,28 +465,50 @@ pub struct BlockBody {
     pub fracture_grace: f32,
     /// When an Ornament Keg is triggered, it sizzles briefly before exploding for dramatic chain reactions!
     pub fuse_timer: Option<f32>,
+    /// Frozen in place (see [`Mount`]): infinite effective mass, never woken, but (unless Bedrock)
+    /// still damageable. Cleared by [`SiegeSim`] when the block's anchor is lost.
+    pub pinned: bool,
+    /// Index of the block this one hangs from, and where that anchor was when the fort loaded.
+    pub hung_from: Option<(usize, Vec2)>,
+    /// Pose in which it last slept (see `REST_SNAP`).
+    rest_pose: (Vec2, f32),
+    /// Seconds until a hung block whose anchor has gone lets go (`None`: still held).
+    release_in: Option<f32>,
+    /// Part of the fort's highlighted gimmick (see [`SiegeSim::gimmick_targets`]).
+    pub gimmick: bool,
+    /// Where it stood when the fort was built.
+    home: Vec2,
+    /// Pose at its last significant movement (see `SiegeSim::significant_motion`).
+    motion_ref: (Vec2, f32),
 }
 
 impl BlockBody {
-    fn from_spec(id: usize, spec: BlockSpec) -> Self {
+    pub fn from_spec(id: usize, spec: BlockSpec) -> Self {
         let props = spec.material.props();
         let area = (spec.w * spec.h).max(0.12);
-        let mass = (area * props.density).clamp(0.45, 11.0);
+        let is_static = spec.material.is_static();
+        let mass = if is_static {
+            STATIC_MASS
+        } else {
+            (area * props.density).clamp(0.45, 11.0)
+        };
+        let pinned = !is_static && spec.mount != Mount::Free;
+        let frozen = is_static || pinned;
         let inertia = mass * (spec.w * spec.w + spec.h * spec.h) / 12.0;
         // Scale HP gently with cross-section so stout piers survive more than thin slats
         let area_scale = area.sqrt().clamp(0.75, 1.38);
-        let hp = props.base_hp * area_scale;
+        let hp = props.base_hp * area_scale * spec.hp_scale.max(0.01);
         Self {
             id,
             pos: Vec2::new(spec.x, spec.y),
             vel: Vec2::ZERO,
-            angle: 0.0,
+            angle: spec.angle,
             ang_vel: 0.0,
             half: Vec2::new(spec.w * 0.5, spec.h * 0.5),
             material: spec.material,
             mass,
-            inv_mass: 1.0 / mass,
-            inv_inertia: 1.0 / inertia.max(0.02),
+            inv_mass: if frozen { 0.0 } else { 1.0 / mass },
+            inv_inertia: if frozen { 0.0 } else { 1.0 / inertia.max(0.02) },
             hp,
             max_hp: hp,
             destroyed: false,
@@ -181,7 +517,83 @@ impl BlockBody {
             is_shard: false,
             fracture_grace: 0.0,
             fuse_timer: None,
+            pinned,
+            // The anchor's home position is filled in by `SiegeSim::load_fort`.
+            hung_from: match spec.mount {
+                Mount::HungFrom(anchor) if pinned => Some((anchor, Vec2::ZERO)),
+                _ => None,
+            },
+            rest_pose: (Vec2::new(spec.x, spec.y), spec.angle),
+            release_in: None,
+            gimmick: spec.gimmick,
+            home: Vec2::new(spec.x, spec.y),
+            motion_ref: (Vec2::new(spec.x, spec.y), spec.angle),
         }
+    }
+
+    /// Fall asleep; if it has barely moved since it last slept, return to exactly that pose.
+    fn go_to_sleep(&mut self) {
+        self.vel = Vec2::ZERO;
+        self.ang_vel = 0.0;
+        self.awake = false;
+        self.settle_pose();
+    }
+
+    fn settle_pose(&mut self) {
+        let (rp, ra) = self.rest_pose;
+        if self.pos.distance_squared(rp) < REST_SNAP * REST_SNAP
+            && (self.angle - ra).abs() < REST_SNAP
+        {
+            self.pos = rp;
+            self.angle = ra;
+        } else {
+            self.rest_pose = (self.pos, self.angle);
+        }
+    }
+
+    /// Let go of a pinned block: from now on it is an ordinary rigid body.
+    fn release(&mut self) {
+        if !self.pinned {
+            return;
+        }
+        self.pinned = false;
+        self.hung_from = None;
+        let (w, h) = (self.half.x * 2.0, self.half.y * 2.0);
+        let inertia = self.mass * (w * w + h * h) / 12.0;
+        self.inv_mass = 1.0 / self.mass;
+        self.inv_inertia = 1.0 / inertia.max(0.02);
+        self.wake();
+    }
+
+    /// Static terrain (Bedrock): infinite mass, never integrated, never woken, never damaged.
+    #[inline]
+    pub fn is_static(&self) -> bool {
+        self.material.is_static()
+    }
+
+    /// Static terrain or a pinned block: takes part in contacts with infinite mass, never moves.
+    #[inline]
+    pub fn is_frozen(&self) -> bool {
+        self.pinned || self.material.is_static()
+    }
+
+    /// Wake the body for simulation (no-op for static terrain and destroyed blocks).
+    #[inline]
+    pub fn wake(&mut self) {
+        if !self.destroyed && !self.material.is_static() && !self.pinned {
+            self.awake = true;
+            self.sleep_timer = 0.0;
+        }
+    }
+
+    /// Slow enough to be put to sleep when the shot resolves.
+    fn is_still(&self) -> bool {
+        self.vel.length_squared() < STILL_SPEED * STILL_SPEED && self.ang_vel.abs() < STILL_SPIN
+    }
+
+    fn is_moving(&self) -> bool {
+        // Resting stacks jitter at ~0.1 m/s (un-warm-started solver), so "moving" starts well above that.
+        self.awake && (self.vel.length_squared() > 0.3 * 0.3 || self.ang_vel.abs() > 0.35)
     }
 
     fn axes(&self) -> (Vec2, Vec2) {
@@ -209,6 +621,15 @@ impl BlockBody {
             Vec2::new(self.pos.x - rx, self.pos.y - ry),
             Vec2::new(self.pos.x + rx, self.pos.y + ry),
         )
+    }
+
+    /// Closest point of the box (surface or interior) to `p`.
+    fn closest_point(&self, p: Vec2) -> Vec2 {
+        let (ax, ay) = self.axes();
+        let rel = p - self.pos;
+        self.pos
+            + ax * rel.dot(ax).clamp(-self.half.x, self.half.x)
+            + ay * rel.dot(ay).clamp(-self.half.y, self.half.y)
     }
 
     fn velocity_at(&self, pt: Vec2) -> Vec2 {
@@ -244,15 +665,106 @@ pub struct ElfTarget {
     pub ang_vel: f32,
     pub radius: f32,
     pub knocked: bool,
+    /// Why it was knocked out (set together with `knocked`).
+    pub ko_cause: Option<KoCause>,
     pub awake: bool,
     pub grounded: bool,
+    /// A block is pressing down on it this substep.
+    pub pinned: bool,
     pub sleep_timer: f32,
     pub wobbled_notified: bool,
     pub ko_time: f32,
     pub idle_phase: f32,
+    /// Seconds a living elf has been lying down (drives getting back up).
+    pub down_timer: f32,
+    pub pinned_timer: f32,
+    /// A helmet-saved captain is clambering back to his feet.
+    pub getting_up: bool,
+    /// Seconds left of the grace a just-popped helmet gives against a knock-down.
+    pub helmet_save: f32,
+    /// Height (centre y) at which it last stood at rest (see [`PERCH_FALL_KO`]).
+    pub perch_y: f32,
+    /// Pose at its last significant movement (see `SiegeSim::significant_motion`).
+    motion_ref: (Vec2, f32),
+    rest_pose: (Vec2, f32),
+    /// Per-`DamageSource` cooldowns.
+    dmg_cooldown: [f32; DAMAGE_SLOTS],
+    /// Most recent damage source and how long ago.
+    last_hit: Option<(DamageSource, f32)>,
 }
 
 impl ElfTarget {
+    /// A fresh, sleeping elf standing with its boots at `feet`.
+    pub fn spawn(
+        id: usize,
+        name: &'static str,
+        archetype: u8,
+        kind: ElfKind,
+        feet: Vec2,
+        idle_phase: f32,
+    ) -> Self {
+        let p = feet + Vec2::new(0.0, ELF_COM_Y);
+        let (hp, helmet) = match kind {
+            ElfKind::Scout => (SCOUT_HP, false),
+            ElfKind::ArmoredCaptain => (CAPTAIN_HP, true),
+        };
+        Self {
+            id,
+            name,
+            archetype,
+            kind,
+            helmet_intact: helmet,
+            hp,
+            max_hp: hp,
+            home_pos: p,
+            pos: p,
+            vel: Vec2::ZERO,
+            angle: 0.0,
+            ang_vel: 0.0,
+            radius: ELF_RADIUS,
+            knocked: false,
+            ko_cause: None,
+            awake: false,
+            grounded: true,
+            pinned: false,
+            sleep_timer: 0.0,
+            wobbled_notified: false,
+            ko_time: 0.0,
+            idle_phase,
+            down_timer: 0.0,
+            pinned_timer: 0.0,
+            getting_up: false,
+            helmet_save: 0.0,
+            perch_y: p.y,
+            motion_ref: (p, 0.0),
+            rest_pose: (p, 0.0),
+            dmg_cooldown: [0.0; DAMAGE_SLOTS],
+            last_hit: None,
+        }
+    }
+
+    #[inline]
+    pub fn wake(&mut self) {
+        self.awake = true;
+        self.sleep_timer = 0.0;
+    }
+
+    /// Fall asleep; if it has barely moved since it last slept, return to exactly that pose.
+    fn go_to_sleep(&mut self) {
+        self.vel = Vec2::ZERO;
+        self.ang_vel = 0.0;
+        self.awake = false;
+        let (rp, ra) = self.rest_pose;
+        if self.pos.distance_squared(rp) < (REST_SNAP * 3.0) * (REST_SNAP * 3.0)
+            && (self.angle - ra).abs() < REST_SNAP
+        {
+            self.pos = rp;
+            self.angle = ra;
+        } else {
+            self.rest_pose = (self.pos, self.angle);
+        }
+    }
+
     #[inline]
     pub fn up_axis(&self) -> Vec2 {
         let (s, c) = self.angle.sin_cos();
@@ -287,6 +799,67 @@ impl ElfTarget {
         self.vel += j * ELF_INV_MASS;
         self.ang_vel = (self.ang_vel + cross2(r, j) * ELF_INV_INERTIA).clamp(-16.0, 16.0);
     }
+
+    /// Remaining health in `[0, 1]` (0 once knocked out).
+    #[inline]
+    pub fn hp_frac(&self) -> f32 {
+        if self.knocked {
+            0.0
+        } else {
+            (self.hp / self.max_hp).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Coarse pose for the HUD: knocked out, alive but off its feet, or standing.
+    pub fn stance(&self) -> ElfStance {
+        if self.knocked {
+            ElfStance::KnockedOut
+        } else if wrap_pi(self.angle).abs() > ELF_LYING_ANGLE {
+            ElfStance::Down
+        } else {
+            ElfStance::Standing
+        }
+    }
+
+    /// Health, helmet and pose in one value for the HUD elf roster.
+    pub fn condition(&self) -> ElfCondition {
+        ElfCondition {
+            hp_frac: self.hp_frac(),
+            helmet: match self.kind {
+                ElfKind::Scout => None,
+                ElfKind::ArmoredCaptain => Some(self.helmet_intact),
+            },
+            stance: self.stance(),
+        }
+    }
+
+    fn capsule_aabb(&self, margin: f32) -> (Vec2, Vec2) {
+        let (a, b) = self.capsule_endpoints();
+        let r = Vec2::splat(self.radius + margin);
+        (a.min(b) - r, a.max(b) + r)
+    }
+}
+
+/// Coarse pose of an elf for the HUD (see [`ElfTarget::stance`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElfStance {
+    /// Alive and on its feet (or merely wobbling).
+    Standing,
+    /// Alive but knocked off its feet / tumbling (it may yet be knocked out, or get up).
+    Down,
+    /// Knocked out: counts towards victory.
+    KnockedOut,
+}
+
+/// Everything the HUD needs to draw one elf's status pip (see [`ElfTarget::condition`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElfCondition {
+    /// Remaining health in `[0, 1]` (0 when knocked out).
+    pub hp_frac: f32,
+    /// `None` for elves that never wear a helmet (scouts); `Some(true)` while a captain's helmet
+    /// is still on (it soaks one solid hit), `Some(false)` once it has been popped.
+    pub helmet: Option<bool>,
+    pub stance: ElfStance,
 }
 
 #[derive(Clone, Copy)]
@@ -317,16 +890,25 @@ struct PairContact {
     init_vn: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PendingBlast {
+    pos: Vec2,
+    spec: BlastSpec,
+    keg: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct SiegeSim {
     pub fort: FortId,
     pub phase: SiegePhase,
     pub blocks: Vec<BlockBody>,
     pub elves: Vec<ElfTarget>,
-    pub projectile: Option<Projectile>,
-    pub shots_left: u8,
-    pub bombs_left: u8,
-    pub shots_fired: u8,
+    /// Everything launched by the current shot (one entry, or three after a Split). Cleared when
+    /// the shot resolves. Use [`SiegeSim::primary_projectile`] for camera/chatter.
+    pub projectiles: Vec<Projectile>,
+    /// Remaining ammunition per kind.
+    pub ammo_left: Loadout,
+    pub shots_fired: u32,
     pub score: u32,
     pub elapsed: f32,
     pub catapult_arm_anim: f32,
@@ -334,14 +916,48 @@ pub struct SiegeSim {
     pub fort_max_x: f32,
     pub fort_max_y: f32,
     pub last_shot: Option<LaunchCommand>,
+    /// Most recent point of interest (first contact, then any explosion) — camera focus.
     pub last_impact_pos: Option<Vec2>,
-    pub elves_knocked_this_shot: u8,
+    /// Where the current/last shot first touched anything (landing marker).
+    pub first_impact_pos: Option<Vec2>,
+    /// The real flown path of the current/last shot: launch origin then one point every
+    /// [`PATH_SAMPLE_DT`] while the primary projectile is moving. Kept until the next `fire`.
+    pub last_flight_path: Vec<Vec2>,
+    /// Per-attempt statistics (challenges, results).
+    pub stats: LevelStats,
+    /// Summary of the previous fully resolved shot.
+    pub last_shot_summary: Option<ShotSummary>,
+    /// Set on victory or defeat.
+    pub result: Option<LevelResult>,
+    seed: u64,
+    wind_x: f32,
+    shot: ShotSummary,
+    shot_open: bool,
     next_block_id: usize,
-    settle_timer: f32,
-    flight_timer: f32,
-    pending_blasts: Vec<(Vec2, f32, f32)>,
+    quiet_timer: f32,
+    shot_timer: f32,
+    activity_timer: f32,
+    path_tick: usize,
+    pending_blasts: Vec<PendingBlast>,
     events: Vec<SiegeEvent>,
     rng: Rng,
+    /// The world is frozen between shots (see [`SiegeSim::world_held`]).
+    hold: bool,
+    /// Seconds since the last real event of the shot (see `MOTION_ONLY_LIMIT`).
+    event_timer: f32,
+}
+
+/// SplitMix64 finaliser: a full-avalanche 64-bit mixer (consecutive inputs give independent outputs).
+fn splitmix64(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn mix_seed(seed: u64, a: u64, b: u64) -> u64 {
+    seed ^ (a.wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (b.wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03)
 }
 
 impl SiegeSim {
@@ -351,9 +967,8 @@ impl SiegeSim {
             phase: SiegePhase::Aiming,
             blocks: Vec::new(),
             elves: Vec::new(),
-            projectile: None,
-            shots_left: 4,
-            bombs_left: 1,
+            projectiles: Vec::new(),
+            ammo_left: Loadout::default(),
             shots_fired: 0,
             score: 0,
             elapsed: 0.0,
@@ -363,34 +978,60 @@ impl SiegeSim {
             fort_max_y: 6.4,
             last_shot: None,
             last_impact_pos: None,
-            elves_knocked_this_shot: 0,
+            first_impact_pos: None,
+            last_flight_path: Vec::new(),
+            stats: LevelStats::default(),
+            last_shot_summary: None,
+            result: None,
+            seed,
+            wind_x: 0.0,
+            shot: ShotSummary::default(),
+            shot_open: false,
             next_block_id: 0,
-            settle_timer: 0.0,
-            flight_timer: 0.0,
+            quiet_timer: 0.0,
+            shot_timer: 0.0,
+            activity_timer: 0.0,
+            path_tick: 0,
             pending_blasts: Vec::new(),
             events: Vec::new(),
             rng: Rng::new(seed),
+            hold: false,
+            event_timer: 0.0,
         };
         sim.load_fort(FortId::GingerbreadGate);
         sim
     }
 
+    /// (Re)load a fort. Fully reproducible: the same seed and fort always yield the same state,
+    /// the same wind sequence and the same outcomes for the same inputs.
     pub fn load_fort(&mut self, fort: FortId) {
+        let def = fort.def();
         self.fort = fort;
         self.phase = SiegePhase::Aiming;
-        self.projectile = None;
-        self.shots_left = fort.shot_limit();
-        self.bombs_left = fort.bomb_limit();
+        self.projectiles.clear();
+        self.ammo_left = def.loadout;
         self.shots_fired = 0;
         self.score = 0;
-        self.settle_timer = 0.0;
-        self.flight_timer = 0.0;
+        self.elapsed = 0.0;
+        self.quiet_timer = 0.0;
+        self.shot_timer = 0.0;
+        self.activity_timer = 0.0;
+        self.event_timer = 0.0;
+        self.path_tick = 0;
         self.catapult_arm_anim = 0.0;
         self.last_shot = None;
         self.last_impact_pos = None;
-        self.elves_knocked_this_shot = 0;
+        self.first_impact_pos = None;
+        self.last_flight_path.clear();
+        self.stats = LevelStats::default();
+        self.last_shot_summary = None;
+        self.result = None;
+        self.shot = ShotSummary::default();
+        self.shot_open = false;
         self.pending_blasts.clear();
         self.events.clear();
+        self.hold = false;
+        self.rng = Rng::new(mix_seed(self.seed, fort.index() as u64, 0x5EED));
 
         let bp = fort.blueprint();
         let (min_x, max_x, max_y) = bp.bounds();
@@ -405,41 +1046,61 @@ impl SiegeSim {
             .map(|(i, spec)| BlockBody::from_spec(i, spec))
             .collect();
         self.next_block_id = self.blocks.len();
+        for i in 0..self.blocks.len() {
+            if let Some((anchor, _)) = self.blocks[i].hung_from {
+                let home = self.blocks[anchor].pos;
+                self.blocks[i].hung_from = Some((anchor, home));
+            }
+        }
 
         self.elves = bp
             .elves
             .into_iter()
             .enumerate()
             .map(|(i, spawn)| {
-                let p = Vec2::new(spawn.x, spawn.y + ELF_COM_Y);
-                let (hp, helmet) = match spawn.kind {
-                    ElfKind::Scout => (26.0, false),
-                    ElfKind::ArmoredCaptain => (48.0, true),
-                };
-                ElfTarget {
-                    id: i,
-                    name: spawn.name,
-                    archetype: spawn.archetype,
-                    kind: spawn.kind,
-                    helmet_intact: helmet,
-                    hp,
-                    max_hp: hp,
-                    home_pos: p,
-                    pos: p,
-                    vel: Vec2::ZERO,
-                    angle: 0.0,
-                    ang_vel: 0.0,
-                    radius: ELF_RADIUS,
-                    knocked: false,
-                    awake: false,
-                    grounded: true,
-                    sleep_timer: 0.0,
-                    wobbled_notified: false,
-                    ko_time: 0.0,
-                    idle_phase: self.rng.range_f32(0.0, std::f32::consts::TAU),
-                }
+                ElfTarget::spawn(
+                    i,
+                    spawn.name,
+                    spawn.archetype,
+                    spawn.kind,
+                    Vec2::new(spawn.x, spawn.y),
+                    self.rng.range_f32(0.0, std::f32::consts::TAU),
+                )
             })
             .collect();
+
+        // The first wind of the attempt is announced like every later one.
+        self.latch_wind();
+    }
+
+    /// The wind for shot number `shot_index` (0-based) of `fort` under `seed`. Pure.
+    ///
+    /// Forts with [`FortDef::wind_per_shot`](crate::forts::FortDef) `== false` have one wind for
+    /// the whole attempt (so the last shot's ghost trail stays a valid reference); the others draw
+    /// an independent, uniformly distributed value from the fort's range for every shot.
+    pub fn wind_for_shot(seed: u64, fort: FortId, shot_index: u32) -> f32 {
+        let def = fort.def();
+        if (def.wind_max - def.wind_min).abs() < 1e-6 {
+            return def.wind_min;
+        }
+        let idx = if def.wind_per_shot {
+            shot_index as u64
+        } else {
+            0
+        };
+        let h = splitmix64(
+            splitmix64(seed ^ splitmix64(fort.index() as u64 + 1)) ^ (idx + 0x57_494E_44),
+        );
+        // 24 high bits -> uniform in [0, 1).
+        let u = (h >> 40) as f32 / (1u64 << 24) as f32;
+        def.wind_min + u * (def.wind_max - def.wind_min)
+    }
+
+    fn latch_wind(&mut self) {
+        self.wind_x = Self::wind_for_shot(self.seed, self.fort, self.shots_fired);
+        self.events.push(SiegeEvent::WindChanged {
+            wind_x: self.wind_x,
+        });
     }
 
     pub fn fort_center_x(&self) -> f32 {
@@ -450,19 +1111,39 @@ impl SiegeSim {
         (self.fort_center_x() - LAUNCH_ORIGIN.x).max(1.0)
     }
 
-    /// Current horizontal arctic wind acceleration (m/s^2) including gentle gusts.
+    /// Horizontal wind acceleration (m/s²) for the current shot. Latched when aiming begins and
+    /// constant until the shot has resolved; negative = headwind.
     pub fn current_wind_x(&self) -> f32 {
-        let base = self.fort.base_wind_x();
-        let amp = self.fort.wind_gust_amp();
-        if amp.abs() < 1e-4 {
-            base
-        } else {
-            base + (self.elapsed * 0.65).sin() * amp
-        }
+        self.wind_x
     }
 
     pub fn remaining_elves(&self) -> usize {
         self.elves.iter().filter(|e| !e.knocked).count()
+    }
+
+    /// Total shots left across all ammo kinds.
+    pub fn shots_left(&self) -> u32 {
+        self.ammo_left.total()
+    }
+
+    pub fn ammo_count(&self, kind: AmmoKind) -> u8 {
+        self.ammo_left.count(kind)
+    }
+
+    /// The projectile the camera and chatter should follow: the first one still active
+    /// (after a Split that is the middle fragment).
+    pub fn primary_projectile(&self) -> Option<&Projectile> {
+        self.projectiles.iter().find(|p| p.active)
+    }
+
+    /// Whether a tap right now would trigger the in-flight ability.
+    pub fn ability_ready(&self) -> bool {
+        self.phase == SiegePhase::InFlight && self.projectiles.iter().any(|p| p.can_use_ability())
+    }
+
+    /// Live summary of the shot in progress (or of the last one, until the next `fire`).
+    pub fn shot_summary(&self) -> ShotSummary {
+        self.shot
     }
 
     pub fn drain_events(&mut self) -> Vec<SiegeEvent> {
@@ -472,62 +1153,189 @@ impl SiegeSim {
     /// Wake every block and elf (useful for testing structural stacking stability).
     pub fn wake_all(&mut self) {
         for b in &mut self.blocks {
-            if !b.destroyed {
-                b.awake = true;
-                b.sleep_timer = 0.0;
-            }
+            b.wake();
         }
         for e in &mut self.elves {
-            e.awake = true;
-            e.sleep_timer = 0.0;
+            e.wake();
         }
     }
 
-    pub fn fire(&mut self, mut cmd: LaunchCommand) -> bool {
-        if self.phase != SiegePhase::Aiming || self.shots_left == 0 {
+    /// True between shots (after [`SiegeEvent::ShotResolved`] until the next [`SiegeSim::fire`],
+    /// and for good after [`SiegeEvent::OutOfAmmo`]): [`SiegeSim::step`] then moves nothing, so
+    /// an attempt's outcome depends only on the shots fired (not on time spent aiming) and no
+    /// knock-out or score change can happen after a shot has resolved. Not set after a victory
+    /// (the rubble keeps falling for the celebration) or before the first shot.
+    pub fn world_held(&self) -> bool {
+        self.hold
+    }
+
+    /// Override the between-shots freeze (tests and debugging: lets the world keep simulating
+    /// while aiming to check that everything really had come to rest).
+    pub fn set_world_hold(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
+    /// Launch a shot. Refused (returns false, nothing changes) unless the sim is in
+    /// [`SiegePhase::Aiming`] and the loadout still has a shot of `cmd.ammo`.
+    pub fn fire(&mut self, cmd: LaunchCommand) -> bool {
+        if self.phase != SiegePhase::Aiming || !self.ammo_left.take(cmd.ammo) {
             return false;
         }
-        // Enforce finite Ornament Bomb supply!
-        if cmd.ammo == AmmoKind::OrnamentBomb {
-            if self.bombs_left == 0 {
-                cmd.ammo = AmmoKind::Snowball;
-            } else {
-                self.bombs_left -= 1;
-            }
-        }
-        self.shots_left -= 1;
         self.shots_fired += 1;
+        self.stats.shots_fired += 1;
+        if cmd.ammo == AmmoKind::OrnamentBomb {
+            self.stats.bombs_used += 1;
+        }
+        self.shot = ShotSummary {
+            shot_index: self.shots_fired,
+            ammo: Some(cmd.ammo),
+            ..ShotSummary::default()
+        };
+        self.shot_open = true;
         self.last_shot = Some(cmd);
         self.last_impact_pos = None;
-        self.elves_knocked_this_shot = 0;
+        self.first_impact_pos = None;
+        self.last_flight_path.clear();
+        self.last_flight_path.push(LAUNCH_ORIGIN);
+        self.path_tick = 0;
         for e in &mut self.elves {
             e.wobbled_notified = false;
         }
-        self.projectile = Some(Projectile::from_launch(cmd));
+        self.projectiles.clear();
+        self.projectiles.push(Projectile::from_launch(cmd));
         self.phase = SiegePhase::InFlight;
-        self.flight_timer = 0.0;
-        self.settle_timer = 0.0;
+        self.hold = false;
+        self.shot_timer = 0.0;
+        self.quiet_timer = 0.0;
+        self.activity_timer = 0.0;
+        self.event_timer = 0.0;
         self.catapult_arm_anim = 1.0;
-        self.events.push(SiegeEvent::CatapultFired { ammo: cmd.ammo });
+        self.events
+            .push(SiegeEvent::CatapultFired { ammo: cmd.ammo });
         true
     }
 
-    /// Mid-air detonation when the player taps while an Ornament Bomb is in flight!
-    pub fn detonate_active_bomb(&mut self) -> bool {
-        let Some(proj) = self.projectile.as_mut() else {
-            return false;
-        };
-        if !proj.active || proj.ammo != AmmoKind::OrnamentBomb {
+    /// Use the in-flight tap ability of the current shot (once per shot, before first contact):
+    /// Snowball boosts, Splitter splits, Ornament Bomb detonates, Icicle dives.
+    /// Returns false if nothing happened.
+    pub fn trigger_ability(&mut self) -> bool {
+        if self.phase != SiegePhase::InFlight {
             return false;
         }
-        let pos = proj.pos;
-        proj.active = false;
-        self.last_impact_pos = Some(pos);
-        self.pending_blasts.push((pos, 3.65, 31.0));
-        self.phase = SiegePhase::Settling;
+        let Some(idx) = self.projectiles.iter().position(|p| p.can_use_ability()) else {
+            return false;
+        };
+        let spec = self.projectiles[idx].spec();
+        let pos = self.projectiles[idx].pos;
+        let vel = self.projectiles[idx].vel;
+        let speed = vel.length();
+        self.projectiles[idx].ability_used = true;
+        match spec.ability {
+            Ability::Boost {
+                mult,
+                min_speed,
+                max_speed,
+            } => {
+                if speed < 1e-3 {
+                    return false;
+                }
+                let new_speed = (speed * mult).max(min_speed).min(max_speed.max(speed));
+                self.projectiles[idx].vel = vel * (new_speed / speed);
+            }
+            Ability::Split { count, fan_rad } => {
+                if count == 0 {
+                    return false;
+                }
+                self.split_projectile(idx, count, fan_rad, 0.0);
+            }
+            Ability::Detonate => {
+                let Some(blast) = spec.blast else {
+                    return false;
+                };
+                self.projectiles[idx].active = false;
+                self.note_first_impact(pos);
+                self.pending_blasts.push(PendingBlast {
+                    pos,
+                    spec: blast,
+                    keg: false,
+                });
+            }
+            Ability::Dive {
+                angle_rad,
+                min_speed,
+            } => {
+                self.projectiles[idx].vel = dive_velocity(vel, angle_rad, min_speed);
+                self.projectiles[idx].dived = true;
+            }
+        }
+        self.shot.ability_used = true;
+        self.activity_timer = 0.0;
+        self.event_timer = 0.0;
+        self.events.push(SiegeEvent::AbilityTriggered {
+            ammo: spec.kind,
+            pos,
+        });
         true
     }
 
+    /// Replace projectile `idx` by `count` fragments fanned `fan_rad` apart around its heading,
+    /// each at its speed (but at least `min_speed`).
+    fn split_projectile(&mut self, idx: usize, count: u8, fan_rad: f32, min_speed: f32) {
+        let parent = self.projectiles[idx].clone();
+        let (pos, vel) = (parent.pos, parent.vel);
+        let speed = vel.length().max(min_speed);
+        let heading = if vel.length_squared() > 1e-4 {
+            vel.y.atan2(vel.x)
+        } else {
+            std::f32::consts::FRAC_PI_2
+        };
+        let mid = (count as f32 - 1.0) * 0.5;
+        let mut fragments: Vec<Projectile> = (0..count)
+            .map(|i| {
+                let off = (i as f32 - mid) * fan_rad;
+                let a = heading + off;
+                let dir = Vec2::new(a.cos(), a.sin());
+                let side = Vec2::new(-heading.sin(), heading.cos());
+                let mut f = Projectile::with_spec(
+                    &SPLITTER_FRAGMENT,
+                    true,
+                    pos + side * ((i as f32 - mid) * 0.16),
+                    dir * speed,
+                );
+                f.pos.y = f.pos.y.max(f.radius);
+                f.age = parent.age;
+                f.ang_vel = parent.ang_vel * 1.4;
+                f
+            })
+            .collect();
+        // The middle fragment takes the parent's slot so it stays the primary projectile.
+        let mid_idx = (count as usize) / 2;
+        self.projectiles[idx] = fragments.swap_remove(mid_idx);
+        self.projectiles.extend(fragments);
+    }
+
+    fn note_first_impact(&mut self, pos: Vec2) {
+        if self.first_impact_pos.is_none() {
+            self.first_impact_pos = Some(pos);
+            self.last_impact_pos = Some(pos);
+        }
+        self.activity_timer = 0.0;
+        self.event_timer = 0.0;
+    }
+
+    fn add_score(&mut self, pts: u32, popup: Option<(Vec2, &'static str)>) {
+        // The result is final once the fort is cleared; late rubble does not change it.
+        if self.phase == SiegePhase::Victory || pts == 0 {
+            return;
+        }
+        self.score += pts;
+        self.shot.points += pts;
+        if let Some((pos, tag)) = popup {
+            self.events.push(SiegeEvent::ScorePopup { pos, pts, tag });
+        }
+    }
+
+    /// Advance the simulation by one fixed step (`dt` must be [`STEP_DT`] in the game).
     pub fn step(&mut self, dt: f32) {
         self.elapsed += dt;
         if self.catapult_arm_anim > 0.0 {
@@ -539,88 +1347,524 @@ impl SiegeSim {
             }
         }
 
-        let sub_dt = dt / (SUBSTEPS as f32);
-        let wind_x = self.current_wind_x();
+        if self.hold {
+            // Between shots the world holds its breath: nothing moves, nothing is scored, and
+            // no gameplay timer runs (only the cosmetic ones above).
+            return;
+        }
+        for e in &mut self.elves {
+            for cd in &mut e.dmg_cooldown {
+                *cd = (*cd - dt).max(0.0);
+            }
+            if let Some((_, age)) = &mut e.last_hit {
+                *age += dt;
+            }
+        }
+        self.wake_unsupported_sleepers();
 
+        let sub_dt = dt / (SUBSTEPS as f32);
         for _ in 0..SUBSTEPS {
             self.tick_keg_fuses(sub_dt);
             self.process_pending_blasts();
-            self.integrate_velocities(sub_dt, wind_x);
-            self.step_projectile_swept(sub_dt);
+            self.integrate_velocities(sub_dt);
+            self.step_projectiles_swept(sub_dt);
             self.solve_block_contacts(sub_dt);
             self.resolve_elf_collisions(sub_dt);
             self.integrate_positions(sub_dt);
             self.update_sleep_states(sub_dt);
             self.cleanup_destroyed_blocks();
+            self.release_unanchored_blocks(sub_dt);
+            self.record_flight_path();
         }
 
-        if matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling) {
-            self.flight_timer += dt;
-            let right_oob = self.fort_max_x + 14.0;
+        self.update_elf_recovery(dt);
+        self.update_projectile_lifecycle(dt);
+        self.update_phase(dt);
+    }
 
-            if let Some(proj) = &self.projectile {
-                let done_proj = !proj.active
-                    || proj.pos.x > right_oob
-                    || proj.pos.x < -16.5
-                    || proj.pos.y < -3.0
-                    || (proj.impacted && proj.vel.length() < 0.38)
-                    || proj.age > 7.5;
-                if done_proj && self.phase == SiegePhase::InFlight {
-                    self.phase = SiegePhase::Settling;
-                }
-            } else if self.phase == SiegePhase::InFlight {
-                self.phase = SiegePhase::Settling;
+    fn record_flight_path(&mut self) {
+        if !self.shot_open || self.last_flight_path.len() >= MAX_PATH_POINTS {
+            return;
+        }
+        self.path_tick += 1;
+        if !self.path_tick.is_multiple_of(PATH_SAMPLE_SUBSTEPS) {
+            return;
+        }
+        if let Some(p) = self.projectiles.iter().find(|p| p.active && !p.resting) {
+            self.last_flight_path.push(p.pos);
+        }
+    }
+
+    /// "Knocked down = out": a living elf left lying is knocked out after [`KNOCKDOWN_KO_TIME`]
+    /// (a captain's helmet buys exactly one reprieve), an elf that comes to rest well below its
+    /// perch is out, and so is one hurled out of the world.
+    fn update_elf_recovery(&mut self, dt: f32) {
+        let right_oob = self.fort_max_x + 16.0;
+        let mut kos: Vec<(usize, KoCause)> = Vec::new();
+        let mut saves: Vec<usize> = Vec::new();
+        for e in &mut self.elves {
+            if e.knocked {
+                continue;
             }
-
-            if self.phase == SiegePhase::Settling {
-                let any_fusing = self
-                    .blocks
-                    .iter()
-                    .any(|b| !b.destroyed && b.fuse_timer.is_some());
-                let max_block_v = self
-                    .blocks
-                    .iter()
-                    .filter(|b| !b.destroyed && b.awake)
-                    .map(|b| b.vel.length() + b.ang_vel.abs() * 0.35)
-                    .fold(0.0_f32, f32::max);
-                let max_elf_v = self
-                    .elves
-                    .iter()
-                    .filter(|e| e.awake)
-                    .map(|e| e.vel.length() + e.ang_vel.abs() * 0.22)
-                    .fold(0.0_f32, f32::max);
-                let calm = (!any_fusing
-                    && self.pending_blasts.is_empty()
-                    && max_block_v < 0.30
-                    && max_elf_v < 0.32)
-                    || self.flight_timer > 9.0;
-                if calm {
-                    self.settle_timer += dt;
-                    if self.settle_timer >= 0.56 || self.flight_timer > 9.6 {
-                        self.projectile = None;
-                        if self.remaining_elves() == 0 {
-                            let bonus =
-                                (self.shots_left as u32) * 450 + (self.bombs_left as u32) * 250;
-                            self.score += bonus;
-                            self.phase = SiegePhase::Victory;
-                            self.events.push(SiegeEvent::Victory { bonus });
-                        } else if self.shots_left == 0 {
-                            self.phase = SiegePhase::OutOfAmmo;
-                            self.events.push(SiegeEvent::OutOfAmmo);
-                        } else {
-                            self.phase = SiegePhase::Aiming;
-                        }
-                    }
-                } else {
-                    self.settle_timer = 0.0;
+            e.helmet_save = (e.helmet_save - dt).max(0.0);
+            if e.pos.x < -18.0 || e.pos.x > right_oob || e.pos.y < -2.0 {
+                kos.push((e.id, KoCause::Fall));
+                continue;
+            }
+            if !e.awake {
+                continue;
+            }
+            let slow = e.vel.length_squared() < 1.2 * 1.2 && e.ang_vel.abs() < 5.0;
+            if slow {
+                // Keep the angle in (-pi, pi] so "which way is up" is well defined after tumbling.
+                e.angle = wrap_pi(e.angle);
+            }
+            // Bearing a real load (standing or lying) for a moment is fatal: crushed.
+            if e.pinned {
+                e.pinned_timer += dt;
+                if e.pinned_timer >= PINNED_KO_TIME {
+                    kos.push((e.id, KoCause::Crushed));
+                    continue;
                 }
+            } else {
+                e.pinned_timer = (e.pinned_timer - dt).max(0.0);
+            }
+            let lying = wrap_pi(e.angle).abs() > ELF_LYING_ANGLE;
+            if lying && slow {
+                e.down_timer += dt;
+                if !e.getting_up && e.down_timer >= KNOCKDOWN_KO_TIME {
+                    if e.helmet_intact || e.helmet_save > 0.0 {
+                        e.getting_up = true;
+                        e.helmet_save = 0.0;
+                        if e.helmet_intact {
+                            saves.push(e.id);
+                        }
+                    } else {
+                        let recent = e.last_hit.filter(|h| h.1 < 4.0).map(|h| h.0);
+                        let cause = match recent {
+                            _ if e.pinned => KoCause::Crushed,
+                            Some(src) => KoCause::from_source(src),
+                            None => KoCause::Fall,
+                        };
+                        kos.push((e.id, cause));
+                    }
+                }
+                if e.getting_up {
+                    if e.down_timer >= GET_UP_LIMIT {
+                        kos.push((
+                            e.id,
+                            if e.pinned {
+                                KoCause::Crushed
+                            } else {
+                                KoCause::Fall
+                            },
+                        ));
+                    } else if e.grounded && !e.pinned {
+                        e.ang_vel = -e.angle.signum() * 3.4;
+                    }
+                }
+            } else if !lying {
+                e.down_timer = 0.0;
+                e.getting_up = false;
+                if e.grounded && slow {
+                    if e.perch_y - e.pos.y >= PERCH_FALL_KO {
+                        kos.push((e.id, KoCause::Fall));
+                    } else {
+                        e.perch_y = e.pos.y;
+                    }
+                }
+            }
+        }
+        for id in saves {
+            let e = &mut self.elves[id];
+            e.helmet_intact = false;
+            let pos = e.head_world_pos();
+            self.shot.helmets_popped += 1;
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+            self.events
+                .push(SiegeEvent::HelmetPopped { elf_id: id, pos });
+            self.add_score(HELMET_POP_POINTS, Some((pos, "HELMET OFF!")));
+        }
+        for (id, cause) in kos {
+            self.knock_out(id, cause);
+        }
+    }
+
+    /// Sleeping bodies are not simulated, so make sure none is left hanging in the air when its
+    /// support has crept or been taken away without a noticeable shove: a sleeping elf with
+    /// nothing under it wakes up (and falls).
+    fn wake_unsupported_sleepers(&mut self) {
+        for i in 0..self.elves.len() {
+            if self.elves[i].awake {
+                continue;
+            }
+            let e = &self.elves[i];
+            let (foot, head) = e.capsule_endpoints();
+            let reach = e.radius + 0.03;
+            let low = if foot.y <= head.y { foot } else { head };
+            let supported = foot.y < reach
+                || head.y < reach
+                || self.blocks.iter().any(|b| {
+                    if b.destroyed {
+                        return false;
+                    }
+                    let (bmin, bmax) = b.aabb();
+                    if bmax.x < low.x - reach
+                        || bmin.x > low.x + reach
+                        || bmax.y < low.y - reach
+                        || bmin.y > low.y + reach
+                    {
+                        return false;
+                    }
+                    [foot, head]
+                        .iter()
+                        .any(|&c| circle_vs_obb(c, reach, b).is_some_and(|(n, _, _)| n.y < -0.3))
+                });
+            if !supported {
+                self.elves[i].wake();
+            }
+        }
+        // A spent projectile whose resting place has gone falls again.
+        for p in &mut self.projectiles {
+            if !p.active || !p.resting || p.pos.y <= p.radius + 0.05 {
+                continue;
+            }
+            let reach = p.radius + 0.06;
+            let held = self
+                .blocks
+                .iter()
+                .any(|b| !b.destroyed && circle_vs_obb(p.pos, reach, b).is_some());
+            if !held {
+                p.resting = false;
+                p.rest_timer = 0.0;
             }
         }
     }
 
+    fn update_projectile_lifecycle(&mut self, dt: f32) {
+        // An untapped Splitter is not a dud: it bursts into its fragments on its first impact.
+        while let Some(idx) = self
+            .projectiles
+            .iter()
+            .position(|p| p.active && p.burst_pending)
+        {
+            self.projectiles[idx].burst_pending = false;
+            if let Ability::Split { count, .. } = self.projectiles[idx].spec().ability
+                && count > 0
+            {
+                let pos = self.projectiles[idx].pos;
+                self.split_projectile(idx, count, IMPACT_BURST_FAN, IMPACT_BURST_MIN_SPEED);
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                self.events.push(SiegeEvent::AbilityTriggered {
+                    ammo: AmmoKind::Splitter,
+                    pos,
+                });
+            }
+        }
+        let right_oob = self.fort_max_x + 14.0;
+        let mut blasts: Vec<PendingBlast> = Vec::new();
+        for p in &mut self.projectiles {
+            if !p.active {
+                continue;
+            }
+            for hit in &mut p.recent_elf_hits {
+                hit.1 -= dt;
+            }
+            p.recent_elf_hits.retain(|h| h.1 > 0.0);
+
+            let spec = p.spec();
+            let oob = p.pos.x > right_oob || p.pos.x < -16.5 || p.pos.y < -3.0;
+            // A dive ends in a shatter: once the diving Icicle has been stopped (by the floor of
+            // the bunker it has just opened, usually) it bursts into shards that catch whoever
+            // is standing next to it. Rock and stone still shield, as from any blast.
+            if p.dived && p.impacted && p.vel.length() < DIVE_SHATTER_SPEED {
+                blasts.push(PendingBlast {
+                    pos: Vec2::new(p.pos.x, p.pos.y.max(p.radius)),
+                    spec: DIVE_SHATTER,
+                    keg: false,
+                });
+                p.active = false;
+                continue;
+            }
+            if oob || p.age > 9.0 {
+                // A bomb is never silently wasted: it goes off where it left play.
+                if let Some(blast) = spec.blast {
+                    blasts.push(PendingBlast {
+                        pos: Vec2::new(p.pos.x, p.pos.y.max(p.radius)),
+                        spec: blast,
+                        keg: false,
+                    });
+                }
+                p.active = false;
+                continue;
+            }
+            if p.resting {
+                continue;
+            }
+            if p.impacted && p.vel.length_squared() < SPENT_SPEED * SPENT_SPEED {
+                p.rest_timer += dt;
+                if p.rest_timer > SPENT_TIME {
+                    if let Some(blast) = spec.blast {
+                        // Dud guard: a bomb that somehow came to rest still explodes.
+                        blasts.push(PendingBlast {
+                            pos: p.pos,
+                            spec: blast,
+                            keg: false,
+                        });
+                        p.active = false;
+                    } else {
+                        p.resting = true;
+                        p.vel = Vec2::ZERO;
+                        p.ang_vel = 0.0;
+                    }
+                }
+            } else {
+                p.rest_timer = 0.0;
+            }
+        }
+        self.pending_blasts.extend(blasts);
+    }
+
+    fn is_calm(&self) -> bool {
+        if !self.pending_blasts.is_empty() {
+            return false;
+        }
+        if self
+            .blocks
+            .iter()
+            .any(|b| !b.destroyed && (b.fuse_timer.is_some() || b.release_in.is_some()))
+        {
+            return false;
+        }
+        // Calm means *still*, not merely slow: a stack in the slow first phase of toppling
+        // doubles its speed several times within the quiet period and so never passes for calm.
+        let blocks_calm = self
+            .blocks
+            .iter()
+            .filter(|b| !b.destroyed && b.awake)
+            .all(BlockBody::is_still);
+        blocks_calm && self.elves_stable(0.32)
+    }
+
+    /// Every living elf that is awake is on its feet, supported and slower than `max_speed`
+    /// (knocked-out elves only need to have stopped tumbling).
+    fn elves_stable(&self, max_speed: f32) -> bool {
+        self.elves.iter().filter(|e| e.awake).all(|e| {
+            let speed = e.vel.length() + e.ang_vel.abs() * 0.22;
+            if e.knocked {
+                speed < KO_TUMBLE_SPEED
+            } else {
+                speed < max_speed && e.grounded && e.angle.abs() <= ELF_LYING_ANGLE
+            }
+        })
+    }
+
+    /// Something is visibly still going on (a collapse in progress, an elf in the air or on its
+    /// back awaiting the count): keeps the stall timer from ending the shot.
+    fn significant_motion(&mut self) -> bool {
+        // A body counts only if it is fast *and* has actually gone somewhere since it last
+        // counted: a block wedged against something and twitching in place (a contact limit
+        // cycle) must not hold the shot open for ever.
+        fn travelled(reference: &mut (Vec2, f32), pos: Vec2, angle: f32) -> bool {
+            let moved = pos.distance(reference.0) > MOTION_MIN_TRAVEL
+                || (angle - reference.1).abs() > MOTION_MIN_TURN;
+            if moved {
+                *reference = (pos, angle);
+            }
+            moved
+        }
+        let mut any = false;
+        for b in &mut self.blocks {
+            if !b.destroyed
+                && b.awake
+                && b.vel.length() + b.ang_vel.abs() * 0.35 > 0.8
+                && travelled(&mut b.motion_ref, b.pos, b.angle)
+            {
+                any = true;
+            }
+        }
+        for e in &mut self.elves {
+            if !e.awake {
+                continue;
+            }
+            let speed = e.vel.length() + e.ang_vel.abs() * 0.22;
+            if e.knocked {
+                if speed > KO_TUMBLE_SPEED && travelled(&mut e.motion_ref, e.pos, e.angle) {
+                    any = true;
+                }
+            } else if e.angle.abs() > ELF_LYING_ANGLE && !e.getting_up {
+                // A living elf on its way down: its fate is still open.
+                any = true;
+            } else if speed > 1.0 && travelled(&mut e.motion_ref, e.pos, e.angle) {
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn update_phase(&mut self, dt: f32) {
+        // Victory the moment the last elf is down, whatever else is going on.
+        if self.phase != SiegePhase::Victory
+            && !self.elves.is_empty()
+            && self.remaining_elves() == 0
+        {
+            self.finish_level(true);
+            return;
+        }
+        if !matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling) {
+            return;
+        }
+        self.shot_timer += dt;
+        self.activity_timer += dt;
+
+        self.event_timer += dt;
+        let flying = self.projectile_live();
+        if flying {
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+        }
+        if self.phase == SiegePhase::InFlight && !flying {
+            self.phase = SiegePhase::Settling;
+        }
+        if self.phase != SiegePhase::Settling {
+            return;
+        }
+        // Motion alone (no impact, break, hit or knock-out) keeps the shot open only for so
+        // long: a body hopping on an edge for ever is not a collapse.
+        if self.significant_motion() && self.event_timer < MOTION_ONLY_LIMIT {
+            self.activity_timer = 0.0;
+        }
+        if !flying && self.is_calm() {
+            self.quiet_timer += dt;
+        } else {
+            self.quiet_timer = 0.0;
+        }
+        let stall_time = if self.ammo_left.is_empty() {
+            SETTLE_STALL_TIME_LAST_SHOT
+        } else {
+            SETTLE_STALL_TIME
+        };
+        let stalled = !flying
+            && self.activity_timer > stall_time
+            && (self.elves_stable(1.0) || self.activity_timer > SETTLE_STALL_UNSTABLE);
+        if self.quiet_timer >= SETTLE_QUIET_TIME || stalled || self.shot_timer > SHOT_HARD_CAP {
+            self.resolve_shot();
+        }
+    }
+
+    /// Whether block `idx` has something (ground, another block, an elf) within a few centimetres
+    /// beneath it.
+    fn block_is_supported(&self, idx: usize) -> bool {
+        const REACH: f32 = 0.04;
+        let b = &self.blocks[idx];
+        if b.is_frozen() || b.world_corners().iter().any(|c| c.y < REACH) {
+            return true;
+        }
+        let mut lowered = b.clone();
+        lowered.pos.y -= REACH;
+        self.blocks
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != idx && !o.destroyed && sat_obb_obb_manifold(&lowered, o).is_some())
+            || self.elves.iter().any(|e| {
+                let (foot, head) = e.capsule_endpoints();
+                [foot, head, e.pos]
+                    .iter()
+                    .any(|&c| circle_vs_obb(c, e.radius + REACH, &lowered).is_some())
+            })
+    }
+
+    fn close_shot(&mut self) {
+        if self.shot_open {
+            self.shot_open = false;
+            self.last_shot_summary = Some(self.shot);
+            self.events
+                .push(SiegeEvent::ShotResolved { summary: self.shot });
+        }
+    }
+
+    fn resolve_shot(&mut self) {
+        self.projectiles.clear();
+        self.close_shot();
+        // Freeze the world until the next shot: the outcome of an attempt depends only on the
+        // shots fired, never on how long the player spends aiming, and nothing is knocked out or
+        // scored between shots. Bodies still awake pick up where they left off on the next fire.
+        // Everything that has come to rest is put to sleep, all at once (bodies in a pile
+        // otherwise keep nudging each other awake), so the fort the player aims at is exactly the
+        // fort the next shot meets.
+        self.hold = true;
+        for i in 0..self.blocks.len() {
+            let b = &self.blocks[i];
+            // (A block caught momentarily still in mid-air stays awake and falls on next fire.)
+            if !b.destroyed
+                && b.awake
+                && b.fuse_timer.is_none()
+                && b.is_still()
+                && self.block_is_supported(i)
+            {
+                self.blocks[i].go_to_sleep();
+            }
+        }
+        for e in &mut self.elves {
+            let still = e.vel.length() + e.ang_vel.abs() * 0.22 < 0.32;
+            if e.awake && still && (e.knocked || (e.grounded && e.angle.abs() < ELF_LYING_ANGLE)) {
+                e.go_to_sleep();
+            }
+        }
+        if self.ammo_left.is_empty() {
+            self.phase = SiegePhase::OutOfAmmo;
+            let result = self.make_result(false, 0);
+            self.result = Some(result);
+            self.events.push(SiegeEvent::OutOfAmmo { result });
+        } else {
+            self.phase = SiegePhase::Aiming;
+            self.latch_wind();
+        }
+    }
+
+    fn finish_level(&mut self, victory: bool) {
+        self.close_shot();
+        let bonus = if victory {
+            self.ammo_left.total() * UNUSED_SHOT_BONUS
+        } else {
+            0
+        };
+        self.score += bonus;
+        let result = self.make_result(victory, bonus);
+        self.result = Some(result);
+        if victory {
+            self.phase = SiegePhase::Victory;
+            self.events.push(SiegeEvent::Victory { result });
+        } else {
+            self.phase = SiegePhase::OutOfAmmo;
+            self.events.push(SiegeEvent::OutOfAmmo { result });
+        }
+    }
+
+    fn make_result(&self, victory: bool, ammo_bonus: u32) -> LevelResult {
+        let def = self.fort.def();
+        let par = def.par_shots as u32;
+        let stars = star_rating(victory, self.shots_fired, par, def.challenge, &self.stats);
+        LevelResult {
+            victory,
+            score: self.score,
+            stars,
+            shots_used: self.shots_fired,
+            par_shots: par,
+            within_par: victory && self.shots_fired <= par,
+            challenge: def.challenge,
+            challenge_met: victory && def.challenge.is_some_and(|c| c.is_met(&self.stats)),
+            ammo_bonus,
+            elves_left: self.remaining_elves() as u32,
+            stats: self.stats,
+        }
+    }
+
     fn tick_keg_fuses(&mut self, dt: f32) {
-        let mut detonated: Vec<(usize, Vec2, Vec2)> = Vec::new();
-        for (idx, b) in self.blocks.iter_mut().enumerate() {
+        let mut detonated: Vec<(Vec2, Vec2)> = Vec::new();
+        for b in self.blocks.iter_mut() {
             if b.destroyed {
                 continue;
             }
@@ -628,12 +1872,20 @@ impl SiegeSim {
                 *fuse -= dt;
                 if *fuse <= 0.0 {
                     b.destroyed = true;
-                    detonated.push((idx, b.pos, b.half));
+                    detonated.push((b.pos, b.half));
                 }
             }
         }
-        for (_, pos, half) in detonated {
-            self.score += BlockMaterial::OrnamentKeg.props().break_score;
+        for (pos, half) in detonated {
+            self.shot.kegs += 1;
+            self.shot.blocks_broken += 1;
+            let nth = self.shot.kegs;
+            self.stats.best_keg_chain = self.stats.best_keg_chain.max(nth);
+            self.add_score(BlockMaterial::OrnamentKeg.props().break_score, None);
+            let chain = keg_chain_points(nth);
+            if chain > 0 {
+                self.add_score(chain, Some((pos, keg_chain_tag(nth))));
+            }
             self.events.push(SiegeEvent::BlockBroken {
                 pos,
                 material: BlockMaterial::OrnamentKeg,
@@ -641,40 +1893,37 @@ impl SiegeSim {
             });
             self.wake_above(pos.x, pos.y, half.x);
             self.wake_region(pos, 2.8);
-            self.pending_blasts.push((pos, 3.95, 35.0));
+            self.pending_blasts.push(PendingBlast {
+                pos,
+                spec: KEG_BLAST,
+                keg: true,
+            });
         }
     }
 
     fn wake_region(&mut self, center: Vec2, radius: f32) {
         let r2 = radius * radius;
         for b in &mut self.blocks {
-            if !b.destroyed && b.pos.distance_squared(center) <= r2 {
-                b.awake = true;
-                b.sleep_timer = 0.0;
+            if b.pos.distance_squared(center) <= r2 {
+                b.wake();
             }
         }
         for e in &mut self.elves {
             if e.pos.distance_squared(center) <= r2 {
-                e.awake = true;
-                e.sleep_timer = 0.0;
+                e.wake();
             }
         }
     }
 
     fn wake_above(&mut self, x: f32, y: f32, half_x: f32) {
         for b in &mut self.blocks {
-            if !b.destroyed
-                && b.pos.y >= y - 0.12
-                && (b.pos.x - x).abs() <= half_x + b.half.x + 0.35
-            {
-                b.awake = true;
-                b.sleep_timer = 0.0;
+            if b.pos.y >= y - 0.12 && (b.pos.x - x).abs() <= half_x + b.half.x + 0.35 {
+                b.wake();
             }
         }
         for e in &mut self.elves {
             if e.pos.y >= y - 0.12 && (e.pos.x - x).abs() <= half_x + e.radius + 0.45 {
-                e.awake = true;
-                e.sleep_timer = 0.0;
+                e.wake();
             }
         }
     }
@@ -684,133 +1933,248 @@ impl SiegeSim {
             return;
         }
         let blasts = std::mem::take(&mut self.pending_blasts);
-        for (origin, radius, force) in blasts {
+        for blast in blasts {
+            let origin = blast.pos;
+            let radius = blast.spec.radius;
+            let force = blast.spec.force;
+            let src = DamageSource::Blast { keg: blast.keg };
             self.last_impact_pos = Some(origin);
-            self.events.push(SiegeEvent::Explosion { pos: origin, radius });
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+            self.events.push(SiegeEvent::Explosion {
+                pos: origin,
+                radius,
+                keg: blast.keg,
+            });
             self.wake_region(origin, radius * 1.45);
 
-            for b in &mut self.blocks {
-                if b.destroyed {
+            for idx in 0..self.blocks.len() {
+                let b = &mut self.blocks[idx];
+                if b.destroyed || b.is_static() {
                     continue;
                 }
-                let diff = b.pos - origin;
-                let dist = diff.length();
+                // Distance to the nearest point of the box, not its centre: long beams and big
+                // slabs are caught by blasts that reach any part of them.
+                let dist = b.closest_point(origin).distance(origin);
                 if dist > radius {
                     continue;
                 }
-                b.awake = true;
-                b.sleep_timer = 0.0;
-                let props = b.material.props();
+                // Solid cover between the blast and the block (the nearest point of it) soaks up
+                // most of the blast, exactly as it does for elves.
+                let near = b.closest_point(origin);
+                let covered = self.blocks.iter().enumerate().any(|(j, c)| {
+                    j != idx
+                        && !c.destroyed
+                        && !c.is_shard
+                        && matches!(
+                            c.material,
+                            BlockMaterial::Bedrock | BlockMaterial::FruitcakeStone
+                        )
+                        && segment_hits_obb(origin, near, c, 0.06)
+                });
+                let (dmg_scale, shove_scale) = if covered {
+                    (BLAST_COVER_DAMAGE, BLAST_COVER_SHOVE)
+                } else {
+                    (1.0, 1.0)
+                };
+                let b = &mut self.blocks[idx];
+                b.wake();
                 let falloff = (1.0 - dist / radius).powf(0.88);
-                let dir = if dist > 1e-3 {
-                    (diff / dist + Vec2::new(0.0, 0.32)).normalize()
+                let diff = b.pos - origin;
+                let dir = if diff.length_squared() > 1e-6 {
+                    (diff.normalize() + Vec2::new(0.0, 0.32)).normalize()
                 } else {
                     Vec2::Y
                 };
-                b.vel += dir * (force * falloff * b.inv_mass * 0.72);
-                b.ang_vel += (diff.x.signum() * -5.2) * falloff * (1.0 / b.mass.sqrt().max(0.6));
-                let blast_dmg = 54.0 * falloff * props.blast_dmg_mult;
-                b.hp -= blast_dmg;
+                // Velocity change capped so featherweight blocks cannot be launched at tunnelling speed.
+                if !b.pinned {
+                    let dv = (force * falloff * b.inv_mass * 0.72).min(MAX_BLAST_DV) * shove_scale;
+                    b.vel += dir * dv;
+                    b.ang_vel += (diff.x.signum() * -5.2)
+                        * falloff
+                        * shove_scale
+                        * (1.0 / b.mass.sqrt().max(0.6));
+                }
+                let dmg =
+                    blast.spec.block_dmg * falloff * dmg_scale * b.material.props().blast_dmg_mult;
+                self.damage_block(idx, dmg, src);
             }
 
-            let mut elf_hits: Vec<(usize, f32, Vec2, Vec2)> = Vec::new();
-            for e in &self.elves {
+            for elf_id in 0..self.elves.len() {
+                let e = &self.elves[elf_id];
                 let (foot, head) = e.capsule_endpoints();
                 let cp = closest_point_on_segment(origin, foot, head);
                 let diff = cp - origin;
-                let dist = diff.length();
-                if dist > radius * 1.12 {
+                let dist = (diff.length() - e.radius).max(0.0);
+                if dist > radius {
                     continue;
                 }
-                let falloff = (1.0 - dist / (radius * 1.12)).clamp(0.06, 1.0);
-                let dir = if dist > 1e-3 {
-                    (diff / dist + Vec2::new(0.0, 0.56)).normalize()
+                // Solid cover (terrain, fruitcake stone) between the blast and the elf soaks up
+                // most of it: bunkers have to be opened before they can be bombed out.
+                let covered = self.blast_is_covered(origin, e.pos);
+                let e = &mut self.elves[elf_id];
+                let (dmg_scale, shove_scale) = if covered {
+                    (BLAST_COVER_DAMAGE, BLAST_COVER_SHOVE)
+                } else {
+                    (1.0, 1.0)
+                };
+                let falloff = (1.0 - dist / radius).clamp(0.0, 1.0);
+                let dir = if diff.length_squared() > 1e-6 {
+                    (diff.normalize() + Vec2::new(0.0, 0.56)).normalize()
                 } else {
                     Vec2::Y
                 };
                 // Apply blast slightly off-center toward the closer end for dramatic cartwheels!
                 let hit_pt = cp + Vec2::new(0.0, 0.14);
-                elf_hits.push((e.id, falloff, dir, hit_pt));
-            }
-            for (elf_id, falloff, dir, hit_pt) in elf_hits {
-                let impulse = dir * (force * falloff * 0.52);
-                let dmg = 66.0 * falloff;
-                if let Some(e) = self.elves.get_mut(elf_id) {
-                    e.awake = true;
-                    e.sleep_timer = 0.0;
-                    e.apply_impulse(impulse, hit_pt);
-                }
-                let extra_spin = if dir.x >= 0.0 { -5.5 } else { 5.5 } * falloff;
-                self.damage_elf(elf_id, dmg, Vec2::ZERO, extra_spin, true);
+                let impulse =
+                    (force * falloff * 0.52).min(MAX_BLAST_DV_ELF * ELF_MASS) * shove_scale;
+                e.wake();
+                e.apply_impulse(dir * impulse, hit_pt);
+                let extra_spin = if dir.x >= 0.0 { -5.5 } else { 5.5 } * falloff * shove_scale;
+                e.ang_vel = (e.ang_vel + extra_spin).clamp(-16.0, 16.0);
+                self.damage_elf(elf_id, blast.spec.elf_dmg * falloff * dmg_scale, src);
             }
         }
     }
 
-    fn damage_elf(
-        &mut self,
-        elf_id: usize,
-        raw_dmg: f32,
-        vel_kick: Vec2,
-        ang_kick: f32,
-        is_blast: bool,
-    ) {
+    /// True when a standing Bedrock or Fruitcake Stone block lies on the straight line from a
+    /// blast at `origin` to `target` (boxes are shrunk slightly so a blast on a surface is not
+    /// "inside" the block it went off against).
+    pub fn blast_is_covered(&self, origin: Vec2, target: Vec2) -> bool {
+        self.blocks.iter().any(|b| {
+            !b.destroyed
+                && !b.is_shard
+                && matches!(
+                    b.material,
+                    BlockMaterial::Bedrock | BlockMaterial::FruitcakeStone
+                )
+                && segment_hits_obb(origin, target, b, 0.06)
+        })
+    }
+
+    /// The single entry point for block damage. Returns true if the block's HP is now exhausted
+    /// (it is removed, or its keg fuse lit, at the end of the substep).
+    /// Static terrain and destroyed blocks ignore damage; freshly fractured shards ignore
+    /// collision damage for a brief grace window.
+    pub fn damage_block(&mut self, idx: usize, amount: f32, src: DamageSource) -> bool {
+        let Some(b) = self.blocks.get_mut(idx) else {
+            return false;
+        };
+        if b.destroyed || b.is_static() || amount <= 0.0 {
+            return false;
+        }
+        let collision = matches!(src, DamageSource::BlockImpact | DamageSource::Crush);
+        if collision && b.fracture_grace > 0.0 {
+            return false;
+        }
+        b.hp -= amount;
+        b.hp <= 0.0
+    }
+
+    /// The single entry point for elf damage. Applies the per-source cooldown and the captain's
+    /// helmet (pops on the first blockable hit of at least [`HELMET_POP_THRESHOLD`], absorbing
+    /// [`HELMET_ABSORB`]). Returns true if this call knocked the elf out.
+    pub fn damage_elf(&mut self, elf_id: usize, amount: f32, src: DamageSource) -> bool {
+        let Some(e) = self.elves.get_mut(elf_id) else {
+            return false;
+        };
+        e.wake();
+        if e.knocked || amount <= 0.0 {
+            return false;
+        }
+        let cooldown = src.elf_cooldown();
+        if cooldown > 0.0 {
+            let slot = &mut e.dmg_cooldown[src.slot()];
+            if *slot > 0.0 {
+                return false;
+            }
+            *slot = cooldown;
+        }
+
+        let mut dmg = amount;
+        let mut popped = None;
+        if e.helmet_intact && src.helmet_blocks() && amount >= HELMET_POP_THRESHOLD {
+            e.helmet_intact = false;
+            e.helmet_save = HELMET_SAVE_TIME;
+            dmg = (amount - HELMET_ABSORB).max(0.0);
+            popped = Some(e.head_world_pos());
+        }
+        e.hp -= dmg;
+        e.last_hit = Some((src, 0.0));
+        let (hp, hp_frac, head) = (e.hp, (e.hp / e.max_hp).clamp(0.0, 1.0), e.head_world_pos());
+        if let Some(pos) = popped {
+            self.shot.helmets_popped += 1;
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+            self.events.push(SiegeEvent::HelmetPopped { elf_id, pos });
+            if hp > 0.0 {
+                // (A blow that goes straight through the helmet to a KO just pays the KO.)
+                self.add_score(HELMET_POP_POINTS, Some((pos, "HELMET OFF!")));
+            }
+        }
+        if hp <= 0.0 {
+            self.knock_out(elf_id, KoCause::from_source(src));
+            true
+        } else {
+            if dmg >= HURT_EVENT_MIN && src != DamageSource::Crush {
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                self.events.push(SiegeEvent::ElfHurt {
+                    elf_id,
+                    pos: head,
+                    amount: dmg,
+                    hp_frac,
+                });
+                self.add_score(hurt_points(dmg), Some((head, "OUCH!")));
+            }
+            false
+        }
+    }
+
+    fn knock_out(&mut self, elf_id: usize, cause: KoCause) {
         let Some(e) = self.elves.get_mut(elf_id) else {
             return;
         };
-        e.awake = true;
-        e.sleep_timer = 0.0;
-        e.vel += vel_kick;
-        e.ang_vel = (e.ang_vel + ang_kick).clamp(-16.0, 16.0);
-
-        if e.knocked || raw_dmg <= 0.0 {
+        if e.knocked {
             return;
         }
+        e.knocked = true;
+        e.ko_cause = Some(cause);
+        e.ko_time = 0.0;
+        e.hp = e.hp.min(0.0);
+        e.wake();
+        let pos = e.pos;
+        let head = e.head_world_pos();
+        let kind = e.kind;
 
-        // Armored Captain helmet absorbs the first moderate hit and pops off with a CLANG!
-        if e.helmet_intact && raw_dmg >= 10.0 {
-            e.helmet_intact = false;
-            let pos = e.head_world_pos();
-            self.events.push(SiegeEvent::HelmetPopped { elf_id, pos });
-            // Extreme blasts or direct high-speed smashes carry overflow damage through the helmet
-            let overflow = if is_blast {
-                (raw_dmg - 26.0).max(0.0)
-            } else {
-                (raw_dmg - 22.0).max(0.0)
-            };
-            e.hp -= overflow;
-        } else {
-            e.hp -= raw_dmg;
+        self.shot.kos += 1;
+        let nth = self.shot.kos;
+        if cause.is_indirect() {
+            self.shot.indirect_kos += 1;
+            self.stats.indirect_kos += 1;
         }
-
-        if e.hp <= 0.0 {
-            e.knocked = true;
-            e.ko_time = 0.0;
-            self.elves_knocked_this_shot = self.elves_knocked_this_shot.saturating_add(1);
-            let pos = e.pos;
-            let pts = match e.kind {
-                ElfKind::Scout => 500,
-                ElfKind::ArmoredCaptain => 750,
-            };
-            self.score += pts;
-            self.events.push(SiegeEvent::ElfKnocked { elf_id, pos });
-        }
+        self.stats.best_multi_ko = self.stats.best_multi_ko.max(nth);
+        self.activity_timer = 0.0;
+        self.event_timer = 0.0;
+        self.events.push(SiegeEvent::ElfKnocked {
+            elf_id,
+            pos,
+            cause,
+            combo: nth,
+        });
+        self.add_score(
+            ko_points(kind, nth, cause),
+            Some((head, ko_tag(nth, cause))),
+        );
     }
 
-    fn integrate_velocities(&mut self, dt: f32, wind_x: f32) {
-        if let Some(proj) = &mut self.projectile {
-            if proj.active {
-                proj.age += dt;
-                proj.vel.y -= GRAVITY * dt;
-                // Arctic wind accelerates projectiles in flight (stronger effect when airborne!)
-                let wind_factor = if proj.pos.y > proj.radius + 0.15 {
-                    1.0
-                } else {
-                    0.25
-                };
-                proj.vel.x += wind_x * wind_factor * dt;
-                // Light aerodynamic drag tuned for crisp long-range arcs
-                let drag = (1.0 - 0.026 * dt).max(0.0);
-                proj.vel *= drag;
+    fn integrate_velocities(&mut self, dt: f32) {
+        let wind_x = self.wind_x;
+        for p in &mut self.projectiles {
+            if p.active && !p.resting {
+                p.age += dt;
+                let spec = p.spec();
+                ballistic_accelerate(&mut p.vel, p.pos.y, spec, wind_x, dt);
             }
         }
 
@@ -850,30 +2214,27 @@ impl SiegeSim {
     }
 
     /// Swept / substepped projectile movement + collision resolution (prevents tunneling through thin pillars).
-    fn step_projectile_swept(&mut self, dt: f32) {
-        let Some(proj) = &self.projectile else {
-            return;
-        };
-        if !proj.active {
-            return;
-        }
-        let travel = proj.vel.length() * dt;
-        let max_step = (proj.radius * 0.28).max(0.06);
-        let micro_steps = ((travel / max_step).ceil() as usize).clamp(1, 6);
-        let micro_dt = dt / (micro_steps as f32);
-
-        for _ in 0..micro_steps {
-            if let Some(p) = &mut self.projectile {
+    fn step_projectiles_swept(&mut self, dt: f32) {
+        let mut projectiles = std::mem::take(&mut self.projectiles);
+        for p in &mut projectiles {
+            if !p.active || p.resting {
+                continue;
+            }
+            let travel = p.vel.length() * dt;
+            let max_step = (p.radius * 0.28).max(0.06);
+            let micro_steps = ((travel / max_step).ceil() as usize).clamp(1, 6);
+            let micro_dt = dt / (micro_steps as f32);
+            for _ in 0..micro_steps {
                 if !p.active {
                     break;
                 }
                 p.pos += p.vel * micro_dt;
                 p.angle += p.ang_vel * micro_dt;
-            } else {
-                break;
+                self.resolve_projectile_collisions(p, micro_dt);
             }
-            self.resolve_projectile_collisions();
         }
+        // Nothing above touches `self.projectiles`, so this restores the list unchanged in order.
+        self.projectiles = projectiles;
     }
 
     /// 2-point contact manifold Sequential Impulse solver (accumulated normal + static/dynamic Coulomb friction).
@@ -941,12 +2302,16 @@ impl SiegeSim {
                     continue;
                 };
 
-                let a_awake = self.blocks[i].awake;
-                let b_awake = self.blocks[j].awake;
+                // Terrain and pinned blocks can never be woken, so resting on them must not count
+                // as "touching a sleeper" (that would reset the awake partner's sleep timer forever).
+                let a_awake = self.blocks[i].awake || self.blocks[i].is_frozen();
+                let b_awake = self.blocks[j].awake || self.blocks[j].is_frozen();
 
-                // Wake sleeping neighbors on genuine contact velocity or meaningful overlap
+                // Wake sleeping neighbors on genuine contact velocity or meaningful overlap, and
+                // whenever the awake partner is actually moving: a supporter sliding or rotating
+                // away must not leave a sleeper floating, whatever the normal velocity says.
                 if !a_awake || !b_awake {
-                    let mut should_wake = false;
+                    let mut should_wake = self.blocks[i].is_moving() || self.blocks[j].is_moving();
                     for k in 0..manifold.count {
                         let cp = manifold.points[k];
                         let va = self.blocks[i].velocity_at(cp);
@@ -958,10 +2323,8 @@ impl SiegeSim {
                         }
                     }
                     if should_wake {
-                        self.blocks[i].awake = true;
-                        self.blocks[i].sleep_timer = 0.0;
-                        self.blocks[j].awake = true;
-                        self.blocks[j].sleep_timer = 0.0;
+                        self.blocks[i].wake();
+                        self.blocks[j].wake();
                         wake_list.push((
                             self.blocks[i].pos.x,
                             self.blocks[i].pos.y,
@@ -1015,7 +2378,9 @@ impl SiegeSim {
         let baumgarte = 0.16 / dt.max(1e-4);
         let slop = 0.004;
 
-        for iter in 0..VELOCITY_ITERATIONS {
+        // Restitution: the bounce target `-e * init_vn` is held for every iteration (applying it
+        // only on the first one lets the later iterations cancel the bounce entirely).
+        for _ in 0..VELOCITY_ITERATIONS {
             for c in &mut ground_contacts {
                 let b = &mut self.blocks[c.body];
                 let r = c.point - b.pos;
@@ -1023,7 +2388,7 @@ impl SiegeSim {
                 let k_n = b.inv_mass + rn * rn * b.inv_inertia;
                 let v_pt = b.velocity_at(c.point);
                 let vn = v_pt.y;
-                let bounce_bias = if iter == 0 && c.init_vn < -1.8 {
+                let bounce_bias = if c.init_vn < -1.8 {
                     -c.restitution * c.init_vn
                 } else {
                     0.0
@@ -1067,7 +2432,7 @@ impl SiegeSim {
                 let va = self.blocks[c.a].velocity_at(c.point);
                 let vb = self.blocks[c.b].velocity_at(c.point);
                 let vn = (vb - va).dot(c.normal);
-                let bounce_bias = if iter == 0 && c.init_vn < -1.9 {
+                let bounce_bias = if c.init_vn < -1.9 {
                     -c.restitution * c.init_vn
                 } else {
                     0.0
@@ -1128,12 +2493,16 @@ impl SiegeSim {
                     b.pos.y += (max_pen - 0.002) * 0.55;
                 }
             }
+            let mut last_pair = (usize::MAX, usize::MAX);
             for c in &pair_contacts {
+                // Once per pair, not once per contact point (two-point manifolds used to be
+                // projected twice, pumping resting stacks).
+                if (c.a, c.b) == last_pair {
+                    continue;
+                }
+                last_pair = (c.a, c.b);
                 if let Some(m) = sat_obb_obb_manifold(&self.blocks[c.a], &self.blocks[c.b]) {
-                    let max_p = m.pens[..m.count]
-                        .iter()
-                        .copied()
-                        .fold(0.0_f32, f32::max);
+                    let max_p = m.pens[..m.count].iter().copied().fold(0.0_f32, f32::max);
                     if max_p > 0.004 {
                         let inv_ma = self.blocks[c.a].inv_mass;
                         let inv_mb = self.blocks[c.b].inv_mass;
@@ -1149,18 +2518,19 @@ impl SiegeSim {
         for c in &ground_contacts {
             let impact = -c.init_vn;
             if impact > 3.6 {
-                let b = &mut self.blocks[c.body];
-                if b.fracture_grace > 0.0 {
+                let material = self.blocks[c.body].material;
+                if self.blocks[c.body].fracture_grace > 0.0 {
                     continue;
                 }
-                let props = b.material.props();
-                let dmg = (impact - 3.3) * 6.0 * props.impact_dmg_mult;
-                b.hp -= dmg;
+                let dmg = (impact - 3.3) * 6.0 * material.props().impact_dmg_mult;
+                self.damage_block(c.body, dmg, DamageSource::BlockImpact);
                 if impact > 4.8 {
+                    self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
                     self.events.push(SiegeEvent::BlockImpact {
                         pos: c.point,
                         intensity: (impact / 11.0).clamp(0.2, 0.9),
-                        material: b.material,
+                        material,
                     });
                 }
             }
@@ -1180,14 +2550,20 @@ impl SiegeSim {
                 let base_dmg = (impact - 2.1) * (3.6 + eff_mass * 2.1);
                 let ratio_to_a = (mb / (ma + mb) * 1.45).clamp(0.45, 1.55);
                 let ratio_to_b = (ma / (ma + mb) * 1.45).clamp(0.45, 1.55);
-                if self.blocks[c.a].fracture_grace <= 0.0 {
-                    self.blocks[c.a].hp -= base_dmg * ratio_to_a * pa.impact_dmg_mult;
-                }
-                if self.blocks[c.b].fracture_grace <= 0.0 {
-                    self.blocks[c.b].hp -= base_dmg * ratio_to_b * pb.impact_dmg_mult;
-                }
+                self.damage_block(
+                    c.a,
+                    base_dmg * ratio_to_a * pa.impact_dmg_mult,
+                    DamageSource::BlockImpact,
+                );
+                self.damage_block(
+                    c.b,
+                    base_dmg * ratio_to_b * pb.impact_dmg_mult,
+                    DamageSource::BlockImpact,
+                );
 
                 if impact > 3.4 {
+                    self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
                     let mat = if pb.impact_dmg_mult >= pa.impact_dmg_mult {
                         self.blocks[c.b].material
                     } else {
@@ -1202,12 +2578,20 @@ impl SiegeSim {
             } else if impact > 0.75 {
                 // Crushing overload (e.g. heavy Fruitcake Stone slamming onto an Ice pillar!)
                 let crush_a = force_equiv - pa.crush_threshold * 14.0;
-                if crush_a > 0.0 && self.blocks[c.a].fracture_grace <= 0.0 {
-                    self.blocks[c.a].hp -= crush_a * dt * 0.45 * pa.impact_dmg_mult;
+                if crush_a > 0.0 {
+                    self.damage_block(
+                        c.a,
+                        crush_a * dt * 0.45 * pa.impact_dmg_mult,
+                        DamageSource::Crush,
+                    );
                 }
                 let crush_b = force_equiv - pb.crush_threshold * 14.0;
-                if crush_b > 0.0 && self.blocks[c.b].fracture_grace <= 0.0 {
-                    self.blocks[c.b].hp -= crush_b * dt * 0.45 * pb.impact_dmg_mult;
+                if crush_b > 0.0 {
+                    self.damage_block(
+                        c.b,
+                        crush_b * dt * 0.45 * pb.impact_dmg_mult,
+                        DamageSource::Crush,
+                    );
                 }
             }
         }
@@ -1238,10 +2622,13 @@ impl SiegeSim {
             if b.vel.length_squared() < 0.012 && b.ang_vel.abs() < 0.06 {
                 b.sleep_timer += dt;
                 if b.sleep_timer > 0.65 {
-                    b.vel = Vec2::ZERO;
-                    b.ang_vel = 0.0;
-                    b.awake = false;
+                    b.go_to_sleep();
                 }
+            } else if b.vel.length_squared() < 0.05 && b.ang_vel.abs() < 0.25 {
+                // Micro-rocking (a pillar chattering on its two contact points) only drains the
+                // timer slowly instead of resetting it, so jittering stacks still fall asleep
+                // rather than creeping across ice for half a minute.
+                b.sleep_timer = (b.sleep_timer - dt * 0.5).max(0.0);
             } else {
                 b.sleep_timer = 0.0;
             }
@@ -1250,19 +2637,13 @@ impl SiegeSim {
             if !e.awake {
                 continue;
             }
-            // Only sleep when grounded and nearly motionless (fallen flat or standing upright)
-            let stable_angle = !e.knocked && e.angle.abs() < 0.14
-                || e.knocked && (e.angle.abs() - std::f32::consts::FRAC_PI_2).abs() < 0.35;
-            if e.grounded
-                && e.vel.length_squared() < 0.016
-                && e.ang_vel.abs() < 0.09
-                && (stable_angle || e.sleep_timer > 0.35)
-            {
+            // Only sleep when grounded and nearly motionless. Living elves must be on their feet
+            // (inside the balance zone): one lying down is either getting up or pinned.
+            let can_sleep = e.knocked || e.angle.abs() < ELF_LYING_ANGLE;
+            if can_sleep && e.grounded && e.vel.length_squared() < 0.016 && e.ang_vel.abs() < 0.09 {
                 e.sleep_timer += dt;
                 if e.sleep_timer > 0.58 {
-                    e.vel = Vec2::ZERO;
-                    e.ang_vel = 0.0;
-                    e.awake = false;
+                    e.go_to_sleep();
                 }
             } else {
                 e.sleep_timer = 0.0;
@@ -1270,99 +2651,142 @@ impl SiegeSim {
         }
     }
 
-    fn resolve_projectile_collisions(&mut self) {
-        let Some(mut proj) = self.projectile.take() else {
-            return;
-        };
-        if !proj.active {
-            self.projectile = Some(proj);
-            return;
-        }
+    fn detonate_projectile(&mut self, proj: &mut Projectile, at: Vec2, blast: BlastSpec) {
+        proj.active = false;
+        self.pending_blasts.push(PendingBlast {
+            pos: at,
+            spec: blast,
+            keg: false,
+        });
+    }
+
+    fn resolve_projectile_collisions(&mut self, proj: &mut Projectile, micro_dt: f32) {
+        let spec = proj.spec();
+        let src = DamageSource::Projectile(proj.ammo);
 
         // 1. Projectile vs Snow Ground (`y = 0.0`)
         if proj.pos.y < proj.radius {
             let impact_vy = -proj.vel.y;
             proj.pos.y = proj.radius;
             if !proj.impacted {
-                self.last_impact_pos = Some(proj.pos);
+                self.note_first_impact(proj.pos);
             }
             proj.impacted = true;
-            if proj.ammo == AmmoKind::OrnamentBomb && impact_vy > 1.8 {
-                proj.active = false;
-                self.pending_blasts.push((proj.pos, 3.65, 31.0));
-                self.projectile = Some(proj);
+            if let Some(blast) = spec.blast {
+                // Any touchdown sets a bomb off — no silent duds from slow or grazing landings.
+                self.detonate_projectile(proj, proj.pos, blast);
                 return;
             }
-            if impact_vy > 1.4 {
+            if spec.ignores_bounce {
+                // Heavy icicles bury themselves in the snow.
+                proj.vel = Vec2::new(proj.vel.x * 0.2, 0.0);
+                proj.ang_vel = 0.0;
+            } else if impact_vy > 1.4 {
                 proj.vel.y = impact_vy * 0.28;
                 proj.vel.x *= 0.78;
                 proj.ang_vel = -proj.vel.x / proj.radius;
             } else {
                 proj.vel.y = 0.0;
-                proj.vel.x *= 0.965;
+                proj.vel.x *= (-GROUND_ROLL_DECAY * micro_dt).exp();
                 proj.ang_vel = -proj.vel.x / proj.radius;
             }
         }
 
-        // 2. Projectile vs Fort Blocks (with material restitution, spin friction & brittle punch-through!)
+        // 2. Projectile vs Fort Blocks (material restitution, spin friction, shatter energy loss)
         let mut wake_centers: Vec<Vec2> = Vec::new();
-        for b in &mut self.blocks {
-            if b.destroyed {
+        for idx in 0..self.blocks.len() {
+            if self.blocks[idx].destroyed {
                 continue;
             }
-            let Some((normal, pen, contact)) = circle_vs_obb(proj.pos, proj.radius, b) else {
+            // Shards born from this very impact are not a second obstacle.
+            if self.blocks[idx].is_shard && self.blocks[idx].fracture_grace > 0.0 {
+                continue;
+            }
+            let Some((normal, pen, contact)) =
+                circle_vs_obb(proj.pos, proj.radius, &self.blocks[idx])
+            else {
                 continue;
             };
             if !proj.impacted {
-                self.last_impact_pos = Some(contact);
+                self.note_first_impact(contact);
             }
             proj.impacted = true;
-            b.awake = true;
-            b.sleep_timer = 0.0;
-            wake_centers.push(b.pos);
+            self.blocks[idx].wake();
+            wake_centers.push(self.blocks[idx].pos);
 
-            if proj.ammo == AmmoKind::OrnamentBomb {
-                proj.active = false;
-                self.pending_blasts.push((contact, 3.65, 31.0));
+            if let Some(blast) = spec.blast {
+                self.detonate_projectile(proj, contact, blast);
                 break;
             }
 
-            let props = b.material.props();
-            let rel_v = b.velocity_at(contact) - proj.vel;
+            let material = self.blocks[idx].material;
+            let props = material.props();
+            let rel_v = self.blocks[idx].velocity_at(contact) - proj.vel;
             let vn = rel_v.dot(normal);
+            if vn >= 0.0 {
+                continue;
+            }
+            let hit_speed = -vn;
+            if let Some((anchor, _)) = self.blocks[idx].hung_from
+                && hit_speed * proj.mass >= HUNG_SNAP_MOMENTUM
+            {
+                // A solid hit on the weight itself tears it off its rope (the rope goes too).
+                self.blocks[idx].release();
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                if let Some(a) = self.blocks.get_mut(anchor)
+                    && a.pinned
+                    && !a.is_static()
+                    && a.half.x <= 0.16
+                {
+                    a.hp = 0.0;
+                }
+            }
+            let mass_scale = (proj.mass / proj.base_mass).clamp(0.55, 1.0);
+            let dmg = hit_speed
+                * spec.block_dmg_per_mps
+                * mass_scale
+                * spec.vs_material[material.index()];
+            let breakable = !material.is_static() && material != BlockMaterial::OrnamentKeg;
+            let will_shatter = breakable && self.blocks[idx].hp - dmg <= 0.0;
+            self.damage_block(idx, dmg, src);
 
-            if vn < 0.0 {
-                let hit_speed = -vn;
-                let momentum_scale = (proj.mass / SNOWBALL_MASS).clamp(0.55, 1.15);
-                let dmg = hit_speed * 5.0 * momentum_scale * props.snowball_dmg_mult;
-                let will_shatter = b.hp - dmg <= 0.0 && b.material != BlockMaterial::OrnamentKeg;
-                b.hp -= dmg;
+            let b = &mut self.blocks[idx];
+            let inv_sum = proj.inv_mass + b.inv_mass;
+            let rb = contact - b.pos;
+            let rnb = cross2(rb, normal);
+            let denom = inv_sum + rnb * rnb * b.inv_inertia;
 
-                // Positional separation (reduced if snowball punches right through shattering brittle ice!)
-                let inv_sum = proj.inv_mass + b.inv_mass;
-                let sep_factor = if will_shatter && b.material == BlockMaterial::Ice {
-                    0.35
+            if will_shatter {
+                // The block breaks. It takes the (inelastic) shove so its shards fly, and the
+                // projectile ploughs on with only a fraction of its speed: most of a snowball's
+                // momentum dies here, only the Icicle keeps going.
+                let jn = -vn / denom.max(1e-5) * SHATTER_SHOVE;
+                b.apply_impulse(normal * jn, contact);
+                let keep = if self.blocks[idx].is_shard {
+                    // Rubble is cheap to plough through and does not use up a pierce.
+                    spec.shatter_keep.max(0.8)
+                } else if proj.pierce_left > 0 {
+                    proj.pierce_left -= 1;
+                    spec.shatter_keep
                 } else {
-                    1.0
+                    spec.shatter_keep.min(0.25)
                 };
-                proj.pos -= normal * (pen * proj.inv_mass / inv_sum * sep_factor);
+                proj.vel *= keep;
+                proj.ang_vel *= keep;
+            } else {
+                proj.pos -= normal * (pen * proj.inv_mass / inv_sum);
                 b.pos += normal * (pen * b.inv_mass / inv_sum);
 
-                let rb = contact - b.pos;
-                let rnb = cross2(rb, normal);
-                let denom = inv_sum + rnb * rnb * b.inv_inertia;
-                // Material-driven bounce: Marshmallow bounces snowballs hard!
-                let restitution = if will_shatter && b.material == BlockMaterial::Ice {
-                    0.02
+                // Material-driven bounce: Marshmallow bounces snowballs hard (but not icicles).
+                let restitution = if spec.ignores_bounce {
+                    spec.min_restitution
                 } else {
-                    props.restitution.max(0.18)
+                    props.restitution.max(spec.min_restitution)
                 };
                 let jn = -(1.0 + restitution) * vn / denom.max(1e-5);
                 let j_vec = normal * jn;
-
-                // Punch-through momentum retention when shattering brittle ice/thin gingerbread
-                let proj_recoil = if will_shatter { 0.42 } else { 1.0 };
-                proj.vel -= j_vec * (proj.inv_mass * proj_recoil);
+                proj.vel -= j_vec * proj.inv_mass;
                 b.apply_impulse(j_vec, contact);
 
                 // Tangential friction + spin coupling between spinning snowball and block surface!
@@ -1379,26 +2803,27 @@ impl SiegeSim {
                 proj.vel -= jt_vec * proj.inv_mass;
                 proj.ang_vel -= jt * proj.radius * proj.inv_inertia;
                 b.apply_impulse(jt_vec, contact);
+            }
 
-                // Snowball sheds snow on hard non-marshmallow hits
-                if b.material != BlockMaterial::Marshmallow {
-                    proj.shed_snow(hit_speed);
-                }
-
-                if hit_speed > 1.6 {
-                    self.events.push(SiegeEvent::BlockImpact {
-                        pos: contact,
-                        intensity: (hit_speed / 12.0).clamp(0.24, 1.0),
-                        material: b.material,
-                    });
-                }
+            // Snow sheds on hard non-marshmallow hits
+            if material != BlockMaterial::Marshmallow {
+                proj.shed_snow(hit_speed);
+            }
+            if hit_speed > 1.6 {
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                self.events.push(SiegeEvent::BlockImpact {
+                    pos: contact,
+                    intensity: (hit_speed / 12.0).clamp(0.24, 1.0),
+                    material,
+                });
             }
         }
 
         // 3. Projectile vs Garrison Elves (true capsule contact with head/foot torque!)
         if proj.active {
-            let mut hit_elves: Vec<(usize, Vec2, f32, Vec2)> = Vec::new();
-            for e in &self.elves {
+            for elf_id in 0..self.elves.len() {
+                let e = &self.elves[elf_id];
                 let (foot, head) = e.capsule_endpoints();
                 let cp = closest_point_on_segment(proj.pos, foot, head);
                 let diff = cp - proj.pos;
@@ -1409,66 +2834,104 @@ impl SiegeSim {
                 }
                 let dist = dist_sq.sqrt();
                 let normal = diff / dist;
+                let pen = min_d - dist;
                 let contact = cp - normal * e.radius;
-                hit_elves.push((e.id, normal, min_d - dist, contact));
-            }
 
-            for (elf_id, normal, pen, contact) in hit_elves {
                 if !proj.impacted {
-                    self.last_impact_pos = Some(contact);
+                    self.note_first_impact(contact);
                 }
                 proj.impacted = true;
                 wake_centers.push(contact);
 
-                if proj.ammo == AmmoKind::OrnamentBomb {
-                    proj.active = false;
-                    self.pending_blasts.push((contact, 3.65, 31.0));
+                if let Some(blast) = spec.blast {
+                    self.detonate_projectile(proj, contact, blast);
                     break;
                 }
 
-                let rel_v = self.elves[elf_id].velocity_at(contact) - proj.vel;
+                let e = &mut self.elves[elf_id];
+                e.wake();
+                // Share the overlap by mass so a resting snowball cannot teleport an elf.
+                let w_elf = ELF_INV_MASS / (ELF_INV_MASS + proj.inv_mass);
+                e.pos += normal * (pen * w_elf);
+                proj.pos -= normal * (pen * (1.0 - w_elf));
+
+                // Only an approaching contact transfers momentum or hurts: a ball drifting
+                // alongside, or one the elf is leaning on, does nothing.
+                let rel_v = e.velocity_at(contact) - proj.vel;
                 let vn = rel_v.dot(normal);
-                let impact_speed = (-vn).max(proj.vel.length() * 0.72);
-                let re = contact - self.elves[elf_id].pos;
+                if vn >= 0.0 {
+                    continue;
+                }
+                let hit_speed = -vn;
+                e.last_hit = Some((src, 0.0));
+                let re = contact - e.pos;
                 let rne = cross2(re, normal);
                 let denom = proj.inv_mass + ELF_INV_MASS + rne * rne * ELF_INV_INERTIA;
-                let jn = (1.28 * impact_speed / denom.max(1e-5)).max(4.5);
-                let impulse = normal * jn + Vec2::new(0.0, 2.4);
+                let jn = 1.25 * hit_speed / denom.max(1e-5);
+                e.apply_impulse(normal * jn + Vec2::new(0.0, 0.08 * jn), contact);
+                proj.vel -= normal * (jn * proj.inv_mass);
 
-                if let Some(e) = self.elves.get_mut(elf_id) {
-                    e.awake = true;
-                    e.sleep_timer = 0.0;
-                    e.pos += normal * pen;
-                    e.apply_impulse(impulse, contact);
+                // Damage once per contact, scaled by the real approach speed (headshots bonus).
+                let already = proj.recent_elf_hits.iter().any(|h| h.0 == elf_id);
+                if hit_speed >= MIN_ELF_HIT_SPEED && !already {
+                    proj.recent_elf_hits.push((elf_id, 0.30));
+                    let head_bias = (contact.y - e.pos.y).max(0.0);
+                    let mass_scale = (proj.mass / proj.base_mass).clamp(0.55, 1.0);
+                    let dmg =
+                        hit_speed * spec.elf_dmg_per_mps * mass_scale * (1.0 + head_bias * 0.6);
+                    self.damage_elf(elf_id, dmg, src);
                 }
-                proj.vel -= normal * (jn * proj.inv_mass * 0.45);
-                proj.vel *= 0.88;
-
-                // Headshots deal crisp bonus bonk damage!
-                let head_bias = (contact.y - self.elves[elf_id].pos.y).max(0.0);
-                let dmg = (impact_speed * (4.4 + head_bias * 2.5)).max(18.0);
-                self.damage_elf(elf_id, dmg, Vec2::ZERO, 0.0, false);
             }
         }
 
-        self.projectile = Some(proj);
         for c in wake_centers {
             self.wake_region(c, 3.2);
         }
+        if proj.active
+            && proj.impacted
+            && !proj.ability_used
+            && !proj.is_fragment
+            && matches!(spec.ability, Ability::Split { .. })
+        {
+            proj.ability_used = true;
+            proj.burst_pending = true;
+        }
+    }
+
+    /// True when a moving, awake block touches (or has just stopped supporting) a sleeping elf.
+    fn block_disturbs_elf(&self, elf_idx: usize) -> bool {
+        let (emin, emax) = self.elves[elf_idx].capsule_aabb(0.05);
+        self.blocks.iter().any(|b| {
+            if b.destroyed || !b.is_moving() {
+                return false;
+            }
+            let (bmin, bmax) = b.aabb();
+            bmax.x >= emin.x && bmin.x <= emax.x && bmax.y >= emin.y && bmin.y <= emax.y
+        })
     }
 
     fn resolve_elf_collisions(&mut self, dt: f32) {
         let elf_count = self.elves.len();
-        let mut dmg_queue: Vec<(usize, f32, Vec2, f32)> = Vec::new();
+        let mut dmg_queue: Vec<(usize, f32, DamageSource)> = Vec::new();
         let mut wobble_events: Vec<(usize, Vec2)> = Vec::new();
 
         for i in 0..elf_count {
             if !self.elves[i].awake {
-                continue;
+                // Sleeping elves are not simulated, but anything moving against them (a falling
+                // block, a support sliding away) wakes them so nothing passes through or floats.
+                if self.block_disturbs_elf(i) {
+                    self.elves[i].wake();
+                } else {
+                    continue;
+                }
             }
             self.elves[i].grounded = false;
+            self.elves[i].pinned = false;
             let mut up_support_j = 0.0_f32;
             let mut down_crush_j = 0.0_f32;
+            // Total mass of the blocks resting on top of this elf (light rubble does not pin).
+            let mut pin_mass = 0.0_f32;
+            let mut on_snow = false;
 
             // 1. 2-Point Capsule (foot & head spheres) vs Snow Ground (`y = 0.0`)
             // Solving both endpoints makes toppled elves tumble & settle flat on their backs/bellies!
@@ -1492,6 +2955,7 @@ impl SiegeSim {
                 if end_idx == 0 || self.elves[i].angle.abs() > 0.9 {
                     self.elves[i].grounded = true;
                 }
+                on_snow = true;
 
                 if vn < 0.0 {
                     let impact = -vn;
@@ -1508,11 +2972,13 @@ impl SiegeSim {
                     let jt = (-v_after.x / k_t.max(1e-5)).clamp(-mu * jn, mu * jn);
                     self.elves[i].apply_impulse(Vec2::new(jt, 0.0), contact);
 
-                    // Fall slam damage (landing on your head hurts even more!)
+                    // Fall damage: once per landing (cooldown), scaled by the impact speed;
+                    // landing on your head hurts more.
                     let head_mult = if end_idx == 1 { 1.35 } else { 1.0 };
-                    if impact > 4.1 {
-                        let fall_dmg = (impact - 3.4) * 14.0 * head_mult;
-                        dmg_queue.push((i, fall_dmg, Vec2::ZERO, 0.0));
+                    if impact > SAFE_LANDING_SPEED {
+                        let fall_dmg =
+                            (impact - FALL_DMG_BASE_SPEED) * FALL_DMG_PER_MPS * head_mult;
+                        dmg_queue.push((i, fall_dmg, DamageSource::Fall));
                     }
                 }
             }
@@ -1526,18 +2992,56 @@ impl SiegeSim {
                 let (foot, head) = self.elves[i].capsule_endpoints();
                 let mid = self.elves[i].pos;
                 let samples = [foot, mid, head];
+                {
+                    // Cheap reject (the capsule's bounding circle against the block's).
+                    let b = &self.blocks[b_idx];
+                    let reach = b.half.x + b.half.y + erad + 0.45;
+                    if (b.pos - mid).length_squared() > reach * reach {
+                        continue;
+                    }
+                }
+                let mut counted_pin = false;
 
                 for (s_idx, &sample_center) in samples.iter().enumerate() {
-                    let Some((normal, pen, contact)) =
-                        circle_vs_obb(sample_center, erad, &self.blocks[b_idx])
+                    // A thin skin around the capsule counts as touching, so an elf resting
+                    // exactly on a surface is reliably "grounded" (and can fall asleep).
+                    let Some((normal, skin_pen, contact)) =
+                        circle_vs_obb(sample_center, erad + ELF_SKIN, &self.blocks[b_idx])
                     else {
                         continue;
                     };
+                    let pen = skin_pen - ELF_SKIN;
                     // `normal` points from elf sphere -> block
-                    self.elves[i].pos -= normal * (pen * 0.78);
+                    if self.elves[i].knocked
+                        && on_snow
+                        && (normal.y > 0.5
+                            || (self.elves[i].vel.length_squared() < 1.0
+                                && self.elves[i].angle.sin().abs() > 0.8))
+                    {
+                        // Rubble settles over a knocked-out elf lying flat on the snow instead
+                        // of see-sawing on it (or being squeezed back out of it) for ever:
+                        // buried, not a fulcrum.
+                        continue;
+                    }
+                    if pen > 0.0 {
+                        let mut push = normal * (pen * 0.78);
+                        if on_snow && push.y > 0.0 {
+                            // Never push an elf lying on the snow into the ground: the block
+                            // gives way instead (if it can move).
+                            let b = &mut self.blocks[b_idx];
+                            if b.awake && !b.is_frozen() {
+                                b.pos.y += push.y;
+                            }
+                            push.y = 0.0;
+                        }
+                        self.elves[i].pos -= push;
+                    }
 
                     if -normal.y > 0.55 {
                         self.elves[i].grounded = true;
+                    } else if normal.y > 0.5 && !counted_pin {
+                        counted_pin = true;
+                        pin_mass += self.blocks[b_idx].mass;
                     }
 
                     let v_elf = self.elves[i].velocity_at(contact);
@@ -1552,20 +3056,27 @@ impl SiegeSim {
                         let rb = contact - self.blocks[b_idx].pos;
                         let rne = cross2(re, normal);
                         let rnb = cross2(rb, normal);
-                        let blk_inv_m = if self.blocks[b_idx].awake {
+                        let blk_awake = self.blocks[b_idx].awake;
+                        let blk_inv_m = if blk_awake {
                             self.blocks[b_idx].inv_mass
                         } else {
                             0.0
                         };
-                        let blk_inv_i = if self.blocks[b_idx].awake {
+                        let blk_inv_i = if blk_awake {
                             self.blocks[b_idx].inv_inertia
                         } else {
                             0.0
                         };
-                        let denom = ELF_INV_MASS
-                            + rne * rne * ELF_INV_INERTIA
-                            + blk_inv_m
-                            + rnb * rnb * blk_inv_i;
+                        // An elf lying on the snow under a block cannot give way: the block
+                        // lands on it as on solid ground (and squeezes it, see "Crush" below).
+                        let braced = on_snow && normal.y > 0.5 && blk_awake;
+                        let (elf_inv_m, elf_inv_i) = if braced {
+                            (0.0, 0.0)
+                        } else {
+                            (ELF_INV_MASS, ELF_INV_INERTIA)
+                        };
+                        let denom =
+                            elf_inv_m + rne * rne * elf_inv_i + blk_inv_m + rnb * rnb * blk_inv_i;
                         let rest = if impact > 1.9 {
                             (props.restitution * 0.55).max(0.14)
                         } else {
@@ -1574,9 +3085,14 @@ impl SiegeSim {
                         let jn = -(1.0 + rest) * vn / denom.max(1e-5);
                         let j_vec = normal * jn;
 
-                        self.elves[i].apply_impulse(-j_vec, contact);
-                        if self.blocks[b_idx].awake {
-                            self.blocks[b_idx].apply_impulse(j_vec * 0.45, contact);
+                        if braced {
+                            self.blocks[b_idx].apply_impulse(j_vec, contact);
+                            up_support_j += jn;
+                        } else {
+                            self.elves[i].apply_impulse(-j_vec, contact);
+                            if blk_awake {
+                                self.blocks[b_idx].apply_impulse(j_vec * 0.45, contact);
+                            }
                         }
 
                         if -normal.y > 0.55 {
@@ -1610,56 +3126,71 @@ impl SiegeSim {
                         } else {
                             self.elves[i].apply_impulse(-jt_vec, contact);
                         }
-                        if self.blocks[b_idx].awake {
+                        if blk_awake {
                             self.blocks[b_idx].apply_impulse(jt_vec * 0.35, contact);
                         }
 
-                        // Block slam / crushing damage scaled by block mass and material
-                        let mat_crush_mult = if self.blocks[b_idx].material == BlockMaterial::Marshmallow {
-                            0.32
-                        } else {
-                            1.0
-                        };
-                        let head_mult = if s_idx == 2 { 1.25 } else { 1.0 };
-                        if impact > 2.45 {
-                            let mass_factor = self.blocks[b_idx].mass.sqrt().clamp(0.75, 2.35);
-                            let dmg =
-                                (impact - 2.15) * 9.8 * mass_factor * mat_crush_mult * head_mult;
-                            dmg_queue.push((i, dmg, Vec2::ZERO, 0.0));
+                        // Slam damage scaled by the closing speed, block mass and material.
+                        // A block hitting the elf is a BlockImpact; the elf landing on a block
+                        // that is (nearly) at rest is a Fall.
+                        if impact > BLOCK_HIT_MIN_SPEED {
+                            let mat_mult =
+                                if self.blocks[b_idx].material == BlockMaterial::Marshmallow {
+                                    0.32
+                                } else {
+                                    1.0
+                                };
+                            let head_mult = if s_idx == 2 { 1.25 } else { 1.0 };
+                            let blk_speed = v_blk.length();
+                            if blk_speed > 1.0 {
+                                let mass_factor = self.blocks[b_idx].mass.sqrt().clamp(0.4, 2.35);
+                                let dmg = (impact - BLOCK_HIT_MIN_SPEED + 0.3)
+                                    * BLOCK_HIT_DMG_PER_MPS
+                                    * mass_factor
+                                    * mat_mult
+                                    * head_mult;
+                                dmg_queue.push((i, dmg, DamageSource::BlockImpact));
+                            } else if impact > SAFE_LANDING_SPEED {
+                                let dmg = (impact - FALL_DMG_BASE_SPEED)
+                                    * FALL_DMG_PER_MPS
+                                    * mat_mult
+                                    * head_mult;
+                                dmg_queue.push((i, dmg, DamageSource::Fall));
+                            }
                         }
                     }
                 }
             }
 
-            // 3. Pinch/Crush detection: heavy slab pressing down while elf is trapped on a floor!
-            let pinch = up_support_j.min(down_crush_j);
-            if pinch > 0.65 && !self.elves[i].knocked {
-                let crush_dmg = (pinch / dt.max(1e-4)) * 0.085;
-                if crush_dmg > 3.0 {
-                    dmg_queue.push((i, crush_dmg.min(34.0), Vec2::ZERO, 0.0));
+            // Whatever the blocks did, no part of the elf ends up under the snow.
+            {
+                let (foot, head) = self.elves[i].capsule_endpoints();
+                let erad = self.elves[i].radius;
+                let low = foot.y.min(head.y);
+                if low < erad {
+                    self.elves[i].pos.y += erad - low;
+                    if self.elves[i].vel.y < 0.0 && low < erad - 0.02 {
+                        self.elves[i].vel.y = 0.0;
+                    }
                 }
             }
 
-            // 4. Comic wobble notification + high-fall / flung / topple KO checks
+            // 3. Crush: a heavy load pressing down while the elf is trapped on a support.
+            // Integrated over time, so a brief squeeze hurts a little and a slab kills in ~0.5 s.
+            self.elves[i].pinned = pin_mass >= PIN_MIN_MASS;
+            let pinch_force = up_support_j.min(down_crush_j) / dt.max(1e-5);
+            if pinch_force > 60.0 && !self.elves[i].knocked {
+                let rate = 40.0 * (pinch_force / 60.0).min(3.0);
+                dmg_queue.push((i, rate * dt, DamageSource::Crush));
+            }
+
+            // 4. Comic wobble notification
             if !self.elves[i].knocked
                 && !self.elves[i].wobbled_notified
                 && self.elves[i].angle.abs() > 0.38
             {
                 self.elves[i].wobbled_notified = true;
                 wobble_events.push((i, self.elves[i].pos));
-            }
-
-            let fallen_far = self.elves[i].home_pos.y - self.elves[i].pos.y > 2.35
-                && self.elves[i].pos.y <= ELF_COM_Y + 0.25;
-            let hurled_away = self.elves[i].pos.distance(self.elves[i].home_pos) > 3.5
-                || self.elves[i].vel.length() > 6.2;
-            let tipped_over = self.elves[i].angle.abs() > 1.28
-                && (self.elves[i].vel.length() > 1.6
-                    || (self.elves[i].home_pos.y - self.elves[i].pos.y) > 0.85
-                    || self.elves[i].pos.distance(self.elves[i].home_pos) > 1.2);
-            if !self.elves[i].knocked && (fallen_far || hurled_away || tipped_over) {
-                let topple_dmg = if fallen_far || hurled_away { 28.0 } else { 14.0 };
-                dmg_queue.push((i, topple_dmg, Vec2::ZERO, 0.0));
             }
         }
 
@@ -1683,10 +3214,8 @@ impl SiegeSim {
                 let pen = (min_d - dist) * 0.5;
                 let contact = (pa + pb) * 0.5;
 
-                self.elves[i].awake = true;
-                self.elves[i].sleep_timer = 0.0;
-                self.elves[j].awake = true;
-                self.elves[j].sleep_timer = 0.0;
+                self.elves[i].wake();
+                self.elves[j].wake();
                 self.elves[i].pos -= normal * pen;
                 self.elves[j].pos += normal * pen;
 
@@ -1697,8 +3226,7 @@ impl SiegeSim {
                     let rb = contact - self.elves[j].pos;
                     let rna = cross2(ra, normal);
                     let rnb = cross2(rb, normal);
-                    let denom =
-                        2.0 * ELF_INV_MASS + (rna * rna + rnb * rnb) * ELF_INV_INERTIA;
+                    let denom = 2.0 * ELF_INV_MASS + (rna * rna + rnb * rnb) * ELF_INV_INERTIA;
                     let jn = -(1.0 + 0.38) * vn / denom.max(1e-5);
                     let j_vec = normal * jn;
                     self.elves[i].apply_impulse(-j_vec, contact);
@@ -1706,34 +3234,81 @@ impl SiegeSim {
 
                     if -vn > 3.0 {
                         let dmg = (-vn - 2.6) * 9.5;
-                        dmg_queue.push((i, dmg * 0.65, Vec2::ZERO, 0.0));
-                        dmg_queue.push((j, dmg, Vec2::ZERO, 0.0));
+                        dmg_queue.push((i, dmg * 0.65, DamageSource::ElfCollision));
+                        dmg_queue.push((j, dmg, DamageSource::ElfCollision));
                     }
                 }
+            }
+        }
+
+        // Elves shoving each other apart must not end up under the snow either.
+        for e in self.elves.iter_mut().filter(|e| e.awake) {
+            let (foot, head) = e.capsule_endpoints();
+            let low = foot.y.min(head.y);
+            if low < e.radius {
+                e.pos.y += e.radius - low;
             }
         }
 
         for (elf_id, pos) in wobble_events {
             self.events.push(SiegeEvent::ElfWobbled { elf_id, pos });
         }
-        for (elf_id, dmg, kick, spin) in dmg_queue {
-            self.damage_elf(elf_id, dmg, kick, spin, false);
+        for (elf_id, dmg, src) in dmg_queue {
+            self.damage_elf(elf_id, dmg, src);
+        }
+    }
+
+    /// Hung blocks drop [`HUNG_RELEASE_DELAY`] after their anchor is destroyed or knocked out of
+    /// place (the beat lets whatever broke the anchor get out of the way first).
+    fn release_unanchored_blocks(&mut self, dt: f32) {
+        for i in 0..self.blocks.len() {
+            let Some((anchor, home)) = self.blocks[i].hung_from else {
+                continue;
+            };
+            if self.blocks[i].destroyed {
+                continue;
+            }
+            if let Some(t) = self.blocks[i].release_in {
+                let t = t - dt;
+                if t > 0.0 {
+                    self.blocks[i].release_in = Some(t);
+                    self.activity_timer = 0.0;
+                    self.event_timer = 0.0;
+                    continue;
+                }
+                self.blocks[i].release_in = None;
+                self.blocks[i].release();
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+                let (pos, half_x) = (self.blocks[i].pos, self.blocks[i].half.x);
+                self.wake_above(pos.x, pos.y, half_x);
+                continue;
+            }
+            let lost = self.blocks.get(anchor).is_none_or(|a| {
+                a.destroyed || a.pos.distance_squared(home) > ANCHOR_SLACK * ANCHOR_SLACK
+            });
+            if lost {
+                self.blocks[i].release_in = Some(HUNG_RELEASE_DELAY);
+                self.activity_timer = 0.0;
+                self.event_timer = 0.0;
+            }
         }
     }
 
     fn cleanup_destroyed_blocks(&mut self) {
         let mut newly_broken: Vec<(usize, Vec2, Vec2, Vec2, f32, f32, BlockMaterial, bool)> =
             Vec::new();
+        let mut broken_points = 0u32;
 
         for (idx, b) in self.blocks.iter_mut().enumerate() {
-            if b.destroyed || b.hp > 0.0 {
+            if b.destroyed || b.hp > 0.0 || b.is_static() {
                 continue;
             }
             // Ornament Kegs arm a brief sizzling fuse for cascading chain reactions!
             if b.material == BlockMaterial::OrnamentKeg {
                 if b.fuse_timer.is_none() {
-                    b.fuse_timer = Some(0.11);
-                    b.awake = true;
+                    b.fuse_timer = Some(KEG_FUSE_TIME);
+                    b.wake();
                     self.events.push(SiegeEvent::KegPrimed { pos: b.pos });
                 }
                 continue;
@@ -1746,17 +3321,17 @@ impl SiegeSim {
             } else {
                 props.break_score
             };
-            self.score += pts;
+            broken_points += pts;
             newly_broken.push((
-                idx,
-                b.pos,
-                b.half,
-                b.vel,
-                b.angle,
-                b.ang_vel,
-                b.material,
-                b.is_shard,
+                idx, b.pos, b.half, b.vel, b.angle, b.ang_vel, b.material, b.is_shard,
             ));
+        }
+
+        if !newly_broken.is_empty() {
+            self.shot.blocks_broken += newly_broken.len() as u32;
+            self.activity_timer = 0.0;
+            self.event_timer = 0.0;
+            self.add_score(broken_points, None);
         }
 
         let active_count = self.blocks.iter().filter(|b| !b.destroyed).count();
@@ -1832,6 +3407,13 @@ impl SiegeSim {
                         is_shard: true,
                         fracture_grace: 0.14,
                         fuse_timer: None,
+                        pinned: false,
+                        hung_from: None,
+                        rest_pose: (centroid, angle),
+                        release_in: None,
+                        gimmick: false,
+                        home: centroid,
+                        motion_ref: (centroid, 0.0),
                     });
                     spawned_shards += 1;
                 }
@@ -1842,50 +3424,215 @@ impl SiegeSim {
         }
     }
 
-    /// Diegetic 3D launch trajectory arc that communicates BOTH angle & power without any floating UI!
-    /// - During Angle stage (`power_stage = false`): concise fixed-time directional arc showing launch elevation.
-    /// - During Power stage (`power_stage = true`): arc physically stretches & curves outward with power,
-    ///   still stopping short of spoiling exact fort impact (especially in wind!).
-    pub fn predict_trajectory_guide(
-        cmd: LaunchCommand,
-        power_stage: bool,
-        max_points: usize,
-    ) -> Vec<Vec3> {
-        let mut proj = Projectile::from_launch(cmd);
-        let dt = 1.0 / 60.0;
-        let max_preview_time = if power_stage {
-            0.26 + cmd.power.clamp(0.0, 1.0) * 0.68
-        } else {
-            0.44
-        };
-        let max_x = LAUNCH_ORIGIN.x + if power_stage { 16.5 } else { 8.5 };
-
+    /// Free flight of a projectile of `spec`/`radius` from `pos` with `vel` under the latched wind,
+    /// using the very same integrator and substep as the live sim, up to its first contact with a
+    /// block, an elf or the snow (as the fort stands right now).
+    fn trace_free_flight(
+        &self,
+        mut pos: Vec2,
+        mut vel: Vec2,
+        spec: &AmmoSpec,
+        radius: f32,
+    ) -> FlightPrediction {
+        let right_oob = self.fort_max_x + 14.0;
+        let mut points = vec![pos];
+        let mut impact = None;
+        let mut hits_fort = false;
         let mut t = 0.0_f32;
-        let mut pts = Vec::with_capacity(max_points.max(2));
-        pts.push(Vec3::new(proj.pos.x, proj.pos.y, 0.0));
-        let mut step = 0usize;
+        let max_substeps = (9.0 / SUB_DT) as usize;
 
-        while pts.len() < max_points && t < max_preview_time {
-            proj.vel.y -= GRAVITY * dt;
-            proj.vel *= (1.0 - 0.026 * dt).max(0.0);
-            proj.pos += proj.vel * dt;
-            t += dt;
-            step += 1;
-            if proj.pos.y <= 0.14 || proj.pos.x > max_x {
-                pts.push(Vec3::new(proj.pos.x, proj.pos.y.max(0.14), 0.0));
+        'flight: for i in 1..=max_substeps {
+            ballistic_advance(&mut pos, &mut vel, spec, self.wind_x, SUB_DT);
+            t += SUB_DT;
+
+            if pos.y < radius {
+                impact = Some(Vec2::new(pos.x, radius));
                 break;
             }
-            if step % 3 == 0 {
-                pts.push(Vec3::new(proj.pos.x, proj.pos.y, 0.0));
+            for b in &self.blocks {
+                if b.destroyed {
+                    continue;
+                }
+                let reach = radius + b.half.x + b.half.y;
+                if (pos - b.pos).length_squared() > reach * reach {
+                    continue;
+                }
+                if let Some((_, _, contact)) = circle_vs_obb(pos, radius, b) {
+                    impact = Some(contact);
+                    hits_fort = true;
+                    break 'flight;
+                }
+            }
+            for e in &self.elves {
+                let (foot, head) = e.capsule_endpoints();
+                let cp = closest_point_on_segment(pos, foot, head);
+                let min_d = radius + e.radius;
+                if cp.distance_squared(pos) < min_d * min_d {
+                    impact = Some(cp);
+                    hits_fort = true;
+                    break 'flight;
+                }
+            }
+            if pos.x > right_oob || pos.x < -16.5 {
+                break;
+            }
+            if i % PATH_SAMPLE_SUBSTEPS == 0 {
+                points.push(pos);
             }
         }
-        pts
+        match impact {
+            Some(pt) => points.push(pt),
+            None => points.push(pos),
+        }
+        FlightPrediction {
+            points,
+            impact,
+            flight_time: t,
+            hits_fort,
+        }
     }
 
-    /// Predict a short partial launch arc in calm air (wrapper around `predict_trajectory_guide`).
-    pub fn predict_trajectory_partial(cmd: LaunchCommand, max_points: usize) -> Vec<Vec3> {
-        Self::predict_trajectory_guide(cmd, true, max_points)
+    /// Predict the free flight of `cmd` under the currently latched wind, using the very same
+    /// integrator and substep as the live sim, up to its first contact with a block, an elf or
+    /// the snow (as the fort stands right now). Abilities are not predicted.
+    pub fn predict_flight(&self, cmd: LaunchCommand) -> FlightPrediction {
+        let p = Projectile::from_launch(cmd);
+        self.trace_free_flight(p.pos, p.vel, p.spec(), p.radius)
     }
+
+    /// Where the aim UI may show the shot `cmd` coming down: the predicted first contact (block,
+    /// elf or snow; wind-aware; abilities, bounces and piercing are NOT predicted), degraded to
+    /// the fort's allowed information level. With [`FortDef::landing_spread`](crate::forts::FortDef)
+    /// `== 0` the point is exact; otherwise `point` is snapped to a grid of that pitch along the
+    /// flight direction's ground track and `spread` is the half-width the UI should draw (a
+    /// "lands about here" tick rather than a crosshair). `None` when the shot leaves the world.
+    ///
+    /// This is exactly the information the honest test bot is allowed to use.
+    pub fn predict_landing(&self, cmd: LaunchCommand) -> Option<LandingHint> {
+        let pred = self.predict_flight(cmd);
+        let mut point = pred.impact?;
+        let spread = self.fort.def().landing_spread.max(0.0);
+        if spread > 1e-3 {
+            point.x = (point.x / spread).round() * spread;
+        }
+        Some(LandingHint {
+            point,
+            spread,
+            hits_fort: pred.hits_fort,
+            flight_time: pred.flight_time,
+        })
+    }
+
+    /// Where the Icicle currently in flight would first strike if the player tapped Dive right
+    /// now (so the UI can draw a marker under a flying icicle and the player can time the tap).
+    /// `None` unless the primary projectile's unused ability is a Dive. Exact (dives are fast and
+    /// nearly wind-proof); piercing beyond the first contact is not predicted.
+    pub fn predict_dive_landing(&self) -> Option<DiveLanding> {
+        if self.phase != SiegePhase::InFlight {
+            return None;
+        }
+        let p = self.projectiles.iter().find(|p| p.can_use_ability())?;
+        let spec = p.spec();
+        let Ability::Dive {
+            angle_rad,
+            min_speed,
+        } = spec.ability
+        else {
+            return None;
+        };
+        let vel = dive_velocity(p.vel, angle_rad, min_speed);
+        let pred = self.trace_free_flight(p.pos, vel, spec, p.radius);
+        Some(DiveLanding {
+            point: pred.impact?,
+            hits_fort: pred.hits_fort,
+            time_to_impact: pred.flight_time,
+        })
+    }
+
+    /// The fort's highlighted "hit this" targets that are still worth hitting: the blocks its
+    /// blueprint marks as the gimmick (kegs under the gate, the spire's top drum, the cave plug,
+    /// the hanging weights, the keg slide's chock, the bunker lids) that are intact and still in
+    /// place. The UI may outline them; the test bot's only fort knowledge is "aim here" (with
+    /// [`FortDef::gimmick_ammo`](crate::forts::FortDef) if the fort names one). Empty once the
+    /// trick has been sprung.
+    pub fn gimmick_targets(&self) -> Vec<GimmickTarget> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.gimmick
+                    && !b.destroyed
+                    && b.fuse_timer.is_none()
+                    && b.pos.distance_squared(b.home) < 0.3 * 0.3
+            })
+            .map(|(block, b)| {
+                let (min, max) = b.aabb();
+                GimmickTarget {
+                    block,
+                    pos: b.pos,
+                    half_extents: (max - min) * 0.5,
+                }
+            })
+            .collect()
+    }
+
+    /// True while a shot is in progress but nothing meaningful is moving any more: no live
+    /// projectile, no lit fuse or pending blast, and no block or living elf moving faster than a
+    /// slow settle. The UI may fast-forward (or simply not hold the camera) while this is true;
+    /// the sim resolves the shot by itself shortly after (see [`SiegeSim::settle_progress`]).
+    /// Always false while aiming or after the level has ended.
+    pub fn is_quiet(&self) -> bool {
+        matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling)
+            && !self.projectile_live()
+            && self.is_calm()
+    }
+
+    /// How close the current shot is to resolving, in `[0, 1]`: 0 while anything is still
+    /// happening, rising to 1 over the final quiet period just before
+    /// [`SiegeEvent::ShotResolved`]. 0 outside a shot.
+    pub fn settle_progress(&self) -> f32 {
+        if !matches!(self.phase, SiegePhase::InFlight | SiegePhase::Settling) {
+            return 0.0;
+        }
+        (self.quiet_timer / SETTLE_QUIET_TIME).clamp(0.0, 1.0)
+    }
+
+    /// A projectile is still doing something (flying, bouncing, rolling fast).
+    fn projectile_live(&self) -> bool {
+        self.projectiles.iter().any(|p| {
+            // A bomb is live until it has gone off; anything else stops mattering once it has
+            // hit something and slowed to a crawl (it is then merely rolling to a halt).
+            p.active
+                && !p.resting
+                && (p.spec().blast.is_some()
+                    || !p.impacted
+                    || p.vel.length_squared() >= HARMLESS_SPEED * HARMLESS_SPEED)
+        })
+    }
+
+    /// The aim guide for `cmd`: the predicted flight truncated to the fort's `preview_fraction`
+    /// (the full arc including the impact point on fort 1, roughly 60% of it later).
+    pub fn preview_path(&self, cmd: LaunchCommand) -> Vec<Vec2> {
+        let mut pred = self.predict_flight(cmd);
+        let frac = self.fort.def().preview_fraction.clamp(0.05, 1.0);
+        if frac < 0.999 {
+            let keep = ((pred.points.len() as f32) * frac).ceil() as usize;
+            pred.points.truncate(keep.max(2));
+        }
+        pred.points
+    }
+}
+
+#[inline]
+fn wrap_pi(a: f32) -> f32 {
+    let two_pi = std::f32::consts::TAU;
+    let mut x = a % two_pi;
+    if x > std::f32::consts::PI {
+        x -= two_pi;
+    } else if x <= -std::f32::consts::PI {
+        x += two_pi;
+    }
+    x
 }
 
 #[inline]
@@ -1984,12 +3731,8 @@ fn sat_obb_obb_manifold(a: &BlockBody, b: &BlockBody) -> Option<ContactManifold>
     let side_c_pos = ref_side_axis.dot(ref_face_center) + ref_extent_s;
     let side_c_neg = -ref_side_axis.dot(ref_face_center) + ref_extent_s;
 
-    let Some(clipped1) = clip_segment_to_plane(inc_seg, ref_side_axis, side_c_pos) else {
-        return None;
-    };
-    let Some(clipped2) = clip_segment_to_plane(clipped1, -ref_side_axis, side_c_neg) else {
-        return None;
-    };
+    let clipped1 = clip_segment_to_plane(inc_seg, ref_side_axis, side_c_pos)?;
+    let clipped2 = clip_segment_to_plane(clipped1, -ref_side_axis, side_c_neg)?;
 
     let mut points = [Vec2::ZERO; 2];
     let mut pens = [0.0_f32; 2];
@@ -2072,6 +3815,42 @@ fn clip_segment_to_plane(seg: [Vec2; 2], normal: Vec2, offset: f32) -> Option<[V
     }
 }
 
+/// Whether the segment `a -> b` passes through `obb` shrunk by `shrink` on every side.
+fn segment_hits_obb(a: Vec2, b: Vec2, obb: &BlockBody, shrink: f32) -> bool {
+    let (ax, ay) = obb.axes();
+    let hx = obb.half.x - shrink;
+    let hy = obb.half.y - shrink;
+    if hx <= 0.0 || hy <= 0.0 {
+        return false;
+    }
+    let ra = a - obb.pos;
+    let rb = b - obb.pos;
+    let (p0, p1) = (
+        Vec2::new(ra.dot(ax), ra.dot(ay)),
+        Vec2::new(rb.dot(ax), rb.dot(ay)),
+    );
+    let d = p1 - p0;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, dir, h) in [(p0.x, d.x, hx), (p0.y, d.y, hy)] {
+        if dir.abs() < 1e-7 {
+            if p.abs() > h {
+                return false;
+            }
+        } else {
+            let (mut ta, mut tb) = ((-h - p) / dir, (h - p) / dir);
+            if ta > tb {
+                std::mem::swap(&mut ta, &mut tb);
+            }
+            t0 = t0.max(ta);
+            t1 = t1.min(tb);
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Circle-vs-OBB collision returning `(normal circle->obb, penetration, contact_pt)`.
 fn circle_vs_obb(center: Vec2, radius: f32, obb: &BlockBody) -> Option<(Vec2, f32, Vec2)> {
     let (ax, ay) = obb.axes();
@@ -2108,690 +3887,13 @@ fn circle_vs_obb(center: Vec2, radius: f32, obb: &BlockBody) -> Option<(Vec2, f3
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "sim_tests.rs"]
+mod tests;
 
-    #[test]
-    fn all_six_forts_have_zero_initial_overlap_and_stay_stable_even_when_awake() {
-        for fort in FortId::ALL {
-            let mut sim = SiegeSim::new(42);
-            sim.load_fort(fort);
+#[cfg(test)]
+#[path = "balance_tests.rs"]
+mod balance_tests;
 
-            // Check no two blocks overlap deeply at spawn
-            for i in 0..sim.blocks.len() {
-                for j in (i + 1)..sim.blocks.len() {
-                    if let Some(m) = sat_obb_obb_manifold(&sim.blocks[i], &sim.blocks[j]) {
-                        let max_pen = m.pens[..m.count].iter().copied().fold(0.0_f32, f32::max);
-                        assert!(
-                            max_pen < 0.015,
-                            "fort {fort:?} blocks {} and {} overlap by {max_pen:.4} at spawn",
-                            i,
-                            j
-                        );
-                    }
-                }
-            }
-
-            // Now WAKE EVERY BLOCK AND ELF and simulate 2 full seconds under gravity!
-            // With true 2-point contact manifolds & accumulated impulses, every fort must stay standing!
-            let initial_positions: Vec<Vec2> = sim.blocks.iter().map(|b| b.pos).collect();
-            sim.wake_all();
-            for _ in 0..240 {
-                sim.step(1.0 / 120.0);
-            }
-            for (b, init) in sim.blocks.iter().zip(initial_positions.iter()) {
-                assert!(!b.destroyed, "fort {fort:?} block {} broke while standing!", b.id);
-                let drift = b.pos.distance(*init);
-                assert!(
-                    drift < 0.14,
-                    "fort {fort:?} block {} ({:?}) drifted {drift:.3}m when awake under gravity!",
-                    b.id,
-                    b.material
-                );
-                assert!(
-                    b.angle.abs() < 0.10,
-                    "fort {fort:?} block {} tipped {:.3} rad while standing!",
-                    b.id,
-                    b.angle
-                );
-            }
-            for e in &sim.elves {
-                assert!(
-                    !e.knocked,
-                    "fort {fort:?} elf {} ({}) knocked while standing: pos={:?} home={:?} vel={:?} angle={:.3} hp={:.1}",
-                    e.id, e.name, e.pos, e.home_pos, e.vel, e.angle, e.hp
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn ice_slides_much_further_than_gingerbread_due_to_low_friction() {
-        let mut ice_sim = SiegeSim::new(1);
-        ice_sim.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 0.4,
-                w: 0.8,
-                h: 0.8,
-                material: BlockMaterial::Ice,
-            },
-        )];
-        ice_sim.elves.clear();
-        ice_sim.blocks[0].awake = true;
-        ice_sim.blocks[0].vel = Vec2::new(6.0, 0.0);
-
-        let mut ginger_sim = SiegeSim::new(1);
-        ginger_sim.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 0.4,
-                w: 0.8,
-                h: 0.8,
-                material: BlockMaterial::Gingerbread,
-            },
-        )];
-        ginger_sim.elves.clear();
-        ginger_sim.blocks[0].awake = true;
-        ginger_sim.blocks[0].vel = Vec2::new(6.0, 0.0);
-
-        for _ in 0..360 {
-            ice_sim.step(1.0 / 120.0);
-            ginger_sim.step(1.0 / 120.0);
-        }
-
-        assert!(
-            ice_sim.blocks[0].pos.x > ginger_sim.blocks[0].pos.x * 2.0,
-            "expected Ice ({:.2}m) to slide >2x further than Gingerbread ({:.2}m)",
-            ice_sim.blocks[0].pos.x,
-            ginger_sim.blocks[0].pos.x
-        );
-    }
-
-    #[test]
-    fn marshmallow_bounces_snowball_and_resists_blunt_damage_while_ice_shatters_into_shards() {
-        // 1. Snowball into Marshmallow wall: bounces back & survives with high HP
-        let mut marsh_sim = SiegeSim::new(2);
-        marsh_sim.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 1.0,
-                w: 0.8,
-                h: 2.0,
-                material: BlockMaterial::Marshmallow,
-            },
-        )];
-        marsh_sim.elves.clear();
-        marsh_sim.projectile = Some(Projectile {
-            pos: Vec2::new(-1.2, 1.0),
-            vel: Vec2::new(12.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.5,
-                ammo: AmmoKind::Snowball,
-            })
-        });
-        marsh_sim.phase = SiegePhase::InFlight;
-
-        for _ in 0..30 {
-            marsh_sim.step(1.0 / 120.0);
-        }
-        assert!(
-            !marsh_sim.blocks[0].destroyed && marsh_sim.blocks[0].hp > marsh_sim.blocks[0].max_hp * 0.7,
-            "marshmallow should absorb snowball damage, hp={}/{}",
-            marsh_sim.blocks[0].hp,
-            marsh_sim.blocks[0].max_hp
-        );
-
-        // 2. Snowball into Ice pillar: shatters & fractures into 2 physical shards!
-        let mut ice_sim = SiegeSim::new(3);
-        ice_sim.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 1.0,
-                w: 0.5,
-                h: 2.0,
-                material: BlockMaterial::Ice,
-            },
-        )];
-        ice_sim.next_block_id = 1;
-        ice_sim.elves.clear();
-        ice_sim.projectile = Some(Projectile {
-            pos: Vec2::new(-1.2, 1.0),
-            vel: Vec2::new(14.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.8,
-                ammo: AmmoKind::Snowball,
-            })
-        });
-        ice_sim.phase = SiegePhase::InFlight;
-
-        for _ in 0..30 {
-            ice_sim.step(1.0 / 120.0);
-        }
-        assert!(ice_sim.blocks[0].destroyed, "ice pillar should shatter on fast snowball hit");
-        let spawned_shards = ice_sim.blocks.iter().filter(|b| b.is_shard).count();
-        let alive_shards = ice_sim
-            .blocks
-            .iter()
-            .filter(|b| b.is_shard && !b.destroyed)
-            .count();
-        assert_eq!(
-            spawned_shards, 2,
-            "shattering tall ice pillar should fracture into 2 physical shards"
-        );
-        assert!(
-            alive_shards >= 1,
-            "at least one fractured ice shard should still be tumbling after 0.25s"
-        );
-    }
-
-    #[test]
-    fn fruitcake_stone_resists_snowball_far_better_than_bomb() {
-        let mut sim_sb = SiegeSim::new(4);
-        sim_sb.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 1.0,
-                w: 0.7,
-                h: 2.0,
-                material: BlockMaterial::FruitcakeStone,
-            },
-        )];
-        sim_sb.elves.clear();
-        sim_sb.projectile = Some(Projectile {
-            pos: Vec2::new(-1.2, 1.0),
-            vel: Vec2::new(13.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.7,
-                ammo: AmmoKind::Snowball,
-            })
-        });
-        sim_sb.phase = SiegePhase::InFlight;
-        for _ in 0..30 {
-            sim_sb.step(1.0 / 120.0);
-        }
-        let sb_dmg = sim_sb.blocks[0].max_hp - sim_sb.blocks[0].hp;
-
-        let mut sim_bomb = SiegeSim::new(4);
-        sim_bomb.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 1.0,
-                w: 0.7,
-                h: 2.0,
-                material: BlockMaterial::FruitcakeStone,
-            },
-        )];
-        sim_bomb.elves.clear();
-        sim_bomb.projectile = Some(Projectile {
-            pos: Vec2::new(-1.2, 1.0),
-            vel: Vec2::new(13.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.7,
-                ammo: AmmoKind::OrnamentBomb,
-            })
-        });
-        sim_bomb.phase = SiegePhase::InFlight;
-        for _ in 0..30 {
-            sim_bomb.step(1.0 / 120.0);
-        }
-        let bomb_dmg = sim_bomb.blocks[0].max_hp - sim_bomb.blocks[0].hp;
-
-        assert!(
-            bomb_dmg > sb_dmg * 2.5,
-            "expected bomb ({bomb_dmg:.1} dmg) to vastly outperform snowball ({sb_dmg:.1} dmg) vs FruitcakeStone"
-        );
-    }
-
-    #[test]
-    fn limited_bombs_and_wind_affect_shots() {
-        let mut sim = SiegeSim::new(10);
-        sim.load_fort(FortId::FrostingTower);
-        assert_eq!(sim.bombs_left, 1);
-
-        // First bomb consumes supply
-        assert!(sim.fire(LaunchCommand {
-            angle_rad: 38.0_f32.to_radians(),
-            power: 0.70,
-            ammo: AmmoKind::OrnamentBomb,
-        }));
-        assert_eq!(sim.bombs_left, 0);
-        assert_eq!(sim.projectile.as_ref().unwrap().ammo, AmmoKind::OrnamentBomb);
-
-        // Reset to aiming manually to test fallback when bombs_left == 0
-        sim.phase = SiegePhase::Aiming;
-        sim.projectile = None;
-        assert!(sim.fire(LaunchCommand {
-            angle_rad: 38.0_f32.to_radians(),
-            power: 0.70,
-            ammo: AmmoKind::OrnamentBomb,
-        }));
-        assert_eq!(
-            sim.projectile.as_ref().unwrap().ammo,
-            AmmoKind::Snowball,
-            "should fall back to Snowball once bombs are depleted"
-        );
-
-        // Verify wind deflects identical shots on calm Fort 1 vs headwind Fort 4
-        let cmd = LaunchCommand {
-            angle_rad: 42.0_f32.to_radians(),
-            power: 0.65,
-            ammo: AmmoKind::Snowball,
-        };
-        let mut calm = SiegeSim::new(1);
-        calm.load_fort(FortId::GingerbreadGate);
-        calm.blocks.clear();
-        calm.elves.clear();
-        calm.fire(cmd);
-
-        let mut windy = SiegeSim::new(1);
-        windy.load_fort(FortId::CandyCitadel);
-        windy.blocks.clear();
-        windy.elves.clear();
-        windy.fire(cmd);
-
-        for _ in 0..180 {
-            calm.step(1.0 / 120.0);
-            windy.step(1.0 / 120.0);
-        }
-        let cx = calm.projectile.as_ref().unwrap().pos.x;
-        let wx = windy.projectile.as_ref().unwrap().pos.x;
-        assert!(
-            wx < cx - 0.8,
-            "expected headwind on Candy Citadel ({wx:.2}) to push snowball shorter than calm ({cx:.2})"
-        );
-    }
-
-    #[test]
-    fn armored_captain_helmet_absorbs_first_moderate_hit() {
-        let mut sim = SiegeSim::new(5);
-        sim.load_fort(FortId::FrostingTower);
-        let cap_idx = sim
-            .elves
-            .iter()
-            .position(|e| e.kind == ElfKind::ArmoredCaptain)
-            .expect("FrostingTower should have an ArmoredCaptain");
-        assert!(sim.elves[cap_idx].helmet_intact);
-
-        // First moderate hit pops helmet without instant KO
-        sim.damage_elf(cap_idx, 18.0, Vec2::ZERO, 0.0, false);
-        assert!(!sim.elves[cap_idx].helmet_intact);
-        assert!(!sim.elves[cap_idx].knocked);
-        let events = sim.drain_events();
-        assert!(events.iter().any(|e| matches!(e, SiegeEvent::HelmetPopped { .. })));
-
-        // Follow-up heavy hit knocks the unhelmeted captain out!
-        sim.damage_elf(cap_idx, 50.0, Vec2::ZERO, 0.0, false);
-        assert!(sim.elves[cap_idx].knocked);
-    }
-
-    #[test]
-    fn partial_trajectory_preview_is_intentionally_short() {
-        let cmd = LaunchCommand {
-            angle_rad: 42.0_f32.to_radians(),
-            power: 0.65,
-            ammo: AmmoKind::Snowball,
-        };
-        let pts = SiegeSim::predict_trajectory_partial(cmd, 14);
-        assert!(pts.len() >= 6);
-        let end_x = pts.last().unwrap().x;
-        assert!(
-            end_x < 4.5,
-            "partial trajectory preview should stop well before the fort (x={end_x:.2})"
-        );
-    }
-
-    #[test]
-    fn ornament_kegs_detonate_in_delayed_chain_reaction() {
-        let mut sim = SiegeSim::new(11);
-        sim.blocks = vec![
-            BlockBody::from_spec(
-                0,
-                BlockSpec {
-                    x: 0.0,
-                    y: 0.4,
-                    w: 0.68,
-                    h: 0.78,
-                    material: BlockMaterial::OrnamentKeg,
-                },
-            ),
-            BlockBody::from_spec(
-                1,
-                BlockSpec {
-                    x: 2.0,
-                    y: 0.4,
-                    w: 0.68,
-                    h: 0.78,
-                    material: BlockMaterial::OrnamentKeg,
-                },
-            ),
-        ];
-        sim.elves.clear();
-        // Trigger keg 0 directly
-        sim.blocks[0].hp = -1.0;
-
-        let mut primed_count = 0usize;
-        let mut explosion_ticks: Vec<usize> = Vec::new();
-        for tick in 0..90 {
-            sim.step(1.0 / 120.0);
-            for ev in sim.drain_events() {
-                match ev {
-                    SiegeEvent::KegPrimed { .. } => primed_count += 1,
-                    SiegeEvent::Explosion { .. } => explosion_ticks.push(tick),
-                    _ => {}
-                }
-            }
-        }
-
-        assert_eq!(primed_count, 2, "both kegs should prime sequentially");
-        assert_eq!(explosion_ticks.len(), 2, "both kegs should detonate");
-        assert!(
-            explosion_ticks[1] > explosion_ticks[0] + 6,
-            "second keg should detonate after a fuse delay, ticks={explosion_ticks:?}"
-        );
-    }
-
-    #[test]
-    fn falling_fruitcake_stone_crushes_brittle_ice_below() {
-        let mut sim = SiegeSim::new(12);
-        sim.blocks = vec![
-            BlockBody::from_spec(
-                0,
-                BlockSpec {
-                    x: 0.0,
-                    y: 0.4,
-                    w: 0.55,
-                    h: 0.8,
-                    material: BlockMaterial::Ice,
-                },
-            ),
-            BlockBody::from_spec(
-                1,
-                BlockSpec {
-                    x: 0.0,
-                    y: 3.4,
-                    w: 1.2,
-                    h: 0.8,
-                    material: BlockMaterial::FruitcakeStone,
-                },
-            ),
-        ];
-        sim.elves.clear();
-        sim.wake_all();
-
-        for _ in 0..180 {
-            sim.step(1.0 / 120.0);
-        }
-
-        assert!(
-            sim.blocks[0].destroyed,
-            "falling heavy FruitcakeStone should crush/shatter the Ice block below, hp={:.1}",
-            sim.blocks[0].hp
-        );
-        assert!(
-            !sim.blocks[1].destroyed,
-            "heavy FruitcakeStone should survive crushing Ice"
-        );
-    }
-
-    #[test]
-    fn marshmallow_bounces_snowball_backwards_for_bank_shots() {
-        let mut sim = SiegeSim::new(13);
-        sim.blocks = vec![BlockBody::from_spec(
-            0,
-            BlockSpec {
-                x: 0.0,
-                y: 1.2,
-                w: 0.8,
-                h: 2.4,
-                material: BlockMaterial::Marshmallow,
-            },
-        )];
-        sim.blocks[0].mass = 50.0;
-        sim.blocks[0].inv_mass = 1.0 / 50.0;
-        sim.blocks[0].inv_inertia = 0.01;
-        sim.elves.clear();
-        sim.projectile = Some(Projectile {
-            pos: Vec2::new(-1.0, 1.2),
-            vel: Vec2::new(10.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.5,
-                ammo: AmmoKind::Snowball,
-            })
-        });
-        sim.phase = SiegePhase::InFlight;
-
-        for _ in 0..24 {
-            sim.step(1.0 / 120.0);
-        }
-        let vx = sim.projectile.as_ref().unwrap().vel.x;
-        assert!(
-            vx < -4.0,
-            "snowball should rebound sharply off marshmallow wall, got vx={vx:.2}"
-        );
-    }
-
-    #[test]
-    fn real_siege_shots_demolish_gingerbread_gate_and_trigger_keg() {
-        let mut sim = SiegeSim::new(77);
-        sim.load_fort(FortId::GingerbreadGate);
-        assert!(sim.fire(LaunchCommand {
-            angle_rad: 33.0_f32.to_radians(),
-            power: 0.64,
-            ammo: AmmoKind::OrnamentBomb,
-        }));
-
-        let mut saw_explosion = false;
-        let mut saw_broken = false;
-        for _ in 0..900 {
-            sim.step(1.0 / 120.0);
-            for ev in sim.drain_events() {
-                match ev {
-                    SiegeEvent::Explosion { .. } => saw_explosion = true,
-                    SiegeEvent::BlockBroken { .. } => saw_broken = true,
-                    _ => {}
-                }
-            }
-            if matches!(
-                sim.phase,
-                SiegePhase::Aiming | SiegePhase::Victory | SiegePhase::OutOfAmmo
-            ) {
-                break;
-            }
-        }
-        assert!(saw_explosion, "expected bomb/keg explosion on Gingerbread Gate");
-        assert!(saw_broken, "expected fort blocks to break");
-        assert!(
-            sim.remaining_elves() < sim.elves.len(),
-            "expected at least one elf knocked out"
-        );
-        assert_eq!(sim.bombs_left, 0, "expected Fort 1's single bomb to be spent");
-    }
-
-    #[test]
-    fn elf_capsule_headshot_flips_backwards_and_settles_flat_on_snow() {
-        let mut sim = SiegeSim::new(21);
-        sim.blocks.clear();
-        sim.elves = vec![ElfTarget {
-            id: 0,
-            name: "Crumb",
-            archetype: 0,
-            kind: ElfKind::Scout,
-            helmet_intact: false,
-            hp: 26.0,
-            max_hp: 26.0,
-            home_pos: Vec2::new(2.0, ELF_COM_Y),
-            pos: Vec2::new(2.0, ELF_COM_Y),
-            vel: Vec2::ZERO,
-            angle: 0.0,
-            ang_vel: 0.0,
-            radius: ELF_RADIUS,
-            knocked: false,
-            awake: false,
-            grounded: true,
-            sleep_timer: 0.0,
-            wobbled_notified: false,
-            ko_time: 0.0,
-            idle_phase: 0.0,
-        }];
-        // Aim snowball right at the elf's head (`y = ELF_COM_Y + ELF_HEAD_LOCAL_Y`)
-        sim.projectile = Some(Projectile {
-            pos: Vec2::new(1.0, ELF_COM_Y + ELF_HEAD_LOCAL_Y),
-            vel: Vec2::new(12.0, 0.0),
-            ..Projectile::from_launch(LaunchCommand {
-                angle_rad: 0.0,
-                power: 0.5,
-                ammo: AmmoKind::Snowball,
-            })
-        });
-        sim.phase = SiegePhase::InFlight;
-
-        let mut min_ang_vel = 0.0_f32;
-        for _ in 0..420 {
-            sim.step(1.0 / 120.0);
-            min_ang_vel = min_ang_vel.min(sim.elves[0].ang_vel);
-        }
-        let elf = &sim.elves[0];
-        assert!(elf.knocked, "direct snowball headshot should KO Scout elf");
-        assert!(
-            min_ang_vel < -4.0,
-            "headshot should produce strong backward rotational torque, got min_ang_vel={min_ang_vel:.2}"
-        );
-        // After tumbling onto the snow, both capsule ends rest on y=0 so COM sits near ELF_RADIUS!
-        assert!(
-            elf.pos.y >= ELF_RADIUS - 0.03 && elf.pos.y <= ELF_RADIUS + 0.10,
-            "fallen capsule elf should settle flat on the snow (y={:.3}, radius={ELF_RADIUS})",
-            elf.pos.y
-        );
-    }
-
-    #[test]
-    fn elf_gentle_wobble_recovers_via_boot_balance() {
-        let mut sim = SiegeSim::new(22);
-        sim.blocks.clear();
-        sim.elves = vec![ElfTarget {
-            id: 0,
-            name: "Tinsel",
-            archetype: 1,
-            kind: ElfKind::Scout,
-            helmet_intact: false,
-            hp: 26.0,
-            max_hp: 26.0,
-            home_pos: Vec2::new(0.0, ELF_COM_Y),
-            pos: Vec2::new(0.0, ELF_COM_Y),
-            vel: Vec2::ZERO,
-            angle: 0.28,
-            ang_vel: 0.4,
-            radius: ELF_RADIUS,
-            knocked: false,
-            awake: true,
-            grounded: true,
-            sleep_timer: 0.0,
-            wobbled_notified: false,
-            ko_time: 0.0,
-            idle_phase: 0.0,
-        }];
-
-        for _ in 0..240 {
-            sim.step(1.0 / 120.0);
-        }
-        assert!(
-            !sim.elves[0].knocked && sim.elves[0].angle.abs() < 0.08,
-            "mildly tilted elf should recover upright via boot balance, got angle={:.3}",
-            sim.elves[0].angle
-        );
-    }
-
-    #[test]
-    fn forts_vary_distance_from_catapult_and_all_are_reachable_under_wind() {
-        let mut min_dist = f32::MAX;
-        let mut max_dist = 0.0_f32;
-        let mut max_blocks = 0usize;
-
-        for fort in FortId::ALL {
-            let mut sim = SiegeSim::new(33);
-            sim.load_fort(fort);
-            let dist = sim.fort_distance();
-            min_dist = min_dist.min(dist);
-            max_dist = max_dist.max(dist);
-            max_blocks = max_blocks.max(sim.blocks.len());
-
-            // Verify a full-power 44° snowball in this fort's actual wind reaches past the rear wall!
-            let target_x = sim.fort_max_x;
-            sim.blocks.clear();
-            sim.elves.clear();
-            sim.fire(LaunchCommand {
-                angle_rad: 44.0_f32.to_radians(),
-                power: 0.98,
-                ammo: AmmoKind::Snowball,
-            });
-            let mut max_air_x = LAUNCH_ORIGIN.x;
-            for _ in 0..480 {
-                sim.step(1.0 / 120.0);
-                if let Some(p) = &sim.projectile {
-                    if p.pos.y > 0.6 {
-                        max_air_x = max_air_x.max(p.pos.x);
-                    }
-                    if p.impacted {
-                        break;
-                    }
-                }
-            }
-            assert!(
-                max_air_x >= target_x - 0.5,
-                "fort {fort:?} rear wall at x={target_x:.1} unreachable under wind {:.2} (reached {max_air_x:.1})",
-                fort.base_wind_x()
-            );
-        }
-
-        assert!(
-            max_dist - min_dist > 12.0,
-            "expected fort distances to vary by >12m across levels, got min={min_dist:.1} max={max_dist:.1}"
-        );
-        assert!(
-            max_blocks >= 28,
-            "expected large forts with 28+ blocks, got max={max_blocks}"
-        );
-    }
-
-    #[test]
-    fn trajectory_guide_grows_dramatically_with_power() {
-        let low = SiegeSim::predict_trajectory_guide(
-            LaunchCommand {
-                angle_rad: 38.0_f32.to_radians(),
-                power: 0.22,
-                ammo: AmmoKind::Snowball,
-            },
-            true,
-            24,
-        );
-        let high = SiegeSim::predict_trajectory_guide(
-            LaunchCommand {
-                angle_rad: 38.0_f32.to_radians(),
-                power: 0.96,
-                ammo: AmmoKind::Snowball,
-            },
-            true,
-            24,
-        );
-        let low_span = low.last().unwrap().x - low.first().unwrap().x;
-        let high_span = high.last().unwrap().x - high.first().unwrap().x;
-        assert!(
-            high_span > low_span * 2.4,
-            "high-power trajectory line ({high_span:.2}m) should stretch >2.4x further than low-power ({low_span:.2}m)"
-        );
-    }
-}
-
-
+#[cfg(test)]
+#[path = "fuzz_tests.rs"]
+mod fuzz_tests;
