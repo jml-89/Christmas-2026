@@ -3385,3 +3385,217 @@ body {
 .toy-siege #hud-bubbles {
   z-index: 7;
 }
+
+/* ==========================================================================
+   Snowball Siege, fix pass 3B: persistent overlay nodes, fort inset, elf
+   condition, touch sizes. Still scoped to this toy.
+   ========================================================================== */
+
+/* Overlay nodes are created once and moved with a transform (no per-frame layout). */
+.siege-pop,
+.siege-callout,
+.toy-siege .elf-bubble {
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+}
+
+.siege-pop.is-off,
+.toy-siege .elf-bubble.is-off {
+  display: none;
+}
+
+.siege-callout {
+  display: none;
+}
+
+.siege-callout.is-on {
+  display: block;
+}
+
+/* Moving elements never blur what is behind them (expensive on phones). */
+.toy-siege .elf-bubble {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-sizing: border-box;
+  padding: 0.3rem 0.62rem;
+}
+
+/* Score popups sit above chatter; the hint card above both. */
+.siege-pops {
+  z-index: 10;
+}
+
+.siege-pop b:empty {
+  display: none;
+}
+
+/* The app positions the hint card (so camera and overlays can keep clear of it). */
+.siege-hint {
+  transform: none;
+  box-sizing: border-box;
+  max-width: none;
+}
+
+/* --- Fort close-up inset (tall screens, while aiming) --- */
+.siege-scout {
+  position: fixed;
+  z-index: 8;
+  display: none;
+  box-sizing: border-box;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  border-radius: 12px;
+  box-shadow: 0 0 0 2px rgba(6, 12, 24, 0.7), 0 10px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.siege-scout.is-on {
+  display: block;
+}
+
+.siege-scout span {
+  position: absolute;
+  left: 0.5rem;
+  top: 0.4rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(6, 12, 24, 0.72);
+  font-size: 0.56rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #dbe7f6;
+}
+
+/* --- Tall screens: the aim read-out docks above the ammo rack, off the arc --- */
+#siege-ui.is-tall .siege-aim {
+  left: 50%;
+  top: auto;
+  bottom: calc(6.75rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  flex-direction: row;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.3rem 0.8rem;
+  border-radius: 999px;
+}
+
+#siege-ui.is-tall .siege-aim-nums b {
+  font-size: 1rem;
+}
+
+#siege-ui.is-tall .siege-gauge {
+  width: 5rem;
+}
+
+#siege-ui.is-tall .siege-aim-note {
+  white-space: nowrap;
+}
+
+/* --- Elf roster: helmet, hurt, down --- */
+.siege-elf u {
+  position: absolute;
+  left: 0;
+  bottom: -0.34rem;
+  height: 0.16rem;
+  border-radius: 2px;
+  background: #ffd257;
+  box-shadow: 0 0 0 1px rgba(8, 15, 28, 0.9);
+  text-decoration: none;
+}
+
+.siege-elf.is-badly u {
+  background: #ff5d6c;
+}
+
+.siege-elf.is-hurt {
+  background:
+    radial-gradient(circle at 34% 52%, #2a1c14 0 1.1px, transparent 1.5px),
+    radial-gradient(circle at 66% 52%, #2a1c14 0 1.1px, transparent 1.5px),
+    linear-gradient(135deg, transparent 58%, #c4563f 58% 68%, transparent 68%),
+    #f6c9a4;
+}
+
+.siege-elf.is-badly {
+  background:
+    radial-gradient(circle at 34% 52%, #2a1c14 0 1.1px, transparent 1.5px),
+    radial-gradient(circle at 66% 52%, #2a1c14 0 1.1px, transparent 1.5px),
+    linear-gradient(135deg, transparent 52%, #b22c2c 52% 64%, transparent 64%),
+    linear-gradient(45deg, transparent 60%, #b22c2c 60% 70%, transparent 70%),
+    #f0a58c;
+}
+
+/* A captain whose helmet has been knocked off: a bare, dented hat. */
+.siege-elf.lost-helmet::before {
+  border-bottom-color: #8d5560;
+  transform: translateX(-50%) rotate(14deg);
+}
+
+.siege-elf.is-down {
+  transform: rotate(78deg) translateX(0.12rem);
+}
+
+.siege-elf.is-flash {
+  animation: siege-elf-flash 0.14s linear infinite alternate;
+}
+
+@keyframes siege-elf-flash {
+  from { filter: none; }
+  to { filter: brightness(2.4) saturate(0.4); box-shadow: 0 0 0 2px #fff, 0 0 10px #fff; }
+}
+
+.siege-elves {
+  padding-bottom: 0.2rem;
+}
+
+/* --- Touch: every top-bar control is at least 40 px --- */
+.siege-touch.toy-siege .pill-btn {
+  min-height: 2.5rem;
+  min-width: 2.5rem;
+  justify-content: center;
+}
+
+.siege-touch .siege-stat {
+  top: calc(3.3rem + env(safe-area-inset-top, 0px));
+}
+
+@media (min-width: 1000px) {
+  .siege-touch .siege-stat {
+    top: calc(0.5rem + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* --- Fort chooser / top bar: nothing is cut off with an ellipsis --- */
+.siege-fort-body small {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.siege-fort {
+  align-items: flex-start;
+}
+
+.siege-fort-btn .siege-fort-name {
+  max-width: none;
+  overflow: visible;
+}
+
+@media (max-width: 480px) {
+  .toy-siege .siege-fort-btn {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    gap: 0.3rem;
+    font-size: 0.74rem;
+  }
+
+  .toy-siege .siege-fort-stars {
+    font-size: 0.7rem;
+    letter-spacing: 0;
+  }
+
+  .toy-siege .toy-topbar,
+  .toy-siege .toy-topbar-left,
+  .toy-siege .toy-topbar-actions {
+    gap: 0.25rem;
+  }
+}

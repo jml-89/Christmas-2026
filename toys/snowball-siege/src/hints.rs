@@ -1,10 +1,11 @@
 //! Pure first-run coaching: which contextual hint (if any) should be on screen right now.
 //!
 //! [`HintDirector`] is a small state machine fed a [`HintContext`] snapshot every frame. Each
-//! [`HintId`] is shown at most once per player; the "seen" set is a bitmask the app persists.
+//! [`HintId`] is shown at most [`MAX_SHOWS`] times per player (an interrupted tip gets one more
+//! chance, never more); the "seen" set is a bitmask the app persists.
 //! No browser types here, so the whole flow is tested natively.
 
-use crate::ammo::{Ability, AmmoKind};
+use crate::ammo::{Ability, AmmoKind, Loadout};
 use crate::forts::BlockMaterial;
 use crate::sim::SiegePhase;
 
@@ -82,6 +83,8 @@ pub struct HintContext<'a> {
     pub wind_x: f32,
     /// Materials standing in the current fort.
     pub materials: &'a [BlockMaterial],
+    /// The ammunition this fort issues (tips never recommend a kind the player was not given).
+    pub loadout: Loadout,
     /// Seconds the current collapse has been settling.
     pub settling_for: f32,
     pub portrait: bool,
@@ -93,9 +96,14 @@ struct ActiveHint {
     age: f32,
 }
 
+/// A hint that keeps being interrupted is offered this many times at most, then counts as seen.
+pub const MAX_SHOWS: u8 = 2;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HintDirector {
     seen: u32,
+    /// How many times each hint (by bit) has been put on screen this session.
+    shows: [u8; 32],
     active: Option<ActiveHint>,
     cooldown: f32,
 }
@@ -104,9 +112,24 @@ impl HintDirector {
     pub fn new(seen_mask: u32) -> Self {
         Self {
             seen: seen_mask,
+            shows: [0; 32],
             active: None,
             cooldown: 0.6,
         }
+    }
+
+    /// The player did what `id` teaches (e.g. picked an ammo): never nag about it again.
+    pub fn mark_seen(&mut self, id: HintId) {
+        self.seen |= id.mask();
+        if self.active.is_some_and(|a| a.id == id) {
+            self.active = None;
+            self.cooldown = 0.6;
+        }
+    }
+
+    /// How many times `id` has been shown this session.
+    pub fn shows(&self, id: HintId) -> u8 {
+        self.shows[(id.bit() as usize).min(31)]
     }
 
     /// Bitmask to persist.
@@ -125,6 +148,7 @@ impl HintDirector {
     /// Forget everything (a "replay tutorial" affordance).
     pub fn reset(&mut self) {
         self.seen = 0;
+        self.shows = [0; 32];
         self.active = None;
         self.cooldown = 0.6;
     }
@@ -158,19 +182,20 @@ impl HintDirector {
                 if unseen(HintId::DragToAim) {
                     return Some(HintId::DragToAim);
                 }
+                // What the fort is made of matters before the first shot: materials come first.
+                if let Some(m) = c
+                    .materials
+                    .iter()
+                    .copied()
+                    .find(|m| material_tip(*m, &c.loadout).is_some() && unseen(HintId::Material(*m)))
+                {
+                    return Some(HintId::Material(m));
+                }
                 if c.wind_x.abs() > 0.3 && unseen(HintId::Wind) {
                     return Some(HintId::Wind);
                 }
                 if c.ammo_kinds_available > 1 && unseen(HintId::PickAmmo) {
                     return Some(HintId::PickAmmo);
-                }
-                if let Some(m) = c
-                    .materials
-                    .iter()
-                    .copied()
-                    .find(|m| material_tip(*m).is_some() && unseen(HintId::Material(*m)))
-                {
-                    return Some(HintId::Material(m));
                 }
                 if c.portrait && c.shots_fired >= 1 && unseen(HintId::Rotate) {
                     return Some(HintId::Rotate);
@@ -182,7 +207,7 @@ impl HintDirector {
                 .map(HintId::Ability)
                 .filter(|id| unseen(*id)),
             SiegePhase::Settling => {
-                (c.settling_for > 2.5 && unseen(HintId::FastForward)).then_some(HintId::FastForward)
+                (c.settling_for > 1.2 && unseen(HintId::FastForward)).then_some(HintId::FastForward)
             }
             _ => None,
         }
@@ -195,7 +220,10 @@ impl HintDirector {
 
         if c.modal_open {
             // Cards own the screen. A hint cut short this way was not really read: show it again.
-            self.active = None;
+            if let Some(a) = self.active.take() {
+                let n = &mut self.shows[(a.id.bit() as usize).min(31)];
+                *n = n.saturating_sub(1);
+            }
         } else if let Some(a) = &mut self.active {
             a.age += dt;
             let relevant = Self::still_relevant(a.id, c);
@@ -205,7 +233,12 @@ impl HintDirector {
                 self.cooldown = 0.9;
             } else if !relevant {
                 // Overtaken by events before it could be read (e.g. the player started dragging
-                // while the wind tip was fading in): drop it quietly and offer it again later.
+                // while the wind tip was fading in): drop it quietly and offer it once more later,
+                // but never more than `MAX_SHOWS` times in all.
+                let id = a.id;
+                if self.shows[(id.bit() as usize).min(31)] >= MAX_SHOWS {
+                    self.seen |= id.mask();
+                }
                 self.active = None;
                 self.cooldown = 0.3;
             }
@@ -216,6 +249,8 @@ impl HintDirector {
             let urgent = c.dragging || c.phase == SiegePhase::InFlight;
             if self.cooldown <= 0.0 || urgent {
                 if let Some(id) = self.next_candidate(c) {
+                    let n = &mut self.shows[(id.bit() as usize).min(31)];
+                    *n = n.saturating_add(1);
                     self.active = Some(ActiveHint { id, age: 0.0 });
                 }
             }
@@ -225,7 +260,7 @@ impl HintDirector {
 }
 
 /// Short title + one sentence for a hint. `touch` picks finger wording over mouse / keyboard.
-pub fn hint_text(id: HintId, touch: bool) -> (String, String) {
+pub fn hint_text(id: HintId, touch: bool, loadout: &Loadout) -> (String, String) {
     let (title, body): (&str, String) = match id {
         HintId::DragToAim => (
             "Pull back to aim",
@@ -250,8 +285,8 @@ pub fn hint_text(id: HintId, touch: bool) -> (String, String) {
         HintId::Ability(kind) => {
             let spec = kind.spec();
             let what = match spec.ability {
-                Ability::Boost { .. } => "a burst of speed",
-                Ability::Split { .. } => "to split into three",
+                Ability::Boost { .. } => "for a burst of speed",
+                Ability::Split { .. } => "to split it into three",
                 Ability::Detonate => "to blow it up right there",
                 Ability::Dive { .. } => "to dive straight down",
                 #[allow(unreachable_patterns)]
@@ -260,7 +295,7 @@ pub fn hint_text(id: HintId, touch: bool) -> (String, String) {
             let verb = if touch { "Tap anywhere" } else { "Click or press Space" };
             return (
                 format!("{}!", spec.ability_name.to_uppercase()),
-                format!("{verb} while the {} is flying for {what}.", spec.name),
+                format!("{verb} while the {} is flying {what}.", spec.name),
             );
         }
         HintId::Wind => (
@@ -268,15 +303,16 @@ pub fn hint_text(id: HintId, touch: bool) -> (String, String) {
             "The arrow up top shows this shot's wind. The dotted arc already allows for it.".to_string(),
         ),
         HintId::Material(m) => {
-            let (title, body) = material_tip(m).unwrap_or(("Know your target", "Try a different ammo."));
-            return (title.to_string(), body.to_string());
+            return material_tip(m, loadout)
+                .map(|(t, b)| (t.to_string(), b))
+                .unwrap_or(("Know your target".to_string(), "Try a different ammo.".to_string()));
         }
         HintId::FastForward => (
             "In a hurry?",
             if touch {
-                "Hold anywhere to fast-forward the collapse.".to_string()
+                "Tap SKIP (or hold anywhere) to fast-forward the collapse.".to_string()
             } else {
-                "Hold the mouse button (or Space) to fast-forward the collapse.".to_string()
+                "Click SKIP or hold Space to fast-forward the collapse.".to_string()
             },
         ),
         HintId::Rotate => (
@@ -287,33 +323,64 @@ pub fn hint_text(id: HintId, touch: bool) -> (String, String) {
     (title.to_string(), body)
 }
 
-/// What a material is weak to, or `None` if there is nothing worth teaching.
-pub fn material_tip(m: BlockMaterial) -> Option<(&'static str, &'static str)> {
+/// What a material is weak to, or `None` if there is nothing worth teaching. Only ammunition the
+/// fort actually issues (`loadout`) is ever recommended.
+pub fn material_tip(m: BlockMaterial, loadout: &Loadout) -> Option<(&'static str, String)> {
+    let has = |k: AmmoKind| loadout.count(k) > 0;
+    let (icicle, bomb, split) = (has(AmmoKind::Icicle), has(AmmoKind::OrnamentBomb), has(AmmoKind::Splitter));
     match m {
         BlockMaterial::Gingerbread => None,
         BlockMaterial::Ice => Some((
             "Blue = ice",
-            "Ice is brittle: Snowballs and Splitters shatter it. Knock out a support and the roof follows.",
+            format!(
+                "Ice is brittle: {} it. Knock out a support and the roof follows.",
+                if split { "Snowballs and Splitters shatter" } else { "a Snowball shatters" }
+            ),
         )),
         BlockMaterial::CandyBeam => Some((
             "Striped = candy beams",
-            "Candy beams shrug off snow. An Icicle snaps them.",
+            format!(
+                "Candy beams shrug off snow. {}",
+                if icicle {
+                    "An Icicle snaps them."
+                } else if bomb {
+                    "A bomb blast snaps them."
+                } else {
+                    "Knock out what they rest on."
+                }
+            ),
         )),
         BlockMaterial::FruitcakeStone => Some((
             "Dark = fruitcake stone",
-            "Stone shrugs off snowballs and soaks up blasts. Dive an Icicle into it or knock out what holds it up.",
+            format!(
+                "Stone shrugs off snowballs and soaks up blasts. {}",
+                if icicle {
+                    "Dive an Icicle into it or knock out what holds it up."
+                } else {
+                    "Knock out what holds it up instead."
+                }
+            ),
         )),
         BlockMaterial::Marshmallow => Some((
             "Pink = marshmallow",
-            "Marshmallow bounces snowballs away. Icicles punch through; bombs roast it.",
+            format!(
+                "Marshmallow bounces snowballs away. {}",
+                match (icicle, bomb) {
+                    (true, true) => "Icicles punch through; bombs roast it.",
+                    (true, false) => "Icicles punch through.",
+                    (false, true) => "Bombs roast it.",
+                    (false, false) => "Lob over it instead.",
+                }
+            ),
         )),
         BlockMaterial::OrnamentKeg => Some((
             "Red barrels = kegs",
-            "Kegs explode when hit hard and set each other off. Chain them for bonus points.",
+            "Kegs explode when hit hard and set each other off. Chain them for bonus points.".to_string(),
         )),
         BlockMaterial::Bedrock => Some((
             "Snowy rock = solid",
-            "Rock never breaks and shields whatever is behind it from blasts. Lob over it or drop something on top.",
+            "Rock never breaks and shields whatever is behind it from blasts. Lob over it or drop something on top."
+                .to_string(),
         )),
         #[allow(unreachable_patterns)]
         _ => None,
@@ -340,6 +407,7 @@ mod tests {
             ability_ready: None,
             wind_x: 0.0,
             materials: &MATERIALS,
+            loadout: Loadout::new(3, 1, 1, 0),
             settling_for: 0.0,
             portrait: false,
         }
@@ -450,6 +518,7 @@ mod tests {
         let mut d = HintDirector::new(seen);
         let mut c = ctx(SiegePhase::Aiming);
         c.wind_x = 1.0;
+        c.materials = &[BlockMaterial::Gingerbread];
         run(&mut d, &c, 0.8);
         assert_eq!(d.active(), Some(HintId::Wind));
         // Interrupted after a fraction of a second: not counted as seen.
@@ -460,11 +529,16 @@ mod tests {
         c.dragging = false;
         run(&mut d, &c, 1.0);
         assert_eq!(d.active(), Some(HintId::Wind));
-        // Read for a couple of seconds, then the player aims: now it is remembered.
-        run(&mut d, &c, 2.0);
+        // Interrupted a second time: that was its last chance, it is never shown a third time.
         c.dragging = true;
         d.update(&c, 0.05);
         assert!(d.has_seen(HintId::Wind));
+        assert_eq!(d.shows(HintId::Wind), MAX_SHOWS);
+        c.dragging = false;
+        for _ in 0..400 {
+            d.update(&c, 0.05);
+            assert_ne!(d.active(), Some(HintId::Wind));
+        }
     }
 
     #[test]
@@ -478,6 +552,7 @@ mod tests {
 
         let mut s = ctx(SiegePhase::Settling);
         s.settling_for = 3.0;
+        // (materials come first while aiming, but this is the settling phase)
         run(&mut d, &s, 1.5);
         assert_eq!(d.active(), Some(HintId::FastForward));
 
@@ -496,10 +571,91 @@ mod tests {
         for id in all {
             assert!(id.bit() < 32);
             assert!(bits.insert(id.bit()), "{id:?} shares a bit");
-            let (title, body) = hint_text(id, true);
+            let lo = Loadout::new(3, 1, 1, 1);
+            let (title, body) = hint_text(id, true, &lo);
             assert!(!title.is_empty() && !body.is_empty());
-            let (_, desk) = hint_text(id, false);
+            let (_, desk) = hint_text(id, false, &lo);
             assert!(!desk.is_empty());
+            assert!(!body.contains("for to") && !desk.contains("for to"), "{body}");
+        }
+    }
+
+    #[test]
+    fn picking_ammo_retires_the_rack_hint_and_materials_come_before_it() {
+        let seen = HintId::DragToAim.mask() | HintId::ReleaseToFire.mask();
+        let mut d = HintDirector::new(seen);
+        let c = ctx(SiegePhase::Aiming);
+        run(&mut d, &c, 1.0);
+        // Ice is in the fort: that is taught before the rack.
+        assert_eq!(d.active(), Some(HintId::Material(BlockMaterial::Ice)));
+        d.mark_seen(HintId::PickAmmo);
+        let mut shown = Vec::new();
+        for _ in 0..2000 {
+            d.update(&c, 0.05);
+            if let Some(id) = d.active() {
+                shown.push(id);
+            }
+        }
+        assert!(!shown.contains(&HintId::PickAmmo));
+        // Marking the hint that is on screen takes it down at once.
+        let mut e = HintDirector::new(seen | HintId::Material(BlockMaterial::Ice).mask() | HintId::Material(BlockMaterial::OrnamentKeg).mask());
+        run(&mut e, &c, 1.0);
+        assert_eq!(e.active(), Some(HintId::PickAmmo));
+        e.mark_seen(HintId::PickAmmo);
+        assert_eq!(e.active(), None);
+    }
+
+    #[test]
+    fn no_hint_is_ever_shown_more_than_twice_however_often_it_is_interrupted() {
+        let mut d = HintDirector::new(HintId::DragToAim.mask() | HintId::ReleaseToFire.mask());
+        let mut c = ctx(SiegePhase::Aiming);
+        c.wind_x = 1.0;
+        let mut starts: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        let mut prev = None;
+        // The player drags every 0.8 s, before any tip can be read.
+        for i in 0..6000 {
+            c.dragging = (i % 20) >= 16;
+            d.update(&c, 0.05);
+            let now = d.active();
+            if now != prev {
+                if let Some(id) = now {
+                    *starts.entry(id.bit()).or_default() += 1;
+                }
+                prev = now;
+            }
+        }
+        for (bit, n) in starts {
+            assert!(n <= MAX_SHOWS as u32, "hint bit {bit} was shown {n} times");
+        }
+    }
+
+    #[test]
+    fn material_tips_only_recommend_ammo_the_fort_issues() {
+        let all = [
+            BlockMaterial::Ice,
+            BlockMaterial::CandyBeam,
+            BlockMaterial::FruitcakeStone,
+            BlockMaterial::Marshmallow,
+            BlockMaterial::OrnamentKeg,
+            BlockMaterial::Bedrock,
+        ];
+        for def in crate::forts::FORTS.iter() {
+            for m in all {
+                let Some((_, body)) = material_tip(m, &def.loadout) else {
+                    continue;
+                };
+                for (kind, words) in [
+                    (AmmoKind::Icicle, &["Icicle"][..]),
+                    (AmmoKind::OrnamentBomb, &["bomb", "Bomb"][..]),
+                    (AmmoKind::Splitter, &["Splitter"][..]),
+                ] {
+                    if def.loadout.count(kind) == 0 {
+                        for w in words {
+                            assert!(!body.contains(w), "{}: {m:?} tip mentions {w}: {body}", def.name);
+                        }
+                    }
+                }
+            }
         }
     }
 }

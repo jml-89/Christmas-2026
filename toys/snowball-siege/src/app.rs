@@ -8,7 +8,9 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
-use web_sys::{Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use web_sys::{
+    Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WebGl2RenderingContext, Window,
+};
 
 use crate::camera::{self, CameraBeat, CameraPose, DirectorInput, TrackedShot, ViewMargins};
 use crate::campaign::{Campaign, RecordOutcome};
@@ -16,12 +18,12 @@ use crate::chatter::{BubbleTone, ElfChatterInfo, SiegeChatterDirector, voice_pit
 use crate::controls::{AimRelease, DirectAim};
 use crate::forts::{BlockMaterial, FortId};
 use crate::hints::{HintContext, HintDirector, HintId, hint_text};
-use crate::hud::{self, CountUp, ElfHead, Landing, ResultsView};
+use crate::hud::{self, AimMarker, CountUp, ElfHead, Landing, PopupBoard, Rect, ResultsView};
 use crate::prefs::Prefs;
 use crate::scene;
 use crate::scoring::LevelResult;
 use crate::sim::{
-    Ability, AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, LaunchCommand, SiegeEvent, SiegePhase, SiegeSim,
+    Ability, AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, ElfStance, LaunchCommand, SiegeEvent, SiegePhase, SiegeSim,
 };
 
 /// Result / campaign cards ignore input for this long so a stray tap cannot skip them.
@@ -33,8 +35,17 @@ const ABILITY_GUARD_MS: f64 = 260.0;
 /// How long the win / loss plays out before its card appears.
 const WIN_CARD_DELAY_MS: f64 = 1700.0;
 const LOSS_CARD_DELAY_MS: f64 = 1100.0;
-/// Sim speed while fast-forwarding a collapse.
+/// Sim speed while fast-forwarding a collapse (held / SKIP), and while nothing is moving at all.
 const FAST_FORWARD: u32 = 3;
+const QUIET_FAST_FORWARD: u32 = 5;
+/// How long an elf flashes after taking a hit.
+const ELF_FLASH_TIME: f32 = 0.45;
+/// Screens at least this much taller than wide get the fort "scout" inset while aiming.
+const TALL_RATIO: f32 = 1.25;
+/// The aim arc is always drawn at least this far along the predicted flight (well past the apex).
+const MIN_ARC_FRACTION: f32 = 0.8;
+/// Depth (towards the camera) at which aim markers are drawn so terrain never hides them.
+const MARKER_Z: f32 = 1.3;
 /// Engine fanfares are named after bowling; these are what they mean here.
 const VICTORY_STING: FanfareKind = FanfareKind::Strike;
 const DEFEAT_STING: FanfareKind = FanfareKind::Gutter;
@@ -47,16 +58,6 @@ enum Card {
     Forts,
     Complete,
 }
-
-/// Floating "+500 BONK!" text spawned from `SiegeEvent::ScorePopup`.
-struct ScorePopupFx {
-    pos: Vec2,
-    pts: u32,
-    tag: &'static str,
-    age: f32,
-}
-
-const POPUP_LIFE: f32 = 1.7;
 
 struct SnowParticle {
     pos: Vec3,
@@ -143,6 +144,11 @@ struct SkyPreset {
     aurora_tint: [f32; 3],
     /// Brightness of the moon / stars / lamp bulbs.
     stars: f32,
+    /// Colour and opacity of the soft contact shadows on this theme's snow.
+    shadow: [f32; 3],
+    shadow_alpha: f32,
+    /// Colour of the last-shot ghost trail (chosen to stand out against this theme's snow and sky).
+    ghost: [f32; 3],
 }
 
 const SKIES: [SkyPreset; 6] = [
@@ -157,6 +163,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.0,
         aurora_tint: [0.24, 0.96, 0.70],
         stars: 0.25,
+        shadow: [0.30, 0.42, 0.62],
+        shadow_alpha: 0.27,
+        ghost: [0.10, 0.30, 0.72],
     },
     // Golden afternoon.
     SkyPreset {
@@ -169,6 +178,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.0,
         aurora_tint: [1.0, 0.70, 0.40],
         stars: 0.3,
+        shadow: [0.46, 0.30, 0.30],
+        shadow_alpha: 0.52,
+        ghost: [0.16, 0.26, 0.62],
     },
     // Pink dusk.
     SkyPreset {
@@ -181,6 +193,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.12,
         aurora_tint: [1.0, 0.56, 0.80],
         stars: 0.6,
+        shadow: [0.34, 0.22, 0.46],
+        shadow_alpha: 0.27,
+        ghost: [0.72, 0.94, 1.0],
     },
     // Blue twilight.
     SkyPreset {
@@ -193,6 +208,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.22,
         aurora_tint: [0.42, 0.68, 1.0],
         stars: 0.95,
+        shadow: [0.06, 0.10, 0.26],
+        shadow_alpha: 0.58,
+        ghost: [0.72, 0.94, 1.0],
     },
     // Aurora midnight.
     SkyPreset {
@@ -205,6 +223,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.46,
         aurora_tint: [0.24, 0.98, 0.66],
         stars: 1.0,
+        shadow: [0.02, 0.08, 0.16],
+        shadow_alpha: 0.60,
+        ghost: [0.72, 0.98, 0.92],
     },
     // Blood-moon gale.
     SkyPreset {
@@ -217,6 +238,9 @@ const SKIES: [SkyPreset; 6] = [
         aurora: 0.34,
         aurora_tint: [1.0, 0.26, 0.38],
         stars: 0.9,
+        shadow: [0.14, 0.04, 0.10],
+        shadow_alpha: 0.60,
+        ghost: [0.80, 0.94, 1.0],
     },
 ];
 
@@ -283,8 +307,13 @@ struct Ui {
     sling_anchor: Element,
     sling_knob: Element,
     sling_arrow: Element,
-    pops: Dom,
-    bubbles: Dom,
+    callout: Dom,
+    pop_nodes: Vec<PopNode>,
+    bubble: Dom,
+    bubble_name: Dom,
+    bubble_text: Dom,
+    scout: Dom,
+    root: Dom,
     hint: Dom,
     gesture: Dom,
     rack: Dom,
@@ -293,6 +322,13 @@ struct Ui {
     keys: Dom,
     cards: Dom,
     mute_btn: Option<HtmlElement>,
+}
+
+/// One persistent score-popup node: moved with a transform, text only touched when it changes.
+struct PopNode {
+    root: Dom,
+    pts: Dom,
+    tag: Dom,
 }
 
 const UI_SKELETON: &str = r#"
@@ -313,7 +349,8 @@ const UI_SKELETON: &str = r#"
   <div class="siege-gauge"><i id="siege-aim-fill"></i></div>
   <div class="siege-aim-note" id="siege-aim-note"></div>
 </div>
-<div class="siege-pops" id="siege-pops" aria-hidden="true"></div>
+<div class="siege-scout" id="siege-scout" aria-hidden="true"><span>FORT VIEW</span></div>
+<div class="siege-pops" id="siege-pops" aria-hidden="true"><div class="siege-callout" id="siege-callout"></div></div>
 <div class="siege-gesture" id="siege-gesture" aria-hidden="true"></div>
 <div class="siege-hint" id="siege-hint" data-act="hint" data-on="down"></div>
 <div class="siege-dock">
@@ -364,6 +401,9 @@ struct AppState {
     bedrock_mesh: GpuMesh,
     snowcap_mesh: GpuMesh,
     iron_mesh: GpuMesh,
+    rope_mesh: GpuMesh,
+    shadow_mesh: GpuMesh,
+    marker_ring_mesh: GpuMesh,
     crack_mesh: GpuMesh,
     snowball_mesh: GpuMesh,
     bomb_mesh: GpuMesh,
@@ -406,9 +446,26 @@ struct AppState {
     fort_materials: Vec<BlockMaterial>,
     /// Per block: is this a static rock whose top is open to the sky (and so carries a snow drift)?
     rock_caps: Vec<bool>,
+    /// Per block: is this a thin frozen strand something hangs from (drawn as a rope)?
+    rope_blocks: Vec<bool>,
+
+    // Per-frame caches (layout is read once per frame, the flight is predicted once per frame)
+    vp: (f32, f32),
+    dpr: f32,
+    gl2: Option<WebGl2RenderingContext>,
+    aim_path: Vec<Vec2>,
+    aim_marker: Option<AimMarker>,
+    dive_marker: Option<(Vec2, Vec2)>,
+    /// Fort close-up inset on tall screens: its rectangle (CSS px) and overlay projection.
+    scout_rect: Option<Rect>,
+    scout_view_proj: Mat4,
+    hint_rect: Option<Rect>,
 
     // Shot bookkeeping
-    popups: Vec<ScorePopupFx>,
+    popups: PopupBoard,
+    /// The current shot hurt an elf (damage, helmet pop or KO): no "missed!" taunt for it.
+    shot_hurt: bool,
+    elf_flash: Vec<f32>,
     /// Fort footprint when the current shot was fired (for the short / long callout).
     shot_bounds: (f32, f32),
     landing: Option<(Landing, Vec2)>,
@@ -471,8 +528,13 @@ impl AppState {
             .document()
             .ok_or_else(|| "window has no document".to_string())?;
         let body = document.body().ok_or_else(|| "document has no body".to_string())?;
+        let touch = detect_touch(&window);
         // Siege-specific HUD skin: hides the shared template's generic widgets (see style.css).
-        body.set_class_name("toy-page toy-siege");
+        // Added, not assigned: the page's own classes stay.
+        let _ = body.class_list().add_1("toy-siege");
+        if touch {
+            let _ = body.class_list().add_1("siege-touch");
+        }
 
         let root = document
             .create_element("div")
@@ -509,10 +571,35 @@ impl AppState {
             let _ = reset.set_attribute("aria-label", "Retry this fort");
             let _ = reset.set_attribute("title", "Retry this fort (R)");
         }
-        // The shared speech-bubble layer is reused for elf chatter.
+        // The shared speech-bubble layer is reused for elf chatter: one persistent bubble node.
         let bubbles = by_id("hud-bubbles")?;
         let _ = bubbles.remove_attribute("hidden");
-        bubbles.set_inner_html("");
+        bubbles.set_inner_html(
+            "<div class=\"elf-bubble is-off\" id=\"siege-bubble\"><span class=\"elf-bubble-name\" id=\"siege-bubble-name\"></span><span id=\"siege-bubble-text\"></span></div>",
+        );
+        // Persistent score-popup nodes.
+        let pops_layer = by_id("siege-pops")?;
+        let mut pop_nodes = Vec::with_capacity(hud::POPUP_SLOTS);
+        for _ in 0..hud::POPUP_SLOTS {
+            let mk = |tag: &str, cls: &str| -> Result<Element, String> {
+                let el = document
+                    .create_element(tag)
+                    .map_err(|e| format!("create popup node failed: {e:?}"))?;
+                if !cls.is_empty() {
+                    let _ = el.set_attribute("class", cls);
+                }
+                Ok(el)
+            };
+            let (root, pts, tag) = (mk("div", "siege-pop is-off")?, mk("b", "")?, mk("small", "")?);
+            let _ = root.append_child(&pts);
+            let _ = root.append_child(&tag);
+            let _ = pops_layer.append_child(&root);
+            pop_nodes.push(PopNode {
+                root: Dom::new(root),
+                pts: Dom::new(pts),
+                tag: Dom::new(tag),
+            });
+        }
 
         let ui = Ui {
             fort_btn: Dom::new(fort_btn),
@@ -531,8 +618,13 @@ impl AppState {
             sling_anchor: by_id("siege-sling-anchor")?,
             sling_knob: by_id("siege-sling-knob")?,
             sling_arrow: by_id("siege-sling-arrow")?,
-            pops: Dom::new(by_id("siege-pops")?),
-            bubbles: Dom::new(bubbles),
+            callout: Dom::new(by_id("siege-callout")?),
+            pop_nodes,
+            bubble: Dom::new(by_id("siege-bubble")?),
+            bubble_name: Dom::new(by_id("siege-bubble-name")?),
+            bubble_text: Dom::new(by_id("siege-bubble-text")?),
+            scout: Dom::new(by_id("siege-scout")?),
+            root: Dom::new(root.clone()),
             hint: Dom::new(by_id("siege-hint")?),
             gesture: Dom::new(by_id("siege-gesture")?),
             rack: Dom::new(by_id("siege-rack")?),
@@ -546,6 +638,12 @@ impl AppState {
         };
 
         let renderer = Renderer::from_canvas(&canvas)?;
+        // The same context the renderer draws with, for the scissored fort inset.
+        let gl2 = canvas
+            .get_context("webgl2")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into::<WebGl2RenderingContext>().ok());
         let up = |m: engine::mesh::MeshData| renderer.upload_mesh(&m);
         let world_mesh = up(scene::build_siege_world())?;
         let fort_pad_mesh = up(scene::build_fort_pad_unit())?;
@@ -564,6 +662,9 @@ impl AppState {
         let bedrock_mesh = up(scene::build_bedrock_unit_block())?;
         let snowcap_mesh = up(scene::build_bedrock_snowcap_unit())?;
         let iron_mesh = up(scene::build_iron_unit())?;
+        let rope_mesh = up(scene::build_rope_unit())?;
+        let shadow_mesh = up(scene::build_shadow_blob())?;
+        let marker_ring_mesh = up(scene::build_marker_ring())?;
         let crack_mesh = up(scene::build_crack_overlay_unit())?;
         let snowball_mesh = up(scene::build_snowball_projectile())?;
         let bomb_mesh = up(scene::build_ornament_bomb_projectile())?;
@@ -611,7 +712,6 @@ impl AppState {
 
         let campaign = Campaign::decode_or_new(storage_get(&window, Campaign::STORAGE_KEY).as_deref());
         let prefs = Prefs::decode_or_default(storage_get(&window, Prefs::STORAGE_KEY).as_deref());
-        let touch = detect_touch(&window);
         let mut audio = SynthAudio::new();
         if prefs.muted && !audio.is_muted() {
             audio.toggle_mute();
@@ -646,6 +746,9 @@ impl AppState {
             bedrock_mesh,
             snowcap_mesh,
             iron_mesh,
+            rope_mesh,
+            shadow_mesh,
+            marker_ring_mesh,
             crack_mesh,
             snowball_mesh,
             bomb_mesh,
@@ -683,7 +786,19 @@ impl AppState {
             score_count: CountUp::new(0),
             fort_materials: Vec::new(),
             rock_caps: Vec::new(),
-            popups: Vec::new(),
+            rope_blocks: Vec::new(),
+            vp: (1.0, 1.0),
+            dpr: 1.0,
+            gl2,
+            aim_path: Vec::new(),
+            aim_marker: None,
+            dive_marker: None,
+            scout_rect: None,
+            scout_view_proj: Mat4::IDENTITY,
+            hint_rect: None,
+            popups: PopupBoard::new(),
+            shot_hurt: false,
+            elf_flash: Vec::new(),
             shot_bounds: (0.0, 0.0),
             landing: None,
             saw_first_impact: false,
@@ -713,6 +828,7 @@ impl AppState {
             fx_rng: Rng::new(2026_999),
         };
         state.sync_mute_button();
+        state.read_viewport();
         // Resume on the fort last played (if it is still unlocked).
         let start = FortId::from_index(state.prefs.last_fort)
             .filter(|f| state.campaign.is_unlocked(*f))
@@ -725,23 +841,78 @@ impl AppState {
 
     // ---- Small helpers ----------------------------------------------------------------------
 
-    fn viewport(&self) -> (f32, f32) {
-        (
+    /// Read the canvas size from layout. Called ONCE per frame (before any DOM write) so the
+    /// frame never forces a synchronous reflow; everything else uses the cached [`Self::viewport`].
+    fn read_viewport(&mut self) {
+        self.vp = (
             self.canvas.client_width().max(1) as f32,
             self.canvas.client_height().max(1) as f32,
-        )
+        );
+        self.dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0) as f32;
+    }
+
+    fn viewport(&self) -> (f32, f32) {
+        self.vp
+    }
+
+    /// Tall (portrait) screens: the fort gets its own close-up inset and the aim read-out docks
+    /// above the ammo rack.
+    fn is_tall(&self) -> bool {
+        self.vp.1 > self.vp.0 * TALL_RATIO
+    }
+
+    /// Where the fort inset goes on a tall screen (directly under the HUD).
+    fn scout_slot(&self) -> Rect {
+        let (vw, vh) = self.vp;
+        let top = self.hud_top_px() + 6.0;
+        let h = (vh * 0.27).clamp(150.0, 340.0);
+        Rect::new(8.0, top, (vw - 16.0).max(40.0), h)
+    }
+
+    /// The inset is up while the player is lining up a shot on a tall screen.
+    fn scout_wanted(&self) -> bool {
+        self.is_tall()
+            && self.card == Card::None
+            && self.sim.phase == SiegePhase::Aiming
+            && self.camera_beat() == CameraBeat::Aiming
+    }
+
+    /// Height in px of the aim read-out row docked above the rack on tall screens.
+    fn aim_row_px(&self) -> f32 {
+        if self.is_tall() { 58.0 } else { 0.0 }
+    }
+
+    /// Where the coaching-hint card sits (the app positions it, so the camera and the overlay
+    /// layout can keep clear of it without measuring the DOM). `None` while no hint is up.
+    fn hint_slot(&self) -> Option<Rect> {
+        let id = self.hints.active().filter(|_| self.card == Card::None)?;
+        let (vw, vh) = self.vp;
+        let w = (vw - 22.0).min(432.0);
+        let (title, body) = hint_text(id, self.touch, &self.sim.fort.def().loadout);
+        // 0.76rem text wrapping in `w`: about 6.6 px a character.
+        let lines = ((body.len() as f32 * 6.6) / (w - 34.0)).ceil().max(1.0) + f32::from(u8::from(!title.is_empty()));
+        let h = lines * 17.0 + 22.0;
+        let y = if self.is_tall() {
+            // Above the dock (and the aim row), where the snow is empty.
+            vh - self.dock_px() - self.aim_row_px() - 14.0 - h
+        } else {
+            self.hud_top_px() + 6.0
+        };
+        Some(Rect::new(0.5 * (vw - w), y, w, h))
     }
 
     /// Height in px of the HUD stack at the top of the screen (mirrors the CSS breakpoints:
     /// phones stack three rows, tablets two, desktops fold the stats into the top bar).
     fn hud_top_px(&self) -> f32 {
         let w = self.viewport().0;
+        // Touch devices get 40 px top-bar buttons, which pushes the stat strip down a little.
+        let touch = if self.touch { 6.0 } else { 0.0 };
         if w < 700.0 {
-            126.0
+            126.0 + touch
         } else if w < 1000.0 {
-            88.0
+            88.0 + touch
         } else {
-            80.0
+            80.0 + touch
         }
     }
 
@@ -767,9 +938,39 @@ impl AppState {
                 kind: e.kind,
                 helmet_intact: e.helmet_intact,
                 x: e.pos.x,
+                y: e.pos.y - ELF_COM_Y,
                 knocked: e.knocked,
             })
             .collect()
+    }
+
+    /// Is there a gingerbread roof over a standing elf's head right now?
+    fn scan_has_roof(&self) -> bool {
+        self.sim.blocks.iter().any(|b| {
+            !b.destroyed
+                && !b.is_shard
+                && b.material == BlockMaterial::Gingerbread
+                && b.half.x > b.half.y * 1.8
+                && self.sim.elves.iter().any(|e| {
+                    !e.knocked && (e.pos.x - b.pos.x).abs() < b.half.x && b.pos.y - b.half.y > e.pos.y + 0.3
+                })
+        })
+    }
+
+    /// Thin frozen strands that something hangs from: drawn as ropes.
+    fn scan_rope_blocks(&self) -> Vec<bool> {
+        let blocks = &self.sim.blocks;
+        let mut out = vec![false; blocks.len()];
+        for b in blocks {
+            if let Some((a, _)) = b.hung_from {
+                if let Some(anchor) = blocks.get(a) {
+                    if anchor.pinned && !anchor.is_static() && anchor.half.x <= 0.16 && anchor.half.y > anchor.half.x * 1.5 {
+                        out[a] = true;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Distinct materials standing in the fort right now, in first-seen order.
@@ -845,9 +1046,21 @@ impl AppState {
         if !self.campaign.is_unlocked(fort) {
             return;
         }
+        // A retry of the same fort keeps the aim the player had dialled in.
+        let keep_aim = (fort == self.sim.fort && self.sim.shots_fired > 0)
+            .then(|| (self.aim.angle_deg(), self.aim.power()));
         self.sim.load_fort(fort);
         self.aim = DirectAim::new();
+        if let Some((angle, power)) = keep_aim {
+            self.aim.set_aim(angle, power);
+        }
         self.aim.sync_ammo(&self.sim.ammo_left);
+        self.shot_hurt = false;
+        self.ff_key = false;
+        self.elf_flash = vec![0.0; self.sim.elves.len()];
+        self.aim_path.clear();
+        self.aim_marker = None;
+        self.dive_marker = None;
         self.pending_result = None;
         self.shown_result = None;
         self.popups.clear();
@@ -873,8 +1086,10 @@ impl AppState {
         self.elf_slump = vec![0.0; self.sim.elves.len()];
         self.action_focus = Vec2::new(self.sim.fort_center_x(), (self.sim.fort_max_y * 0.45).max(2.4));
         self.rock_caps = self.scan_rock_caps();
+        self.rope_blocks = self.scan_rope_blocks();
         self.fort_materials = self.scan_materials();
         self.chatter.set_fort_materials(&self.fort_materials);
+        self.chatter.set_fort_has_roof(self.scan_has_roof());
         self.set_card(if show_intro { Card::Intro } else { Card::None });
         self.save_prefs();
     }
@@ -979,8 +1194,8 @@ impl AppState {
         }
         match act {
             "action" => match self.sim.phase {
-                SiegePhase::InFlight => self.use_ability(),
-                SiegePhase::Settling => self.ff_latch = !self.ff_latch,
+                SiegePhase::InFlight if self.sim.ability_ready() => self.use_ability(),
+                SiegePhase::InFlight | SiegePhase::Settling => self.ff_latch = !self.ff_latch,
                 _ => {}
             },
             "hint" => {
@@ -1060,6 +1275,11 @@ impl AppState {
 
     fn after_ammo_change(&mut self, changed_to: AmmoKind) {
         self.audio.play_meter_lock(0);
+        // Any use of the rack means the player has found it: never nag about it again.
+        if !self.hints.has_seen(HintId::PickAmmo) {
+            self.hints.mark_seen(HintId::PickAmmo);
+            self.save_prefs();
+        }
         if changed_to == AmmoKind::OrnamentBomb {
             let info = self.elf_chatter_snapshot();
             if let Some(elf_id) = self.chatter.trigger_bomb_selected(&info) {
@@ -1083,7 +1303,6 @@ impl AppState {
     fn select_ammo(&mut self, kind: AmmoKind) {
         if self.sim.phase == SiegePhase::Aiming
             && matches!(self.card, Card::None | Card::Intro)
-            && kind != self.aim.ammo()
             && self.aim.select_ammo(kind, &self.sim.ammo_left)
         {
             self.after_ammo_change(kind);
@@ -1104,8 +1323,11 @@ impl AppState {
             self.settling_for = 0.0;
             self.ff_latch = false;
             self.ff_hold = false;
+            self.ff_key = false;
+            self.shot_hurt = false;
             self.action_focus = Vec2::new(self.sim.fort_center_x(), 2.8);
             self.chatter.reset_for_new_shot();
+            self.chatter.set_fort_has_roof(self.scan_has_roof());
         }
     }
 
@@ -1145,15 +1367,18 @@ impl AppState {
     }
 
     fn on_pointer_down(&mut self, ev: &PointerEvent) {
-        // Only the primary pointer aims; extra fingers are ignored.
+        // Only the primary pointer aims. A second finger (a pinch) calls the shot off: nothing
+        // fires when the first finger lifts.
         if !ev.is_primary() {
+            self.aim.cancel_drag();
+            self.ff_hold = false;
             return;
         }
-        if ev.pointer_type() == "touch" {
-            self.touch = true;
-        }
-        if ev.button() == 2 {
-            self.aim.cancel_drag();
+        // Left button / finger only: right click cancels, middle click does nothing.
+        if ev.button() != 0 {
+            if ev.button() == 2 {
+                self.aim.cancel_drag();
+            }
             return;
         }
         self.audio.unlock();
@@ -1173,6 +1398,8 @@ impl AppState {
                 let full = self.full_pull_px();
                 self.aim.begin_drag(pos, full);
                 self.post_shot_hold = 0.0;
+                // Nothing may cover the target while the player lines up the shot.
+                self.chatter.hush();
                 let _ = self.canvas.set_pointer_capture(ev.pointer_id());
             }
             SiegePhase::InFlight => self.use_ability(),
@@ -1183,13 +1410,18 @@ impl AppState {
 
     fn on_pointer_move(&mut self, ev: &PointerEvent) {
         if ev.is_primary() && self.aim.is_dragging() {
+            // Pressing the right button mid-drag arrives as a move with the button bit set.
+            if ev.pointer_type() == "mouse" && (ev.buttons() & 2 != 0 || ev.buttons() & 1 == 0) {
+                self.aim.cancel_drag();
+                return;
+            }
             self.aim
                 .drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
         }
     }
 
     fn on_pointer_up(&mut self, ev: &PointerEvent) {
-        if !ev.is_primary() {
+        if !ev.is_primary() || ev.button() != 0 {
             return;
         }
         self.ff_hold = false;
@@ -1269,8 +1501,8 @@ impl AppState {
                         let cmd = self.aim.command();
                         self.try_fire(cmd);
                     }
-                    SiegePhase::InFlight => self.use_ability(),
-                    SiegePhase::Settling => self.ff_key = true,
+                    SiegePhase::InFlight if self.sim.ability_ready() => self.use_ability(),
+                    SiegePhase::InFlight | SiegePhase::Settling => self.ff_key = true,
                     SiegePhase::Victory | SiegePhase::OutOfAmmo => {}
                 }
             }
@@ -1285,7 +1517,9 @@ impl AppState {
             }
             "q" | "Q" => self.cycle_ammo(),
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
-                if let Some(kind) = key.parse::<usize>().ok().and_then(|n| AmmoKind::from_index(n - 1)) {
+                // Number keys follow the rack as drawn (1 = first slot), whatever kinds it holds.
+                let loadout = self.sim.fort.def().loadout;
+                if let Some(kind) = key.parse::<usize>().ok().and_then(|n| hud::rack_slot_kind(&loadout, n - 1)) {
                     self.select_ammo(kind);
                 }
             }
@@ -1542,18 +1776,40 @@ impl AppState {
         }
     }
 
+    /// The part of the screen the camera may use for this beat, as margins: below the HUD (and
+    /// the hint card or the fort inset when they are up) and above the ammo dock.
     fn margins_for(&self, beat: CameraBeat) -> ViewMargins {
         let (vw, vh) = self.viewport();
-        let top = (self.hud_top_px() / vh).min(0.4);
-        // Tall screens have height to spare: lift the battlefield clear of the ammo dock rather
-        // than leaving it pressed against the bottom edge under an empty sky.
-        let bottom = if vh > vw * 1.15 { 0.27 } else { camera::GROUND_STRIP };
+        let tall = self.is_tall();
+        let mut top_px = self.hud_top_px();
+        let mut bottom_px = self.dock_px() + 14.0;
+        match beat {
+            CameraBeat::Aiming if tall => {
+                // The fort inset sits under the HUD and the aim row above the dock: the wide view
+                // gets the band between them (the snow that used to be dead space).
+                let slot = self.scout_slot();
+                top_px = slot.y + slot.h + 4.0;
+                bottom_px += self.aim_row_px();
+            }
+            CameraBeat::Impact | CameraBeat::Flight => {
+                match self.hint_slot() {
+                    // Tall screens show hints above the dock, wide ones under the HUD.
+                    Some(h) if tall => bottom_px = bottom_px.max(vh - h.y + 6.0),
+                    Some(h) => top_px = top_px.max(h.y + h.h + 6.0),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
         let mut m = ViewMargins {
             left: 0.035,
             right: 0.045,
-            top,
-            bottom,
+            top: (top_px / vh).min(0.45),
+            bottom: (bottom_px / vh).clamp(camera::GROUND_STRIP, 0.4),
         };
+        if tall && beat != CameraBeat::Aiming {
+            m.bottom = m.bottom.max(0.24);
+        }
         if beat == CameraBeat::Intro {
             // The briefing card sits on the left on wide screens and on top on tall ones.
             if vw / vh > 1.2 {
@@ -1579,13 +1835,16 @@ impl AppState {
         // While aiming keep the preview arc and the last landing marker in view.
         let mut extra: Vec<Vec2> = Vec::new();
         if beat == CameraBeat::Aiming {
-            let path = self.sim.preview_path(self.aim.command());
+            let path = &self.aim_path;
             if let Some(apex) = path.iter().copied().max_by(|a, b| a.y.total_cmp(&b.y)) {
                 extra.push(apex);
             }
             // On tall screens every metre of width is precious: do not widen for the arc's tail.
             if let Some(last) = path.last().filter(|_| vw >= vh) {
                 extra.push(*last);
+            }
+            if let Some(m) = self.aim_marker.filter(|_| vw >= vh) {
+                extra.push(m.pos);
             }
             if let Some((_, pos)) = self.landing {
                 extra.push(pos);
@@ -1616,22 +1875,30 @@ impl AppState {
         };
         self.last_time_ms = Some(now_ms);
         self.now_ms = now_ms;
+        // The only layout read of the frame, before anything is written to the DOM.
+        self.read_viewport();
 
         if self.slowmo_cooldown > 0.0 {
             self.slowmo_cooldown = (self.slowmo_cooldown - raw_dt).max(0.0);
         }
         let settling = self.sim.phase == SiegePhase::Settling;
-        let fast = settling && (self.ff_hold || self.ff_key || self.ff_latch);
+        let in_shot = settling || self.sim.phase == SiegePhase::InFlight;
+        // Nothing meaningful is moving: skip the dead air without being asked.
+        let quiet = in_shot && self.sim.is_quiet();
+        let asked = in_shot && (self.ff_key || self.ff_latch || (settling && self.ff_hold));
         if settling {
             self.settling_for += raw_dt;
         } else {
             self.settling_for = 0.0;
-            self.ff_latch = false;
         }
-        // Slow-mo for big hits, fast-forward on request; never both.
-        let (sim_dt, repeats) = if fast {
+        if !in_shot {
+            self.ff_latch = false;
+            self.ff_key = false;
+        }
+        // Slow-mo for big hits, fast-forward on request or when all is quiet; never both.
+        let (sim_dt, repeats) = if quiet || asked {
             self.slowmo_timer = 0.0;
-            (raw_dt, FAST_FORWARD)
+            (raw_dt, if quiet { QUIET_FAST_FORWARD } else { FAST_FORWARD })
         } else if self.slowmo_timer > 0.0 {
             self.slowmo_timer = (self.slowmo_timer - raw_dt).max(0.0);
             (raw_dt * 0.38, 1)
@@ -1649,7 +1916,6 @@ impl AppState {
             self.timestep.advance(sim_dt, |dt| sim.step(dt));
         }
 
-        self.tick_chatter(raw_dt);
         self.handle_first_impact();
         self.process_events();
 
@@ -1658,9 +1924,12 @@ impl AppState {
             self.post_shot_hold = if self.shot_hit_fort { 1.1 } else { 0.0 };
         }
         self.post_shot_hold = (self.post_shot_hold - raw_dt).max(0.0);
+        // After the events: a shot that has just resolved must not be heckled the same frame.
+        self.tick_chatter(raw_dt);
 
         self.tick_particles(raw_dt, fx_dt);
         self.tick_flow(raw_dt);
+        self.update_aim_prediction();
 
         // Smoothly update weighted active destruction focus
         let live_focus = self.compute_action_focus();
@@ -1679,9 +1948,42 @@ impl AppState {
         let cam_lerp = (1.0 - (-cam_speed * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam = self.cam.lerp(&desired, cam_lerp);
 
+        self.hint_rect = self.hint_slot();
         self.view_proj = self.render();
         self.sync_hud();
         self.sync_overlays();
+    }
+
+    /// Predict the current aim once per frame: the arc to draw, where it lands (at the fort's
+    /// information level) and, for an Icicle in flight, where a Dive tapped now would strike.
+    fn update_aim_prediction(&mut self) {
+        self.dive_marker = None;
+        if self.sim.phase == SiegePhase::Aiming {
+            let cmd = self.aim.command();
+            let pred = self.sim.predict_flight(cmd);
+            let keep = hud::arc_visible_points(
+                pred.points.len(),
+                self.sim.fort.def().preview_fraction,
+                MIN_ARC_FRACTION,
+            );
+            self.aim_path.clear();
+            self.aim_path.extend_from_slice(&pred.points[..keep.min(pred.points.len())]);
+            self.aim_marker = self
+                .sim
+                .predict_landing(cmd)
+                .map(|h| AimMarker::from_hint(h.point, h.spread, h.hits_fort));
+        } else {
+            self.aim_path.clear();
+            self.aim_marker = None;
+            if self.sim.phase == SiegePhase::InFlight {
+                if let (Some(d), Some(p)) = (
+                    self.sim.predict_dive_landing(),
+                    self.sim.projectiles.iter().find(|p| p.can_use_ability()),
+                ) {
+                    self.dive_marker = Some((p.pos, d.point));
+                }
+            }
+        }
     }
 
     fn tick_chatter(&mut self, raw_dt: f32) {
@@ -1700,7 +2002,7 @@ impl AppState {
                 let dist = self.sim.fort_distance();
                 let bomb_armed = self.aim.ammo() == AmmoKind::OrnamentBomb;
                 // Stay quiet while the player is mid-pull or reading a coaching hint.
-                if !self.aim.is_dragging() && self.hints.active().is_none() {
+                if !self.aim.is_dragging() && self.hints.active().is_none() && self.post_shot_hold <= 0.0 {
                     self.chatter
                         .maybe_idle_quip(&chatter_info, wind, dist, bomb_armed);
                 }
@@ -1869,6 +2171,11 @@ impl AppState {
                     if let Some(elf) = self.sim.elves.get(elf_id) {
                         self.chatter.trigger_helmet_popped(elf_id, elf.name);
                     }
+                    self.shot_hurt = true;
+                    self.shot_hit_fort = true;
+                    if let Some(f) = self.elf_flash.get_mut(elf_id) {
+                        *f = ELF_FLASH_TIME;
+                    }
                     self.flying_helmets.push(FlyingHelmet {
                         pos: Vec3::new(pos.x, pos.y + 0.12, 0.08),
                         vel: Vec3::new(
@@ -1887,8 +2194,16 @@ impl AppState {
                         1.1,
                     );
                 }
-                // Non-lethal hit feedback (sim API added in fix pass 3A; wire up flash / HUD pip here).
-                SiegeEvent::ElfHurt { .. } => {}
+                // A hit that hurt but did not knock out: the elf flashes, the HUD head shows it.
+                SiegeEvent::ElfHurt { elf_id, pos, amount, .. } => {
+                    self.shot_hurt = true;
+                    self.shot_hit_fort = true;
+                    if let Some(f) = self.elf_flash.get_mut(elf_id) {
+                        *f = ELF_FLASH_TIME;
+                    }
+                    self.audio.play_stone_clack((amount / 20.0).clamp(0.3, 0.9), false);
+                    self.spawn_sparks(pos, 6, &[[1.0, 0.96, 0.90], [1.0, 0.52, 0.42]], 0.7);
+                }
                 SiegeEvent::ElfWobbled { elf_id, .. } => {
                     if let Some(elf) = self.sim.elves.get(elf_id) {
                         if self.chatter.trigger_wobble_shout(elf_id, elf.name) {
@@ -1903,6 +2218,10 @@ impl AppState {
                     self.trigger_impact_slowmo(0.18);
                     if let Some(elf) = self.sim.elves.get(elf_id) {
                         self.chatter.trigger_hit_yelp(elf_id, elf.name);
+                    }
+                    self.shot_hurt = true;
+                    if let Some(f) = self.elf_flash.get_mut(elf_id) {
+                        *f = ELF_FLASH_TIME;
                     }
                     // KO poof: a burst of snow and a ring of stars.
                     self.spawn_puffs(pos, 9, [1.0, 1.0, 1.0], 1.5, 0.5);
@@ -1932,28 +2251,12 @@ impl AppState {
                         ttl: 0.26,
                         max_ttl: 0.26,
                     });
-                    if self.popups.len() >= 8 {
-                        self.popups.remove(0);
-                    }
-                    self.popups.push(ScorePopupFx {
-                        pos,
-                        pts: 0,
-                        tag: ammo.spec().ability_name,
-                        age: 0.0,
-                    });
+                    self.popups.add(pos, 0, ammo.spec().ability_name);
                     // Keep the trigger point on screen even if it happened far from the fort.
                     self.keep_points.push(pos);
                 }
                 SiegeEvent::ScorePopup { pos, pts, tag } => {
-                    if self.popups.len() >= 8 {
-                        self.popups.remove(0);
-                    }
-                    self.popups.push(ScorePopupFx {
-                        pos,
-                        pts,
-                        tag,
-                        age: 0.0,
-                    });
+                    self.popups.add(pos, pts, tag);
                     self.shot_hit_fort = true;
                 }
                 SiegeEvent::WindChanged { wind_x } => {
@@ -1979,8 +2282,11 @@ impl AppState {
                     });
                     self.fort_materials = self.scan_materials();
                     self.chatter.set_fort_materials(&self.fort_materials);
-                    // A shot that knocked nobody out earns a taunt from the survivors.
-                    if summary.kos == 0 && self.sim.phase == SiegePhase::Aiming {
+                    self.chatter.set_fort_has_roof(self.scan_has_roof());
+                    // Let the player read the result and line up the next shot in peace.
+                    self.chatter.quiet_for(3.5);
+                    // Only a shot that hurt nobody at all earns a taunt from the survivors.
+                    if summary.kos == 0 && !self.shot_hurt && self.sim.phase == SiegePhase::Aiming {
                         let info = self.elf_chatter_snapshot();
                         if let Some(elf_id) = self.chatter.trigger_miss_taunt(&info, false) {
                             self.audio.play_elf_giggle(voice_pitch_for(elf_id));
@@ -2133,11 +2439,13 @@ impl AppState {
         }
         self.flying_helmets.retain(|h| h.ttl > 0.0);
 
-        for p in &mut self.popups {
-            p.age += raw_dt;
-            p.pos.y += raw_dt * 0.8;
+        self.popups.tick(raw_dt);
+        if self.elf_flash.len() != self.sim.elves.len() {
+            self.elf_flash = vec![0.0; self.sim.elves.len()];
         }
-        self.popups.retain(|p| p.age < POPUP_LIFE);
+        for f in &mut self.elf_flash {
+            *f = (*f - raw_dt).max(0.0);
+        }
 
         for r in &mut self.blast_rings {
             r.ttl -= fx_dt;
@@ -2221,6 +2529,7 @@ impl AppState {
             ability_ready,
             wind_x: self.sim.current_wind_x(),
             materials: &self.fort_materials,
+            loadout: self.sim.fort.def().loadout,
             settling_for: self.settling_for,
             portrait: vh > vw * 1.2,
         };
@@ -2247,10 +2556,17 @@ impl AppState {
             .sim
             .elves
             .iter()
-            .map(|e| ElfHead {
-                kind: e.kind,
-                knocked: e.knocked,
-                helmet: e.helmet_intact,
+            .enumerate()
+            .map(|(i, e)| {
+                let c = e.condition();
+                ElfHead {
+                    kind: e.kind,
+                    knocked: c.stance == ElfStance::KnockedOut,
+                    helmet: c.helmet == Some(true),
+                    hp_frac: c.hp_frac,
+                    down: c.stance == ElfStance::Down,
+                    flash: self.elf_flash.get(i).copied().unwrap_or(0.0) > 0.0,
+                }
             })
             .collect();
         self.ui.elves.set_html(&hud::elf_heads_html(&heads));
@@ -2305,7 +2621,7 @@ impl AppState {
             ""
         };
         self.ui.aim_note.set_html(note);
-        let aim_cls = if !(aiming && playing) {
+        let aim_cls = if !(aiming && playing) || (self.post_shot_hold > 0.0 && !dragging) {
             "siege-aim is-hidden"
         } else if dragging && armed {
             "siege-aim is-armed"
@@ -2326,13 +2642,15 @@ impl AppState {
         } else {
             None
         };
-        let fast = self.ff_hold || self.ff_key || self.ff_latch;
+        let quiet = self.sim.is_quiet();
+        let fast = self.ff_key || self.ff_latch || (self.ff_hold && phase == SiegePhase::Settling) || quiet;
         let (action_html, action_cls) = match (phase, ability) {
             (SiegePhase::InFlight, Some(name)) if playing => (
                 format!("<b>{}</b><small>{}</small>", hud::esc(&name.to_uppercase()), if self.touch { "TAP" } else { "TAP / SPACE" }),
                 "siege-action is-ability",
             ),
-            (SiegePhase::Settling, _) if playing && self.settling_for > 0.8 => (
+            // SKIP is offered the moment the shot has landed, not seconds later.
+            (SiegePhase::Settling, _) | (SiegePhase::InFlight, None) if playing && (phase == SiegePhase::Settling || self.saw_first_impact) => (
                 "<b>&#9654;&#9654;</b><small>SKIP</small>".to_string(),
                 if fast { "siege-action is-ff is-on" } else { "siege-action is-ff" },
             ),
@@ -2344,11 +2662,18 @@ impl AppState {
         self.ui
             .keys
             .set_class(if aiming && playing && !dragging { "siege-keys" } else { "siege-keys is-hidden" });
+        self.ui.root.set_class(if self.is_tall() { "is-tall" } else { "" });
 
         // Coaching hint chip.
         match self.hints.active().filter(|_| playing) {
             Some(id) => {
-                let (title, body) = hint_text(id, self.touch);
+                let (title, body) = hint_text(id, self.touch, &self.sim.fort.def().loadout);
+                if let Some(r) = self.hint_rect {
+                    self.ui.hint.set_style(&format!(
+                        "left:{:.0}px;top:{:.0}px;width:{:.0}px",
+                        r.x, r.y, r.w
+                    ));
+                }
                 self.ui.hint.set_html(&format!(
                     "<b>{}</b><span>{}</span>",
                     hud::esc(&title),
@@ -2389,9 +2714,9 @@ impl AppState {
         }
     }
 
-    fn to_screen(&self, p: Vec3) -> Option<(f32, f32)> {
+    fn project(&self, m: &Mat4, p: Vec3) -> Option<(f32, f32)> {
         let (vw, vh) = self.viewport();
-        let clip = self.view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+        let clip = *m * Vec4::new(p.x, p.y, p.z, 1.0);
         if clip.w <= 0.1 {
             return None;
         }
@@ -2399,18 +2724,50 @@ impl AppState {
         Some(((ndc.x * 0.5 + 0.5) * vw, (1.0 - (ndc.y * 0.5 + 0.5)) * vh))
     }
 
-    /// World-anchored DOM: aim read-out, sling, score popups, miss callout, elf chatter.
+    fn to_screen(&self, p: Vec3) -> Option<(f32, f32)> {
+        self.project(&self.view_proj, p)
+    }
+
+    /// World-anchored DOM: aim read-out, sling, score popups, miss callout, elf chatter. Nothing
+    /// here reads layout; nodes are persistent and only their transform / text is touched.
     fn sync_overlays(&mut self) {
         let (vw, vh) = self.viewport();
         let safe_top = self.hud_top_px() + 6.0;
-        let safe_bottom = vh - self.dock_px() - 8.0;
+        let safe_bottom = vh - self.dock_px() - self.aim_row_px() - 8.0;
         let playing = self.card == Card::None;
+        let tall = self.is_tall();
+        let safe = Rect::new(6.0, safe_top, (vw - 12.0).max(1.0), (safe_bottom - safe_top).max(1.0));
+        // Things anchored on the fort are projected into the inset while it is up.
+        let scout = self.scout_rect;
+        let fort_proj = if scout.is_some() { self.scout_view_proj } else { self.view_proj };
+        let fort_bounds = scout.unwrap_or(safe);
 
-        // Aim read-out floats above the catapult.
-        if let Some((x, y)) = self.to_screen(Vec3::new(CATAPULT_PIVOT.x - 0.4, 4.6, 0.0)) {
+        match scout {
+            Some(r) => {
+                self.ui.scout.set_style(&format!(
+                    "left:{:.0}px;top:{:.0}px;width:{:.0}px;height:{:.0}px",
+                    r.x, r.y, r.w, r.h
+                ));
+                self.ui.scout.set_class("siege-scout is-on");
+            }
+            None => self.ui.scout.set_class("siege-scout"),
+        }
+
+        // Everything placed so far this frame; later elements keep clear of earlier ones.
+        let mut taken: Vec<Rect> = Vec::with_capacity(6);
+        if let Some(h) = self.hint_rect {
+            taken.push(h);
+        }
+
+        // Aim read-out: floats above the catapult on wide screens (clear of the arc's first
+        // dashes); on tall screens CSS docks it above the ammo rack instead.
+        if tall {
+            self.ui.aim.set_style("");
+        } else if let Some((x, y)) = self.to_screen(Vec3::new(CATAPULT_PIVOT.x - 1.9, 4.9, 0.0)) {
             let px = x.clamp(76.0, (vw - 76.0).max(76.0));
             let py = y.clamp(safe_top + 74.0, (safe_bottom - 30.0).max(safe_top + 74.0));
             self.ui.aim.set_style(&format!("left:{px:.0}px;top:{py:.0}px"));
+            taken.push(Rect::above(px, py, 140.0, 78.0));
         }
 
         // Slingshot pull: anchor ring where the press started, band to the finger, and an arrow
@@ -2449,83 +2806,116 @@ impl AppState {
             None => self.ui.sling.set_class("siege-sling"),
         }
 
-        // Score popups on their own layer, plus the miss callout planted at the landing spot.
-        let mut pops = String::with_capacity(256);
-        for p in &self.popups {
-            let Some((x, y)) = self.to_screen(Vec3::new(p.pos.x, p.pos.y + 0.6, 0.0)) else {
+        // Score popups: one accumulating popup per burst, each on its own persistent node, placed
+        // clear of the hint card and of each other.
+        let mut used = [false; hud::POPUP_SLOTS];
+        let pops: Vec<hud::Popup> = self.popups.popups().to_vec();
+        for p in &pops {
+            let Some((x, y)) = self.project(&fort_proj, Vec3::new(p.pos.x, p.pos.y + 0.6, 0.0)) else {
                 continue;
             };
-            let px = x.clamp(64.0, (vw - 64.0).max(64.0));
-            let py = y.clamp(safe_top + 30.0, (safe_bottom - 10.0).max(safe_top + 30.0));
-            let life = p.age / POPUP_LIFE;
-            let alpha = ((1.0 - life) / 0.3).clamp(0.0, 1.0);
-            // Pop in with a little overshoot.
-            let grow = (p.age / 0.16).clamp(0.0, 1.0);
-            let scale = 0.5 + 0.62 * grow - 0.12 * ((p.age - 0.16) / 0.12).clamp(0.0, 1.0);
-            let big = p.pts >= 1000 || p.tag.contains("COMBO") || p.tag.contains("CHAIN");
-            let tone = if p.pts == 0 {
-                "tone-ability"
+            let big = p.pts > 0 && p.is_combo();
+            let (w, h) = if p.pts == 0 {
+                (110.0, 30.0)
             } else if big {
-                "tone-big"
+                (190.0, 66.0)
             } else {
-                "tone-ko"
+                (140.0, 52.0)
             };
-            let points = if p.pts > 0 {
-                format!("<b>+{}</b>", hud::fmt_num(p.pts))
+            let Some(r) = hud::place_clear(Rect::above(x, y, w, h), &taken, fort_bounds) else {
+                continue;
+            };
+            taken.push(r);
+            let Some(node) = self.ui.pop_nodes.get_mut(p.slot) else {
+                continue;
+            };
+            used[p.slot] = true;
+            let (cx, bottom) = r.bottom_centre();
+            let tone = if p.pts == 0 {
+                "siege-pop tone-ability"
+            } else if big {
+                "siege-pop tone-big"
+            } else {
+                "siege-pop tone-ko"
+            };
+            node.root.set_class(tone);
+            node.pts.set_html(&if p.pts > 0 {
+                format!("+{}", hud::fmt_num(p.pts))
             } else {
                 String::new()
-            };
-            pops.push_str(&format!(
-                "<div class=\"siege-pop {tone}\" style=\"left:{px:.0}px;top:{py:.0}px;opacity:{alpha:.2};transform:translate(-50%,-100%) scale({scale:.2})\">{points}<small>{}</small></div>",
-                hud::esc(p.tag)
+            });
+            node.tag.set_html(&hud::esc(&p.label()));
+            node.root.set_style(&format!(
+                "opacity:{:.2};transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%) scale({:.2})",
+                p.alpha(),
+                p.scale()
             ));
         }
-        if let (Some((landing, pos)), true) = (self.landing, playing && self.sim.phase == SiegePhase::Aiming) {
-            if let Some((x, y)) = self.to_screen(Vec3::new(pos.x, 1.9, 0.0)) {
-                let px = x.clamp(70.0, (vw - 70.0).max(70.0));
-                let py = y.clamp(safe_top + 26.0, (safe_bottom - 6.0).max(safe_top + 26.0));
-                let cls = match landing {
-                    Landing::Short(_) => "is-short",
-                    _ => "is-long",
-                };
-                pops.push_str(&format!(
-                    "<div class=\"siege-callout {cls}\" style=\"left:{px:.0}px;top:{py:.0}px\">{}</div>",
-                    hud::esc(&landing.label())
-                ));
+        for (slot, node) in self.ui.pop_nodes.iter_mut().enumerate() {
+            if !used[slot] {
+                node.root.set_class("siege-pop is-off");
             }
         }
-        self.ui.pops.set_html(&pops);
 
-        // Elf chatter, clamped clear of the HUD and the ammo dock.
-        let mut html = String::with_capacity(256);
-        if playing {
-            let half = (vw * 0.44).min(150.0);
-            for (slot_idx, b) in self.chatter.bubbles().iter().enumerate() {
-                let Some(elf) = self.sim.elves.get(b.elf_id) else {
-                    continue;
-                };
-                let head = elf.head_world_pos();
-                let Some((x, y)) = self.to_screen(Vec3::new(head.x, head.y + 0.34, 0.0)) else {
-                    continue;
-                };
-                let px = x.clamp(half + 6.0, (vw - half - 6.0).max(half + 6.0));
-                let py = (y - 10.0 - (slot_idx as f32) * 40.0)
-                    .clamp(safe_top + 44.0, (safe_bottom - 8.0).max(safe_top + 44.0));
-                let tone_cls = match b.tone {
-                    BubbleTone::Quip => "tone-quip",
-                    BubbleTone::Panic => "tone-panic",
-                    BubbleTone::Hit => "tone-hit",
-                    BubbleTone::Taunt => "tone-taunt",
-                    BubbleTone::Captain => "tone-captain",
-                };
-                html.push_str(&format!(
-                    "<div class=\"elf-bubble {tone_cls}\" style=\"left:{px:.0}px;top:{py:.0}px;\"><span class=\"elf-bubble-name\">{}:</span>{}</div>",
-                    hud::esc(b.speaker),
-                    hud::esc(b.text)
+        // Miss callout planted at the landing spot.
+        let callout = match (self.landing, playing && self.sim.phase == SiegePhase::Aiming) {
+            (Some((landing, pos)), true) => self
+                .to_screen(Vec3::new(pos.x, 1.9, 0.0))
+                .and_then(|(x, y)| hud::place_clear(Rect::above(x, y, 132.0, 34.0), &taken, safe))
+                .map(|r| (landing, r)),
+            _ => None,
+        };
+        match callout {
+            Some((landing, r)) => {
+                taken.push(r);
+                let (cx, bottom) = r.bottom_centre();
+                self.ui.callout.set_html(&hud::esc(&landing.label()));
+                self.ui.callout.set_class(match landing {
+                    Landing::Short(_) => "siege-callout is-on is-short",
+                    _ => "siege-callout is-on is-long",
+                });
+                self.ui.callout.set_style(&format!(
+                    "transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%)"
                 ));
             }
+            None => self.ui.callout.set_class("siege-callout"),
         }
-        self.ui.bubbles.set_html(&html);
+
+        // Elf chatter: at most one bubble, never while the player is pulling back, never on top
+        // of the hint card, a popup or the aim read-out (it is dropped if there is no clear spot).
+        let bubble = self
+            .chatter
+            .bubbles()
+            .last()
+            .filter(|_| playing && !self.aim.is_dragging())
+            .and_then(|b| {
+                let elf = self.sim.elves.get(b.elf_id)?;
+                let head = elf.head_world_pos();
+                let (x, y) = self.project(&fort_proj, Vec3::new(head.x, head.y + 0.34, 0.0))?;
+                let max_w = (vw * 0.8).min(if scout.is_some() { 230.0 } else { 280.0 });
+                let (w, h) = hud::bubble_size(b.speaker.len() + 2 + b.text.len(), max_w);
+                let r = hud::place_clear(Rect::above(x, y - 10.0, w, h), &taken, fort_bounds)?;
+                Some((b.speaker, b.text, b.tone, r, max_w))
+            });
+        match bubble {
+            Some((speaker, text, tone, r, max_w)) => {
+                let tone_cls = match tone {
+                    BubbleTone::Quip => "elf-bubble tone-quip",
+                    BubbleTone::Panic => "elf-bubble tone-panic",
+                    BubbleTone::Hit => "elf-bubble tone-hit",
+                    BubbleTone::Taunt => "elf-bubble tone-taunt",
+                    BubbleTone::Captain => "elf-bubble tone-captain",
+                };
+                let (cx, bottom) = r.bottom_centre();
+                self.ui.bubble_name.set_html(&format!("{}:", hud::esc(speaker)));
+                self.ui.bubble_text.set_html(&hud::esc(text));
+                self.ui.bubble.set_class(tone_cls);
+                self.ui.bubble.set_style(&format!(
+                    "max-width:{max_w:.0}px;transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%)"
+                ));
+            }
+            None => self.ui.bubble.set_class("elf-bubble is-off"),
+        }
     }
 
     // ---- Rendering --------------------------------------------------------------------------
@@ -2559,9 +2949,8 @@ impl AppState {
     }
 
     fn render(&mut self) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
+        let (css_w, css_h) = self.vp;
+        let dpr = self.dpr;
         let target_w = (css_w * dpr).round() as u32;
         let target_h = (css_h * dpr).round() as u32;
         if self.canvas.width() != target_w || self.canvas.height() != target_h {
@@ -2570,7 +2959,6 @@ impl AppState {
         }
 
         let t = self.sim.elapsed;
-        let wind_x = self.sim.current_wind_x();
         let dist = self.cam.distance().max(1.0);
         let shake_amp = self.cam_shake * (dist / 16.0).clamp(1.0, 4.0);
         let shake = if self.cam_shake > 0.002 {
@@ -2626,6 +3014,93 @@ impl AppState {
 
         self.renderer
             .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, fog_cam);
+        self.draw_scene(dist);
+
+        // Tall screens: a second, scissored pass draws a close-up of the fort into an inset under
+        // the HUD, so the target is readable while the wide view shows the whole throw.
+        self.scout_rect = None;
+        if self.scout_wanted() {
+            let r = self.scout_slot();
+            let (lo, hi) = self.scene_bounds();
+            let pose = camera::scout_pose(r.w / r.h.max(1.0), lo, hi, &[]);
+            let d2 = pose.distance().max(1.0);
+            let proj2 = glam::camera::rh::proj::opengl::perspective(
+                pose.fov_y_deg.to_radians(),
+                r.w / r.h.max(1.0),
+                (d2 * 0.02).clamp(0.1, 2.0),
+                d2 + 320.0,
+            );
+            let view2 = glam::camera::rh::view::look_at_mat4(pose.pos, pose.target, Vec3::Y);
+            let vp2 = camera::ndc_subrect(css_w, css_h, r.x, r.y, r.w, r.h) * proj2 * view2;
+            if let Some(gl) = &self.gl2 {
+                gl.enable(WebGl2RenderingContext::SCISSOR_TEST);
+                gl.scissor(
+                    (r.x * dpr).round() as i32,
+                    ((css_h - r.y - r.h) * dpr).round() as i32,
+                    (r.w * dpr).round() as i32,
+                    (r.h * dpr).round() as i32,
+                );
+                // The clear inside `begin_frame_env` is confined to the scissor box.
+                self.renderer
+                    .begin_frame_env(target_w as i32, target_h as i32, &env, vp2, pose.pos);
+                self.draw_scene(d2);
+                gl.disable(WebGl2RenderingContext::SCISSOR_TEST);
+                self.scout_rect = Some(r);
+                self.scout_view_proj = vp2;
+            }
+        }
+
+        view_proj
+    }
+
+    /// Soft contact shadow: a translucent blob on the snow under (and, with the sun low, a little
+    /// beside) something at `pos`, fading with its height. Tinted per theme.
+    fn blob_shadow(&self, sky: &SkyPreset, pos: Vec3, rx: f32, rz: f32, strength: f32) {
+        let l = Vec3::from_array(sky.light_dir).normalize();
+        let ly = l.y.max(0.45);
+        let h = pos.y.max(0.0);
+        if h > 9.0 {
+            return;
+        }
+        let fade = (1.0 - h / 9.0).clamp(0.0, 1.0);
+        let spread = 1.0 + h * 0.10;
+        let alpha = sky.shadow_alpha * strength * fade * fade;
+        let at = Vec3::new(pos.x - l.x / ly * h * 0.6, 0.064, pos.z - l.z / ly * h * 0.6);
+        // Two discs (wide + faint, tight + darker) read as a soft-edged shadow.
+        for (k, a) in [(1.25_f32, 0.45_f32), (0.82, 0.60)] {
+            let m = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(rx * spread * k, 1.0, rz * spread * k));
+            self.renderer
+                .draw_translucent(&self.shadow_mesh, m, sky.shadow, 1.0, alpha * a);
+        }
+    }
+
+    /// A bright marker with a dark rim at a gameplay-plane point, drawn in front of the scenery.
+    fn draw_marker_ring(&self, at: Vec2, radius: f32, tint: [f32; 3], alpha: f32) {
+        let m = |r: f32, z: f32| {
+            Mat4::from_translation(Vec3::new(at.x, at.y, z)) * Mat4::from_scale(Vec3::new(r, r, 1.0))
+        };
+        self.renderer
+            .draw_translucent(&self.marker_ring_mesh, m(radius * 1.18, MARKER_Z - 0.02), [0.02, 0.04, 0.10], 1.0, alpha * 0.75);
+        self.renderer
+            .draw_translucent(&self.marker_ring_mesh, m(radius, MARKER_Z), tint, 1.0, alpha);
+    }
+
+    /// A dark-rimmed dot (ghost trail, dive guide).
+    fn draw_marker_dot(&self, at: Vec2, scale: f32, tint: [f32; 3], alpha: f32) {
+        let m = |s: f32, z: f32| Mat4::from_translation(Vec3::new(at.x, at.y, z)) * Mat4::from_scale(Vec3::splat(s));
+        self.renderer
+            .draw_translucent(&self.guides.ghost_dot, m(scale * 1.55, MARKER_Z - 0.2), [0.02, 0.04, 0.10], 1.0, alpha * 0.7);
+        self.renderer
+            .draw_translucent(&self.guides.ghost_dot, m(scale, MARKER_Z), tint, 1.0, alpha);
+    }
+
+    /// Draw the whole scene with the frame's current view-projection (`dist` = camera distance,
+    /// used to keep guides readable from far away).
+    fn draw_scene(&self, dist: f32) {
+        let t = self.sim.elapsed;
+        let wind_x = self.sim.current_wind_x();
+        let fort_cx = self.sim.fort_center_x();
+        let sky = &SKIES[self.sim.fort.index() % SKIES.len()];
 
         // World, dynamic fort pad, lights, and (at night) the aurora
         self.renderer
@@ -2667,7 +3142,7 @@ impl AppState {
         // Diegetic 3D wind pennant pole beside the catapult
         let pole_pos = Vec3::new(CATAPULT_PIVOT.x - 1.65, 0.0, -1.1);
         let pole_m = Mat4::from_translation(pole_pos);
-        self.renderer.draw_shadow(&self.wind_pole, pole_m, 0.0);
+        self.blob_shadow(sky, pole_pos, 0.22, 0.22, 0.8);
         self.renderer
             .draw_mesh(&self.wind_pole, pole_m, [1.0, 1.0, 1.0], 0.22, 0.0);
 
@@ -2692,7 +3167,7 @@ impl AppState {
 
         // Catapult chassis + tension-animated throwing arm
         let cat_base_m = Mat4::from_translation(Vec3::new(CATAPULT_PIVOT.x, 0.0, 0.0));
-        self.renderer.draw_shadow(&self.catapult_base, cat_base_m, 0.0);
+        self.blob_shadow(sky, Vec3::new(CATAPULT_PIVOT.x, 0.0, 0.0), 1.9, 1.15, 1.0);
         self.renderer
             .draw_mesh(&self.catapult_base, cat_base_m, [1.0, 1.0, 1.0], 0.22, 0.0);
 
@@ -2707,7 +3182,6 @@ impl AppState {
         };
         let arm_m = Mat4::from_translation(Vec3::new(CATAPULT_PIVOT.x, CATAPULT_PIVOT.y, 0.0))
             * Mat4::from_rotation_z(arm_angle);
-        self.renderer.draw_shadow(&self.catapult_arm, arm_m, 0.0);
         self.renderer
             .draw_mesh(&self.catapult_arm, arm_m, [1.0, 1.0, 1.0], 0.25, 0.0);
 
@@ -2724,6 +3198,27 @@ impl AppState {
         // Fort blocks
         for (bi, b) in self.sim.blocks.iter().enumerate() {
             if b.destroyed {
+                continue;
+            }
+            let is_rope = self.rope_blocks.get(bi).copied().unwrap_or(false);
+            if is_rope {
+                // A frozen rope: thin, round-ish, visibly tied to the ceiling above and to the
+                // weight below (the weight's own knot is drawn with the weight).
+                let rm = Mat4::from_translation(Vec3::new(b.pos.x, b.pos.y, 0.0))
+                    * Mat4::from_rotation_z(b.angle)
+                    * Mat4::from_scale(Vec3::new(0.13, b.half.y * 2.0 + 0.10, 0.13));
+                let dmg = b.damage_ratio();
+                self.renderer.draw_mesh(
+                    &self.rope_mesh,
+                    rm,
+                    [1.0 - dmg * 0.3, 1.0 - dmg * 0.35, 1.0 - dmg * 0.35],
+                    0.25,
+                    0.10,
+                );
+                let knot = Mat4::from_translation(Vec3::new(b.pos.x, b.pos.y + b.half.y, 0.0))
+                    * Mat4::from_scale(Vec3::new(0.26, 0.12, 0.26));
+                self.renderer
+                    .draw_mesh(&self.iron_mesh, knot, [1.0, 1.0, 1.0], 0.55, 0.0);
                 continue;
             }
             let (mesh, spec, base_emissive, depth) = self.block_visual(b.material, b.half.x);
@@ -2752,39 +3247,50 @@ impl AppState {
             } else {
                 tint
             };
-            self.renderer.draw_shadow(mesh, m, 0.0);
+            // Only loose pieces near the snow cast a contact shadow (terrain and high blocks
+            // would just stack into dark slabs).
+            let bottom = b.pos.y - b.half.x.min(b.half.y);
+            if !b.is_static() && bottom < 1.4 {
+                let r = b.half.x.max(b.half.y).min(1.6);
+                self.blob_shadow(sky, Vec3::new(b.pos.x, bottom.max(0.0), 0.0), r + 0.1, depth * 0.42 + 0.1, 0.55);
+            }
             self.renderer.draw_mesh(mesh, m, tint, spec, emissive);
 
             let frame = Mat4::from_translation(Vec3::new(b.pos.x, b.pos.y, 0.0)) * Mat4::from_rotation_z(b.angle);
             if b.is_static() {
-                // Snow drift on rock that is open to the sky: the "this is terrain" tell.
+                // Snow on rock that is open to the sky: the "this is terrain" tell. The sheet lies
+                // AT the physics surface (elves and kegs stand on it, not in it); the drift is
+                // banked along the back edge and a lip droops over the front face.
                 if self.rock_caps.get(bi).copied().unwrap_or(false) {
-                    let cap_h = (b.half.x * 0.5).clamp(0.16, 0.34);
                     let cm = frame
                         * Mat4::from_translation(Vec3::new(0.0, b.half.y, 0.0))
-                        * Mat4::from_scale(Vec3::new(b.half.x * 2.0, cap_h, depth));
+                        * Mat4::from_scale(Vec3::new(b.half.x * 2.0, 1.0, depth));
                     self.renderer
                         .draw_mesh(&self.snowcap_mesh, cm, [1.0, 1.0, 1.0], 0.20, 0.06);
                 }
             } else if b.pinned {
                 match b.hung_from.and_then(|(a, _)| self.sim.blocks.get(a)).filter(|a| !a.destroyed) {
-                    // Hung: an iron chain from the anchor down to a ring on the weight.
+                    // Hung: a knot on top of the weight, right where its rope meets it, plus a
+                    // short strand up to the anchor when the anchor is not itself drawn as a rope.
                     Some(anchor) => {
-                        let from = Vec2::new(anchor.pos.x, anchor.pos.y);
-                        let to = b.pos + Vec2::new(-b.angle.sin(), b.angle.cos()) * b.half.y;
-                        let d = from - to;
-                        let len = d.length();
-                        if len > 0.05 {
-                            let mid = (from + to) * 0.5;
-                            let cm = Mat4::from_translation(Vec3::new(mid.x, mid.y, depth * 0.5 + 0.04))
-                                * Mat4::from_rotation_z(d.y.atan2(d.x))
-                                * Mat4::from_scale(Vec3::new(len, 0.07, 0.07));
-                            self.renderer
-                                .draw_mesh(&self.iron_mesh, cm, [1.0, 1.0, 1.0], 0.55, 0.0);
+                        let top = b.pos + Vec2::new(-b.angle.sin(), b.angle.cos()) * b.half.y;
+                        let anchor_is_rope = b
+                            .hung_from
+                            .and_then(|(a, _)| self.rope_blocks.get(a).copied())
+                            .unwrap_or(false);
+                        if !anchor_is_rope {
+                            let from = Vec2::new(top.x, anchor.pos.y - anchor.half.y);
+                            let len = (from.y - top.y).max(0.0);
+                            if len > 0.03 {
+                                let cm = Mat4::from_translation(Vec3::new(top.x, top.y + 0.5 * len, 0.0))
+                                    * Mat4::from_scale(Vec3::new(0.10, len, 0.10));
+                                self.renderer
+                                    .draw_mesh(&self.rope_mesh, cm, [1.0, 1.0, 1.0], 0.25, 0.10);
+                            }
                         }
-                        let ring = frame
-                            * Mat4::from_translation(Vec3::new(0.0, b.half.y, depth * 0.5 + 0.04))
-                            * Mat4::from_scale(Vec3::new(0.24, 0.12, 0.10));
+                        let ring = Mat4::from_translation(Vec3::new(top.x, top.y + 0.03, 0.0))
+                            * Mat4::from_rotation_z(b.angle)
+                            * Mat4::from_scale(Vec3::new(0.30, 0.12, 0.30));
                         self.renderer
                             .draw_mesh(&self.iron_mesh, ring, [1.0, 1.0, 1.0], 0.55, 0.0);
                     }
@@ -2844,9 +3350,20 @@ impl AppState {
             let m = Mat4::from_translation(Vec3::new(elf.pos.x, elf.pos.y + bob - drop, 0.0))
                 * Mat4::from_rotation_z(elf.angle + sway + flop)
                 * Mat4::from_translation(Vec3::new(0.0, -ELF_COM_Y, 0.0));
-            self.renderer.draw_shadow(mesh, m, 0.0);
-            self.renderer
-                .draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.16, 0.0);
+            let feet_y = elf.pos.y - ELF_COM_Y;
+            if feet_y < 2.5 {
+                self.blob_shadow(sky, Vec3::new(elf.pos.x, feet_y.max(0.0), 0.0), 0.30, 0.26, 0.9);
+            }
+            // A hit that hurt flashes the elf white-hot for a moment.
+            let flash = (self.elf_flash.get(i).copied().unwrap_or(0.0) / ELF_FLASH_TIME).clamp(0.0, 1.0);
+            let blink = if flash > 0.0 { flash * (0.55 + 0.45 * (t * 46.0).sin().abs()) } else { 0.0 };
+            self.renderer.draw_mesh(
+                mesh,
+                m,
+                [1.0 + 2.2 * blink, 1.0 + 1.2 * blink, 1.0 + 1.2 * blink],
+                0.16,
+                0.85 * blink,
+            );
 
             if elf.helmet_intact {
                 let hm = m * Mat4::from_translation(Vec3::new(0.0, 0.63, 0.0));
@@ -2876,7 +3393,7 @@ impl AppState {
             let hm = Mat4::from_translation(h.pos)
                 * Mat4::from_rotation_z(h.rot_z)
                 * Mat4::from_rotation_x(h.rot_z * 0.5);
-            self.renderer.draw_shadow(&self.helmet_mesh, hm, 0.0);
+            self.blob_shadow(sky, h.pos, 0.2, 0.2, 0.6);
             self.renderer
                 .draw_mesh(&self.helmet_mesh, hm, [1.0, 1.0, 1.0], 0.76, 0.18);
         }
@@ -2897,7 +3414,8 @@ impl AppState {
             let m = Mat4::from_translation(Vec3::new(proj.pos.x, proj.pos.y, 0.0))
                 * Mat4::from_rotation_z(rot)
                 * Mat4::from_scale(Vec3::splat(scale));
-            self.renderer.draw_shadow(mesh, m, 0.0);
+            // The ball's shadow on the snow is a real aiming cue: it shows how far along it is.
+            self.blob_shadow(sky, Vec3::new(proj.pos.x, 0.0, 0.0), proj.radius * 1.5, proj.radius * 1.3, 1.1);
             self.renderer
                 .draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.45, emissive);
         }
@@ -2905,7 +3423,7 @@ impl AppState {
         // Landing marker for a miss: flag + pulsing ring where it came down.
         if let (Some((_, pos)), SiegePhase::Aiming) = (self.landing, self.sim.phase) {
             let fm = Mat4::from_translation(Vec3::new(pos.x, 0.0, 0.0));
-            self.renderer.draw_shadow(&self.flag_mesh, fm, 0.0);
+            self.blob_shadow(sky, Vec3::new(pos.x, 0.0, 0.0), 0.3, 0.3, 0.8);
             self.renderer
                 .draw_mesh(&self.flag_mesh, fm, [1.0, 1.0, 1.0], 0.2, 0.55);
             let pulse_r = 0.8 + 0.25 * (t * 3.2).sin().abs();
@@ -2915,37 +3433,39 @@ impl AppState {
                 .draw_mesh(&self.ground_ring_mesh, rm, [1.0, 1.0, 1.0], 0.0, 0.9);
         }
 
-        // Aim guide: wind-aware preview from the sim's own integrator + the real path of the last shot.
-        if self.sim.phase == SiegePhase::Aiming && self.card == Card::None {
-            // Ghost trail: the path the previous shot actually flew, in front of the fort so it
-            // stays readable, with a marker where it first touched down.
+        // While an Icicle flies: a dotted drop line and a ring where a Dive tapped NOW would strike.
+        if let Some((from, to)) = self.dive_marker.filter(|_| self.card == Card::None) {
+            let pulse = 0.85 + 0.15 * (t * 9.0).sin();
+            let d = to - from;
+            let n = ((d.length() / 0.9).ceil() as usize).clamp(2, 14);
+            for i in 1..n {
+                let p = from + d * (i as f32 / n as f32);
+                self.draw_marker_dot(p, 1.3, [0.60, 0.92, 1.0], 0.55);
+            }
+            self.draw_marker_ring(to, 0.42 * pulse, [0.55, 0.95, 1.0], 0.95);
+        }
+
+        // Aim guide: wind-aware preview from the sim's own integrator + the real path of the last
+        // shot. Hidden during the post-shot close-up so the arc never cuts across the fort view.
+        let guides_on = self.sim.phase == SiegePhase::Aiming
+            && self.card == Card::None
+            && (self.post_shot_hold <= 0.0 || self.aim.is_dragging());
+        if guides_on {
+            // Ghost trail: the path the previous shot actually flew, dark-rimmed so it reads on
+            // pale snow and night skies alike, with a marker where it first touched down.
             let path_len = self.sim.last_flight_path.len().max(1) as f32;
             for (i, pt) in self.sim.last_flight_path.iter().enumerate().skip(2).step_by(2) {
                 let frac = i as f32 / path_len;
-                let s = 1.55 + 0.25 * frac;
-                let dm = Mat4::from_translation(Vec3::new(pt.x, pt.y, 0.72)) * Mat4::from_scale(Vec3::splat(s));
-                self.renderer.draw_translucent(
-                    &self.guides.ghost_dot,
-                    dm,
-                    [0.80, 0.93, 1.0],
-                    0.95,
-                    0.38 + 0.32 * frac,
-                );
+                self.draw_marker_dot(*pt, 1.25 + 0.25 * frac, sky.ghost, 0.55 + 0.35 * frac);
             }
             if let (Some(hit), false) = (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty()) {
-                let dm = Mat4::from_translation(Vec3::new(hit.x, hit.y, 0.74))
-                    * Mat4::from_scale(Vec3::splat(3.4));
-                self.renderer.draw_translucent(
-                    &self.guides.ghost_dot,
-                    dm,
-                    [1.0, 0.84, 0.40],
-                    0.95,
-                    0.80,
-                );
+                // "Last shot hit here": a gold X-in-a-ring.
+                self.draw_marker_ring(hit, 0.34, [1.0, 0.80, 0.30], 0.95);
+                self.draw_marker_dot(hit, 2.2, [1.0, 0.86, 0.40], 0.95);
             }
 
             let cmd = self.aim.command();
-            let path = self.sim.preview_path(cmd);
+            let path = &self.aim_path;
             // Decimate the 40 Hz path into dashes.
             let mut pts: Vec<Vec3> = path
                 .iter()
@@ -2961,7 +3481,8 @@ impl AppState {
             // Heat ramp communicating power on the arc: frosty cyan -> gold -> fiery orange.
             // Greyed out while a drag is inside the dead-zone (release = cancel).
             let p = cmd.power.clamp(0.0, 1.0);
-            let tint = if self.aim.is_dragging() && !self.aim.drag_armed() {
+            let cancelling = self.aim.is_dragging() && !self.aim.drag_armed();
+            let tint = if cancelling {
                 [0.6, 0.66, 0.74]
             } else if p < 0.5 {
                 let k = p * 2.0;
@@ -2970,10 +3491,11 @@ impl AppState {
                 let k = (p - 0.5) * 2.0;
                 [1.0, 0.86 - 0.62 * k, 0.16 - 0.08 * k]
             };
-            // A partial preview (later forts) fades out instead of ending in an arrowhead.
+            // A partial preview (later forts) fades out over its last stretch instead of ending
+            // in an arrowhead; the landing marker below says where it comes down.
             let partial = self.sim.fort.def().preview_fraction < 0.999;
             // Keep the guide readable when the camera is far away (portrait phones).
-            let far = (dist / 26.0).clamp(1.0, 3.0);
+            let far = (dist / 26.0).clamp(1.0, 2.3);
 
             if pts.len() >= 2 {
                 let seg_total = (pts.len() - 1) as f32;
@@ -2994,8 +3516,9 @@ impl AppState {
                     let m = Mat4::from_translation(mid)
                         * Mat4::from_rotation_z(ang)
                         * Mat4::from_scale(Vec3::new(len * 0.66, taper, taper));
+                    // Solid for the first three quarters, fading only over the final stretch.
                     let alpha = if partial {
-                        (1.0 - frac.powf(1.6)).clamp(0.0, 1.0)
+                        ((1.0 - frac) / 0.25).clamp(0.0, 1.0)
                     } else {
                         1.0
                     };
@@ -3031,6 +3554,56 @@ impl AppState {
                         .draw_mesh(&self.guides.tip_outer, tip_m, [1.0, 1.0, 1.0], 0.05, 0.55);
                     self.renderer
                         .draw_mesh(&self.guides.tip_inner, tip_m, tint, 0.12, 0.98);
+                }
+            }
+
+            // Where this aim comes down. Exact forts get a ring on the very spot; forts that
+            // only give a rough range get an "about here" bar on the snow under it.
+            if let Some(mk) = self.aim_marker.filter(|_| !cancelling) {
+                let pulse = 0.88 + 0.12 * (t * 5.0).sin();
+                let col = if mk.on_fort { [1.0, 0.84, 0.30] } else { [0.50, 0.92, 1.0] };
+                if mk.half_width <= 0.0 {
+                    self.draw_marker_ring(mk.pos, 0.40 * pulse * far.min(1.8), col, 0.95);
+                } else {
+                    let (x0, x1) = mk.span();
+                    let w = (x1 - x0).max(0.2);
+                    // A faint column of light over the bar ties it to the structure above it.
+                    let col_h = (mk.pos.y + 1.2).clamp(2.0, 14.0);
+                    let column = Mat4::from_translation(Vec3::new(0.5 * (x0 + x1), 0.5 * col_h, MARKER_Z - 0.05))
+                        * Mat4::from_scale(Vec3::new(w, col_h, 0.02));
+                    self.renderer.draw_translucent(
+                        &self.iron_mesh,
+                        column,
+                        [col[0] * 5.0, col[1] * 4.2, col[2] * 3.6],
+                        1.0,
+                        0.13 + 0.05 * pulse,
+                    );
+                    let thick = 0.16 * far.min(2.2);
+                    let bar = |z: f32, grow: f32| {
+                        Mat4::from_translation(Vec3::new(0.5 * (x0 + x1), 0.16, z))
+                            * Mat4::from_scale(Vec3::new(w + grow, thick + grow, 0.08))
+                    };
+                    self.renderer
+                        .draw_mesh(&self.iron_mesh, bar(MARKER_Z - 0.03, 0.12), [0.2, 0.2, 0.3], 0.0, 0.6);
+                    self.renderer.draw_mesh(
+                        &self.iron_mesh,
+                        bar(MARKER_Z, 0.0),
+                        [col[0] * 5.0, col[1] * 4.2, col[2] * 3.6],
+                        0.0,
+                        1.0,
+                    );
+                    // End posts and a centre chevron so it reads as a range bracket.
+                    for (x, hgt) in [(x0, 0.55_f32), (x1, 0.55), (mk.pos.x, 0.34)] {
+                        let post = Mat4::from_translation(Vec3::new(x, 0.16 + 0.5 * hgt * pulse, MARKER_Z))
+                            * Mat4::from_scale(Vec3::new(0.09 * far.min(2.2), hgt * pulse, 0.08));
+                        self.renderer.draw_mesh(
+                            &self.iron_mesh,
+                            post,
+                            [col[0] * 5.0, col[1] * 4.2, col[2] * 3.6],
+                            0.0,
+                            1.0,
+                        );
+                    }
                 }
             }
         }
@@ -3076,8 +3649,6 @@ impl AppState {
             self.renderer
                 .draw_translucent(&self.puff_mesh, m, p.color, 0.85, p.alpha * (1.0 - life).powf(1.3));
         }
-
-        view_proj
     }
 }
 
