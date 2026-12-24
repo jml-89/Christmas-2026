@@ -5,4 +5,4 @@ tagline = "A blizzard blew the star off the great tree — and only the elves ca
 badge = "WebGL2 • One-Button Balance Physics"
 accent = "#5fe08a"
 controls_hint = "Tap or Space: Drop an elf • 1-4 Switch Tree • R Restart"
-order = 6
+order = 8

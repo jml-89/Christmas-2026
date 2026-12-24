@@ -28,7 +28,20 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Loop:** Non-linear procedural alpine sky spanning Valley, Cloud Deck, High Sky, Aurora, and limitless Starlight bands. Vertical ladders, split highways, cathedral sky arches, diamonds, and aurora spires reward building speed and climbing higher with richer altitude-multiplied present streams that lightly fuel your speed.
 - **Future ideas:** Daily seeded sky constellations, wind-draft rings, trick-flip bonuses on steep vertical launches, and unlockable winter costumes.
 
-### 5. Elf Star Squad (`toys/elf-star-squad`) — *Live (Vertical 1)*
+### 5. Overloaded Sleigh (`toys/overloaded-sleigh`) — *Live (Vertical 1)*
+- **Interaction:** 1-tap drop from a swinging candy-cane workshop crane onto Santa's spring-suspended sleigh, with a live color-coded drop trajectory and landing halo (Dead Center, Counterbalance, Safe, Risky).
+- **Simulation:** Coupled sleigh runner spring-damper suspension, elastic tower cantilever sway, multi-joint center-of-mass + wind-torque stability across 7 festive cargo types (Wrapped Gift Boxes, Wide Ski Boxes, 3× heavy Grandma's Fruitcakes, Jolly Snowmen, Potted Spruce Trees, Gingerbread Cottages, and slick 2× Golden Snowglobes), telegraphed North Pole wind gusts, Clutch Save counterbalancing, Santa-hat bonks, and a slow-motion avalanche collapse with startled reindeer.
+- **Shifts:** Calm Shift → Blizzard Rush → Fruitcake Express across 5 altitude zones (Workshop Courtyard → Pine Canopy → Cloud Deck → Aurora Borealis → North Star Summit).
+
+### 6. Overloaded Sleigh: Fable Edition (`toys/overloaded-sleigh-fable`) — *Live (Vertical 1)*
+An independent second take on the same backlog idea, kept alongside toy 5 for comparison.
+- **Interaction:** 1-tap drop from a candy-cane gantry crane sweeping back and forth above Santa's sleigh; a drop line previews the fall and turns green (it'll stay), gold (perfect centred stack), amber (clips an edge) or red (straight into the snow).
+- **Simulation:** The sleigh deck rocks on a sprung pivot driven by the true centre of mass of everything aboard — off-centre loads lean it, landing thumps set it swaying, and a tall pile behaves like an inverted pendulum until it runs away. Every gift is its own body resting in the tilting sleigh frame with Coulomb friction (ice blocks slither first); gifts can sit side by side, bridge gaps across neighbouring columns, topple when their gravity line leaves their support, and cascade into avalanches when a supporter goes. Gusts push on the pile and bend falling gifts.
+- **Gifts:** Presents, long toboggan boxes (great bridges), tall boxes, heavy fruitcakes, wobbly snowmen, slippery ice blocks and big toy crates.
+- **Modes:** Classic (calm, then gusty), Blizzard (gusts and ice from the first gift) and Heavy Haul (fruitcakes and crates on a faster crane). Three spills end the run; per-mode best scores. Press **A** for a cautious demo autopilot.
+- **Future ideas:** True rigid-body tumbling between neighbouring gifts, a bungee-strap power-up that pins a layer down, and elves that shove the pile back upright.
+
+### 7. Elf Star Squad (`toys/elf-star-squad`) — *Live (Vertical 1)*
 - **Interaction:** 1-button drop. A balloon sweeps a caped hero elf back and forth over the squad; tap to let go and land on the shoulders below. A landing marker turns green for a Perfect, gold for a wobbly catch, red for a miss.
 - **Simulation:** The elf tower is an inverted pendulum pivoting at the anchor elf's boots — gravity pulls it toward its lopsided centre of mass while the elves below push back with a balancing torque that saturates. Off-centre landings kick it, gusts shove it (and the falling recruit), wide Bakers and tiny Apprentices shift the weight, and Perfect landings settle the squad back toward plumb. Stack a staircase and the whole squad goes TIMBER into the snowbank.
 - **Loop:** Cottage Fir (6 elves) → Village Spruce → Workshop Pine → North Pole Giant (16 elves in a blizzard). Fairy lights switch on as the tower climbs; the final recruit is the Star Bearer who crowns the tree. Three spare elves, Perfect combos, 3-star ratings and per-tree best scores. Append `?demo` to the URL to watch the squad play itself.
@@ -43,10 +56,3 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Simulation:** 2D planar rigid-body OBB/circle physics rendered in chunky low-poly 3D — toppling gingerbread walls, shattering glacial ice blocks, chain-reaction Ornament Keg blasts, and heckling garrison elves tumbling out of collapsing forts.
 - **Future ideas:** Wind gusts, bouncy candy-cane trampolines, split-shot Triple Snowball ammo, multi-fort campaign scoring, and elf counter-taunts.
 
----
-
-## Backlog
-
-### 4. Overloaded Sleigh (3D Gift Stacker)
-- **Interaction:** 1-tap drop from a gently swinging candy-cane crane.
-- **Simulation:** Full 3D center-of-mass balance, friction, and rocking sleigh suspension as you stack oddly proportioned gifts, heavy fruitcakes, and wobbly snowmen higher and higher while surviving wind gusts—until greed triggers a slow-motion avalanche collapse.

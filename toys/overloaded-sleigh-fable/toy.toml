@@ -1,0 +1,8 @@
+slug = "overloaded-sleigh-fable"
+crate = "overloaded-sleigh-fable"
+title = "Overloaded Sleigh: Fable Edition"
+tagline = "Drop gifts, fruitcakes, ice blocks and wobbly snowmen from a swinging candy-cane crane onto Santa's rocking sleigh — balance the load, bridge the gaps, brave the gusts, and stack as high as you dare before greed triggers an avalanche."
+badge = "WebGL2 • Fable Edition • One-Tap Balance Physics"
+accent = "#ff8fab"
+controls_hint = "Tap or Space: Drop the gift • 1-3 Switch Mode • R Restart"
+order = 7
