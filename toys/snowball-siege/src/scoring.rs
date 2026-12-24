@@ -55,7 +55,10 @@ impl DamageSource {
     pub fn helmet_blocks(self) -> bool {
         matches!(
             self,
-            DamageSource::Projectile(_) | DamageSource::Blast { .. } | DamageSource::BlockImpact
+            DamageSource::Projectile(_)
+                | DamageSource::Blast { .. }
+                | DamageSource::BlockImpact
+                | DamageSource::ElfCollision
         )
     }
 }

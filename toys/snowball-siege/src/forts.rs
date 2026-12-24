@@ -43,78 +43,78 @@ pub static FORTS: [FortDef; FortId::COUNT] = [
     FortDef {
         id: FortId::GingerbreadGate,
         name: "Gingerbread Gate",
-        subtitle: "Close Range • Twin Arch & Belfry • Calm Air",
-        intro: "Drag back to aim. Crack the ice, drop the roof on them!",
+        subtitle: "Close Range • Powder Kegs Under the Arch • Calm Air",
+        intro: "Drag back to aim. Hit a keg: it sets off its neighbour and the gate comes down.",
         wind_min: 0.0,
         wind_max: 0.0,
         loadout: Loadout::new(5, 0, 1, 0),
         par_shots: 3,
-        challenge: Some(Challenge::NoBombs),
+        challenge: Some(Challenge::KegChain(2)),
         preview_fraction: 1.0,
         blueprint: build_gingerbread_gate,
     },
     FortDef {
         id: FortId::FrostingTower,
         name: "Frosting Spire",
-        subtitle: "Mid Range • 4-Story Spire • Light Headwind",
-        intro: "Splitters shred ice galleries. Tap in flight to split!",
-        wind_min: -0.85,
-        wind_max: -0.45,
+        subtitle: "Mid Range • Ice Balconies & a Toppling Spire • Light Headwind",
+        intro: "Tap a Splitter in flight to rake the balconies. Hit the spire high: it falls on the bunker.",
+        wind_min: -0.6,
+        wind_max: -0.25,
         loadout: Loadout::new(3, 2, 1, 0),
         par_shots: 4,
         challenge: Some(Challenge::MultiKo(2)),
-        preview_fraction: 0.6,
+        preview_fraction: 0.7,
         blueprint: build_frosting_tower,
     },
     FortDef {
         id: FortId::MarshmallowBastion,
         name: "Marshmallow Bastion",
-        subtitle: "Close-Mid • Bouncy Rampart • Tailwind",
-        intro: "Marshmallow bounces snowballs. Icicles punch straight through.",
-        wind_min: 0.55,
-        wind_max: 1.05,
-        loadout: Loadout::new(2, 1, 1, 2),
-        par_shots: 4,
-        challenge: Some(Challenge::KegChain(2)),
-        preview_fraction: 0.6,
+        subtitle: "Mid Range • Marshmallow-Plugged Cave • Tailwind",
+        intro: "Snowballs bounce off marshmallow and rock. Icicles punch straight through the plug.",
+        wind_min: 0.3,
+        wind_max: 0.7,
+        loadout: Loadout::new(3, 0, 1, 2),
+        par_shots: 3,
+        challenge: Some(Challenge::NoBombs),
+        preview_fraction: 0.65,
         blueprint: build_marshmallow_bastion,
     },
     FortDef {
         id: FortId::CandyCitadel,
         name: "Candy Citadel",
-        subtitle: "Long Range • 3-Wing Citadel • Strong Headwind",
-        intro: "Three wings, two kegs. Stone roofs need an Icicle dive.",
-        wind_min: -1.25,
-        wind_max: -0.75,
-        loadout: Loadout::new(3, 1, 2, 2),
-        par_shots: 5,
-        challenge: Some(Challenge::KegChain(2)),
+        subtitle: "Mid Range • Clifftop Gallows • Headwind",
+        intro: "Helmets shrug off one hit. Cut the ice ropes and drop the weights on the captains.",
+        wind_min: -0.9,
+        wind_max: -0.4,
+        loadout: Loadout::new(4, 2, 1, 0),
+        par_shots: 4,
+        challenge: Some(Challenge::MultiKo(3)),
         preview_fraction: 0.6,
         blueprint: build_candy_citadel,
     },
     FortDef {
         id: FortId::GlacialFortress,
         name: "Glacial Fortress",
-        subtitle: "Far Range • Alpine Ice Vaults • Shifting Tailwind",
-        intro: "Ice everywhere and a shifting tailwind. Watch the pennant each shot.",
-        wind_min: 0.6,
-        wind_max: 1.45,
-        loadout: Loadout::new(3, 2, 2, 1),
-        par_shots: 5,
-        challenge: Some(Challenge::MultiKo(3)),
+        subtitle: "Long Range • Keg Slide & Ice Hall • Shifting Tailwind",
+        intro: "Break the ice chock and the keg sleds into the vault. Shards shred ice pillars.",
+        wind_min: 0.45,
+        wind_max: 1.1,
+        loadout: Loadout::new(2, 3, 0, 1),
+        par_shots: 4,
+        challenge: Some(Challenge::KegChain(2)),
         preview_fraction: 0.55,
         blueprint: build_glacial_fortress,
     },
     FortDef {
         id: FortId::KrampusKeep,
         name: "Krampus Keep",
-        subtitle: "Extreme Range • 4-Story Mega-Keep • Alpine Gale",
-        intro: "The gale swings every shot. Make every tap count.",
-        wind_min: -1.5,
-        wind_max: -0.7,
-        loadout: Loadout::new(3, 2, 2, 2),
-        par_shots: 6,
-        challenge: Some(Challenge::ShotsAtMost(5)),
+        subtitle: "Long Range • Clifftop Keep & Stone Bunker • Alpine Gale",
+        intro: "The General's stone bunker soaks up bombs. Tap to dive an Icicle through its lid.",
+        wind_min: -1.2,
+        wind_max: -0.5,
+        loadout: Loadout::new(2, 2, 2, 3),
+        par_shots: 5,
+        challenge: Some(Challenge::ShotsAtMost(4)),
         preview_fraction: 0.55,
         blueprint: build_krampus_keep,
     },
@@ -316,6 +316,20 @@ pub enum ElfKind {
     ArmoredCaptain,
 }
 
+/// How a block is attached to the world when the fort loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mount {
+    /// An ordinary free rigid body.
+    #[default]
+    Free,
+    /// Frozen in place (ice ramps, chocks, ropes tied to terrain): it never moves, but unless it
+    /// is Bedrock it can still be damaged and destroyed.
+    Fixed,
+    /// Frozen in place for as long as the block at this index of [`FortBlueprint::blocks`] is
+    /// alive and has not been dislodged; then it drops as an ordinary rigid body.
+    HungFrom(usize),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BlockSpec {
     pub x: f32,
@@ -323,6 +337,38 @@ pub struct BlockSpec {
     pub w: f32,
     pub h: f32,
     pub material: BlockMaterial,
+    /// Rotation in radians (counter-clockwise); 0 for ordinary upright masonry.
+    pub angle: f32,
+    pub mount: Mount,
+}
+
+impl BlockSpec {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32, material: BlockMaterial) -> Self {
+        Self {
+            x,
+            y,
+            w,
+            h,
+            material,
+            angle: 0.0,
+            mount: Mount::Free,
+        }
+    }
+
+    pub const fn fixed(mut self) -> Self {
+        self.mount = Mount::Fixed;
+        self
+    }
+
+    pub const fn hung_from(mut self, anchor: usize) -> Self {
+        self.mount = Mount::HungFrom(anchor);
+        self
+    }
+
+    pub const fn tilted(mut self, angle: f32) -> Self {
+        self.angle = angle;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -368,606 +414,319 @@ impl FortBlueprint {
     }
 }
 
-/// Helper to place a block whose bottom sits cleanly at `bottom_y`.
-fn block_on(x: f32, bottom_y: f32, w: f32, h: f32, material: BlockMaterial) -> BlockSpec {
-    BlockSpec {
-        x,
-        y: bottom_y + h * 0.5,
-        w,
-        h,
-        material,
+/// Small helper for laying out a fort: blocks are placed by their bottom edge, and every `put`
+/// returns the block's index so ropes and weights can refer to their anchors.
+#[derive(Default)]
+struct Builder {
+    blocks: Vec<BlockSpec>,
+    elves: Vec<ElfSpawn>,
+}
+
+impl Builder {
+    fn push(&mut self, spec: BlockSpec) -> usize {
+        self.blocks.push(spec);
+        self.blocks.len() - 1
+    }
+
+    /// A free block whose bottom sits at `bottom`.
+    fn put(&mut self, x: f32, bottom: f32, w: f32, h: f32, m: BlockMaterial) -> usize {
+        self.push(BlockSpec::new(x, bottom + h * 0.5, w, h, m))
+    }
+
+    /// A block frozen in place until destroyed (balconies, ropes, chocks).
+    fn fixed(&mut self, x: f32, bottom: f32, w: f32, h: f32, m: BlockMaterial) -> usize {
+        self.push(BlockSpec::new(x, bottom + h * 0.5, w, h, m).fixed())
+    }
+
+    /// Static terrain spanning `x0..x1`, `y0..y1`.
+    fn rock(&mut self, x0: f32, x1: f32, y0: f32, y1: f32) -> usize {
+        self.push(BlockSpec::new(
+            0.5 * (x0 + x1),
+            0.5 * (y0 + y1),
+            x1 - x0,
+            y1 - y0,
+            BlockMaterial::Bedrock,
+        ))
+    }
+
+    /// A weight on a rope: an ice rope of `rope_len` tied at `ceiling_y`, and a `w`×`h` block of
+    /// `m` hanging from it. Cut the rope and the weight drops.
+    fn hang(&mut self, x: f32, ceiling_y: f32, rope_len: f32, w: f32, h: f32, m: BlockMaterial) {
+        let rope = self.fixed(x, ceiling_y - rope_len, 0.2, rope_len, BlockMaterial::Ice);
+        let top = ceiling_y - rope_len;
+        self.push(BlockSpec::new(x, top - h * 0.5, w, h, m).hung_from(rope));
+    }
+
+    /// A `w`×`h` block resting on the upper face of the tilted slab `ramp`, `along` metres from
+    /// the slab's centre (positive = towards its right-hand end).
+    fn on_ramp(&mut self, ramp: usize, along: f32, w: f32, h: f32, m: BlockMaterial) -> BlockSpec {
+        let r = self.blocks[ramp];
+        let (sin, cos) = r.angle.sin_cos();
+        let up = 0.5 * (r.h + h) + 0.004;
+        BlockSpec::new(
+            r.x + cos * along - sin * up,
+            r.y + sin * along + cos * up,
+            w,
+            h,
+            m,
+        )
+        .tilted(r.angle)
+    }
+
+    fn elf(&mut self, x: f32, feet_y: f32, name: &'static str, archetype: u8, kind: ElfKind) {
+        self.elves.push(ElfSpawn {
+            x,
+            y: feet_y,
+            name,
+            archetype,
+            kind,
+        });
+    }
+
+    fn scout(&mut self, x: f32, feet_y: f32, name: &'static str, archetype: u8) {
+        self.elf(x, feet_y, name, archetype, ElfKind::Scout);
+    }
+
+    fn captain(&mut self, x: f32, feet_y: f32, name: &'static str, archetype: u8) {
+        self.elf(x, feet_y, name, archetype, ElfKind::ArmoredCaptain);
+    }
+
+    fn build(self) -> FortBlueprint {
+        FortBlueprint {
+            blocks: self.blocks,
+            elves: self.elves,
+        }
     }
 }
 
-/// A lone sentry dug in behind a waist-high Bedrock drift, a few metres behind the main works.
-///
-/// Flat shots and rubble sliding out of a collapsing fort stop at the drift, so the sentry has
-/// to be dealt with deliberately (lob over the top, or drop a bomb next to the post). This is
-/// what keeps one lucky shot from clearing a whole fort.
-fn rear_sentry(
-    blocks: &mut Vec<BlockSpec>,
-    elves: &mut Vec<ElfSpawn>,
-    x: f32,
-    name: &'static str,
-    archetype: u8,
-) {
-    blocks.push(block_on(x - 1.25, 0.0, 0.70, 1.45, BlockMaterial::Bedrock));
-    elves.push(ElfSpawn {
-        x,
-        y: 0.0,
-        name,
-        archetype,
-        kind: ElfKind::Scout,
-    });
-}
-
-/// Fort 1: Gingerbread Gatehouse — Close range (`x = 3.25..11.4`), double arch + lookout belfry,
-/// Fruitcake keystone counterweight, rear marshmallow catch-wall, calm air.
+/// Fort 1: Gingerbread Gate — the tutorial. Two kegs sit in plain view under the gate arch with
+/// a guard between them (hit either keg: both go, the arch and its belfry come down). Behind it
+/// an ice hut with a stone cap (crack a wall, the roof drops) and a lookout on a gingerbread
+/// stack (knock him off).
 fn build_gingerbread_gate() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // Brittle front ice picket shielding the courtyard keg
-    b.push(block_on(3.50, 0.0, 0.50, 1.35, Ice));
+    // Gate arch over the powder walk.
+    f.put(5.2, 0.0, 0.5, 2.2, Gingerbread);
+    f.put(8.8, 0.0, 0.5, 2.2, Gingerbread);
+    f.put(7.0, 2.2, 4.3, 0.36, CandyBeam);
+    f.put(6.2, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.put(7.8, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.scout(7.0, 0.0, "Crumb", 0);
+    // An ice belfry on the lintel.
+    f.put(6.25, 2.56, 0.3, 1.1, Ice);
+    f.put(7.75, 2.56, 0.3, 1.1, Ice);
+    f.put(7.0, 3.66, 2.0, 0.3, CandyBeam);
+    f.scout(7.0, 2.56, "Tinsel", 1);
 
-    // Ground story pillars (`y = 0.0..2.20`)
-    b.push(block_on(4.90, 0.0, 0.54, 2.20, Gingerbread));
-    b.push(block_on(7.70, 0.0, 0.58, 2.20, FruitcakeStone));
-    b.push(block_on(10.50, 0.0, 0.54, 2.20, Gingerbread));
+    // Ice hut with a fruitcake cap.
+    f.put(11.0, 0.0, 0.4, 1.5, Ice);
+    f.put(12.4, 0.0, 0.4, 1.5, Ice);
+    f.put(11.7, 1.5, 2.0, 0.28, Ice);
+    f.put(11.7, 1.78, 1.1, 0.5, FruitcakeStone);
+    f.scout(11.7, 0.0, "Sprout", 3);
 
-    // Explosive Ornament Keg tucked in the left bay
-    b.push(block_on(6.30, 0.0, 0.68, 0.78, OrnamentKeg));
+    // Lookout stack.
+    f.put(16.6, 0.0, 1.1, 1.4, Gingerbread);
+    f.put(16.6, 1.4, 1.1, 1.4, Gingerbread);
+    f.put(16.25, 2.8, 0.3, 0.7, Ice);
+    f.scout(16.8, 2.8, "Pip", 2);
 
-    // Non-overlapping horizontal candy lintels (clean 0.08m gap over center stone pier)
-    b.push(block_on(6.28, 2.20, 2.76, 0.36, CandyBeam));
-    b.push(block_on(9.12, 2.20, 2.76, 0.36, CandyBeam));
-
-    // Second story (`y = 2.56..4.26`)
-    b.push(block_on(5.30, 2.56, 0.46, 1.70, Ice));
-    b.push(block_on(7.26, 2.56, 0.46, 1.70, Gingerbread));
-    b.push(block_on(8.14, 2.56, 0.46, 1.70, Gingerbread));
-    b.push(block_on(10.10, 2.56, 0.46, 1.70, Ice));
-
-    // Upper roof beams (`y = 4.26..4.60`)
-    b.push(block_on(6.28, 4.26, 2.48, 0.34, CandyBeam));
-    b.push(block_on(9.12, 4.26, 2.48, 0.34, Gingerbread));
-
-    // Heavy Fruitcake keystone perched atop the left ice bay
-    b.push(block_on(6.28, 4.60, 0.88, 0.66, FruitcakeStone));
-
-    // Story 3 lookout belfry over the right bay (`y = 4.60..6.41`)
-    b.push(block_on(8.32, 4.60, 0.42, 1.45, Ice));
-    b.push(block_on(9.92, 4.60, 0.42, 1.45, Ice));
-    b.push(block_on(9.12, 6.05, 2.14, 0.36, FruitcakeStone));
-
-    // Rear bouncy backstop wall
-    b.push(block_on(11.15, 0.0, 0.48, 1.45, Marshmallow));
-
-    let elves = vec![
-        ElfSpawn {
-            x: 9.12,
-            y: 0.0,
-            name: "Crumb",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 6.28,
-            y: 2.56,
-            name: "Tinsel",
-            archetype: 1,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 9.12,
-            y: 2.56,
-            name: "Sprout",
-            archetype: 3,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 9.12,
-            y: 4.60,
-            name: "Capt. Pip",
-            archetype: 2,
-            kind: ElfKind::ArmoredCaptain,
-        },
-    ];
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
-/// Fort 2: Frosting Spire — Mid range (`x = 7.36..16.38`), armored stone/marshmallow parapet,
-/// towering 4-story spire (`8.27m` tall!) + 2-story rear garrison bunker under a headwind!
+/// Fort 2: Frosting Spire — dominoes and the Splitter. Three scouts stand on open ice balconies
+/// bolted to a frozen crag (one Splitter fan reaches all three floors); behind it a tall, slender
+/// spire with a stone crown and a lookout on top stands next to an ice-roofed bunker with a keg
+/// inside: hit the spire high and it topples onto the garrison. The first helmeted captain
+/// stands in a rock niche at the foot of the crag (he needs two hits, or a bomb).
 fn build_frosting_tower() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // Front armored parapet at x = 7.70 (stone plinth + bouncy marshmallow crown)
-    b.push(block_on(7.70, 0.0, 0.68, 1.75, FruitcakeStone));
-    b.push(block_on(7.70, 1.75, 0.64, 1.05, Marshmallow));
+    // The crag: a captain in the niche at its foot, a rock ledge above him and an ice balcony
+    // above that (with icicles that fall when the balcony breaks).
+    f.rock(9.6, 11.0, 0.0, 4.9);
+    f.rock(8.0, 9.6, 1.9, 2.3);
+    let balcony = f.fixed(8.85, 4.2, 1.5, 0.26, Ice);
+    f.push(BlockSpec::new(8.3, 3.94, 0.2, 0.5, Ice).hung_from(balcony));
+    f.push(BlockSpec::new(9.35, 3.99, 0.2, 0.4, Ice).hung_from(balcony));
+    f.captain(8.9, 0.0, "Capt. Holly", 2);
+    f.scout(8.45, 2.3, "Nutmeg", 4);
+    f.scout(8.5, 4.46, "Icing", 0);
 
-    // Towering 4-story spire centered at x = 11.40
-    // Story 1 (`y = 0.0..2.51`): Fruitcake front + brittle ice rear + courtyard keg
-    b.push(block_on(9.80, 0.0, 0.54, 2.15, FruitcakeStone));
-    b.push(block_on(13.00, 0.0, 0.54, 2.15, Ice));
-    b.push(block_on(11.40, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(11.40, 2.15, 3.80, 0.36, CandyBeam));
+    // The spire: three slender drums and a crown.
+    f.put(13.2, 0.0, 0.8, 2.0, Gingerbread);
+    f.put(13.2, 2.0, 0.8, 2.0, Gingerbread);
+    f.put(13.2, 4.0, 0.8, 2.0, CandyBeam);
+    f.put(13.2, 6.0, 1.2, 0.6, FruitcakeStone);
+    f.scout(13.2, 6.6, "Jingle", 1);
 
-    // Story 2 (`y = 2.51..4.67`)
-    b.push(block_on(10.10, 2.51, 0.50, 1.80, Gingerbread));
-    b.push(block_on(12.70, 2.51, 0.50, 1.80, Gingerbread));
-    b.push(block_on(11.40, 4.31, 3.20, 0.36, CandyBeam));
+    // The bunker it falls on.
+    f.put(15.2, 0.0, 0.45, 1.7, Gingerbread);
+    f.put(17.6, 0.0, 0.45, 1.7, Gingerbread);
+    f.put(16.4, 1.7, 2.9, 0.3, Ice);
+    f.put(17.3, 2.0, 0.5, 0.8, Gingerbread);
+    f.scout(15.8, 0.0, "Snicker", 0);
+    f.put(16.4, 0.0, 0.6, 0.7, OrnamentKeg);
+    f.scout(17.0, 0.0, "Bramble", 3);
 
-    // Story 3 ice gallery crowned with heavy Fruitcake Stone (`y = 4.67..6.58`)
-    b.push(block_on(10.35, 4.67, 0.46, 1.55, Ice));
-    b.push(block_on(12.45, 4.67, 0.46, 1.55, Ice));
-    b.push(block_on(11.40, 6.22, 2.70, 0.36, FruitcakeStone));
-
-    // Story 4 summit belfry (`y = 6.58..8.27`)
-    b.push(block_on(10.60, 6.58, 0.42, 1.35, Gingerbread));
-    b.push(block_on(12.20, 6.58, 0.42, 1.35, Gingerbread));
-    b.push(block_on(11.40, 7.93, 2.16, 0.34, Marshmallow));
-
-    // Rear 2-story garrison bunker (`x = 13.82..16.38`)
-    b.push(block_on(14.10, 0.0, 0.48, 1.90, Gingerbread));
-    b.push(block_on(16.10, 0.0, 0.48, 1.90, FruitcakeStone));
-    b.push(block_on(15.10, 1.90, 2.56, 0.36, CandyBeam));
-    b.push(block_on(14.30, 2.26, 0.44, 1.50, Ice));
-    b.push(block_on(15.90, 2.26, 0.44, 1.50, Ice));
-    b.push(block_on(15.10, 3.76, 2.16, 0.34, Marshmallow));
-
-    let mut elves = vec![
-        ElfSpawn {
-            x: 11.40,
-            y: 2.51,
-            name: "Bramble",
-            archetype: 3,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 11.40,
-            y: 4.67,
-            name: "Nutmeg",
-            archetype: 4,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 11.40,
-            y: 6.58,
-            name: "Capt. Jingle",
-            archetype: 1,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 15.10,
-            y: 0.0,
-            name: "Snicker",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 15.10,
-            y: 2.26,
-            name: "Capt. Holly",
-            archetype: 2,
-            kind: ElfKind::ArmoredCaptain,
-        },
-    ];
-
-    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
-    rear_sentry(&mut b, &mut elves, rear + 5.0, "Pip", 1);
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
-/// Fort 3: Marshmallow Bastion — Close-mid range (`x = 4.64..15.78`), tiered bouncy marshmallow
-/// curtain walls, brittle ice skylight over an upper keg, and a 2-story rear watchtower!
+/// Fort 3: Marshmallow Bastion — cover and the Icicle. The garrison sits in a rock cave whose
+/// mouth is plugged with marshmallow: snowballs bounce off, lobs hit the rock shelf. An Icicle
+/// goes straight through the plug (or a bomb roasts it). A scout holds the shelf behind a stone
+/// parapet, and a lookout stands on the cliff top.
 fn build_marshmallow_bastion() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // Tiered bouncy front rampart deflecting flat shots
-    b.push(block_on(5.00, 0.0, 0.66, 1.40, FruitcakeStone));
-    b.push(block_on(5.00, 1.40, 0.72, 1.75, Marshmallow));
-    b.push(block_on(6.25, 0.0, 0.64, 1.85, Marshmallow));
+    // Outer rampart of marshmallow bales; a sentry between it and the cave mouth.
+    f.put(6.4, 0.0, 0.9, 0.8, Marshmallow);
+    f.put(6.4, 0.8, 0.9, 0.8, Marshmallow);
+    f.scout(7.7, 0.0, "Toast", 1);
 
-    // Main Bastion ground piers (outer stone, crucial brittle ice center!)
-    b.push(block_on(7.70, 0.0, 0.56, 2.15, FruitcakeStone));
-    b.push(block_on(10.30, 0.0, 0.50, 2.15, Ice));
-    b.push(block_on(12.90, 0.0, 0.56, 2.15, FruitcakeStone));
+    // Cliff and overhanging shelf: a cave open to the west.
+    f.rock(13.0, 14.4, 0.0, 5.0);
+    f.rock(8.4, 13.0, 2.4, 2.95);
+    // The marshmallow plug in the cave mouth.
+    f.put(8.95, 0.0, 1.0, 1.2, Marshmallow);
+    f.put(8.95, 1.2, 1.0, 1.18, Marshmallow);
+    f.scout(10.1, 0.0, "Mallow", 2);
+    f.scout(10.8, 0.0, "Puff", 0);
+    f.scout(11.5, 0.0, "Fluff", 3);
+    f.put(12.3, 0.0, 0.68, 0.78, OrnamentKeg);
 
-    // Courtyard keg in left bay
-    b.push(block_on(9.00, 0.0, 0.68, 0.78, OrnamentKeg));
+    // The shelf: stone parapet, a scout, and a marshmallow pad on the cliff face behind him.
+    f.put(8.8, 2.95, 0.6, 1.1, FruitcakeStone);
+    f.scout(10.6, 2.95, "Glaze", 3);
+    f.fixed(12.75, 2.95, 0.5, 2.05, Marshmallow);
 
-    // Non-overlapping candy beams (0.08m gap centered over x = 10.30)
-    b.push(block_on(8.94, 2.15, 2.64, 0.36, CandyBeam));
-    b.push(block_on(11.66, 2.15, 2.64, 0.36, CandyBeam));
+    // Cliff-top lookout.
+    f.scout(13.7, 5.0, "Smores", 4);
 
-    // Story 2: bouncy marshmallow left wall, twin ice inner struts, gingerbread rear wall
-    b.push(block_on(7.90, 2.51, 0.52, 1.75, Marshmallow));
-    b.push(block_on(9.88, 2.51, 0.44, 1.75, Ice));
-    b.push(block_on(10.72, 2.51, 0.44, 1.75, Ice));
-    b.push(block_on(12.70, 2.51, 0.52, 1.75, Gingerbread));
-
-    // Upper keg perched inside the right bay below the ice skylight!
-    b.push(block_on(11.70, 2.51, 0.64, 0.74, OrnamentKeg));
-
-    // Upper roofs: bouncy marshmallow on left, shatterable ice skylight on right!
-    b.push(block_on(8.89, 4.26, 2.52, 0.36, Marshmallow));
-    b.push(block_on(11.71, 4.26, 2.52, 0.36, Ice));
-
-    // Heavy stone ballast perched atop the marshmallow roof
-    b.push(block_on(8.89, 4.62, 0.96, 0.72, FruitcakeStone));
-
-    // Rear 2-story watchtower (`x = 13.62..15.78`)
-    b.push(block_on(13.90, 0.0, 0.48, 2.15, Gingerbread));
-    b.push(block_on(15.50, 0.0, 0.48, 2.15, FruitcakeStone));
-    b.push(block_on(14.70, 2.15, 2.16, 0.36, CandyBeam));
-    b.push(block_on(14.05, 2.51, 0.44, 1.50, Ice));
-    b.push(block_on(15.35, 2.51, 0.44, 1.50, Gingerbread));
-    b.push(block_on(14.70, 4.01, 1.84, 0.34, Marshmallow));
-
-    let mut elves = vec![
-        ElfSpawn {
-            x: 11.66,
-            y: 0.0,
-            name: "Mallow",
-            archetype: 2,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 8.89,
-            y: 2.51,
-            name: "Puff",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 11.71,
-            y: 4.62,
-            name: "Capt. Glaze",
-            archetype: 3,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 14.70,
-            y: 0.0,
-            name: "Smores",
-            archetype: 4,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 14.70,
-            y: 2.51,
-            name: "Capt. Fluff",
-            archetype: 1,
-            kind: ElfKind::ArmoredCaptain,
-        },
-    ];
-
-    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
-    // Two kegs throw rubble a long way here: the sentry post sits further back.
-    rear_sentry(&mut b, &mut elves, rear + 7.5, "Figgy", 2);
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
-/// Fort 4: Candy Citadel — Long range (`x = 11.37..22.32`), massive 3-wing fortress:
-/// 3-story West Stone Bastion + Central Peppermint Archway + 3-story East Keep in a strong headwind!
+/// Fort 4: Candy Citadel — high ground and hanging weights. The citadel stands on a rock plateau
+/// (flat shots hit the cliff) under a gallows arm (lobs hit the arm). Two captains, each with an
+/// aide, shelter under fruitcake weights on ice ropes: cut a rope and the weight does what
+/// snowballs cannot. A lookout stands at the far end of the arm.
 fn build_candy_citadel() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // West 3-story Stone Bastion (`center x = 12.80`)
-    b.push(block_on(11.68, 0.0, 0.56, 2.15, FruitcakeStone));
-    b.push(block_on(13.92, 0.0, 0.52, 2.15, Gingerbread));
-    b.push(block_on(12.80, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(12.80, 2.15, 2.86, 0.36, CandyBeam));
+    // Picket in front of the cliff.
+    f.put(8.6, 0.0, 0.45, 1.2, Ice);
+    f.scout(9.3, 0.0, "Fudge", 2);
 
-    b.push(block_on(11.95, 2.51, 0.46, 1.70, Ice));
-    b.push(block_on(13.65, 2.51, 0.46, 1.70, Ice));
-    b.push(block_on(12.80, 4.21, 2.30, 0.36, FruitcakeStone));
+    // Plateau, gallows post and arm.
+    f.rock(10.0, 18.6, 0.0, 1.6);
+    f.rock(17.8, 18.6, 1.6, 8.0);
+    f.rock(11.8, 18.6, 8.0, 8.5);
 
-    b.push(block_on(12.10, 4.57, 0.42, 1.40, Gingerbread));
-    b.push(block_on(13.50, 4.57, 0.42, 1.40, Gingerbread));
-    b.push(block_on(12.80, 5.97, 1.96, 0.34, Marshmallow));
+    // A gingerbread parapet on the cliff edge.
+    f.put(10.35, 1.6, 0.5, 0.9, Gingerbread);
 
-    // Central Peppermint Archway (`center x = 16.40`)
-    b.push(block_on(15.30, 0.0, 0.46, 2.15, Ice));
-    b.push(block_on(17.50, 0.0, 0.46, 2.15, Ice));
-    b.push(block_on(16.40, 2.15, 2.80, 0.36, CandyBeam));
+    // A captain and an aide under each weight, candy-cane posts between them.
+    f.put(12.0, 1.6, 0.25, 0.8, CandyBeam);
+    f.hang(13.0, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    f.scout(12.75, 1.6, "Gingersnap", 0);
+    f.captain(13.3, 1.6, "Capt. Frost", 4);
+    f.put(14.3, 1.6, 0.25, 0.8, CandyBeam);
+    f.hang(15.6, 8.0, 2.6, 1.2, 1.2, FruitcakeStone);
+    f.captain(15.35, 1.6, "Capt. Mistle", 3);
+    f.scout(15.9, 1.6, "Peppermint", 0);
 
-    b.push(block_on(15.45, 2.51, 0.44, 1.60, Gingerbread));
-    b.push(block_on(17.35, 2.51, 0.44, 1.60, Gingerbread));
-    b.push(block_on(16.40, 4.11, 2.48, 0.36, Marshmallow));
-    b.push(block_on(16.40, 4.47, 0.92, 0.72, FruitcakeStone));
+    // Crow's nest at the far end of the arm, behind a rock lip.
+    f.rock(11.8, 12.2, 8.5, 9.0);
+    f.put(16.9, 8.5, 0.3, 0.6, Ice);
+    f.scout(17.7, 8.5, "Crackle", 1);
 
-    // East 3-Story Citadel Keep (`center x = 20.60`)
-    b.push(block_on(19.20, 0.0, 0.54, 2.20, Gingerbread));
-    b.push(block_on(22.00, 0.0, 0.56, 2.20, FruitcakeStone));
-    b.push(block_on(20.60, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(20.60, 2.20, 3.44, 0.36, CandyBeam));
-
-    b.push(block_on(19.50, 2.56, 0.48, 1.80, Gingerbread));
-    b.push(block_on(21.70, 2.56, 0.48, 1.80, FruitcakeStone));
-    b.push(block_on(20.60, 4.36, 2.84, 0.36, CandyBeam));
-
-    b.push(block_on(19.75, 4.72, 0.44, 1.50, Ice));
-    b.push(block_on(21.45, 4.72, 0.44, 1.50, Ice));
-    b.push(block_on(20.60, 6.22, 2.30, 0.36, FruitcakeStone));
-    b.push(block_on(20.60, 6.58, 0.80, 0.80, Ice));
-
-    let mut elves = vec![
-        ElfSpawn {
-            x: 12.80,
-            y: 2.51,
-            name: "Gingersnap",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 12.80,
-            y: 4.57,
-            name: "Capt. Frost",
-            archetype: 4,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 16.40,
-            y: 0.0,
-            name: "Fudge",
-            archetype: 2,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 16.40,
-            y: 2.51,
-            name: "Capt. Mistle",
-            archetype: 3,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 20.60,
-            y: 2.56,
-            name: "Crackle",
-            archetype: 1,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 20.60,
-            y: 4.72,
-            name: "Peppermint",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-    ];
-
-    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
-    rear_sentry(&mut b, &mut elves, rear + 5.0, "Tinsel", 3);
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
-/// Fort 5: Glacial Fortress — Far range (`x = 13.96..25.91`), outer breakwater, stacked ice & stone
-/// drop-vaults, elevated keg hall, and a 3-story alpine keep in a gusty tailwind!
+/// Fort 5: Glacial Fortress — ice everywhere. A keg waits at the top of an ice slide, held by an
+/// ice chock: break the chock and it sleds into the powder vault. Two scouts shelter in a hall
+/// whose stone roof rests on two ice pillars, and the captain holds a rock niche at the foot of
+/// the launch tower. Splitter shards are made for this.
 fn build_glacial_fortress() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // Outer Stone & Ice Breakwater (`x = 14.30`)
-    b.push(block_on(14.30, 0.0, 0.68, 1.90, FruitcakeStone));
-    b.push(block_on(14.30, 1.90, 0.58, 1.25, Ice));
-    b.push(block_on(14.30, 3.15, 0.64, 0.80, Marshmallow));
+    // Launch tower with the captain's niche under an overhang on its near side.
+    f.rock(7.4, 8.5, 0.0, 4.3);
+    f.rock(6.3, 7.4, 1.5, 1.9);
+    f.captain(6.85, 0.0, "Capt. Blizzard", 1);
+    f.scout(7.9, 4.3, "Flurry", 0);
 
-    // West Glacier Vault (`center x = 17.50`)
-    b.push(block_on(16.20, 0.0, 0.52, 2.15, Ice));
-    b.push(block_on(18.80, 0.0, 0.52, 2.15, Ice));
-    b.push(block_on(17.50, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(17.50, 2.15, 3.20, 0.36, CandyBeam));
+    // The slide, its keg and the chock.
+    let ramp = f.push(BlockSpec::new(11.05, 3.2, 5.2, 0.3, Ice).tilted(-0.38).fixed());
+    let keg = f.on_ramp(ramp, -1.7, 0.68, 0.78, OrnamentKeg);
+    f.push(keg);
+    let chock = f.on_ramp(ramp, -1.7 + 0.34 + 0.14 + 0.012, 0.28, 0.5, Ice);
+    f.push(chock.fixed());
 
-    b.push(block_on(16.45, 2.51, 0.48, 1.75, Gingerbread));
-    b.push(block_on(18.55, 2.51, 0.48, 1.75, Gingerbread));
-    b.push(block_on(17.50, 4.26, 2.70, 0.40, FruitcakeStone));
+    // Powder vault at the foot of the slide.
+    f.put(13.7, 0.0, 0.4, 1.5, Ice);
+    f.put(16.3, 0.0, 0.4, 1.5, Ice);
+    f.put(15.0, 1.5, 3.0, 0.26, Ice);
+    f.put(15.0, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.scout(14.3, 0.0, "Brrrt", 4);
+    f.scout(15.7, 0.0, "Glacier", 2);
 
-    b.push(block_on(16.65, 4.66, 0.42, 1.45, Ice));
-    b.push(block_on(18.35, 4.66, 0.42, 1.45, Ice));
-    b.push(block_on(17.50, 6.11, 2.24, 0.36, Ice));
+    // Pillared hall: stone roof on ice legs, an ice pinnacle and a lookout on top.
+    f.put(17.6, 0.0, 0.36, 2.0, Ice);
+    f.put(19.8, 0.0, 0.36, 2.0, Ice);
+    f.put(18.7, 2.0, 3.0, 0.45, FruitcakeStone);
+    f.put(18.2, 2.45, 0.5, 1.0, Ice);
+    f.scout(19.3, 2.45, "Rime", 3);
+    f.scout(18.3, 0.0, "Shiver", 2);
+    f.scout(19.1, 0.0, "Sleet", 1);
 
-    // Central Frost Hall (`center x = 21.00`)
-    b.push(block_on(19.90, 0.0, 0.50, 2.15, FruitcakeStone));
-    b.push(block_on(22.10, 0.0, 0.50, 2.15, Gingerbread));
-    b.push(block_on(21.00, 2.15, 2.80, 0.36, CandyBeam));
-
-    b.push(block_on(20.10, 2.51, 0.44, 1.65, Ice));
-    b.push(block_on(21.90, 2.51, 0.44, 1.65, Ice));
-    b.push(block_on(21.00, 2.51, 0.64, 0.74, OrnamentKeg));
-    b.push(block_on(21.00, 4.16, 2.36, 0.36, Marshmallow));
-
-    // East Alpine Keep (`center x = 24.40`)
-    b.push(block_on(23.20, 0.0, 0.52, 2.20, Gingerbread));
-    b.push(block_on(25.60, 0.0, 0.56, 2.20, FruitcakeStone));
-    b.push(block_on(24.40, 2.20, 3.02, 0.36, CandyBeam));
-
-    b.push(block_on(23.45, 2.56, 0.48, 1.80, Ice));
-    b.push(block_on(25.35, 2.56, 0.48, 1.80, FruitcakeStone));
-    b.push(block_on(24.40, 4.36, 2.50, 0.36, CandyBeam));
-
-    b.push(block_on(23.65, 4.72, 0.42, 1.50, Ice));
-    b.push(block_on(25.15, 4.72, 0.42, 1.50, Ice));
-    b.push(block_on(24.40, 6.22, 2.04, 0.36, FruitcakeStone));
-
-    let mut elves = vec![
-        ElfSpawn {
-            x: 17.50,
-            y: 2.51,
-            name: "Icicle",
-            archetype: 2,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 17.50,
-            y: 4.66,
-            name: "Capt. Shiver",
-            archetype: 3,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 21.00,
-            y: 0.0,
-            name: "Flurry",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 21.00,
-            y: 4.52,
-            name: "Sleet",
-            archetype: 1,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 24.40,
-            y: 0.0,
-            name: "Brrrt",
-            archetype: 4,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 24.40,
-            y: 2.56,
-            name: "Glacier",
-            archetype: 2,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 24.40,
-            y: 4.72,
-            name: "Capt. Blizzard",
-            archetype: 1,
-            kind: ElfKind::ArmoredCaptain,
-        },
-    ];
-
-    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
-    rear_sentry(&mut b, &mut elves, rear + 5.0, "Mittens", 4);
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
-/// Fort 6: Krampus Keep — Extreme long range (`x = 16.05..28.76`) grand finale!
-/// Outer armored barbican, 3-story central powder magazine with heavy Fruitcake drop-ceiling,
-/// colossal 4-story Inner Keep (`8.42m` tall!), 8 elves (3 Armored Captains), alpine headwind!
+/// Fort 6: Krampus Keep — everything at once. A keg picket behind a marshmallow bale, a plateau
+/// with a parapet, a keg, a crow's nest and a captain under a hanging weight, and behind it the
+/// General in a rock-cut bunker under two mortared fruitcake-stone lids that shrug off snowballs
+/// and soak up bombs: dive an Icicle through a lid, then finish him through the hole.
 fn build_krampus_keep() -> FortBlueprint {
     use BlockMaterial::*;
-    let mut b = Vec::new();
+    let mut f = Builder::default();
 
-    // Outer Armored Barbican (`center x = 17.30`)
-    b.push(block_on(16.35, 0.0, 0.60, 2.20, FruitcakeStone));
-    b.push(block_on(18.25, 0.0, 0.48, 2.20, Ice));
-    b.push(block_on(17.30, 2.20, 2.56, 0.36, CandyBeam));
-    b.push(block_on(16.55, 2.56, 0.48, 1.50, Marshmallow));
-    b.push(block_on(18.05, 2.56, 0.46, 1.50, Gingerbread));
-    b.push(block_on(17.30, 4.06, 2.06, 0.36, Marshmallow));
+    // Outer picket: two scouts and a keg behind a marshmallow bale.
+    f.put(7.6, 0.0, 0.9, 1.3, Marshmallow);
+    f.scout(8.5, 0.0, "Cinder", 0);
+    f.put(9.2, 0.0, 0.68, 0.78, OrnamentKeg);
+    f.scout(9.9, 0.0, "Spark", 4);
 
-    // Central Double-Decker Magazine (`center x = 21.10`)
-    b.push(block_on(19.75, 0.0, 0.48, 2.05, Ice));
-    b.push(block_on(22.45, 0.0, 0.48, 2.05, Ice));
-    b.push(block_on(21.10, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(21.10, 2.05, 3.28, 0.36, CandyBeam));
+    // Plateau, gallows post and arm.
+    f.rock(10.6, 15.8, 0.0, 1.8);
+    f.rock(15.0, 15.8, 1.8, 7.6);
+    f.rock(11.6, 15.8, 7.6, 8.1);
+    f.put(10.95, 1.8, 0.5, 0.9, Gingerbread);
+    f.scout(11.5, 1.8, "Ember", 3);
+    f.put(12.1, 1.8, 0.6, 0.7, OrnamentKeg);
+    f.hang(13.3, 7.6, 2.2, 1.2, 1.2, FruitcakeStone);
+    f.captain(13.3, 1.8, "Capt. Coal", 4);
+    f.put(12.0, 8.1, 0.3, 0.6, Ice);
+    f.scout(13.4, 8.1, "Soot", 2);
 
-    b.push(block_on(20.00, 2.41, 0.48, 1.75, Gingerbread));
-    b.push(block_on(22.20, 2.41, 0.48, 1.75, Gingerbread));
-    b.push(block_on(21.10, 4.16, 2.80, 0.40, FruitcakeStone));
+    // The General's bunker: a rock-cut vault under two mortared fruitcake-stone lids.
+    f.rock(17.9, 18.5, 0.0, 1.9);
+    f.rock(22.1, 22.7, 0.0, 1.9);
+    f.fixed(19.4, 1.9, 1.8, 0.45, FruitcakeStone);
+    f.fixed(21.2, 1.9, 1.8, 0.45, FruitcakeStone);
+    f.scout(19.8, 0.0, "Ash", 3);
+    f.captain(20.8, 0.0, "Gen. Kramp", 1);
+    // Roof watch.
+    f.put(18.2, 1.9, 0.4, 0.6, Ice);
+    f.scout(18.9, 2.35, "Grumble", 3);
 
-    b.push(block_on(20.25, 4.56, 0.42, 1.50, Ice));
-    b.push(block_on(21.95, 4.56, 0.42, 1.50, Ice));
-    b.push(block_on(21.10, 6.06, 2.26, 0.36, CandyBeam));
-
-    // Colossal 4-Story Inner Keep (`center x = 25.80`)
-    b.push(block_on(24.15, 0.0, 0.58, 2.25, FruitcakeStone));
-    b.push(block_on(27.45, 0.0, 0.58, 2.25, FruitcakeStone));
-    b.push(block_on(25.80, 0.0, 0.68, 0.78, OrnamentKeg));
-    b.push(block_on(25.80, 2.25, 3.94, 0.36, CandyBeam));
-
-    b.push(block_on(24.45, 2.61, 0.50, 1.85, Ice));
-    b.push(block_on(27.15, 2.61, 0.50, 1.85, Gingerbread));
-    b.push(block_on(25.80, 4.46, 3.32, 0.36, CandyBeam));
-
-    b.push(block_on(24.75, 4.82, 0.46, 1.55, Gingerbread));
-    b.push(block_on(26.85, 4.82, 0.46, 1.55, Ice));
-    b.push(block_on(25.80, 6.37, 2.72, 0.36, FruitcakeStone));
-
-    b.push(block_on(25.00, 6.73, 0.42, 1.35, Ice));
-    b.push(block_on(26.60, 6.73, 0.42, 1.35, Ice));
-    b.push(block_on(25.80, 8.08, 2.16, 0.34, Marshmallow));
-
-    // Rear Stone Buttress
-    b.push(block_on(28.45, 0.0, 0.62, 2.40, FruitcakeStone));
-
-    let mut elves = vec![
-        ElfSpawn {
-            x: 17.30,
-            y: 0.0,
-            name: "Cinder",
-            archetype: 0,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 17.30,
-            y: 2.56,
-            name: "Ember",
-            archetype: 3,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 21.10,
-            y: 2.41,
-            name: "Brimstone",
-            archetype: 1,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 21.10,
-            y: 4.56,
-            name: "Capt. Coal",
-            archetype: 4,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 25.80,
-            y: 2.61,
-            name: "Soot",
-            archetype: 2,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 25.80,
-            y: 4.82,
-            name: "Grumble",
-            archetype: 3,
-            kind: ElfKind::Scout,
-        },
-        ElfSpawn {
-            x: 25.80,
-            y: 6.73,
-            name: "Capt. Ash",
-            archetype: 4,
-            kind: ElfKind::ArmoredCaptain,
-        },
-        ElfSpawn {
-            x: 25.80,
-            y: 8.42,
-            name: "Gen. Kramp",
-            archetype: 1,
-            kind: ElfKind::ArmoredCaptain,
-        },
-    ];
-
-    let rear = b.iter().map(|s| s.x + s.w * 0.5).fold(0.0_f32, f32::max);
-    rear_sentry(&mut b, &mut elves, rear + 5.0, "Yule", 0);
-
-    FortBlueprint { blocks: b, elves }
+    f.build()
 }
 
 #[cfg(test)]

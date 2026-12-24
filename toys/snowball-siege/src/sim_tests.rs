@@ -1,5 +1,5 @@
 use super::*;
-use crate::forts::FORTS;
+use crate::forts::{FORTS, Mount};
 
 const DT: f32 = STEP_DT;
 
@@ -14,13 +14,7 @@ fn empty_sim(seed: u64) -> SiegeSim {
 fn block(id: usize, x: f32, bottom: f32, w: f32, h: f32, material: BlockMaterial) -> BlockBody {
     BlockBody::from_spec(
         id,
-        BlockSpec {
-            x,
-            y: bottom + h * 0.5,
-            w,
-            h,
-            material,
-        },
+        BlockSpec::new(x, bottom + h * 0.5, w, h, material),
     )
 }
 
@@ -117,9 +111,15 @@ fn all_forts_have_zero_initial_overlap_and_stay_stable_even_when_awake() {
 
         // WAKE EVERY BLOCK AND ELF and simulate 2 full seconds under gravity: every fort must stand.
         let initial_positions: Vec<Vec2> = sim.blocks.iter().map(|b| b.pos).collect();
+        let initial_angles: Vec<f32> = sim.blocks.iter().map(|b| b.angle).collect();
         sim.wake_all();
         run(&mut sim, 240);
-        for (b, init) in sim.blocks.iter().zip(initial_positions.iter()) {
+        for ((b, init), init_angle) in sim
+            .blocks
+            .iter()
+            .zip(initial_positions.iter())
+            .zip(initial_angles.iter())
+        {
             assert!(
                 !b.destroyed,
                 "fort {fort:?} block {} broke while standing!",
@@ -133,11 +133,15 @@ fn all_forts_have_zero_initial_overlap_and_stay_stable_even_when_awake() {
                 b.material
             );
             assert!(
-                b.angle.abs() < 0.06,
+                (b.angle - init_angle).abs() < 0.06,
                 "fort {fort:?} block {} tipped {:.3} rad while standing!",
                 b.id,
-                b.angle
+                b.angle - init_angle
             );
+            if b.is_frozen() {
+                assert_eq!(b.pos, *init, "terrain and pinned blocks never move");
+                assert!(!b.awake);
+            }
         }
         for e in &sim.elves {
             assert!(
@@ -151,6 +155,24 @@ fn all_forts_have_zero_initial_overlap_and_stay_stable_even_when_awake() {
             );
         }
         assert_eq!(sim.phase, SiegePhase::Aiming);
+        // Every block built with a mount is still pinned, and the fort stays under the block cap
+        // with room for shards.
+        let bp = fort.blueprint();
+        for (b, spec) in sim.blocks.iter().zip(&bp.blocks) {
+            let should_pin = spec.mount != Mount::Free && !spec.material.is_static();
+            assert_eq!(b.pinned, should_pin, "fort {fort:?} block {} let go", b.id);
+        }
+        assert!(bp.blocks.len() <= 60, "fort {fort:?} has {} blocks", bp.blocks.len());
+        // Elves stand on something: their boots are within 2 cm of a block top or the snow.
+        for e in &bp.elves {
+            let supported = e.y.abs() < 0.02
+                || bp.blocks.iter().any(|b| {
+                    b.angle == 0.0
+                        && (e.x - b.x).abs() <= b.w * 0.5
+                        && (b.y + b.h * 0.5 - e.y).abs() < 0.02
+                });
+            assert!(supported, "fort {fort:?}: {} floats at ({}, {})", e.name, e.x, e.y);
+        }
     }
 }
 
@@ -388,7 +410,7 @@ fn real_siege_bomb_demolishes_part_of_gingerbread_gate_and_triggers_the_keg() {
         for p in (20..=100).step_by(4) {
             let c = cmd(a as f32, p as f32 / 100.0, AmmoKind::OrnamentBomb);
             if let Some(hit) = sim.predict_flight(c).impact {
-                let d = hit.distance(Vec2::new(5.6, 1.0));
+                let d = hit.distance(Vec2::new(6.2, 0.5));
                 if best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, c));
                 }
@@ -447,14 +469,22 @@ fn forts_vary_distance_from_catapult_and_all_are_reachable_under_their_worst_win
             );
         }
     }
+    // Forts are compact (readable on one screen) but not all at the same range.
     assert!(
-        max_dist - min_dist > 12.0,
-        "fort distances should vary by >12m, got {min_dist:.1}..{max_dist:.1}"
+        max_dist - min_dist > 3.0,
+        "fort distances should vary by >3m, got {min_dist:.1}..{max_dist:.1}"
     );
-    assert!(
-        max_blocks >= 28,
-        "expected large forts with 28+ blocks, got max={max_blocks}"
-    );
+    assert!(max_dist < 27.0, "furthest fort centre is {max_dist:.1} m away");
+    assert!(max_blocks >= 14, "largest fort has only {max_blocks} blocks");
+    for fort in FortId::ALL {
+        let bp = fort.blueprint();
+        let far = bp
+            .blocks
+            .iter()
+            .map(|b| b.x + b.w * 0.5)
+            .fold(0.0_f32, f32::max);
+        assert!(far <= 26.0, "fort {fort:?} extends to x={far:.1}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -605,13 +635,13 @@ fn captain_helmet_matters_against_a_real_projectile_contact() {
 #[test]
 fn armored_captain_helmet_absorbs_first_moderate_hit_via_damage_elf() {
     let mut sim = SiegeSim::new(5);
-    sim.load_fort(FortId::FrostingTower);
+    sim.load_fort(FortId::CandyCitadel);
     sim.drain_events();
     let cap = sim
         .elves
         .iter()
         .position(|e| e.kind == ElfKind::ArmoredCaptain)
-        .expect("FrostingTower should have an ArmoredCaptain");
+        .expect("CandyCitadel should have an ArmoredCaptain");
     assert!(sim.elves[cap].helmet_intact);
 
     // Tiny hits neither pop the helmet nor are absorbed.
@@ -1034,20 +1064,8 @@ fn bedrock_is_excluded_from_fort_bounds() {
     use crate::forts::{ElfSpawn, FortBlueprint};
     let bp = FortBlueprint {
         blocks: vec![
-            BlockSpec {
-                x: -5.0,
-                y: 1.0,
-                w: 30.0,
-                h: 2.0,
-                material: BlockMaterial::Bedrock,
-            },
-            BlockSpec {
-                x: 6.0,
-                y: 2.5,
-                w: 1.0,
-                h: 1.0,
-                material: BlockMaterial::Ice,
-            },
+            BlockSpec::new(-5.0, 1.0, 30.0, 2.0, BlockMaterial::Bedrock),
+            BlockSpec::new(6.0, 2.5, 1.0, 1.0, BlockMaterial::Ice),
         ],
         elves: vec![ElfSpawn {
             x: 6.0,
@@ -1941,11 +1959,13 @@ fn shot_does_not_resolve_while_the_fort_is_still_collapsing() {
 
 #[test]
 fn level_result_stars_follow_par_and_challenge() {
-    // Gate: par 3, challenge NoBombs.
-    let def = FortId::GingerbreadGate.def();
+    // Marshmallow Bastion: challenge NoBombs.
+    let fort = FortId::MarshmallowBastion;
+    let def = fort.def();
     assert_eq!(def.challenge, Some(Challenge::NoBombs));
     let finish = |shots: u32, bombs: u32| {
         let mut sim = SiegeSim::new(74);
+        sim.load_fort(fort);
         sim.shots_fired = shots;
         sim.stats.shots_fired = shots;
         sim.stats.bombs_used = bombs;
@@ -2012,4 +2032,283 @@ fn out_of_ammo_only_after_the_last_shot_has_fully_resolved() {
         .collect();
     assert_eq!(order, vec!["resolved", "out"]);
     assert!(!sim.fire(cmd(40.0, 0.5, AmmoKind::Snowball)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pinned and hung blocks, tilted blocks, blast cover
+// ---------------------------------------------------------------------------------------------
+
+fn add_spec(sim: &mut SiegeSim, spec: BlockSpec) -> usize {
+    let id = sim.next_block_id;
+    sim.next_block_id += 1;
+    sim.blocks.push(BlockBody::from_spec(id, spec));
+    let idx = sim.blocks.len() - 1;
+    if let Some((anchor, _)) = sim.blocks[idx].hung_from {
+        let home = sim.blocks[anchor].pos;
+        sim.blocks[idx].hung_from = Some((anchor, home));
+    }
+    idx
+}
+
+#[test]
+fn fixed_blocks_float_and_support_things_until_they_are_destroyed() {
+    let mut sim = empty_sim(60);
+    let shelf = add_spec(
+        &mut sim,
+        BlockSpec::new(5.0, 3.0, 2.0, 0.3, BlockMaterial::Ice).fixed(),
+    );
+    let crate_ = add_block(&mut sim, 5.0, 3.15, 0.6, 0.6, BlockMaterial::FruitcakeStone);
+    add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
+    let home = sim.blocks[shelf].pos;
+    sim.blocks[shelf].hp = 1.0e6; // phase one is about movement, not damage
+    assert!(sim.blocks[shelf].pinned && sim.blocks[shelf].is_frozen());
+    assert!(!sim.blocks[shelf].is_static(), "pinned is not terrain: it can break");
+
+    sim.wake_all();
+    assert!(!sim.blocks[shelf].awake, "a pinned block is never woken");
+    // A blast right under it shoves nothing.
+    sim.pending_blasts.push(PendingBlast {
+        pos: Vec2::new(5.0, 1.2),
+        spec: BlastSpec {
+            block_dmg: 1.0,
+            ..BOMB_BLAST
+        },
+        keg: false,
+    });
+    run(&mut sim, 360);
+    let s = &sim.blocks[shelf];
+    assert!(!s.destroyed);
+    assert_eq!((s.pos, s.vel, s.ang_vel), (home, Vec2::ZERO, 0.0));
+    assert!(
+        sim.blocks[crate_].pos.y > 3.3,
+        "the crate rests on the shelf (y={:.2})",
+        sim.blocks[crate_].pos.y
+    );
+    assert!(
+        !sim.blocks[crate_].awake,
+        "a block resting on a pinned block falls asleep"
+    );
+
+    // Break the shelf: the crate drops to the snow.
+    assert!(sim.damage_block(shelf, 1.0e7, DamageSource::Blast { keg: false }));
+    run(&mut sim, 360);
+    assert!(sim.blocks[shelf].destroyed);
+    assert!(
+        sim.blocks[crate_].pos.y < 0.5,
+        "the crate fell (y={:.2})",
+        sim.blocks[crate_].pos.y
+    );
+}
+
+#[test]
+fn blocks_resting_on_terrain_fall_asleep() {
+    // Regression: touching terrain used to count as "touching a sleeper" and reset the sleep
+    // timer every substep, so anything on Bedrock stayed awake forever.
+    let mut sim = empty_sim(61);
+    add_block(&mut sim, 5.0, 0.0, 4.0, 1.5, BlockMaterial::Bedrock);
+    let b = add_block(&mut sim, 5.0, 1.5, 0.5, 0.9, BlockMaterial::Gingerbread);
+    add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
+    sim.wake_all();
+    run(&mut sim, 3 * 120);
+    assert!(!sim.blocks[b].awake && !sim.blocks[b].destroyed);
+    assert!((sim.blocks[b].pos.y - 1.95).abs() < 0.03);
+}
+
+/// A captain under a fruitcake weight hanging from an ice rope tied to a rock arm.
+fn gallows(seed: u64) -> (SiegeSim, usize, usize, usize) {
+    let mut sim = empty_sim(seed);
+    add_block(&mut sim, 6.0, 6.0, 4.0, 0.5, BlockMaterial::Bedrock);
+    let rope = add_spec(
+        &mut sim,
+        BlockSpec::new(6.0, 5.0, 0.2, 2.0, BlockMaterial::Ice).fixed(),
+    );
+    let weight = add_spec(
+        &mut sim,
+        BlockSpec::new(6.0, 3.4, 1.2, 1.2, BlockMaterial::FruitcakeStone).hung_from(rope),
+    );
+    let cap = add_elf(&mut sim, ElfKind::ArmoredCaptain, 6.0, 0.0);
+    add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
+    (sim, rope, weight, cap)
+}
+
+#[test]
+fn hung_weight_holds_until_its_rope_is_cut_then_flattens_the_captain() {
+    let (mut sim, rope, weight, cap) = gallows(62);
+    let home = sim.blocks[weight].pos;
+    sim.wake_all();
+    run(&mut sim, 5 * 120);
+    assert!(sim.blocks[weight].pinned && sim.blocks[weight].pos == home);
+    assert!(!sim.elves[cap].knocked);
+
+    // A direct snowball on the captain only pops the helmet...
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(2.0, 0.6),
+        Vec2::new(16.0, 0.0),
+    );
+    run_until_resolved(&mut sim);
+    assert!(!sim.elves[cap].knocked && !sim.elves[cap].helmet_intact);
+    assert!(sim.blocks[weight].pinned, "the weight is still hanging");
+
+    // ...cutting the rope does the job, as an indirect KO, and the shot waits for it.
+    let (mut sim, _, weight, cap) = gallows(62);
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(2.0, 5.0),
+        Vec2::new(14.0, 0.0),
+    );
+    let events = run_until_resolved(&mut sim);
+    assert!(sim.blocks[rope].destroyed, "the snowball cut the rope");
+    assert!(!sim.blocks[weight].pinned && sim.blocks[weight].hung_from.is_none());
+    assert!(sim.blocks[weight].pos.y < 1.5, "the weight came down");
+    assert!(sim.elves[cap].knocked, "the weight flattened the captain");
+    assert!(sim.elves[cap].ko_cause.unwrap().is_indirect());
+    assert!(events.iter().any(|e| matches!(
+        e,
+        SiegeEvent::ElfKnocked { elf_id, .. } if *elf_id == cap
+    )));
+}
+
+#[test]
+fn hung_weight_is_immovable_while_hanging_and_shrugs_off_blasts() {
+    let (mut sim, _, weight, _) = gallows(63);
+    let home = sim.blocks[weight].pos;
+    // (A full-strength bomb this close would cut the ice rope; this is about the shove.)
+    sim.pending_blasts.push(PendingBlast {
+        pos: Vec2::new(4.9, 3.4),
+        spec: BlastSpec {
+            block_dmg: 5.0,
+            ..BOMB_BLAST
+        },
+        keg: false,
+    });
+    inject(
+        &mut sim,
+        AmmoKind::Snowball,
+        Vec2::new(2.0, 3.4),
+        Vec2::new(20.0, 0.0),
+    );
+    run(&mut sim, 240);
+    let w = &sim.blocks[weight];
+    assert!(w.pinned && !w.destroyed && !w.awake);
+    assert_eq!((w.pos, w.vel, w.ang_vel), (home, Vec2::ZERO, 0.0));
+}
+
+#[test]
+fn hung_block_drops_when_its_free_anchor_is_knocked_away() {
+    let mut sim = empty_sim(64);
+    // A beam resting on two rock posts with a lantern hung under it.
+    add_block(&mut sim, 4.0, 0.0, 0.6, 3.0, BlockMaterial::Bedrock);
+    add_block(&mut sim, 8.0, 0.0, 0.6, 3.0, BlockMaterial::Bedrock);
+    let beam = add_block(&mut sim, 6.0, 3.0, 4.6, 0.4, BlockMaterial::FruitcakeStone);
+    let lantern = add_spec(
+        &mut sim,
+        BlockSpec::new(6.0, 2.6, 0.5, 0.8, BlockMaterial::Gingerbread).hung_from(beam),
+    );
+    add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
+    sim.wake_all();
+    run(&mut sim, 3 * 120);
+    assert!(sim.blocks[lantern].pinned, "small settling must not drop it");
+
+    sim.blocks[beam].wake();
+    sim.blocks[beam].vel = Vec2::new(6.0, 3.0);
+    run(&mut sim, 4 * 120);
+    assert!(!sim.blocks[lantern].pinned);
+    assert!(sim.blocks[lantern].pos.y < 1.0, "the lantern fell");
+}
+
+#[test]
+fn tilted_fixed_ice_makes_a_slide_and_a_chock_holds_the_keg_until_broken() {
+    let mut sim = SiegeSim::new(65);
+    sim.load_fort(FortId::GlacialFortress);
+    let keg = sim
+        .blocks
+        .iter()
+        .position(|b| b.material == BlockMaterial::OrnamentKeg && b.angle != 0.0)
+        .expect("a keg on the slide");
+    let chock = sim
+        .blocks
+        .iter()
+        .position(|b| b.pinned && b.angle != 0.0 && b.half.x < 0.2)
+        .expect("the chock");
+    let keg_home = sim.blocks[keg].pos;
+    let alive = sim.remaining_elves();
+
+    // Held: wide awake for ten seconds, the keg does not creep past the chock.
+    sim.wake_all();
+    run(&mut sim, 10 * 120);
+    assert!(sim.blocks[keg].pos.distance(keg_home) < 0.05);
+    assert_eq!(sim.remaining_elves(), alive);
+
+    // Break the chock: the keg sleds down, flies off the end and blows up among the garrison.
+    sim.phase = SiegePhase::Settling;
+    sim.shot_open = true;
+    sim.damage_block(chock, 1.0e4, DamageSource::Projectile(AmmoKind::Snowball));
+    let events = run_until_resolved(&mut sim);
+    let booms: Vec<Vec2> = events
+        .iter()
+        .filter_map(|e| match e {
+            SiegeEvent::Explosion { pos, keg: true, .. } => Some(*pos),
+            _ => None,
+        })
+        .collect();
+    assert!(!booms.is_empty(), "the sledding keg exploded");
+    assert!(
+        booms[0].x > keg_home.x + 3.0,
+        "it travelled down the slide before exploding (went off at x={:.1}, started at {:.1})",
+        booms[0].x,
+        keg_home.x
+    );
+    assert!(booms.len() >= 2, "and set off the vault keg");
+    assert!(sim.remaining_elves() <= alive - 2, "the vault garrison is out");
+}
+
+#[test]
+fn stone_and_rock_shield_elves_from_blasts_but_marshmallow_does_not() {
+    let hp_after = |cover: Option<BlockMaterial>| {
+        let mut sim = empty_sim(66);
+        if let Some(m) = cover {
+            let b = add_block(&mut sim, 5.0, 0.0, 0.6, 2.0, m);
+            sim.blocks[b].hp = 1.0e6;
+        }
+        let e = add_elf(&mut sim, ElfKind::Scout, 6.2, 0.0);
+        add_elf(&mut sim, ElfKind::Scout, -15.0, 0.0);
+        sim.elves[e].hp = 1000.0;
+        sim.pending_blasts.push(PendingBlast {
+            pos: Vec2::new(4.2, 0.4),
+            spec: BOMB_BLAST,
+            keg: false,
+        });
+        sim.step(DT);
+        1000.0 - sim.elves[e].hp
+    };
+    let open = hp_after(None);
+    let marsh = hp_after(Some(BlockMaterial::Marshmallow));
+    let stone = hp_after(Some(BlockMaterial::FruitcakeStone));
+    let rock = hp_after(Some(BlockMaterial::Bedrock));
+    assert!(open > 15.0, "test needs a real blast, got {open:.1}");
+    assert!((marsh - open).abs() < 0.01, "marshmallow is no cover");
+    assert!((stone - open * BLAST_COVER_DAMAGE).abs() < 0.01);
+    assert!((rock - open * BLAST_COVER_DAMAGE).abs() < 0.01);
+
+    // A blast on top of a slab does not count the slab it sits on as cover for elves beside it,
+    // but does for elves underneath.
+    let mut sim = empty_sim(67);
+    let slab = add_block(&mut sim, 5.0, 1.5, 4.0, 0.5, BlockMaterial::Bedrock);
+    let _ = slab;
+    let above = add_elf(&mut sim, ElfKind::Scout, 6.0, 2.0);
+    let below = add_elf(&mut sim, ElfKind::Scout, 5.0, 0.0);
+    assert!(!sim.blast_is_covered(Vec2::new(5.0, 2.0), sim.elves[above].pos));
+    assert!(sim.blast_is_covered(Vec2::new(5.0, 2.0), sim.elves[below].pos));
+}
+
+#[test]
+fn helmet_also_absorbs_a_falling_comrade() {
+    let mut sim = empty_sim(68);
+    let cap = add_elf(&mut sim, ElfKind::ArmoredCaptain, 5.0, 0.0);
+    assert!(!sim.damage_elf(cap, 45.0, DamageSource::ElfCollision));
+    assert!(!sim.elves[cap].helmet_intact && !sim.elves[cap].knocked);
+    assert_eq!(sim.elves[cap].hp, CAPTAIN_HP - (45.0 - HELMET_ABSORB));
 }
