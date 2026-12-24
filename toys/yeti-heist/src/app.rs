@@ -628,14 +628,6 @@ impl AppState {
                         Landing::Soft => {
                             self.audio.play_snow_plop();
                             self.spawn_sparks(p3, 6, &SNOW_PUFF, 3.0, Vec3::Y, 9.0);
-                            if air_bonus > 0 {
-                                self.push_popup(
-                                    pos + Vec2::Y * 3.0,
-                                    format!("{air_time:.1}s air<small>+{air_bonus}</small>"),
-                                    "score-pop",
-                                    0.9,
-                                );
-                            }
                         }
                         Landing::Bump => {
                             self.audio.play_snow_plop();
@@ -643,7 +635,7 @@ impl AppState {
                             self.spawn_sparks(p3, 10, &SNOW_PUFF, 4.0, Vec3::Y * 2.0, 11.0);
                             self.push_popup(
                                 pos + Vec2::Y * 2.6,
-                                "bump<small>speed lost</small>".to_string(),
+                                "bump<small>floated into the hill</small>".to_string(),
                                 "score-pop tone-miss",
                                 0.7,
                             );
@@ -670,7 +662,7 @@ impl AppState {
                             self.spawn_sparks(p3, 30, &SNOW_PUFF, 8.0, Vec3::Y * 3.0, 12.0);
                             self.push_popup(
                                 pos + Vec2::Y * 3.4,
-                                "WIPEOUT!<small>dived into the uphill</small>".to_string(),
+                                "WIPEOUT!<small>dived into the uphill • avalanche gaining!</small>".to_string(),
                                 "score-pop tone-miss tone-bad",
                                 1.3,
                             );
@@ -1104,7 +1096,7 @@ impl AppState {
         let danger_pct = if sim.phase == Phase::Ready {
             0.0
         } else {
-            (1.0 - lead / (MAX_LEAD * 1.2)).clamp(0.0, 1.0) * 100.0
+            (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0) * 100.0
         };
         if let Some(el) = &self.hud.danger_fill {
             let _ = el.set_attribute("style", &format!("width:{danger_pct:.1}%"));
@@ -1227,7 +1219,7 @@ impl AppState {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let margin_x = if p.html.len() > 40 { (vw * 0.42).min(250.0) } else { (vw * 0.25).min(130.0) };
+            let margin_x = if p.html.len() > 40 || vw < 520.0 { (vw * 0.45).min(250.0) } else { (vw * 0.25).min(130.0) };
             let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
             let top = (vh * 0.3).clamp(120.0, 160.0);
             let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(top, (vh - 90.0).max(top));
@@ -1570,7 +1562,10 @@ impl AppState {
 
         // Yeti on the stolen sled, sack in tow.
         let edge_dust = if phase == Phase::Playing {
-            0.12 + 0.88 * (1.0 - lead / MAX_LEAD).clamp(0.0, 1.0)
+            {
+                let near = (1.0 - lead / (MAX_LEAD * 0.75)).clamp(0.0, 1.0);
+                0.04 + 0.96 * near * near.sqrt()
+            }
         } else {
             0.0
         };
@@ -1723,6 +1718,22 @@ impl AppState {
             }
         }
 
+        // Float warning: if letting the sled drift would bump a hill, a small amber marker
+        // shows where — dive short of it or accept the knock.
+        if !self.sim.hold && self.sim.air_time > 0.1 {
+            if let Some(f) = self.sim.float_forecast() {
+                let edge = cam_x + half_w * 0.9;
+                if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
+                    let size = (half_w / 22.0).max(1.0) * 0.6;
+                    let slope = self.sim.world.slope(f.pos.x);
+                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                        * Mat4::from_rotation_z(slope.atan())
+                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                    self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
+                }
+            }
+        }
+
         view_proj
     }
 }
@@ -1757,6 +1768,7 @@ pub fn run() -> Result<(), String> {
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
     let perf = window.performance();
+    let active_pointer: Rc<std::cell::Cell<Option<i32>>> = Rc::new(std::cell::Cell::new(None));
     let now_ms = {
         let perf = perf.clone();
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
@@ -1765,9 +1777,11 @@ pub fn run() -> Result<(), String> {
     {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
+        let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
+                active.set(Some(ev.pointer_id()));
                 st.borrow_mut().handle_primary_down(now_ms());
             }
         });
@@ -1779,8 +1793,11 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
+        let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if ev.button() == 0 {
+            // Only the finger (or button) that is holding the dive can release it.
+            if active.get() == Some(ev.pointer_id()) {
+                active.set(None);
                 st.borrow_mut().handle_primary_up();
             }
         });

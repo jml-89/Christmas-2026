@@ -1974,3 +1974,14 @@ body {
   .heist-track { height: 0.85rem; }
   .heist-coach { bottom: calc(2.6rem + env(safe-area-inset-bottom, 0px)); font-size: 1.2rem; }
 }
+
+@media (max-width: 520px) {
+  .toy-heist-hud .score-pop {
+    white-space: normal;
+    max-width: 88vw;
+    text-align: center;
+  }
+  .toy-heist-hud .score-pop.tone-big {
+    font-size: 1.15rem;
+  }
+}

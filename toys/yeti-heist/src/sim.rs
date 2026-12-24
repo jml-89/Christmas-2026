@@ -35,6 +35,10 @@ const MIN_AIR_TIME: f32 = 0.30;
 const WIPEOUT_IMPACT: f32 = 12.0;
 pub const WIPEOUT_SLOPE: f32 = 0.10;
 const THUD_IMPACT: f32 = 10.0;
+/// Least speed a floated bump into a hill keeps.
+const BUMP_KEEP: f32 = 0.84;
+/// A belly flop loses its vertical speed and then this much of what is left.
+const THUD_KEEP: f32 = 0.88;
 /// A slick needs a real downslope under the sled.
 pub const SLICK_SLOPE: f32 = -0.06;
 /// Flights shorter than this that land slick are mere hops: speed kept, no multiplier.
@@ -48,15 +52,28 @@ pub const MAX_MULT: u32 = 5;
 /// Fraction of the sack that bursts out on a wipeout.
 pub const SPILL_FRACTION: f32 = 0.35;
 /// The avalanche never falls further behind than this.
-pub const MAX_LEAD: f32 = 32.0;
+pub const MAX_LEAD: f32 = 48.0;
+/// The avalanche surges when the yeti is far ahead and labours when it is right on the sled's
+/// tail: its speed runs from `CHASE_NEAR` × cruising at zero lead to `CHASE_FAR` × at
+/// `MAX_LEAD`. The gap therefore settles where the yeti's pace puts it, mistakes cost metres
+/// rather than the run, and only a pace below `CHASE_NEAR` × cruising gets buried.
+const CHASE_NEAR: f32 = 0.82;
+const CHASE_FAR: f32 = 1.5;
 const START_LEAD: f32 = 32.0;
 /// Seconds the avalanche takes to get back up to speed after a stash holds it up.
 const STASH_RESPITE: f32 = 4.5;
+/// A wipeout's burst of presents holds the avalanche up for this long (it slows to a crawl),
+/// so one mistake is a scare. It only works again after `STAGGER_COOLDOWN`: two in a row kill.
+const STAGGER_TIME: f32 = 2.0;
+const STAGGER_COOLDOWN: f32 = 7.0;
 const SUBSTEPS: u32 = 2;
+
+const AVA_BASE: f32 = 16.0;
+const AVA_PER_LEG: f32 = 2.6;
 
 /// Avalanche cruising speed during leg `leg` (0 = before the first stash).
 pub fn avalanche_speed(leg: u32) -> f32 {
-    (16.0 + 2.4 * leg as f32).min(33.2) + 0.4 * leg.saturating_sub(7) as f32
+    AVA_BASE + AVA_PER_LEG * leg as f32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +92,8 @@ pub enum Landing {
     Slick,
     /// Gentle touchdown, nothing gained or lost.
     Soft,
-    /// Floated into flat or rising snow: sheds some speed, nothing else. Never the player's
-    /// press, so never a penalty beyond the physics.
+    /// Floated into flat or rising snow: sheds a little speed, nothing else. Never the
+    /// player's press, so never a penalty beyond the physics.
     Bump,
     /// Dived belly-first onto flat snow: loses its vertical speed and a multiplier step.
     Thud,
@@ -153,6 +170,9 @@ pub struct HeistSim {
     pub slicks: u32,
     pub avalanche_x: f32,
     respite: f32,
+    /// Counts down from `STAGGER_COOLDOWN` after a wipeout; the avalanche crawls for the
+    /// first `STAGGER_TIME` of it.
+    stagger: f32,
     pub distance: f32,
     pub top_speed: f32,
     pub elapsed: f32,
@@ -185,10 +205,10 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
     }
     if impact > THUD_IMPACT {
         if diving {
-            (Landing::Thud, along)
+            (Landing::Thud, along * THUD_KEEP)
         } else {
-            // A float is forgiving: bumping a hill never costs more than 40% of your speed.
-            (Landing::Bump, along.max(speed * 0.6))
+            // A float is forgiving: bumping a hill never costs more than a sixth of the speed.
+            (Landing::Bump, along.max(speed * BUMP_KEEP))
         }
     } else {
         (Landing::Soft, along)
@@ -224,6 +244,7 @@ impl HeistSim {
             slicks: 0,
             avalanche_x: -START_LEAD,
             respite: 0.0,
+            stagger: 0.0,
             distance: 0.0,
             top_speed: 0.0,
             elapsed: 0.0,
@@ -252,7 +273,9 @@ impl HeistSim {
     /// Current avalanche speed, including the slow restart after a stash.
     pub fn avalanche_speed_now(&self) -> f32 {
         let ease = 1.0 - 0.8 * (self.respite / STASH_RESPITE).clamp(0.0, 1.0);
-        avalanche_speed(self.stashes_reached) * ease
+        let chase = CHASE_NEAR + (CHASE_FAR - CHASE_NEAR) * (self.lead() / MAX_LEAD).clamp(0.0, 1.0);
+        let stall = if self.stagger > STAGGER_COOLDOWN - STAGGER_TIME { 0.3 } else { 1.0 };
+        avalanche_speed(self.stashes_reached) * ease * chase * stall
     }
 
     pub fn next_stash(&self) -> Option<Stash> {
@@ -326,6 +349,11 @@ impl HeistSim {
     /// What a competent player would be doing with the button right now: dive on the way
     /// down, and in the air dive only when the landing marker promises a slick. Drives the
     /// `?demo` attract mode and the bots in the tests.
+    /// If airborne: where the sled comes down if the button stays up, and how.
+    pub fn float_forecast(&self) -> Option<DiveForecast> {
+        self.dive_forecast_after(f32::INFINITY)
+    }
+
     pub fn autopilot_hold(&self) -> bool {
         if self.grounded {
             self.world.slope(self.pos.x) < -0.03
@@ -346,6 +374,7 @@ impl HeistSim {
                 self.elapsed += dt;
                 self.tumble = (self.tumble - dt).max(0.0);
                 self.respite = (self.respite - dt).max(0.0);
+                self.stagger = (self.stagger - dt).max(0.0);
                 let h = dt / SUBSTEPS as f32;
                 for _ in 0..SUBSTEPS {
                     self.substep(h);
@@ -445,7 +474,6 @@ impl HeistSim {
     fn land(&mut self) {
         let slope = self.world.slope(self.pos.x);
         let (kind, after) = classify_landing(self.vel, slope, self.hold, self.air_time);
-        let before = self.vel.length();
         let air_time = self.air_time;
         let skim = air_time < MIN_AIR_TIME;
         self.grounded = true;
@@ -461,13 +489,7 @@ impl HeistSim {
                 self.best_streak = self.best_streak.max(self.streak);
             }
             Landing::Soft => {}
-            Landing::Bump => {
-                // Only a really heavy bump (a quarter of the speed gone) dents the multiplier.
-                if after < before * 0.75 {
-                    self.streak = 0;
-                    self.mult_level = self.mult_level.saturating_sub(1);
-                }
-            }
+            Landing::Bump => {}
             Landing::Thud => {
                 self.streak = 0;
                 self.mult_level = self.mult_level.saturating_sub(1);
@@ -477,6 +499,9 @@ impl HeistSim {
                 self.mult_level = 0;
                 self.wipeouts += 1;
                 self.tumble = TUMBLE_TIME;
+                if self.stagger <= 0.0 {
+                    self.stagger = STAGGER_COOLDOWN;
+                }
                 self.spill();
             }
         }
@@ -625,6 +650,15 @@ mod tests {
     }
 
     fn run_bot(seed: u64, bot: Bot, max_secs: f32) -> HeistSim {
+        run_bot_traced(seed, bot, max_secs, None).0
+    }
+
+    /// Runs a bot, sampling the lead every step. `wipe_leg` forces one dive into the first
+    /// uphill landing found a little way into that leg.
+    fn run_bot_traced(seed: u64, bot: Bot, max_secs: f32, wipe_leg: Option<u32>) -> (HeistSim, Vec<f32>) {
+        let mut leads = Vec::new();
+        let mut leg_start = 0.0;
+        let mut last_leg = 0;
         let mut sim = HeistSim::new(seed);
         let mut rng = Rng::new(seed * 7919 + 13);
         let delay = match bot {
@@ -656,14 +690,25 @@ mod tests {
                     pending = Some((w, t - DT));
                 }
             }
-            sim.set_hold(hold);
+            let mut press = hold;
+            if sim.stashes_reached != last_leg {
+                last_leg = sim.stashes_reached;
+                leg_start = sim.pos.x;
+            }
+            if wipe_leg == Some(sim.stashes_reached) && sim.wipeouts == 0 && sim.pos.x > leg_start + 60.0 {
+                if matches!(sim.dive_forecast(), Some(f) if f.kind == Landing::Wipeout) {
+                    press = true;
+                }
+            }
+            sim.set_hold(press);
             sim.step(DT);
+            leads.push(sim.lead());
             sim.drain_events();
             if sim.phase == Phase::Buried {
                 break;
             }
         }
-        sim
+        (sim, leads)
     }
 
     struct Stats {
@@ -780,16 +825,16 @@ mod tests {
         assert_eq!(kind, Landing::Wipeout);
         assert!(s < 12.0);
         assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Bump);
-        // A float into a hill is forgiving: at least 60% of the speed survives.
+        // A float into a hill is forgiving: at least 84% of the speed survives.
         let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, false, 1.0);
         assert_eq!(kind, Landing::Bump);
-        assert!(s >= Vec2::new(24.0, -14.0).length() * 0.6 - 1e-3);
+        assert!(s >= Vec2::new(24.0, -14.0).length() * BUMP_KEEP - 1e-3);
         // A quick hop onto a downslope is no slick.
         assert_ne!(classify_landing(v, -0.5, true, 0.3).0, Landing::Slick);
-        // Belly-flop on the flat: thud, horizontal speed survives.
+        // Belly-flop on the flat: thud, most of the horizontal speed survives.
         let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
         assert_eq!(kind, Landing::Thud);
-        assert!((s - 20.0).abs() < 1e-3);
+        assert!((s - 20.0 * THUD_KEEP).abs() < 1e-3);
         // Tiny skims never count against you.
         let (kind, _) = classify_landing(Vec2::new(20.0, -18.0), 0.4, true, 0.1);
         assert_eq!(kind, Landing::Soft);
@@ -920,7 +965,7 @@ mod tests {
         let never = stats(Bot::Never, seeds.clone(), 600.0);
         let always = stats(Bot::Always, seeds.clone(), 600.0);
         let mash = stats(Bot::Mash, seeds.clone(), 600.0);
-        let human = stats(Bot::Marker(0.16), seeds.clone(), 600.0);
+        let human = stats(Bot::Marker(0.25), seeds.clone(), 600.0);
         let ace = stats(Bot::Marker(0.03), seeds.clone(), 600.0);
         assert!(never.stashes < 1.0, "coasting reached {}", never.stashes);
         assert!(always.stashes < 1.0, "always-hold reached {}", always.stashes);
@@ -971,6 +1016,32 @@ mod tests {
                 s.slicks,
                 s.best_streak,
             );
+        }
+        // Chase feel: how the lead is spread, and whether one wipeout is survivable.
+        for bot in [Bot::Human(0.12), Bot::Marker(0.16), Bot::Marker(0.03)] {
+            let (mut capped, mut close, mut total, mut sum) = (0.0, 0.0, 0.0, 0.0);
+            for seed in 1..=12u64 {
+                let (_, leads) = run_bot_traced(seed, bot, 900.0, None);
+                for l in leads {
+                    total += 1.0;
+                    sum += l;
+                    capped += (l > MAX_LEAD - 0.5) as u32 as f32;
+                    close += (l < 16.0) as u32 as f32;
+                }
+            }
+            println!("{:<14} mean_lead={:.1} capped={:.0}% close={:.0}%", format!("{bot:?}"), sum / total, 100.0 * capped / total, 100.0 * close / total);
+        }
+        for leg in [0u32, 2, 4, 6, 8, 10] {
+            let mut ok = 0;
+            let mut n = 0;
+            for seed in 1..=30u64 {
+                let (sim, _) = run_bot_traced(seed, Bot::Marker(0.10), 900.0, Some(leg));
+                if sim.wipeouts > 0 {
+                    n += 1;
+                    ok += (sim.stashes_reached > leg) as u32;
+                }
+            }
+            println!("forced wipeout in leg {leg}: survived to next cave {ok}/{n}");
         }
     }
 }
