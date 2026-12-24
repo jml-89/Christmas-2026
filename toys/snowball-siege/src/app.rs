@@ -3977,6 +3977,17 @@ pub fn run() -> Result<(), String> {
         })?;
     }
 
+    // A second finger anywhere on the page (HUD and hint card included, which the canvas never
+    // hears about) calls off the pull in progress, so a pinch can never fire a shot.
+    {
+        let st = Rc::clone(&state);
+        bind(&window, "pointerdown", move |ev: PointerEvent| {
+            if !ev.is_primary() {
+                st.borrow_mut().on_pointer_cancel();
+            }
+        })?;
+    }
+
     // One delegated listener pair for every HUD control: elements carry `data-act`, and
     // `data-on="down"` marks the ones that react on press (rack, ability) rather than on click.
     if let Some(body) = document.body() {
