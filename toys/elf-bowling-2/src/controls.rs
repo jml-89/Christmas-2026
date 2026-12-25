@@ -14,7 +14,8 @@ pub enum TapResult {
     Launch(ThrowCommand),
 }
 
-/// 4-tap arcade timing controller inherited from Elf Bowling 1:
+/// 4-tap arcade timing controller inherited from Elf Bowling 1, now tightened with
+/// stage-scaled meter speed and a wider power range so every tap matters on SMB sky-courses:
 /// 1) Position (lane X) -> 2) Direction (aim angle) -> 3) Spin (hook) -> 4) Power (launch!).
 /// Once launched, a 5th tap triggers the active ball's Mid-Roll Super Power in `Bowling2Sim`.
 #[derive(Clone, Debug)]
@@ -27,10 +28,10 @@ pub struct FourTapMeter {
 }
 
 impl FourTapMeter {
-    pub const MAX_X: f32 = 0.60;
-    pub const MAX_ANGLE: f32 = 0.25; // ~14.3 degrees (wider for bank shots!)
-    pub const MAX_SPIN: f32 = 0.98;
-    pub const MIN_POWER: f32 = 0.28;
+    pub const MAX_X: f32 = 0.64;
+    pub const MAX_ANGLE: f32 = 0.27; // ~15.5 degrees for bank shots, doglegs & S-curves
+    pub const MAX_SPIN: f32 = 1.00;
+    pub const MIN_POWER: f32 = 0.22;
 
     pub fn new() -> Self {
         Self {
@@ -77,13 +78,17 @@ impl FourTapMeter {
     }
 
     pub fn advance(&mut self, dt: f32) {
-        let rate = match self.stage {
-            TapStage::Position => 1.50,
-            TapStage::Direction => 2.10,
-            TapStage::Spin => 2.55,
-            TapStage::Power => 3.25,
+        self.advance_with_speed(dt, 1.0);
+    }
+
+    pub fn advance_with_speed(&mut self, dt: f32, speed_mult: f32) {
+        let base_rate = match self.stage {
+            TapStage::Position => 1.78,
+            TapStage::Direction => 2.48,
+            TapStage::Spin => 3.05,
+            TapStage::Power => 3.85,
         };
-        self.phase += dt * rate;
+        self.phase += dt * base_rate * speed_mult.clamp(0.75, 1.65);
     }
 
     fn osc_signed(&self) -> f32 {
@@ -129,7 +134,7 @@ impl FourTapMeter {
     pub fn current_power(&self) -> f32 {
         match self.stage {
             TapStage::Power => Self::MIN_POWER + self.osc_unit() * (1.0 - Self::MIN_POWER),
-            _ => 0.80,
+            _ => 0.78,
         }
     }
 
@@ -191,12 +196,27 @@ mod tests {
     fn four_taps_progress_and_launch() {
         let mut meter = FourTapMeter::new();
         assert_eq!(meter.stage(), TapStage::Position);
-        meter.advance(0.4);
-        assert_eq!(meter.tap(), TapResult::Locked { stage: TapStage::Position });
+        meter.advance_with_speed(0.4, 1.2);
+        assert_eq!(
+            meter.tap(),
+            TapResult::Locked {
+                stage: TapStage::Position
+            }
+        );
         meter.advance(0.3);
-        assert_eq!(meter.tap(), TapResult::Locked { stage: TapStage::Direction });
+        assert_eq!(
+            meter.tap(),
+            TapResult::Locked {
+                stage: TapStage::Direction
+            }
+        );
         meter.advance(0.5);
-        assert_eq!(meter.tap(), TapResult::Locked { stage: TapStage::Spin });
+        assert_eq!(
+            meter.tap(),
+            TapResult::Locked {
+                stage: TapStage::Spin
+            }
+        );
         meter.advance(0.7);
         match meter.tap() {
             TapResult::Launch(cmd) => {

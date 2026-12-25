@@ -5,10 +5,16 @@ use glam::{Mat4, Vec3};
 
 use crate::balls::BallKind;
 use crate::sim::{BALL_RADIUS, ElfKind, GUTTER_CENTER_X, LANE_HALF_WIDTH, PIT_HALF_WIDTH};
-use crate::stages::{LaneLayout, MogulBump, StageId};
+use crate::stages::{
+    CrossSection, LaneLayout, LaneRamp, MogulBump, RailSegment, StageId, SurfaceZone,
+    SurfaceZoneKind, TrackGap,
+};
 
 const SNOW_WHITE: [f32; 3] = [0.92, 0.96, 1.0];
 const SNOW_BLUE: [f32; 3] = [0.76, 0.87, 0.98];
+const DEEP_SNOW: [f32; 3] = [0.96, 0.98, 1.0];
+const BLACK_ICE: [f32; 3] = [0.16, 0.44, 0.68];
+const BLACK_ICE_SHEEN: [f32; 3] = [0.24, 0.58, 0.84];
 const WOOD_LIGHT: [f32; 3] = [0.84, 0.63, 0.38];
 const WOOD_MID: [f32; 3] = [0.74, 0.52, 0.30];
 const WOOD_DRY: [f32; 3] = [0.90, 0.72, 0.46];
@@ -26,6 +32,8 @@ const PINE_DARK: [f32; 3] = [0.10, 0.38, 0.23];
 const PINE_MID: [f32; 3] = [0.16, 0.50, 0.30];
 const GOLD: [f32; 3] = [0.98, 0.78, 0.22];
 const GOLD_BRIGHT: [f32; 3] = [1.0, 0.90, 0.38];
+const WARN_AMBER: [f32; 3] = [1.0, 0.74, 0.10];
+const WARN_DARK: [f32; 3] = [0.16, 0.14, 0.22];
 const ROYAL_PURPLE: [f32; 3] = [0.42, 0.16, 0.64];
 const ROYAL_BLUE: [f32; 3] = [0.14, 0.24, 0.52];
 const SKIN: [f32; 3] = [0.96, 0.78, 0.64];
@@ -36,12 +44,14 @@ const ICE_MID: [f32; 3] = [0.52, 0.80, 0.96];
 const ICE_DEEP: [f32; 3] = [0.22, 0.46, 0.78];
 const CRYSTAL_GLOW: [f32; 3] = [0.42, 0.94, 1.0];
 const ELECTRIC_BLUE: [f32; 3] = [0.18, 0.68, 0.98];
+const SPRING_EMERALD: [f32; 3] = [0.16, 0.92, 0.56];
 
 pub struct StageSceneMeshes {
     pub world: MeshData,
     pub lights: MeshData,
     pub aurora: MeshData,
     pub rails: MeshData,
+    pub seesaw: Option<MeshData>,
 }
 
 pub struct ElfMeshSet {
@@ -64,13 +74,21 @@ pub fn build_stage_scene(stage: StageId) -> StageSceneMeshes {
     let layout = stage.layout();
     let oil_z = stage.oil_profile().oil_end_z;
     let moguls = stage.moguls();
-    let rails = build_pinball_rails_mesh(&layout, &moguls);
+    let gaps = stage.gaps();
+    let surface_zones = stage.surface_zones();
+    let ramps = stage.ramps();
+    let rail_segments = stage.rail_segments();
+    let rails = build_tactical_rails_mesh(&layout, &moguls, &rail_segments);
+    let seesaw = build_seesaw_mesh(&layout);
 
     match stage {
         StageId::WorkshopKickoff => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 WOOD_LIGHT,
                 WOOD_MID,
@@ -80,14 +98,18 @@ pub fn build_stage_scene(stage: StageId) -> StageSceneMeshes {
                 SNOW_BLUE,
                 DecorStyle::Workshop,
             ),
-            lights: build_string_lights(&layout, [1.0, 0.82, 0.32], [0.98, 0.28, 0.28]),
+            lights: build_string_lights(&layout, &gaps, [1.0, 0.82, 0.32], [0.98, 0.28, 0.28]),
             aurora: build_tapered_aurora([0.98, 0.56, 0.24], [0.24, 0.92, 0.64], 5.8),
             rails,
+            seesaw,
         },
         StageId::GingerbreadPinball => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 GINGER_LIGHT,
                 GINGER_DARK,
@@ -97,77 +119,94 @@ pub fn build_stage_scene(stage: StageId) -> StageSceneMeshes {
                 [0.82, 0.72, 0.88],
                 DecorStyle::Gingerbread,
             ),
-            lights: build_string_lights(&layout, [1.0, 0.42, 0.76], [0.32, 0.96, 0.82]),
+            lights: build_string_lights(&layout, &gaps, [1.0, 0.42, 0.76], [0.32, 0.96, 0.82]),
             aurora: build_tapered_aurora([1.0, 0.38, 0.72], [0.46, 0.32, 1.0], 5.6),
             rails,
+            seesaw,
         },
         StageId::FrostyTwinSplit => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 ICE_PALE,
                 ICE_MID,
                 [0.84, 0.96, 1.0],
                 ICE_DEEP,
-                [0.82, 0.92, 0.99],
-                [0.64, 0.80, 0.96],
+                [0.64, 0.78, 0.94],
+                [0.24, 0.38, 0.62],
                 DecorStyle::Glacier,
             ),
-            lights: build_string_lights(&layout, CRYSTAL_GLOW, [0.76, 0.42, 1.0]),
+            lights: build_string_lights(&layout, &gaps, CRYSTAL_GLOW, [0.76, 0.42, 1.0]),
             aurora: build_tapered_aurora([0.24, 0.96, 0.96], [0.68, 0.34, 1.0], 5.6),
             rails,
+            seesaw,
         },
         StageId::CandyLaunchCarnival => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 MINT_LIGHT,
                 MINT_MID,
                 [0.84, 0.98, 0.92],
                 CANDY_RED,
-                [0.94, 0.96, 0.98],
-                [0.82, 0.90, 0.96],
+                [0.54, 0.70, 0.78],
+                [0.18, 0.30, 0.42],
                 DecorStyle::Carnival,
             ),
-            lights: build_string_lights(&layout, CANDY_PINK, GOLD),
+            lights: build_string_lights(&layout, &gaps, CANDY_PINK, GOLD),
             aurora: build_tapered_aurora([1.0, 0.44, 0.72], [0.34, 0.96, 0.78], 5.6),
             rails,
+            seesaw,
         },
         StageId::AvalancheAlpine => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 [0.86, 0.93, 0.99],
                 [0.74, 0.86, 0.97],
                 [0.92, 0.96, 1.0],
                 [0.24, 0.44, 0.76],
-                SNOW_WHITE,
-                SNOW_BLUE,
+                [0.68, 0.78, 0.92],
+                [0.24, 0.34, 0.56],
                 DecorStyle::Alpine,
             ),
-            lights: build_string_lights(&layout, [1.0, 0.76, 0.36], [0.44, 0.82, 1.0]),
+            lights: build_string_lights(&layout, &gaps, [1.0, 0.76, 0.36], [0.44, 0.82, 1.0]),
             aurora: build_tapered_aurora([1.0, 0.62, 0.34], [0.42, 0.78, 1.0], 6.4),
             rails,
+            seesaw,
         },
         StageId::KingpinCitadel => StageSceneMeshes {
             world: build_lane_world(
                 &layout,
                 &moguls,
+                &gaps,
+                &surface_zones,
+                &ramps,
                 oil_z,
                 [0.24, 0.34, 0.62],
                 [0.18, 0.26, 0.50],
                 [0.32, 0.42, 0.72],
                 GOLD,
-                [0.84, 0.88, 0.98],
-                [0.64, 0.72, 0.92],
+                [0.34, 0.40, 0.62],
+                [0.14, 0.18, 0.34],
                 DecorStyle::Citadel,
             ),
-            lights: build_string_lights(&layout, GOLD_BRIGHT, [0.72, 0.42, 1.0]),
+            lights: build_string_lights(&layout, &gaps, GOLD_BRIGHT, [0.72, 0.42, 1.0]),
             aurora: build_tapered_aurora([1.0, 0.82, 0.28], [0.64, 0.32, 1.0], 6.8),
             rails,
+            seesaw,
         },
     }
 }
@@ -186,6 +225,9 @@ enum DecorStyle {
 fn build_lane_world(
     layout: &LaneLayout,
     moguls: &[MogulBump],
+    gaps: &[TrackGap],
+    surface_zones: &[SurfaceZone],
+    ramps: &[LaneRamp],
     oil_z: f32,
     lane_a: [f32; 3],
     lane_b: [f32; 3],
@@ -197,16 +239,26 @@ fn build_lane_world(
 ) -> MeshData {
     let mut mb = MeshBuilder::new();
 
-    // Wide surrounding winter valley ground
-    let valley_y = layout.yonder_floor_y() - 0.02;
-    mb.add_box(Vec3::new(0.0, valley_y - 0.16, -15.0), Vec3::new(48.0, 0.30, 56.0), snow_b);
-    mb.add_box(Vec3::new(0.0, valley_y - 0.02, -16.0), Vec3::new(26.0, 0.06, 46.0), snow_a);
+    // Wide surrounding winter valley far below (extra deep on sky-track SMB courses!)
+    let valley_y = layout.yonder_floor_y() - 0.04;
+    mb.add_box(
+        Vec3::new(0.0, valley_y - 0.16, -15.0),
+        Vec3::new(56.0, 0.30, 62.0),
+        snow_b,
+    );
+    mb.add_box(
+        Vec3::new(0.0, valley_y - 0.02, -16.0),
+        Vec3::new(30.0, 0.06, 52.0),
+        snow_a,
+    );
 
-    // Segmented lane surface (supports curves, downhill slopes, and sculpted 3D snow moguls!)
+    // High-resolution segmented lane surface supporting curves, width pinches,
+    // half-pipes, convex ridges, banked tilts, chasms, center voids, black ice & deep snow!
     let z_start = 1.65_f32;
     let z_end = layout.deck_end_z;
-    let z_steps = if !moguls.is_empty() { 48 } else { 32 };
-    let x_strips = if !moguls.is_empty() { 10 } else { 6 };
+    let z_steps = 64usize;
+    let x_strips = 14usize;
+    let deck_thickness = if layout.sky_edges { 0.24 } else { 0.14 };
 
     for iz in 0..z_steps {
         let t0 = iz as f32 / z_steps as f32;
@@ -214,28 +266,103 @@ fn build_lane_world(
         let z0 = z_start + (z_end - z_start) * t0;
         let z1 = z_start + (z_end - z_start) * t1;
         let z_mid = 0.5 * (z0 + z1);
+
+        // Skip the live seesaw Z-band (rendered as its own animated rocking mesh!)
+        if layout.is_in_seesaw_band(z_mid) {
+            continue;
+        }
+
+        // Skip full chasm slices completely!
+        let in_full_chasm = gaps.iter().any(|g| match *g {
+            TrackGap::FullChasm { z_start, z_end } => z_mid < z_start && z_mid > z_end,
+            _ => false,
+        });
+        if in_full_chasm {
+            continue;
+        }
+
         let cx0 = layout.center_x(z0);
         let cx1 = layout.center_x(z1);
+        let hw0 = layout.half_width_at(z0);
+        let hw1 = layout.half_width_at(z1);
+        let hw_mid = 0.5 * (hw0 + hw1);
 
         let is_dry = z_mid < oil_z;
         let is_deck = z_mid < layout.head_pin_z + 0.55;
 
+        // Check if this slice is right at a chasm brink for high-visibility caution striping!
+        let near_chasm_brink = gaps.iter().any(|g| match *g {
+            TrackGap::FullChasm { z_start, z_end } => {
+                (z_mid - z_start).abs() < 0.32 || (z_mid - z_end).abs() < 0.32
+            }
+            _ => false,
+        });
+
         for ix in 0..x_strips {
             let u0 = -1.0 + 2.0 * (ix as f32 / x_strips as f32);
             let u1 = -1.0 + 2.0 * ((ix + 1) as f32 / x_strips as f32);
-            let x00 = cx0 + u0 * LANE_HALF_WIDTH;
-            let x10 = cx0 + u1 * LANE_HALF_WIDTH;
-            let x01 = cx1 + u0 * LANE_HALF_WIDTH;
-            let x11 = cx1 + u1 * LANE_HALF_WIDTH;
+            let u_mid = 0.5 * (u0 + u1);
+            let local_x_mid = u_mid * hw_mid;
 
-            let y00 = layout.sample_surface(x00, z0, moguls).0;
-            let y10 = layout.sample_surface(x10, z0, moguls).0;
-            let y01 = layout.sample_surface(x01, z1, moguls).0;
-            let y11 = layout.sample_surface(x11, z1, moguls).0;
+            // Skip CenterVoid cells to sculpt genuine Twin Sky-Bridges!
+            if gaps.iter().any(|g| g.contains(local_x_mid, z_mid)) {
+                continue;
+            }
 
-            let mut col = if is_deck && matches!(decor, DecorStyle::Citadel) && ix >= 1 && ix + 1 < x_strips {
-                // Royal crimson throne carpet on Kingpin's deck!
-                if (ix + iz) % 2 == 0 { [0.76, 0.14, 0.22] } else { [0.66, 0.12, 0.20] }
+            let x00 = cx0 + u0 * hw0;
+            let x10 = cx0 + u1 * hw0;
+            let x01 = cx1 + u0 * hw1;
+            let x11 = cx1 + u1 * hw1;
+
+            let mut y00 = layout.sample_surface_at(x00, z0, moguls, 0.0).0;
+            let mut y10 = layout.sample_surface_at(x10, z0, moguls, 0.0).0;
+            let mut y01 = layout.sample_surface_at(x01, z1, moguls, 0.0).0;
+            let mut y11 = layout.sample_surface_at(x11, z1, moguls, 0.0).0;
+
+            let zone = surface_zones
+                .iter()
+                .find(|sz| sz.contains(local_x_mid, z_mid))
+                .map(|sz| sz.kind);
+
+            // Slightly raise deep snowdrifts visually so players can spot them from afar!
+            if zone == Some(SurfaceZoneKind::DeepSnow) {
+                y00 += 0.025;
+                y10 += 0.025;
+                y01 += 0.025;
+                y11 += 0.025;
+            }
+
+            // Detect inner bridge rim next to a CenterVoid for gold/amber cliff stripes
+            let adj_void = gaps.iter().any(|g| match *g {
+                TrackGap::CenterVoid {
+                    z_start,
+                    z_end,
+                    half_width,
+                } => {
+                    z_mid < z_start
+                        && z_mid > z_end
+                        && (local_x_mid.abs() - half_width).abs() < (hw_mid / x_strips as f32) * 1.4
+                }
+                _ => false,
+            });
+            let is_outer_strip = ix == 0 || ix + 1 == x_strips;
+
+            let mut col = if near_chasm_brink {
+                if ix % 2 == 0 { WARN_AMBER } else { WARN_DARK }
+            } else if layout.sky_edges && (is_outer_strip || adj_void) && !is_deck {
+                // Classic Super Monkey Ball yellow/dark cliff-edge warning checkerboard!
+                if (ix + iz) % 2 == 0 { WARN_AMBER } else { trim }
+            } else if zone == Some(SurfaceZoneKind::BlackIce) {
+                if (ix + iz) % 2 == 0 { BLACK_ICE } else { BLACK_ICE_SHEEN }
+            } else if zone == Some(SurfaceZoneKind::DeepSnow) {
+                if (ix + iz) % 2 == 0 { DEEP_SNOW } else { SNOW_BLUE }
+            } else if is_deck && matches!(decor, DecorStyle::Citadel) && ix >= 2 && ix + 2 < x_strips
+            {
+                if (ix + iz) % 2 == 0 {
+                    [0.76, 0.14, 0.22]
+                } else {
+                    [0.66, 0.12, 0.20]
+                }
             } else if is_dry {
                 if (ix + iz) % 2 == 0 { lane_dry } else { lane_a }
             } else if ix % 2 == 0 {
@@ -244,11 +371,18 @@ fn build_lane_world(
                 lane_b
             };
 
-            // Highlight mogul crests with crisp bright snow!
+            // Highlight convex spine crest or mogul crests so slope geometry reads at a glance!
+            if matches!(layout.cross_section, CrossSection::ConvexCrown { .. })
+                && (ix == x_strips / 2 || ix + 1 == x_strips / 2)
+                && !is_deck
+                && zone.is_none()
+            {
+                col = SNOW_WHITE;
+            }
             if !moguls.is_empty() {
                 let base_y = layout.base_elevation(z_mid).0;
                 let avg_y = 0.25 * (y00 + y10 + y01 + y11);
-                if avg_y > base_y + 0.04 {
+                if avg_y > base_y + 0.10 {
                     col = SNOW_WHITE;
                 }
             }
@@ -260,67 +394,127 @@ fn build_lane_world(
                 Vec3::new(x01, y01, z1),
                 col,
             );
+
+            // Inner vertical cliff wall along CenterVoid rims on Twin Bridges!
+            if adj_void && layout.sky_edges {
+                let rim_x0 = if u_mid > 0.0 { x00 } else { x10 };
+                let rim_x1 = if u_mid > 0.0 { x01 } else { x11 };
+                let rim_y0 = if u_mid > 0.0 { y00 } else { y10 };
+                let rim_y1 = if u_mid > 0.0 { y01 } else { y11 };
+                if u_mid > 0.0 {
+                    mb.push_quad(
+                        Vec3::new(rim_x0, rim_y0 - deck_thickness, z0),
+                        Vec3::new(rim_x0, rim_y0, z0),
+                        Vec3::new(rim_x1, rim_y1, z1),
+                        Vec3::new(rim_x1, rim_y1 - deck_thickness, z1),
+                        trim,
+                    );
+                } else {
+                    mb.push_quad(
+                        Vec3::new(rim_x0, rim_y0, z0),
+                        Vec3::new(rim_x0, rim_y0 - deck_thickness, z0),
+                        Vec3::new(rim_x1, rim_y1 - deck_thickness, z1),
+                        Vec3::new(rim_x1, rim_y1, z1),
+                        trim,
+                    );
+                }
+            }
         }
 
-        // Gutters + outer wooden/ice trim aprons on both sides
-        let y_g0 = layout.base_elevation(z0).0 - 0.065;
-        let y_g1 = layout.base_elevation(z1).0 - 0.065;
-        let y_t0 = layout.base_elevation(z0).0 + 0.035;
-        let y_t1 = layout.base_elevation(z1).0 + 0.035;
+        // Outer edges: Sky-track side skirts (on SMB floating stages) OR classic gutters + trim aprons!
+        if layout.sky_edges {
+            for side in [-1.0_f32, 1.0_f32] {
+                let ex0 = cx0 + side * hw0;
+                let ex1 = cx1 + side * hw1;
+                let ey0 = layout.sample_surface_at(ex0, z0, moguls, 0.0).0;
+                let ey1 = layout.sample_surface_at(ex1, z1, moguls, 0.0).0;
+                let skirt_col = if iz % 2 == 0 { trim } else { GUTTER_DARK };
+                if side > 0.0 {
+                    mb.push_quad(
+                        Vec3::new(ex0, ey0 - deck_thickness, z0),
+                        Vec3::new(ex1, ey1 - deck_thickness, z1),
+                        Vec3::new(ex1, ey1, z1),
+                        Vec3::new(ex0, ey0, z0),
+                        skirt_col,
+                    );
+                } else {
+                    mb.push_quad(
+                        Vec3::new(ex0, ey0, z0),
+                        Vec3::new(ex1, ey1, z1),
+                        Vec3::new(ex1, ey1 - deck_thickness, z1),
+                        Vec3::new(ex0, ey0 - deck_thickness, z0),
+                        skirt_col,
+                    );
+                }
+            }
+        } else {
+            let y_g0 = layout.base_elevation(z0).0 - 0.065;
+            let y_g1 = layout.base_elevation(z1).0 - 0.065;
+            let y_t0 = layout.base_elevation(z0).0 + 0.035;
+            let y_t1 = layout.base_elevation(z1).0 + 0.035;
+            let gutter_w = GUTTER_CENTER_X + 0.16 - LANE_HALF_WIDTH;
+            let curb_w = PIT_HALF_WIDTH + 0.18 - LANE_HALF_WIDTH;
 
-        for side in [-1.0_f32, 1.0_f32] {
-            let inner0 = cx0 + side * LANE_HALF_WIDTH;
-            let inner1 = cx1 + side * LANE_HALF_WIDTH;
-            let gut_out0 = cx0 + side * (GUTTER_CENTER_X + 0.16);
-            let gut_out1 = cx1 + side * (GUTTER_CENTER_X + 0.16);
-            let curb_out0 = cx0 + side * (PIT_HALF_WIDTH + 0.18);
-            let curb_out1 = cx1 + side * (PIT_HALF_WIDTH + 0.18);
+            for side in [-1.0_f32, 1.0_f32] {
+                let inner0 = cx0 + side * hw0;
+                let inner1 = cx1 + side * hw1;
+                let gut_out0 = cx0 + side * (hw0 + gutter_w);
+                let gut_out1 = cx1 + side * (hw1 + gutter_w);
+                let curb_out0 = cx0 + side * (hw0 + curb_w);
+                let curb_out1 = cx1 + side * (hw1 + curb_w);
 
-            // Gutter trough floor
-            if side > 0.0 {
-                mb.push_quad(
-                    Vec3::new(inner0, y_g0, z0),
-                    Vec3::new(gut_out0, y_g0, z0),
-                    Vec3::new(gut_out1, y_g1, z1),
-                    Vec3::new(inner1, y_g1, z1),
-                    GUTTER_DARK,
-                );
-                mb.push_quad(
-                    Vec3::new(gut_out0, y_t0, z0),
-                    Vec3::new(curb_out0, y_t0, z0),
-                    Vec3::new(curb_out1, y_t1, z1),
-                    Vec3::new(gut_out1, y_t1, z1),
-                    trim,
-                );
-            } else {
-                mb.push_quad(
-                    Vec3::new(gut_out0, y_g0, z0),
-                    Vec3::new(inner0, y_g0, z0),
-                    Vec3::new(inner1, y_g1, z1),
-                    Vec3::new(gut_out1, y_g1, z1),
-                    GUTTER_DARK,
-                );
-                mb.push_quad(
-                    Vec3::new(curb_out0, y_t0, z0),
-                    Vec3::new(gut_out0, y_t0, z0),
-                    Vec3::new(gut_out1, y_t1, z1),
-                    Vec3::new(curb_out1, y_t1, z1),
-                    trim,
-                );
+                if side > 0.0 {
+                    mb.push_quad(
+                        Vec3::new(inner0, y_g0, z0),
+                        Vec3::new(gut_out0, y_g0, z0),
+                        Vec3::new(gut_out1, y_g1, z1),
+                        Vec3::new(inner1, y_g1, z1),
+                        GUTTER_DARK,
+                    );
+                    mb.push_quad(
+                        Vec3::new(gut_out0, y_t0, z0),
+                        Vec3::new(curb_out0, y_t0, z0),
+                        Vec3::new(curb_out1, y_t1, z1),
+                        Vec3::new(gut_out1, y_t1, z1),
+                        trim,
+                    );
+                } else {
+                    mb.push_quad(
+                        Vec3::new(gut_out0, y_g0, z0),
+                        Vec3::new(inner0, y_g0, z0),
+                        Vec3::new(inner1, y_g1, z1),
+                        Vec3::new(gut_out1, y_g1, z1),
+                        GUTTER_DARK,
+                    );
+                    mb.push_quad(
+                        Vec3::new(curb_out0, y_t0, z0),
+                        Vec3::new(gut_out0, y_t0, z0),
+                        Vec3::new(gut_out1, y_t1, z1),
+                        Vec3::new(curb_out1, y_t1, z1),
+                        trim,
+                    );
+                }
             }
         }
     }
 
-    // Foul line stripe at z = 0.0
-    let fy = layout.base_elevation(0.0).0 + 0.008;
-    mb.add_box(Vec3::new(0.0, fy, 0.0), Vec3::new(LANE_HALF_WIDTH * 2.0, 0.012, 0.08), CANDY_RED);
+    // Bake all stage Launch Ramps cleanly into the world mesh conforming to curve & elevation!
+    for ramp in ramps {
+        add_baked_candy_ramp(&mut mb, layout, ramp);
+    }
 
-    // Stage-themed side scenery & framing landmarks!
+    // Foul line stripe at z = 0.0
+    let fy = layout.base_elevation(0.0).0 + 0.009;
+    mb.add_box(
+        Vec3::new(0.0, fy, 0.0),
+        Vec3::new(LANE_HALF_WIDTH * 2.0, 0.012, 0.08),
+        CANDY_RED,
+    );
+
+    // Dramatic North Pole Goal Arch behind the pin deck
     let deck_x = layout.pin_deck_x();
     let deck_y = layout.deck_y();
     let arch_z = layout.head_pin_z - 2.6;
-
-    // Dramatic North Pole Goal Arch behind the pin deck
     for side in [-1.0_f32, 1.0_f32] {
         let pillar_x = deck_x + side * (PIT_HALF_WIDTH + 0.35);
         mb.add_cylinder(
@@ -329,7 +523,11 @@ fn build_lane_world(
             0.16,
             2.65,
             8,
-            if matches!(decor, DecorStyle::Citadel) { GOLD } else { CANDY_RED },
+            if matches!(decor, DecorStyle::Citadel) {
+                GOLD
+            } else {
+                CANDY_RED
+            },
         );
         mb.add_icosphere(
             Vec3::new(pillar_x, deck_y + 2.62, arch_z),
@@ -344,25 +542,64 @@ fn build_lane_world(
         trim,
     );
 
-    // Side props along the alley
+    // Support pillars under sky-tracks + side landmarks!
     let prop_zs = [-1.5_f32, -4.5, -7.5, -10.5, -13.5, -16.5];
     for (idx, &pz) in prop_zs.iter().enumerate() {
         if pz < layout.deck_end_z - 1.5 {
             continue;
         }
         let cx = layout.center_x(pz);
-        let py = layout.base_elevation(pz).0 - 0.12;
+        let py = if layout.sky_edges {
+            valley_y
+        } else {
+            layout.base_elevation(pz).0 - 0.12
+        };
+
+        // Sky-track floating support pylons (skip chasm zones!)
+        if layout.sky_edges {
+            let over_chasm = gaps.iter().any(|g| match *g {
+                TrackGap::FullChasm { z_start, z_end } => pz < z_start + 0.3 && pz > z_end - 0.3,
+                _ => false,
+            });
+            if !over_chasm && !layout.is_in_seesaw_band(pz) {
+                let top_y = layout.base_elevation(pz).0 - deck_thickness;
+                let h = (top_y - valley_y).max(0.4);
+                let hw = layout.half_width_at(pz);
+                for side in [-1.0_f32, 1.0_f32] {
+                    mb.add_cylinder(
+                        Vec3::new(cx + side * (hw * 0.72), valley_y, pz),
+                        0.16,
+                        0.12,
+                        h,
+                        6,
+                        trim,
+                    );
+                }
+            }
+        }
+
         for side in [-1.0_f32, 1.0_f32] {
-            let px = cx + side * (PIT_HALF_WIDTH + 1.35 + ((idx % 2) as f32) * 0.55);
+            let px = cx + side * (PIT_HALF_WIDTH + 1.55 + ((idx % 2) as f32) * 0.65);
             match decor {
                 DecorStyle::Workshop => {
-                    add_pine_tree(&mut mb, Vec3::new(px, py, pz), 1.0 + (idx % 2) as f32 * 0.28);
+                    add_pine_tree(
+                        &mut mb,
+                        Vec3::new(px, py, pz),
+                        1.0 + (idx % 2) as f32 * 0.28,
+                    );
                     let gx = cx + side * (PIT_HALF_WIDTH + 0.55);
-                    let gift_col = if (idx + (side > 0.0) as usize) % 2 == 0 { CANDY_RED } else { GOLD };
-                    mb.add_box(Vec3::new(gx, py + 0.24, pz + 0.5), Vec3::new(0.42, 0.42, 0.42), gift_col);
+                    let gift_col = if (idx + (side > 0.0) as usize) % 2 == 0 {
+                        CANDY_RED
+                    } else {
+                        GOLD
+                    };
+                    mb.add_box(
+                        Vec3::new(gx, py + 0.24, pz + 0.5),
+                        Vec3::new(0.42, 0.42, 0.42),
+                        gift_col,
+                    );
                 }
                 DecorStyle::Gingerbread => {
-                    // Giant candy canes & gumdrops!
                     let pole_col = if idx % 2 == 0 { CANDY_RED } else { CANDY_PINK };
                     mb.add_cylinder(Vec3::new(px, py, pz), 0.14, 0.14, 1.9, 7, pole_col);
                     mb.add_icosphere(Vec3::new(px, py + 2.02, pz), 0.24, 1, FROSTING);
@@ -370,30 +607,54 @@ fn build_lane_world(
                     mb.add_cylinder(Vec3::new(gx, py, pz + 0.4), 0.24, 0.18, 0.34, 7, MINT_MID);
                 }
                 DecorStyle::Glacier => {
-                    // Faceted ice crystal spires!
-                    let h = 1.6 + (idx % 3) as f32 * 0.45;
-                    mb.add_cylinder(Vec3::new(px, py, pz), 0.32, 0.0, h, 5, ICE_MID);
-                    mb.add_cylinder(Vec3::new(px + side * 0.35, py, pz - 0.4), 0.22, 0.0, h * 0.72, 5, CRYSTAL_GLOW);
+                    let h = 2.6 + (idx % 3) as f32 * 0.65;
+                    mb.add_cylinder(Vec3::new(px, py, pz), 0.36, 0.0, h, 5, ICE_MID);
+                    mb.add_cylinder(
+                        Vec3::new(px + side * 0.38, py, pz - 0.4),
+                        0.24,
+                        0.0,
+                        h * 0.72,
+                        5,
+                        CRYSTAL_GLOW,
+                    );
                 }
                 DecorStyle::Carnival => {
-                    add_pine_tree(&mut mb, Vec3::new(px + side * 0.5, py, pz), 1.15);
-                    let cx_p = cx + side * (PIT_HALF_WIDTH + 0.65);
-                    mb.add_cylinder(Vec3::new(cx_p, py, pz), 0.12, 0.12, 1.7, 6, CANDY_WHITE);
-                    mb.add_icosphere(Vec3::new(cx_p, py + 1.82, pz), 0.20, 1, CANDY_PINK);
+                    add_pine_tree(&mut mb, Vec3::new(px + side * 0.6, py, pz), 1.45);
+                    let cx_p = cx + side * (PIT_HALF_WIDTH + 0.95);
+                    mb.add_cylinder(Vec3::new(cx_p, py, pz), 0.14, 0.14, 3.2, 6, CANDY_WHITE);
+                    mb.add_icosphere(Vec3::new(cx_p, py + 3.35, pz), 0.24, 1, CANDY_PINK);
                 }
                 DecorStyle::Alpine => {
-                    add_pine_tree(&mut mb, Vec3::new(px + side * 0.4, py, pz), 1.35 + (idx % 2) as f32 * 0.3);
-                    // Alpine slalom gate flags!
-                    let fx = cx + side * (PIT_HALF_WIDTH + 0.35);
-                    let flag_col = if idx % 2 == 0 { CANDY_RED } else { ELECTRIC_BLUE };
-                    mb.add_cylinder(Vec3::new(fx, py + 0.1, pz), 0.035, 0.035, 1.25, 5, CANDY_WHITE);
-                    mb.add_box(Vec3::new(fx + side * 0.22, py + 1.10, pz), Vec3::new(0.42, 0.26, 0.04), flag_col);
+                    add_pine_tree(
+                        &mut mb,
+                        Vec3::new(px + side * 0.5, py, pz),
+                        1.55 + (idx % 2) as f32 * 0.35,
+                    );
+                    let top_y = layout.base_elevation(pz).0;
+                    let fx = cx + side * (layout.half_width_at(pz) + 0.32);
+                    let flag_col = if idx % 2 == 0 {
+                        CANDY_RED
+                    } else {
+                        ELECTRIC_BLUE
+                    };
+                    mb.add_cylinder(
+                        Vec3::new(fx, top_y - 0.08, pz),
+                        0.032,
+                        0.032,
+                        1.15,
+                        5,
+                        CANDY_WHITE,
+                    );
+                    mb.add_box(
+                        Vec3::new(fx + side * 0.20, top_y + 0.96, pz),
+                        Vec3::new(0.38, 0.24, 0.04),
+                        flag_col,
+                    );
                 }
                 DecorStyle::Citadel => {
-                    // Royal palace columns topped with golden crowns!
-                    mb.add_cylinder(Vec3::new(px, py, pz), 0.24, 0.20, 2.55, 6, ROYAL_BLUE);
-                    mb.add_cylinder(Vec3::new(px, py + 2.55, pz), 0.28, 0.26, 0.18, 6, GOLD);
-                    mb.add_icosphere(Vec3::new(px, py + 2.86, pz), 0.18, 0, GOLD_BRIGHT);
+                    mb.add_cylinder(Vec3::new(px, py, pz), 0.28, 0.22, 4.4, 6, ROYAL_BLUE);
+                    mb.add_cylinder(Vec3::new(px, py + 4.4, pz), 0.32, 0.28, 0.22, 6, GOLD);
+                    mb.add_icosphere(Vec3::new(px, py + 4.78, pz), 0.22, 0, GOLD_BRIGHT);
                 }
             }
         }
@@ -401,78 +662,249 @@ fn build_lane_world(
 
     // Background snowy mountain silhouettes far beyond the pin deck
     for (mx, mz, rad, h) in [
-        (-8.5_f32, layout.deck_end_z - 12.0, 5.2_f32, 6.8_f32),
-        ( 0.0_f32, layout.deck_end_z - 15.0, 6.4_f32, 8.2_f32),
-        ( 9.0_f32, layout.deck_end_z - 11.5, 5.5_f32, 7.0_f32),
+        (-9.5_f32, layout.deck_end_z - 12.5, 5.5_f32, 7.6_f32),
+        (0.0_f32, layout.deck_end_z - 15.5, 6.8_f32, 9.2_f32),
+        (9.5_f32, layout.deck_end_z - 12.0, 5.8_f32, 7.8_f32),
     ] {
-        mb.add_cylinder(Vec3::new(mx, valley_y, mz), rad, 0.0, h, 5, [0.22, 0.32, 0.50]);
-        mb.add_cylinder(Vec3::new(mx, valley_y + h * 0.62, mz), rad * 0.39, 0.0, h * 0.39, 5, SNOW_WHITE);
+        mb.add_cylinder(
+            Vec3::new(mx, valley_y, mz),
+            rad,
+            0.0,
+            h,
+            5,
+            [0.22, 0.32, 0.50],
+        );
+        mb.add_cylinder(
+            Vec3::new(mx, valley_y + h * 0.62, mz),
+            rad * 0.39,
+            0.0,
+            h * 0.39,
+            5,
+            SNOW_WHITE,
+        );
     }
 
     mb.build()
 }
 
-/// Striped red-and-white bouncy Pinball Guard Rails that follow the lane's curve & elevation!
-pub fn build_pinball_rails_mesh(layout: &LaneLayout, moguls: &[MogulBump]) -> MeshData {
-    let mut mb = MeshBuilder::new();
-    let z_start = 0.25_f32;
-    let z_end = layout.deck_end_z + 0.15;
-    let segs = 28;
-
+fn add_baked_candy_ramp(mb: &mut MeshBuilder, layout: &LaneLayout, ramp: &LaneRamp) {
+    let segs = 10usize;
+    let len = ramp.length();
     for i in 0..segs {
         let t0 = i as f32 / segs as f32;
         let t1 = (i + 1) as f32 / segs as f32;
-        let z0 = z_start + (z_end - z_start) * t0;
-        let z1 = z_start + (z_end - z_start) * t1;
-        let cx0 = layout.center_x(z0);
-        let cx1 = layout.center_x(z1);
+        let z0 = ramp.z_start - t0 * len;
+        let z1 = ramp.z_start - t1 * len;
+        let cx0 = layout.center_x(z0) + ramp.offset_x;
+        let cx1 = layout.center_x(z1) + ramp.offset_x;
+        let by0 = layout.base_elevation(z0).0;
+        let by1 = layout.base_elevation(z1).0;
+        let y0 = by0 + ramp.height * t0 * t0;
+        let y1 = by1 + ramp.height * t1 * t1;
+        let hw = ramp.half_width;
         let col = if i % 2 == 0 { CANDY_RED } else { CANDY_WHITE };
 
-        for side in [-1.0_f32, 1.0_f32] {
-            let rx0 = cx0 + side * (LANE_HALF_WIDTH + 0.055);
-            let rx1 = cx1 + side * (LANE_HALF_WIDTH + 0.055);
-            let y0 = layout.sample_surface(rx0, z0, moguls).0 + 0.11;
-            let y1 = layout.sample_surface(rx1, z1, moguls).0 + 0.11;
+        mb.push_quad(
+            Vec3::new(cx0 - hw, y0, z0),
+            Vec3::new(cx0 + hw, y0, z0),
+            Vec3::new(cx1 + hw, y1, z1),
+            Vec3::new(cx1 - hw, y1, z1),
+            col,
+        );
+        mb.push_quad(
+            Vec3::new(cx1 - hw, by1, z1),
+            Vec3::new(cx0 - hw, by0, z0),
+            Vec3::new(cx0 - hw, y0, z0),
+            Vec3::new(cx1 - hw, y1, z1),
+            CANDY_PINK,
+        );
+        mb.push_quad(
+            Vec3::new(cx0 + hw, by0, z0),
+            Vec3::new(cx1 + hw, by1, z1),
+            Vec3::new(cx1 + hw, y1, z1),
+            Vec3::new(cx0 + hw, y0, z0),
+            CANDY_PINK,
+        );
+    }
+    // Lip chevron back face
+    let cx_e = layout.center_x(ramp.z_end) + ramp.offset_x;
+    let by_e = layout.base_elevation(ramp.z_end).0;
+    let hw = ramp.half_width;
+    mb.push_quad(
+        Vec3::new(cx_e + hw, by_e, ramp.z_end),
+        Vec3::new(cx_e - hw, by_e, ramp.z_end),
+        Vec3::new(cx_e - hw, by_e + ramp.height, ramp.z_end),
+        Vec3::new(cx_e + hw, by_e + ramp.height, ramp.z_end),
+        GOLD_BRIGHT,
+    );
+}
 
-            let p0 = Vec3::new(rx0, y0, z0);
-            let p1 = Vec3::new(rx1, y1, z1);
-            let mid = 0.5 * (p0 + p1);
-            let diff = p1 - p0;
-            let len = diff.length().max(0.05);
-            let yaw = diff.x.atan2(diff.z);
-            let pitch = (-diff.y).atan2((diff.x * diff.x + diff.z * diff.z).sqrt().max(1e-4));
-            let xform = Mat4::from_translation(mid)
-                * Mat4::from_rotation_y(yaw)
-                * Mat4::from_rotation_x(pitch);
-            mb.add_box_transformed(xform, Vec3::new(0.11, 0.18, len + 0.03), col);
+/// Separate dynamic rocking Seesaw deck mesh built around local pivot `(0, 0, 0)`!
+fn build_seesaw_mesh(layout: &LaneLayout) -> Option<MeshData> {
+    let CrossSection::Seesaw { z_start, z_end, .. } = layout.cross_section else {
+        return None;
+    };
+    let mut mb = MeshBuilder::new();
+    let len = (z_start - z_end).abs();
+    let half_len = len * 0.5;
+    let hw = layout.half_width_at(0.5 * (z_start + z_end));
+    let segs_z = 8usize;
+    let strips_x = 8usize;
+
+    for iz in 0..segs_z {
+        let z0 = half_len - len * (iz as f32 / segs_z as f32);
+        let z1 = half_len - len * ((iz + 1) as f32 / segs_z as f32);
+        for ix in 0..strips_x {
+            let x0 = -hw + 2.0 * hw * (ix as f32 / strips_x as f32);
+            let x1 = -hw + 2.0 * hw * ((ix + 1) as f32 / strips_x as f32);
+            let is_edge = ix == 0 || ix + 1 == strips_x;
+            let is_spine = ix == strips_x / 2 || ix + 1 == strips_x / 2;
+            let col = if is_edge {
+                if iz % 2 == 0 { WARN_AMBER } else { CANDY_RED }
+            } else if is_spine {
+                GOLD_BRIGHT
+            } else if (ix + iz) % 2 == 0 {
+                MINT_LIGHT
+            } else {
+                CANDY_WHITE
+            };
+            mb.push_quad(
+                Vec3::new(x0, 0.0, z0),
+                Vec3::new(x1, 0.0, z0),
+                Vec3::new(x1, 0.0, z1),
+                Vec3::new(x0, 0.0, z1),
+                col,
+            );
+        }
+    }
+
+    // Thick underside slab & golden central seesaw pivot axle!
+    mb.add_box(
+        Vec3::new(0.0, -0.10, 0.0),
+        Vec3::new(hw * 2.0, 0.18, len),
+        CANDY_RED,
+    );
+    mb.add_box(
+        Vec3::new(0.0, -0.22, 0.0),
+        Vec3::new(0.18, 0.14, len + 0.16),
+        GOLD_BRIGHT,
+    );
+
+    Some(mb.build())
+}
+
+/// Tactical partial candy-cane bumper rails built ONLY along each stage's `RailSegment`s!
+pub fn build_tactical_rails_mesh(
+    layout: &LaneLayout,
+    moguls: &[MogulBump],
+    segments: &[RailSegment],
+) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    for seg in segments {
+        let segs = 12usize;
+        for i in 0..segs {
+            let t0 = i as f32 / segs as f32;
+            let t1 = (i + 1) as f32 / segs as f32;
+            let z0 = seg.z_start + (seg.z_end - seg.z_start) * t0;
+            let z1 = seg.z_start + (seg.z_end - seg.z_start) * t1;
+            let cx0 = layout.center_x(z0);
+            let cx1 = layout.center_x(z1);
+            let hw0 = layout.half_width_at(z0);
+            let hw1 = layout.half_width_at(z1);
+            let col = if i % 2 == 0 { CANDY_RED } else { CANDY_WHITE };
+
+            let sides: &[f32] = match seg.side {
+                -1 => &[-1.0],
+                1 => &[1.0],
+                _ => &[-1.0, 1.0],
+            };
+            for &side in sides {
+                let rx0 = cx0 + side * (hw0 + 0.055);
+                let rx1 = cx1 + side * (hw1 + 0.055);
+                let y0 = layout.sample_surface_at(rx0, z0, moguls, 0.0).0 + 0.11;
+                let y1 = layout.sample_surface_at(rx1, z1, moguls, 0.0).0 + 0.11;
+
+                let p0 = Vec3::new(rx0, y0, z0);
+                let p1 = Vec3::new(rx1, y1, z1);
+                let mid = 0.5 * (p0 + p1);
+                let diff = p1 - p0;
+                let len = diff.length().max(0.05);
+                let yaw = diff.x.atan2(diff.z);
+                let pitch = (-diff.y).atan2((diff.x * diff.x + diff.z * diff.z).sqrt().max(1e-4));
+                let xform = Mat4::from_translation(mid)
+                    * Mat4::from_rotation_y(yaw)
+                    * Mat4::from_rotation_x(pitch);
+                mb.add_box_transformed(xform, Vec3::new(0.11, 0.20, len + 0.03), col);
+            }
         }
     }
     mb.build()
 }
 
 fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
-    mb.add_cylinder(base, 0.12 * scale, 0.09 * scale, 0.55 * scale, 5, WOOD_DARK);
-    mb.add_cylinder(base + Vec3::new(0.0, 0.45 * scale, 0.0), 0.72 * scale, 0.0, 1.15 * scale, 6, PINE_DARK);
-    mb.add_cylinder(base + Vec3::new(0.0, 1.05 * scale, 0.0), 0.56 * scale, 0.0, 0.98 * scale, 6, PINE_MID);
-    mb.add_cylinder(base + Vec3::new(0.0, 1.58 * scale, 0.0), 0.36 * scale, 0.0, 0.72 * scale, 6, SNOW_WHITE);
+    mb.add_cylinder(
+        base,
+        0.12 * scale,
+        0.09 * scale,
+        0.55 * scale,
+        5,
+        WOOD_DARK,
+    );
+    mb.add_cylinder(
+        base + Vec3::new(0.0, 0.45 * scale, 0.0),
+        0.72 * scale,
+        0.0,
+        1.15 * scale,
+        6,
+        PINE_DARK,
+    );
+    mb.add_cylinder(
+        base + Vec3::new(0.0, 1.05 * scale, 0.0),
+        0.56 * scale,
+        0.0,
+        0.98 * scale,
+        6,
+        PINE_MID,
+    );
+    mb.add_cylinder(
+        base + Vec3::new(0.0, 1.58 * scale, 0.0),
+        0.36 * scale,
+        0.0,
+        0.72 * scale,
+        6,
+        SNOW_WHITE,
+    );
 }
 
-fn build_string_lights(layout: &LaneLayout, col_a: [f32; 3], col_b: [f32; 3]) -> MeshData {
+fn build_string_lights(
+    layout: &LaneLayout,
+    gaps: &[TrackGap],
+    col_a: [f32; 3],
+    col_b: [f32; 3],
+) -> MeshData {
     let mut mb = MeshBuilder::new();
-    let count = 12;
+    let count = 13;
     for i in 0..count {
         let t = i as f32 / (count - 1) as f32;
         let z = 0.4 + (layout.deck_end_z - 0.4) * t;
+        let in_chasm = gaps.iter().any(|g| match *g {
+            TrackGap::FullChasm { z_start, z_end } => z < z_start && z > z_end,
+            _ => false,
+        });
+        if in_chasm || layout.is_in_seesaw_band(z) {
+            continue;
+        }
         let cx = layout.center_x(z);
+        let hw = layout.half_width_at(z);
         let y = layout.base_elevation(z).0 + 0.16;
         let col = if i % 2 == 0 { col_a } else { col_b };
+        let offset = if layout.sky_edges {
+            hw + 0.08
+        } else {
+            hw + (PIT_HALF_WIDTH - LANE_HALF_WIDTH) + 0.14
+        };
         for side in [-1.0_f32, 1.0_f32] {
-            mb.add_icosphere(
-                Vec3::new(cx + side * (PIT_HALF_WIDTH + 0.14), y, z),
-                0.065,
-                0,
-                col,
-            );
+            mb.add_icosphere(Vec3::new(cx + side * offset, y, z), 0.062, 0, col);
         }
     }
     mb.build()
@@ -526,11 +958,14 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     [0.10, 0.36, 0.88]
                 }
             });
-            // 3 bright cyan power nodes around the equator!
             for i in 0..3 {
                 let a = (i as f32 / 3.0) * TAU;
                 mb.add_icosphere(
-                    Vec3::new(a.cos() * BALL_RADIUS * 0.95, 0.0, a.sin() * BALL_RADIUS * 0.95),
+                    Vec3::new(
+                        a.cos() * BALL_RADIUS * 0.95,
+                        0.0,
+                        a.sin() * BALL_RADIUS * 0.95,
+                    ),
                     0.042,
                     0,
                     CRYSTAL_GLOW,
@@ -545,14 +980,18 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     ICE_PALE
                 }
             });
-            // Chunky snow bumps so its rolling rotation is super readable!
             for dir in [
                 Vec3::new(1.0, 0.3, 0.2),
                 Vec3::new(-0.9, -0.2, 0.4),
                 Vec3::new(0.2, 0.9, -0.3),
                 Vec3::new(-0.3, -0.8, -0.5),
             ] {
-                mb.add_icosphere(dir.normalize() * (BALL_RADIUS * 0.86), 0.048, 0, CANDY_WHITE);
+                mb.add_icosphere(
+                    dir.normalize() * (BALL_RADIUS * 0.86),
+                    0.048,
+                    0,
+                    CANDY_WHITE,
+                );
             }
         }
         BallKind::CrackerBomb => {
@@ -566,9 +1005,20 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     [0.16, 0.14, 0.20]
                 }
             });
-            // Festive brass fuse collar & glowing spark tip!
-            mb.add_cylinder(Vec3::new(0.0, BALL_RADIUS * 0.88, 0.0), 0.055, 0.045, 0.045, 6, GOLD);
-            mb.add_icosphere(Vec3::new(0.0, BALL_RADIUS * 1.24, 0.0), 0.045, 0, [1.0, 0.72, 0.16]);
+            mb.add_cylinder(
+                Vec3::new(0.0, BALL_RADIUS * 0.88, 0.0),
+                0.055,
+                0.045,
+                0.045,
+                6,
+                GOLD,
+            );
+            mb.add_icosphere(
+                Vec3::new(0.0, BALL_RADIUS * 1.24, 0.0),
+                0.045,
+                0,
+                [1.0, 0.72, 0.16],
+            );
         }
         BallKind::StarPinball => {
             mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
@@ -578,8 +1028,14 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     [0.94, 0.62, 0.12]
                 }
             });
-            // 6 sparkling star-studs around the ball!
-            for axis in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+            for axis in [
+                Vec3::X,
+                Vec3::NEG_X,
+                Vec3::Y,
+                Vec3::NEG_Y,
+                Vec3::Z,
+                Vec3::NEG_Z,
+            ] {
                 mb.add_icosphere(axis * (BALL_RADIUS * 0.94), 0.036, 0, CANDY_WHITE);
             }
         }
@@ -592,13 +1048,43 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
     let scale = kind.visual_scale();
     let (tunic, hat, scarf, sleeve) = match kind {
         ElfKind::Regular => match variant % 3 {
-            0 => ([0.14, 0.62, 0.34], [0.14, 0.62, 0.34], CANDY_RED, [0.14, 0.62, 0.34]),
-            1 => ([0.84, 0.16, 0.22], [0.84, 0.16, 0.22], CANDY_WHITE, [0.84, 0.16, 0.22]),
-            _ => ([0.20, 0.56, 0.86], [0.20, 0.56, 0.86], GOLD, [0.20, 0.56, 0.86]),
+            0 => (
+                [0.14, 0.62, 0.34],
+                [0.14, 0.62, 0.34],
+                CANDY_RED,
+                [0.14, 0.62, 0.34],
+            ),
+            1 => (
+                [0.84, 0.16, 0.22],
+                [0.84, 0.16, 0.22],
+                CANDY_WHITE,
+                [0.84, 0.16, 0.22],
+            ),
+            _ => (
+                [0.20, 0.56, 0.86],
+                [0.20, 0.56, 0.86],
+                GOLD,
+                [0.20, 0.56, 0.86],
+            ),
         },
-        ElfKind::Dodger => ([0.12, 0.76, 0.64], [0.10, 0.68, 0.86], GOLD_BRIGHT, [0.12, 0.76, 0.64]),
-        ElfKind::Heavy => ([0.92, 0.94, 0.96], CANDY_WHITE, CANDY_RED, [0.86, 0.20, 0.24]),
-        ElfKind::Cracker => ([0.92, 0.22, 0.18], GOLD_BRIGHT, GOLD_BRIGHT, [0.92, 0.22, 0.18]),
+        ElfKind::Dodger => (
+            [0.12, 0.76, 0.64],
+            [0.10, 0.68, 0.86],
+            GOLD_BRIGHT,
+            [0.12, 0.76, 0.64],
+        ),
+        ElfKind::Heavy => (
+            [0.92, 0.94, 0.96],
+            CANDY_WHITE,
+            CANDY_RED,
+            [0.86, 0.20, 0.24],
+        ),
+        ElfKind::Cracker => (
+            [0.92, 0.22, 0.18],
+            GOLD_BRIGHT,
+            GOLD_BRIGHT,
+            [0.92, 0.22, 0.18],
+        ),
         ElfKind::Kingpin => (ROYAL_PURPLE, GOLD_BRIGHT, CANDY_RED, ROYAL_PURPLE),
     };
 
@@ -612,21 +1098,72 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
             Vec3::new(0.075 * width_mul, 0.08, 0.12) * scale,
             DARK_BOOT,
         );
-        body.add_icosphere(Vec3::new(side * 0.055 * width_mul, 0.055, 0.082) * scale, 0.028 * scale, 0, GOLD);
+        body.add_icosphere(
+            Vec3::new(side * 0.055 * width_mul, 0.055, 0.082) * scale,
+            0.028 * scale,
+            0,
+            GOLD,
+        );
     }
 
     // Legs
-    body.add_cylinder(Vec3::new(-0.052 * width_mul, 0.08, 0.0) * scale, 0.032 * scale, 0.034 * scale, 0.11 * scale, 6, CANDY_WHITE);
-    body.add_cylinder(Vec3::new( 0.052 * width_mul, 0.08, 0.0) * scale, 0.032 * scale, 0.034 * scale, 0.11 * scale, 6, CANDY_WHITE);
+    body.add_cylinder(
+        Vec3::new(-0.052 * width_mul, 0.08, 0.0) * scale,
+        0.032 * scale,
+        0.034 * scale,
+        0.11 * scale,
+        6,
+        CANDY_WHITE,
+    );
+    body.add_cylinder(
+        Vec3::new(0.052 * width_mul, 0.08, 0.0) * scale,
+        0.032 * scale,
+        0.034 * scale,
+        0.11 * scale,
+        6,
+        CANDY_WHITE,
+    );
 
     // Tunic & belt
-    body.add_cylinder(Vec3::new(0.0, 0.175, 0.0) * scale, 0.140 * width_mul * scale, 0.132 * width_mul * scale, 0.032 * scale, 7, CANDY_WHITE);
-    body.add_cylinder(Vec3::new(0.0, 0.20, 0.0) * scale, 0.132 * width_mul * scale, 0.095 * width_mul * scale, 0.23 * scale, 7, tunic);
-    body.add_cylinder(Vec3::new(0.0, 0.25, 0.0) * scale, 0.132 * width_mul * scale, 0.126 * width_mul * scale, 0.045 * scale, 7, DARK_BOOT);
-    body.add_box(Vec3::new(0.0, 0.272, 0.124 * width_mul) * scale, Vec3::new(0.07, 0.056, 0.03) * scale, GOLD);
+    body.add_cylinder(
+        Vec3::new(0.0, 0.175, 0.0) * scale,
+        0.140 * width_mul * scale,
+        0.132 * width_mul * scale,
+        0.032 * scale,
+        7,
+        CANDY_WHITE,
+    );
+    body.add_cylinder(
+        Vec3::new(0.0, 0.20, 0.0) * scale,
+        0.132 * width_mul * scale,
+        0.095 * width_mul * scale,
+        0.23 * scale,
+        7,
+        tunic,
+    );
+    body.add_cylinder(
+        Vec3::new(0.0, 0.25, 0.0) * scale,
+        0.132 * width_mul * scale,
+        0.126 * width_mul * scale,
+        0.045 * scale,
+        7,
+        DARK_BOOT,
+    );
+    body.add_box(
+        Vec3::new(0.0, 0.272, 0.124 * width_mul) * scale,
+        Vec3::new(0.07, 0.056, 0.03) * scale,
+        GOLD,
+    );
 
     // Scarf & Head
-    body.add_cylinder(Vec3::new(0.0, 0.415, 0.0) * scale, 0.106 * scale, 0.088 * scale, 0.045 * scale, 7, scarf);
+    body.add_cylinder(
+        Vec3::new(0.0, 0.415, 0.0) * scale,
+        0.106 * scale,
+        0.088 * scale,
+        0.045 * scale,
+        7,
+        scarf,
+    );
     body.add_icosphere(Vec3::new(0.0, 0.535, 0.0) * scale, 0.106 * scale, 1, SKIN);
 
     // Pointy elf ears
@@ -638,13 +1175,27 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
 
     // Face
     body.add_icosphere(Vec3::new(0.0, 0.525, 0.104) * scale, 0.022 * scale, 0, ROSY);
-    body.add_box(Vec3::new(-0.038, 0.556, 0.095) * scale, Vec3::new(0.022, 0.024, 0.022) * scale, DARK_BOOT);
-    body.add_box(Vec3::new( 0.038, 0.556, 0.095) * scale, Vec3::new(0.022, 0.024, 0.022) * scale, DARK_BOOT);
+    body.add_box(
+        Vec3::new(-0.038, 0.556, 0.095) * scale,
+        Vec3::new(0.022, 0.024, 0.022) * scale,
+        DARK_BOOT,
+    );
+    body.add_box(
+        Vec3::new(0.038, 0.556, 0.095) * scale,
+        Vec3::new(0.022, 0.024, 0.022) * scale,
+        DARK_BOOT,
+    );
 
-    // Distinctive Unit Gear!
     match kind {
         ElfKind::Regular => {
-            body.add_cylinder(Vec3::new(0.0, 0.60, 0.0) * scale, 0.114 * scale, 0.108 * scale, 0.042 * scale, 7, CANDY_WHITE);
+            body.add_cylinder(
+                Vec3::new(0.0, 0.60, 0.0) * scale,
+                0.114 * scale,
+                0.108 * scale,
+                0.042 * scale,
+                7,
+                CANDY_WHITE,
+            );
             let hat_xform = Mat4::from_translation(Vec3::new(0.0, 0.638, 0.0) * scale)
                 * Mat4::from_rotation_z(-0.22)
                 * Mat4::from_rotation_x(-0.12);
@@ -653,43 +1204,136 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
             body.add_icosphere(pom, 0.038 * scale, 0, CANDY_WHITE);
         }
         ElfKind::Dodger => {
-            // Aviator racing goggles + winged speed helmet!
-            body.add_cylinder(Vec3::new(0.0, 0.60, 0.0) * scale, 0.114 * scale, 0.106 * scale, 0.05 * scale, 7, hat);
+            body.add_cylinder(
+                Vec3::new(0.0, 0.60, 0.0) * scale,
+                0.114 * scale,
+                0.106 * scale,
+                0.05 * scale,
+                7,
+                hat,
+            );
             body.add_icosphere(Vec3::new(0.0, 0.64, 0.0) * scale, 0.095 * scale, 1, hat);
             for side in [-1.0_f32, 1.0_f32] {
-                body.add_icosphere(Vec3::new(side * 0.046, 0.605, 0.096) * scale, 0.032 * scale, 0, CRYSTAL_GLOW);
-                // Side speed wings!
-                body.add_box(Vec3::new(side * 0.135, 0.64, -0.02) * scale, Vec3::new(0.09, 0.035, 0.05) * scale, GOLD_BRIGHT);
+                body.add_icosphere(
+                    Vec3::new(side * 0.046, 0.605, 0.096) * scale,
+                    0.032 * scale,
+                    0,
+                    CRYSTAL_GLOW,
+                );
+                body.add_box(
+                    Vec3::new(side * 0.135, 0.64, -0.02) * scale,
+                    Vec3::new(0.09, 0.035, 0.05) * scale,
+                    GOLD_BRIGHT,
+                );
             }
         }
         ElfKind::Heavy => {
-            // Tall puffy white baker chef hat + giant dense Christmas Fruitcake held in front!
-            body.add_cylinder(Vec3::new(0.0, 0.60, 0.0) * scale, 0.118 * scale, 0.122 * scale, 0.10 * scale, 8, CANDY_WHITE);
-            body.add_icosphere(Vec3::new(0.0, 0.72, 0.0) * scale, 0.125 * scale, 1, CANDY_WHITE);
-            // Brick-like Fruitcake shield!
-            body.add_box(Vec3::new(0.0, 0.31, 0.17) * scale, Vec3::new(0.24, 0.14, 0.11) * scale, GINGER_DARK);
-            body.add_box(Vec3::new(0.0, 0.385, 0.17) * scale, Vec3::new(0.25, 0.032, 0.12) * scale, FROSTING);
-            body.add_icosphere(Vec3::new(-0.05, 0.41, 0.18) * scale, 0.024 * scale, 0, CANDY_RED);
-            body.add_icosphere(Vec3::new( 0.05, 0.41, 0.18) * scale, 0.024 * scale, 0, PINE_MID);
+            body.add_cylinder(
+                Vec3::new(0.0, 0.60, 0.0) * scale,
+                0.118 * scale,
+                0.122 * scale,
+                0.10 * scale,
+                8,
+                CANDY_WHITE,
+            );
+            body.add_icosphere(
+                Vec3::new(0.0, 0.72, 0.0) * scale,
+                0.125 * scale,
+                1,
+                CANDY_WHITE,
+            );
+            body.add_box(
+                Vec3::new(0.0, 0.31, 0.17) * scale,
+                Vec3::new(0.24, 0.14, 0.11) * scale,
+                GINGER_DARK,
+            );
+            body.add_box(
+                Vec3::new(0.0, 0.385, 0.17) * scale,
+                Vec3::new(0.25, 0.032, 0.12) * scale,
+                FROSTING,
+            );
+            body.add_icosphere(
+                Vec3::new(-0.05, 0.41, 0.18) * scale,
+                0.024 * scale,
+                0,
+                CANDY_RED,
+            );
+            body.add_icosphere(
+                Vec3::new(0.05, 0.41, 0.18) * scale,
+                0.024 * scale,
+                0,
+                PINE_MID,
+            );
         }
         ElfKind::Cracker => {
-            // Party-cracker dynamite backpack + glowing yellow fuse + bright striped cap!
-            body.add_cylinder(Vec3::new(0.0, 0.60, 0.0) * scale, 0.114 * scale, 0.108 * scale, 0.045 * scale, 7, CANDY_RED);
+            body.add_cylinder(
+                Vec3::new(0.0, 0.60, 0.0) * scale,
+                0.114 * scale,
+                0.108 * scale,
+                0.045 * scale,
+                7,
+                CANDY_RED,
+            );
             let hat_xform = Mat4::from_translation(Vec3::new(0.0, 0.64, 0.0) * scale);
-            body.add_cylinder_transformed(hat_xform, 0.092 * scale, 0.0, 0.22 * scale, 6, GOLD_BRIGHT);
-            // Cracker canister strapped visibly on the elf's back & peeking above the shoulder!
-            body.add_cylinder(Vec3::new(0.0, 0.24, -0.13) * scale, 0.075 * scale, 0.075 * scale, 0.34 * scale, 7, CANDY_RED);
-            body.add_cylinder(Vec3::new(0.0, 0.37, -0.13) * scale, 0.080 * scale, 0.080 * scale, 0.07 * scale, 7, GOLD_BRIGHT);
-            body.add_icosphere(Vec3::new(0.0, 0.63, -0.13) * scale, 0.052 * scale, 0, [1.0, 0.78, 0.18]);
+            body.add_cylinder_transformed(
+                hat_xform,
+                0.092 * scale,
+                0.0,
+                0.22 * scale,
+                6,
+                GOLD_BRIGHT,
+            );
+            body.add_cylinder(
+                Vec3::new(0.0, 0.24, -0.13) * scale,
+                0.075 * scale,
+                0.075 * scale,
+                0.34 * scale,
+                7,
+                CANDY_RED,
+            );
+            body.add_cylinder(
+                Vec3::new(0.0, 0.37, -0.13) * scale,
+                0.080 * scale,
+                0.080 * scale,
+                0.07 * scale,
+                7,
+                GOLD_BRIGHT,
+            );
+            body.add_icosphere(
+                Vec3::new(0.0, 0.63, -0.13) * scale,
+                0.052 * scale,
+                0,
+                [1.0, 0.78, 0.18],
+            );
         }
         ElfKind::Kingpin => {
-            // Royal white fluffy beard + flowing crimson cape + fur collar! (Crown is rendered separately so it can POP off!)
-            body.add_cylinder(Vec3::new(0.0, 0.40, 0.0) * scale, 0.155 * scale, 0.125 * scale, 0.065 * scale, 8, CANDY_WHITE);
-            body.add_icosphere(Vec3::new(0.0, 0.47, 0.075) * scale, 0.078 * scale, 0, CANDY_WHITE);
-            // Royal crimson cape behind him
-            body.add_box(Vec3::new(0.0, 0.27, -0.12) * scale, Vec3::new(0.28, 0.36, 0.045) * scale, CANDY_RED);
-            // Velvet royal cap base under the detachable crown
-            body.add_cylinder(Vec3::new(0.0, 0.59, 0.0) * scale, 0.112 * scale, 0.105 * scale, 0.055 * scale, 8, CANDY_RED);
+            body.add_cylinder(
+                Vec3::new(0.0, 0.40, 0.0) * scale,
+                0.155 * scale,
+                0.125 * scale,
+                0.065 * scale,
+                8,
+                CANDY_WHITE,
+            );
+            body.add_icosphere(
+                Vec3::new(0.0, 0.47, 0.075) * scale,
+                0.078 * scale,
+                0,
+                CANDY_WHITE,
+            );
+            body.add_box(
+                Vec3::new(0.0, 0.27, -0.12) * scale,
+                Vec3::new(0.28, 0.36, 0.045) * scale,
+                CANDY_RED,
+            );
+            body.add_cylinder(
+                Vec3::new(0.0, 0.59, 0.0) * scale,
+                0.112 * scale,
+                0.105 * scale,
+                0.055 * scale,
+                8,
+                CANDY_RED,
+            );
         }
     }
 
@@ -697,7 +1341,12 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
         let mut arm = MeshBuilder::new();
         let xform = Mat4::from_translation(Vec3::new(side * 0.02, -0.075, 0.0) * scale);
         arm.add_box_transformed(xform, Vec3::new(0.056, 0.15, 0.056) * scale, sleeve);
-        arm.add_icosphere(Vec3::new(side * 0.02, -0.155, 0.0) * scale, 0.040 * scale, 0, scarf);
+        arm.add_icosphere(
+            Vec3::new(side * 0.02, -0.155, 0.0) * scale,
+            0.040 * scale,
+            0,
+            scarf,
+        );
         arm.build()
     };
 
@@ -708,7 +1357,6 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
     }
 }
 
-/// Separate gleaming golden crown for the Giant Kingpin Boss so it physically pops off when his armor breaks!
 pub fn build_kingpin_crown() -> MeshData {
     let mut mb = MeshBuilder::new();
     let s = ElfKind::Kingpin.visual_scale();
@@ -717,7 +1365,14 @@ pub fn build_kingpin_crown() -> MeshData {
         let a = (i as f32 / 5.0) * TAU;
         let px = a.cos() * 0.105 * s;
         let pz = a.sin() * 0.105 * s;
-        mb.add_cylinder(Vec3::new(px, 0.06 * s, pz), 0.032 * s, 0.0, 0.095 * s, 4, GOLD_BRIGHT);
+        mb.add_cylinder(
+            Vec3::new(px, 0.06 * s, pz),
+            0.032 * s,
+            0.0,
+            0.095 * s,
+            4,
+            GOLD_BRIGHT,
+        );
         mb.add_icosphere(Vec3::new(px, 0.16 * s, pz), 0.022 * s, 0, CANDY_RED);
     }
     mb.build()
@@ -739,6 +1394,14 @@ pub fn build_crystal_bumper() -> MeshData {
     mb.build()
 }
 
+pub fn build_orbit_bumper() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_cylinder(Vec3::ZERO, 0.20, 0.17, 0.24, 8, WARN_AMBER);
+    mb.add_cylinder(Vec3::new(0.0, 0.24, 0.0), 0.18, 0.14, 0.14, 8, CANDY_RED);
+    mb.add_icosphere(Vec3::new(0.0, 0.44, 0.0), 0.085, 0, CRYSTAL_GLOW);
+    mb.build()
+}
+
 pub fn build_moving_gift_blocker() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_box(Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.46, 0.44, 0.46), CANDY_RED);
@@ -748,64 +1411,70 @@ pub fn build_moving_gift_blocker() -> MeshData {
     mb.build()
 }
 
+/// Unit-half-width Sliding Gate barrier (`half_x = 1.0`, scaled along X by `h.radius` at draw time).
+pub fn build_sliding_gate_mesh() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let segs = 5;
+    let seg_w = 2.0 / segs as f32;
+    for i in 0..segs {
+        let cx = -1.0 + (i as f32 + 0.5) * seg_w;
+        let col = if i % 2 == 0 { CANDY_RED } else { WARN_AMBER };
+        mb.add_box(
+            Vec3::new(cx, 0.20, 0.0),
+            Vec3::new(seg_w, 0.36, 0.28),
+            col,
+        );
+    }
+    mb.add_box(
+        Vec3::new(0.0, 0.40, 0.0),
+        Vec3::new(2.02, 0.06, 0.30),
+        CANDY_WHITE,
+    );
+    mb.build()
+}
+
 pub fn build_turbo_boost_pad() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.012, 0.0), Vec3::new(0.56, 0.022, 1.45), [0.12, 0.56, 0.78]);
+    mb.add_box(
+        Vec3::new(0.0, 0.012, 0.0),
+        Vec3::new(0.52, 0.022, 1.40),
+        [0.12, 0.56, 0.78],
+    );
     for i in 0..3 {
-        let z = 0.42 - (i as f32) * 0.42;
+        let z = 0.40 - (i as f32) * 0.40;
         mb.push_triangle(
             Vec3::new(0.0, 0.028, z - 0.18),
-            Vec3::new(-0.20, 0.028, z + 0.08),
-            Vec3::new(0.20, 0.028, z + 0.08),
+            Vec3::new(-0.18, 0.028, z + 0.08),
+            Vec3::new(0.18, 0.028, z + 0.08),
             CRYSTAL_GLOW,
         );
     }
     mb.build()
 }
 
-pub fn build_candy_ramp_mesh(half_width: f32, length: f32, height: f32) -> MeshData {
+pub fn build_spring_pad_mesh() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let segs = 10;
-    for i in 0..segs {
-        let t0 = i as f32 / segs as f32;
-        let t1 = (i + 1) as f32 / segs as f32;
-        let z0 = -t0 * length;
-        let z1 = -t1 * length;
-        let y0 = height * t0 * t0;
-        let y1 = height * t1 * t1;
-        let col = if i % 2 == 0 { CANDY_RED } else { CANDY_WHITE };
+    mb.add_cylinder(Vec3::ZERO, 0.26, 0.24, 0.05, 10, WARN_DARK);
+    mb.add_cylinder(Vec3::new(0.0, 0.05, 0.0), 0.16, 0.16, 0.06, 8, GOLD_BRIGHT);
+    mb.add_cylinder(Vec3::new(0.0, 0.11, 0.0), 0.25, 0.22, 0.05, 10, SPRING_EMERALD);
+    mb.build()
+}
 
-        // Top curved surface
-        mb.push_quad(
-            Vec3::new(-half_width, y0, z0),
-            Vec3::new( half_width, y0, z0),
-            Vec3::new( half_width, y1, z1),
-            Vec3::new(-half_width, y1, z1),
-            col,
-        );
-        // Side walls
-        mb.push_quad(
-            Vec3::new(-half_width, 0.0, z1),
-            Vec3::new(-half_width, 0.0, z0),
-            Vec3::new(-half_width, y0, z0),
-            Vec3::new(-half_width, y1, z1),
-            CANDY_PINK,
-        );
-        mb.push_quad(
-            Vec3::new(half_width, 0.0, z0),
-            Vec3::new(half_width, 0.0, z1),
-            Vec3::new(half_width, y1, z1),
-            Vec3::new(half_width, y0, z0),
-            CANDY_PINK,
-        );
-    }
-    // Back vertical face
-    mb.push_quad(
-        Vec3::new( half_width, 0.0, -length),
-        Vec3::new(-half_width, 0.0, -length),
-        Vec3::new(-half_width, height, -length),
-        Vec3::new( half_width, height, -length),
-        GOLD,
+pub fn build_wind_streak_mesh() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Sleek glowing cyan wind ribbon + chevron tip pointing along +X (flipped by dir_sign in app.rs)
+    mb.add_box(Vec3::new(-0.12, 0.0, 0.0), Vec3::new(0.76, 0.045, 0.075), CRYSTAL_GLOW);
+    mb.push_triangle(
+        Vec3::new(0.46, 0.024, 0.0),
+        Vec3::new(0.22, 0.024, 0.14),
+        Vec3::new(0.22, 0.024, -0.14),
+        SNOW_WHITE,
+    );
+    mb.push_triangle(
+        Vec3::new(0.46, 0.024, 0.0),
+        Vec3::new(0.22, 0.024, -0.14),
+        Vec3::new(0.22, 0.024, 0.14),
+        SNOW_WHITE,
     );
     mb.build()
 }
@@ -835,12 +1504,23 @@ pub fn build_aim_guide_meshes() -> AimGuideMeshes {
     let mut dash_outer = MeshBuilder::new();
     dash_outer.add_box(Vec3::ZERO, Vec3::new(0.085, 0.014, 0.24), [0.06, 0.10, 0.18]);
     let mut dash_inner = MeshBuilder::new();
-    dash_inner.add_box(Vec3::new(0.0, 0.005, 0.0), Vec3::new(0.056, 0.016, 0.20), GOLD_BRIGHT);
+    dash_inner.add_box(
+        Vec3::new(0.0, 0.005, 0.0),
+        Vec3::new(0.056, 0.016, 0.20),
+        GOLD_BRIGHT,
+    );
 
     let mut target_outer = MeshBuilder::new();
-    target_outer.add_cylinder(Vec3::ZERO, 0.22, 0.22, 0.016, 14, [0.06, 0.10, 0.18]);
+    target_outer.add_cylinder(Vec3::ZERO, 0.18, 0.18, 0.016, 14, [0.06, 0.10, 0.18]);
     let mut target_inner = MeshBuilder::new();
-    target_inner.add_cylinder(Vec3::new(0.0, 0.006, 0.0), 0.17, 0.17, 0.018, 14, GOLD_BRIGHT);
+    target_inner.add_cylinder(
+        Vec3::new(0.0, 0.006, 0.0),
+        0.13,
+        0.13,
+        0.018,
+        14,
+        GOLD_BRIGHT,
+    );
 
     AimGuideMeshes {
         dash_outer: dash_outer.build(),
@@ -873,7 +1553,12 @@ mod tests {
             assert!(s.world.vertex_count() > 100);
             assert!(s.lights.vertex_count() > 0);
             assert!(s.aurora.vertex_count() > 0);
-            assert!(s.rails.vertex_count() > 0);
+            if stage == StageId::CandyLaunchCarnival {
+                assert!(s.seesaw.as_ref().is_some_and(|m| m.vertex_count() > 0));
+            }
+            if !stage.rail_segments().is_empty() {
+                assert!(s.rails.vertex_count() > 0);
+            }
         }
         for &ball in &BallKind::ALL {
             assert!(build_ball_mesh(ball).vertex_count() > 100);
@@ -891,6 +1576,10 @@ mod tests {
             assert!(e.right_arm.vertex_count() > 0);
         }
         assert!(build_kingpin_crown().vertex_count() > 0);
+        assert!(build_sliding_gate_mesh().vertex_count() > 0);
+        assert!(build_orbit_bumper().vertex_count() > 0);
+        assert!(build_spring_pad_mesh().vertex_count() > 0);
+        assert!(build_wind_streak_mesh().vertex_count() > 0);
         assert!(build_shockwave_ring().vertex_count() > 0);
     }
 }

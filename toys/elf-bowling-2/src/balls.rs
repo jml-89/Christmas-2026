@@ -1,14 +1,14 @@
 /// The 4 selectable Workshop Special Balls in Elf Bowling 2.
-/// Every ball shares the intuitive 4-tap swing and adds a signature 5th-tap Mid-Roll Power!
+/// Every ball shares the 4-tap swing and adds a skill-timed 5th-tap Mid-Roll Power!
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BallKind {
     /// Splits into 3 (or 5 with Mega Split) live rigid-body bowling balls mid-roll!
     TripleSplit = 0,
-    /// Physically grows bigger & heavier as it rolls; 5th tap triggers Mega Slam shockwave!
+    /// Physically grows bigger & heavier as it rolls (resists wind!); 5th tap triggers Mega Slam shockwave!
     Avalanche = 1,
-    /// Festive explosive orb; 5th tap detonates a radial blast (also auto-pops on hard elf hit).
+    /// Festive explosive orb; requires a timed 5th tap right in the pocket to detonate!
     CrackerBomb = 2,
-    /// Bouncy golden star ball that ricochets off side walls instead of guttering; 5th tap magnet-snaps at elves!
+    /// Bouncy golden star ball with 1 built-in Edge-Save bounce; 5th tap curves sharply toward elves!
     StarPinball = 3,
 }
 
@@ -55,16 +55,16 @@ impl BallKind {
             BallKind::TripleSplit => "SPLIT!",
             BallKind::Avalanche => "MEGA SLAM!",
             BallKind::CrackerBomb => "DETONATE!",
-            BallKind::StarPinball => "MAGNET SNAP!",
+            BallKind::StarPinball => "MAGNET CURVE!",
         }
     }
 
     pub fn tip(self) -> &'static str {
         match self {
-            BallKind::TripleSplit => "Tap mid-roll to burst into 3 live bowling balls!",
-            BallKind::Avalanche => "Grows bigger as it rolls — tap mid-roll for a Mega Slam shockwave!",
-            BallKind::CrackerBomb => "Tap right near the elves to detonate a festive blast!",
-            BallKind::StarPinball => "Bounces off walls (no gutters!) — tap to Magnet-Snap at elves!",
+            BallKind::TripleSplit => "Time your split for wide lanes or twin islands — side balls can fall off!",
+            BallKind::Avalanche => "Heavy wind-cutter that grows as it rolls — 5th tap for Mega Slam!",
+            BallKind::CrackerBomb => "No auto-fuse! Time your 5th tap in the pocket to detonate!",
+            BallKind::StarPinball => "1 Edge-Save bounce off rails/cliffs — 5th tap curves toward nearby elves!",
         }
     }
 
@@ -80,36 +80,39 @@ impl BallKind {
     /// Base radius multiplier relative to standard `BALL_RADIUS`.
     pub fn base_radius_scale(self) -> f32 {
         match self {
-            BallKind::TripleSplit => 1.00,
-            BallKind::Avalanche => 0.90, // starts nimble, swells up to 1.55x!
-            BallKind::CrackerBomb => 1.04,
-            BallKind::StarPinball => 0.96,
+            BallKind::TripleSplit => 0.98,
+            BallKind::Avalanche => 0.90, // starts nimble, swells up to 1.32x
+            BallKind::CrackerBomb => 1.00,
+            BallKind::StarPinball => 0.95,
         }
     }
 
     /// Base mass multiplier relative to standard `BALL_MASS`.
     pub fn base_mass_scale(self) -> f32 {
         match self {
-            BallKind::TripleSplit => 0.98,
-            BallKind::Avalanche => 0.95, // grows up to 2.6x!
-            BallKind::CrackerBomb => 0.92,
-            BallKind::StarPinball => 0.90,
+            BallKind::TripleSplit => 0.94,
+            BallKind::Avalanche => 1.05, // grows up to ~2.35x and resists crosswind!
+            BallKind::CrackerBomb => 0.90,
+            BallKind::StarPinball => 0.86,
         }
     }
 
     /// Base speed multiplier.
     pub fn speed_mult(self) -> f32 {
         match self {
-            BallKind::TripleSplit => 1.02,
-            BallKind::Avalanche => 0.96,
-            BallKind::CrackerBomb => 0.98,
-            BallKind::StarPinball => 1.08,
+            BallKind::TripleSplit => 1.00,
+            BallKind::Avalanche => 0.93,
+            BallKind::CrackerBomb => 0.96,
+            BallKind::StarPinball => 1.06,
         }
     }
 
-    /// Whether this ball inherently bounces off lane side-rails even when the stage has open gutters.
-    pub fn has_built_in_rail_bounce(self) -> bool {
-        matches!(self, BallKind::StarPinball)
+    /// Number of built-in edge-save bounces before the ball can gutter or fall off a sky-edge.
+    pub fn built_in_edge_saves(self) -> u8 {
+        match self {
+            BallKind::StarPinball => 1,
+            _ => 0,
+        }
     }
 
     /// Primary accent RGB for spark trails & burst FX.

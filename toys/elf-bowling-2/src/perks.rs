@@ -32,7 +32,7 @@ impl PerkId {
     pub fn name(self) -> &'static str {
         match self {
             PerkId::MegaSplit => "Mega Split",
-            PerkId::CandyRails => "Candy Guard Rails",
+            PerkId::CandyRails => "Edge Bumper Shield",
             PerkId::DominoFever => "Domino Fever",
             PerkId::GiantBoulder => "Giant Boulder",
             PerkId::CrackerParty => "Cracker Party",
@@ -46,12 +46,12 @@ impl PerkId {
 
     pub fn badge(self) -> &'static str {
         match self {
-            PerkId::MegaSplit => "5x SPLIT",
-            PerkId::CandyRails => "NO GUTTER",
-            PerkId::DominoFever => "1.6x CHAIN",
-            PerkId::GiantBoulder => "+22% SIZE",
-            PerkId::CrackerParty => "+2 BOMBS",
-            PerkId::BigBoom => "+40% BLAST",
+            PerkId::MegaSplit => "+2 SPLIT",
+            PerkId::CandyRails => "+1 SAVE",
+            PerkId::DominoFever => "+30% CHAIN",
+            PerkId::GiantBoulder => "+12% SIZE",
+            PerkId::CrackerParty => "+1 BOMB",
+            PerkId::BigBoom => "+22% BLAST",
             PerkId::TurboWax => "+SPIN/SPD",
             PerkId::Aftershock => "QUAKE",
             PerkId::BonusRoll => "+1 ROLL",
@@ -61,23 +61,23 @@ impl PerkId {
 
     pub fn description(self) -> &'static str {
         match self {
-            PerkId::MegaSplit => "Triple Split spawns +2 extra balls (and other powers spawn 2 helper orbs!).",
-            PerkId::CandyRails => "Bouncy candy-cane pinball rails guard every alley for bank shots.",
-            PerkId::DominoFever => "Knocked elves slam into neighbors with +55% chain-reaction force.",
-            PerkId::GiantBoulder => "All balls grow +22% wider and +45% heavier to bulldoze Heavy Bakers.",
-            PerkId::CrackerParty => "Swaps 2 elves per rack into explosive Cracker Elves.",
-            PerkId::BigBoom => "Bombs, Avalanche Slams & Cracker pops gain +40% blast radius & punch.",
-            PerkId::TurboWax => "+16% throw velocity and +55% hook spin bite on every lane.",
-            PerkId::Aftershock => "Every direct ball hit sends a seismic hop through nearby elves.",
-            PerkId::BonusRoll => "Grants +1 extra roll per round so no lone elf escapes.",
-            PerkId::GoldenFever => "Paints a VIP Golden Elf (+50 pts) and boosts Strike/Style bonuses +75%.",
+            PerkId::MegaSplit => "Triple Split spawns +2 extra orbs (and other 5th-tap powers launch 1 helper orb).",
+            PerkId::CandyRails => "Grants +1 Edge-Save bounce per throw off gutters and sky-bridge cliffs.",
+            PerkId::DominoFever => "Knocked elves slam into neighbors with +30% chain-reaction force.",
+            PerkId::GiantBoulder => "Balls grow +12% wider and +25% heavier — cuts crosswind & Heavy Bakers.",
+            PerkId::CrackerParty => "Swaps 1 elf per rack into an explosive Cracker Elf.",
+            PerkId::BigBoom => "Bombs, Avalanche Slams & Cracker pops gain +22% blast radius & punch.",
+            PerkId::TurboWax => "+10% throw velocity and +30% hook spin bite on dry wood & camber.",
+            PerkId::Aftershock => "Hard ball hits send a tight shockwave hop through adjacent elves.",
+            PerkId::BonusRoll => "Grants +1 extra roll per round (up to 3 total) for clutch spares.",
+            PerkId::GoldenFever => "Paints a VIP Golden Elf (+50 pts) and boosts Strike/Style bonuses +45%.",
         }
     }
 
     pub fn max_stacks(self) -> u8 {
         match self {
-            PerkId::CandyRails => 1,
-            PerkId::BonusRoll => 2,
+            PerkId::BonusRoll => 1,
+            PerkId::CandyRails | PerkId::MegaSplit => 2,
             _ => 3,
         }
     }
@@ -130,36 +130,37 @@ impl PerkLoadout {
         (self.count(PerkId::MegaSplit) as usize) * 2
     }
 
-    pub fn has_candy_rails(&self) -> bool {
-        self.count(PerkId::CandyRails) > 0
+    /// Extra edge-save bounces per throw granted by Edge Bumper Shield!
+    pub fn bonus_edge_saves(&self) -> u8 {
+        self.count(PerkId::CandyRails)
     }
 
     pub fn elf_chain_mult(&self) -> f32 {
-        1.0 + 0.55 * (self.count(PerkId::DominoFever) as f32)
+        1.0 + 0.30 * (self.count(PerkId::DominoFever) as f32)
     }
 
     pub fn ball_radius_scale(&self) -> f32 {
-        1.0 + 0.22 * (self.count(PerkId::GiantBoulder) as f32)
+        1.0 + 0.12 * (self.count(PerkId::GiantBoulder) as f32)
     }
 
     pub fn ball_mass_scale(&self) -> f32 {
-        1.0 + 0.45 * (self.count(PerkId::GiantBoulder) as f32)
+        1.0 + 0.25 * (self.count(PerkId::GiantBoulder) as f32)
     }
 
     pub fn extra_crackers(&self) -> usize {
-        (self.count(PerkId::CrackerParty) as usize) * 2
+        self.count(PerkId::CrackerParty) as usize
     }
 
     pub fn blast_scale(&self) -> f32 {
-        1.0 + 0.40 * (self.count(PerkId::BigBoom) as f32)
+        1.0 + 0.22 * (self.count(PerkId::BigBoom) as f32)
     }
 
     pub fn speed_scale(&self) -> f32 {
-        1.0 + 0.16 * (self.count(PerkId::TurboWax) as f32)
+        1.0 + 0.10 * (self.count(PerkId::TurboWax) as f32)
     }
 
     pub fn spin_scale(&self) -> f32 {
-        1.0 + 0.55 * (self.count(PerkId::TurboWax) as f32)
+        1.0 + 0.30 * (self.count(PerkId::TurboWax) as f32)
     }
 
     pub fn aftershock_level(&self) -> u8 {
@@ -167,11 +168,11 @@ impl PerkLoadout {
     }
 
     pub fn max_rolls_per_round(&self) -> u8 {
-        2 + self.count(PerkId::BonusRoll).min(2)
+        2 + self.count(PerkId::BonusRoll).min(1)
     }
 
     pub fn bonus_score_mult(&self) -> f32 {
-        1.0 + 0.75 * (self.count(PerkId::GoldenFever) as f32)
+        1.0 + 0.45 * (self.count(PerkId::GoldenFever) as f32)
     }
 
     pub fn golden_elf_count(&self) -> usize {
@@ -204,12 +205,12 @@ mod tests {
     #[test]
     fn shop_choices_are_distinct_and_respect_caps() {
         let mut loadout = PerkLoadout::new();
-        loadout.add(PerkId::CandyRails); // capped at 1
+        loadout.add(PerkId::BonusRoll); // capped at 1
         let mut rng = Rng::new(12345);
         for _ in 0..20 {
             let choices = loadout.roll_shop_choices(&mut rng);
             assert_eq!(choices.len(), 3);
-            assert!(!choices.contains(&PerkId::CandyRails));
+            assert!(!choices.contains(&PerkId::BonusRoll));
             assert_ne!(choices[0], choices[1]);
             assert_ne!(choices[1], choices[2]);
             assert_ne!(choices[0], choices[2]);
