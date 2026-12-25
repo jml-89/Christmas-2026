@@ -63,6 +63,15 @@ The arcade's first auto-battler: plan the line, then watch it fight.
 - **Loop:** Pick three toys, then two more before every wave. Copies merge to ★★ and ★★★. Three hearts; a lost wave costs one and you replay it with three more picks. Topple the Mouse King on wave 10, then hold out as long as you can in the endless parade. Append `?demo` to the URL to watch it play itself.
 - **Future ideas:** Trinkets (a third kind of pick), a wind-up key that hastens one toy, a second lane, daily seeded parades and a rival's ghost line to beat.
 
+### 10. Gift Chute (`toys/gift-chute`) — *Live (Vertical 2 — the contraption pivot)*
+A build-and-run contraption puzzle on the workshop wall. Vertical 1 was an on-rails marble track on a coarse grid; it was replaced wholesale by real physics and free-form building.
+- **Interaction:** drag parts out of the tray onto a fine peg grid (quarter-unit snap, 15° turns), tap one to turn, flip or bin it with the fixed button row, then press GO and watch. Parts slide to the nearest free spot as you drag; anything overlapping glows red and holds GO. Breadcrumb dots show where the last run went, and a `?` hint ghosts one known solution.
+- **Simulation:** a small deterministic 2D rigid-body engine written for the toy (circles and convex polygons, warm-started sequential impulses, friction, restitution, conveyor surfaces, hinges with limits), stepped at 240 Hz with no libm calls in the step, so the native tests see bit-for-bit what the browser plays.
+- **Parts:** planks, pegs, trampolines, conveyors, fans (blocked by walls), jack-in-the-boxes that punch along their lid, seesaws, snowballs, balloons, toppling nutcrackers and crates. Cargo is a round present, a square parcel that will not roll, or a glass bauble that shatters on a hard knock.
+- **Loop:** ten levels, each introducing one idea and ending in an open toy-box finale. One star for the delivery, one for ringing every bell (anything that moves can ring one), one for staying on par. Cheaper and stranger solutions than the stored one are welcome.
+- **Evidence kept in the tests:** engine regressions (tall stacks, seams between planks, heavy-on-light, tunnelling, repeatability), one behaviour test per part, and per level: the stored solution earns three stars, survives every part being jiggled a notch, and the empty board does not win. `examples/trace` and `examples/search` are the level-design tools (strobe picture of a layout; random-layout solver with a sturdiness score).
+- **Future ideas:** ropes and pulleys, a candle-and-rocket fuse chain, balloons that pop on holly, a free-build sandbox with shareable layouts, and drag-to-rotate handles.
+
 ---
 
 ## In Progress

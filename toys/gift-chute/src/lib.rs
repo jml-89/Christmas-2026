@@ -1,7 +1,6 @@
 pub mod levels;
-pub mod puzzle;
-pub mod sim;
-pub mod solver;
+pub mod machine;
+pub mod phys;
 
 #[cfg(target_arch = "wasm32")]
 mod app;

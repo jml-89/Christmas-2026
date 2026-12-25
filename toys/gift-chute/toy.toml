@@ -1,8 +1,8 @@
 slug = "gift-chute"
 crate = "gift-chute"
 title = "Gift Chute"
-tagline = "Snap ramps, shelves, boosters and springs onto the workshop pegboard, hit GO, and watch the gift roll, fly and bounce its way into Santa's sack. Ring every bell with as few pieces as you can."
-badge = "WebGL2 • Build-and-Run Puzzle • 8 Levels"
+tagline = "Build a contraption on the workshop wall out of planks, trampolines, fans, seesaws, snowballs and toppling nutcrackers, press GO, and let real physics carry the gift into Santa's sack. There is never just one way to do it."
+badge = "WebGL2 • Physics Contraption Puzzle • 10 Levels"
 accent = "#3ddc84"
-controls_hint = "Tap a piece, tap a square • Tap a placed piece to lift it • GO or Space: Run • C Clear • N Next Level"
+controls_hint = "Drag parts from the tray • Tap a part to turn, flip or bin it • GO or Space: Run • H Peek • C Clear • N Next Level"
 order = 10

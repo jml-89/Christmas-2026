@@ -1,159 +1,231 @@
-//! Low-poly meshes for the board, the track pieces and the gift.
+//! Low-poly meshes for the workshop wall, the parts and the cargo.
 //!
-//! Track meshes are built in cell-local space: the cell spans `0..1` in x and y, with y = 0
-//! being the height a gift rolls at, and `0..DEPTH` in z coming out of the wall.
+//! Part meshes are built around the part's own origin in the x/y plane, with z running from
+//! the wall (0) out towards the camera (`DEPTH`).
 
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec2, Vec3};
 
-use crate::levels::Level;
-use crate::sim::{Board, Cargo, Cell, Dir, Piece};
+use crate::machine::{BOARD_H, BOARD_W, CargoKind, FAN_HALF_WIDTH, FAN_REACH, Kind, Level, SACK_HEIGHT, SACK_INNER_HALF};
 
-/// How far track pieces stick out of the wall.
+/// How far parts stick out of the wall.
 pub const DEPTH: f32 = 0.5;
-pub const BALL_R: f32 = 0.27;
-/// Track surfaces sit this far above the painted grid lines, so a shelf lies inside its tile.
-pub const LIP: f32 = 0.1;
 /// Height of the tray row's centre, below the board.
-pub const TRAY_Y: f32 = -1.55;
+pub const TRAY_Y: f32 = -1.15;
 pub const TRAY_H: f32 = 1.3;
-/// Size a piece is drawn at in its tray slot.
-pub const TRAY_SCALE: f32 = 0.68;
 
 const CANDY_RED: [f32; 3] = [0.88, 0.15, 0.19];
 const CANDY_WHITE: [f32; 3] = [0.97, 0.96, 0.93];
-const STEEL: [f32; 3] = [0.50, 0.60, 0.72];
-const STEEL_LIGHT: [f32; 3] = [0.74, 0.82, 0.90];
 const GOLD: [f32; 3] = [1.0, 0.80, 0.24];
 const WOOD: [f32; 3] = [0.62, 0.42, 0.24];
 const WOOD_DARK: [f32; 3] = [0.36, 0.23, 0.13];
 const RUBBER: [f32; 3] = [0.17, 0.19, 0.24];
-const GLOW_GREEN: [f32; 3] = [0.45, 1.0, 0.55];
+const BELT: [f32; 3] = [0.38, 0.43, 0.54];
+const STEEL: [f32; 3] = [0.62, 0.70, 0.80];
+const GREEN: [f32; 3] = [0.13, 0.55, 0.30];
+const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 
-/// Stripe colours for a piece: the player's are candy cane, the level's own are frosted steel.
-fn stripes(locked: bool) -> ([f32; 3], [f32; 3], [f32; 3]) {
-    if locked {
-        (STEEL, STEEL_LIGHT, [0.30, 0.38, 0.50])
-    } else {
-        (CANDY_RED, CANDY_WHITE, GOLD)
+fn at(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// A box lying in the x/y plane, turned by `angle` about z.
+fn slab(mb: &mut MeshBuilder, center: Vec3, size: Vec3, angle: f32, color: [f32; 3]) {
+    mb.add_box_transformed(Mat4::from_translation(center) * Mat4::from_rotation_z(angle), size, color);
+}
+
+/// A cylinder whose axis points out of the wall.
+fn puck(mb: &mut MeshBuilder, x: f32, y: f32, z0: f32, z1: f32, radius: f32, segments: u32, color: [f32; 3]) {
+    let m = Mat4::from_translation(at(x, y, z0)) * Mat4::from_rotation_x(FRAC_PI_2);
+    mb.add_cylinder_transformed(m, radius, radius, z1 - z0, segments, color);
+}
+
+fn striped_bar(mb: &mut MeshBuilder, half_len: f32, thickness: f32, stripes: usize, a: [f32; 3], b: [f32; 3]) {
+    let step = half_len * 2.0 / stripes as f32;
+    for i in 0..stripes {
+        let x = -half_len + step * (i as f32 + 0.5);
+        mb.add_box(at(x, 0.0, DEPTH * 0.5), Vec3::new(step, thickness, DEPTH), if i % 2 == 0 { a } else { b });
     }
 }
 
-fn striped_plank(mb: &mut MeshBuilder, from: Vec2, to: Vec2, locked: bool) {
-    let (a, b, trim) = stripes(locked);
-    let along = to - from;
-    let len = along.length();
-    let dir = along / len;
-    let normal = Vec2::new(-dir.y, dir.x) * if dir.x >= 0.0 { 1.0 } else { -1.0 };
-    let angle = dir.y.atan2(dir.x);
-    const N: usize = 5;
-    for i in 0..N {
-        let mid = from + along * ((i as f32 + 0.5) / N as f32) - normal * 0.05;
-        let m = Mat4::from_translation(Vec3::new(mid.x, mid.y, DEPTH * 0.5))
-            * Mat4::from_rotation_z(angle);
-        let color = if i % 2 == 0 { a } else { b };
-        mb.add_box_transformed(m, Vec3::new(len / N as f32, 0.1, DEPTH), color);
-    }
-    // Back wall so the gift visibly rides a channel, and a low front lip.
-    let mid = from + along * 0.5;
-    let back = mid + normal * 0.09;
-    mb.add_box_transformed(
-        Mat4::from_translation(Vec3::new(back.x, back.y, 0.035)) * Mat4::from_rotation_z(angle),
-        Vec3::new(len, 0.18, 0.07),
-        trim,
-    );
-    let lip = mid + normal * 0.02;
-    mb.add_box_transformed(
-        Mat4::from_translation(Vec3::new(lip.x, lip.y, DEPTH - 0.03)) * Mat4::from_rotation_z(angle),
-        Vec3::new(len, 0.05, 0.06),
-        trim,
-    );
-}
-
-pub fn build_piece(piece: Piece, locked: bool) -> MeshData {
+/// The moving plank of a seesaw, hinged at its origin.
+pub fn build_seesaw_plank() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let (_, _, trim) = stripes(locked);
-    let brace = if locked { [0.24, 0.30, 0.40] } else { [0.52, 0.10, 0.13] };
-    match piece {
-        Piece::Ramp(dir) => {
-            let (hi, lo) = match dir {
-                Dir::Right => (Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0)),
-                Dir::Left => (Vec2::new(1.0, 1.0), Vec2::new(0.0, 0.0)),
-            };
-            // Triangular brace filling the space under the slope.
-            let inset = FRAC_1_SQRT_2 * 0.1;
-            let corner = Vec3::new(hi.x, lo.y - LIP, 0.03);
-            let top = Vec3::new(hi.x, hi.y - inset * 2.0, 0.03);
-            let toe = Vec3::new(lo.x - (lo.x - hi.x) * inset * 2.0, lo.y - LIP, 0.03);
-            if dir == Dir::Right {
-                mb.push_triangle(corner, toe, top, brace);
-            } else {
-                mb.push_triangle(corner, top, toe, brace);
+    mb.add_box(at(0.0, 0.0, DEPTH * 0.5), Vec3::new(2.4, 0.12, DEPTH), [0.80, 0.60, 0.34]);
+    for x in [-1.15, 1.15] {
+        mb.add_box(at(x, 0.14, DEPTH * 0.5), Vec3::new(0.1, 0.28, DEPTH), CANDY_RED);
+    }
+    puck(&mut mb, 0.0, 0.0, DEPTH, DEPTH + 0.05, 0.09, 8, GOLD);
+    mb.build()
+}
+
+/// The spinning part of a fan, centred on its hub with the axle along x.
+pub fn build_fan_blades() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    for i in 0..3 {
+        let m = Mat4::from_rotation_x(i as f32 * TAU / 3.0) * Mat4::from_translation(at(0.0, 0.16, 0.0)) * Mat4::from_rotation_y(0.5);
+        mb.add_box_transformed(m, Vec3::new(0.03, 0.3, 0.14), CANDY_WHITE);
+    }
+    mb.add_icosphere(Vec3::ZERO, 0.07, 0, GOLD);
+    mb.build()
+}
+
+/// The clown that pops out of a jack-in-the-box, with its base at the origin pointing up +y.
+pub fn build_jack_head() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let z = DEPTH * 0.5;
+    for (i, y) in [0.0, 0.09, 0.18, 0.27].into_iter().enumerate() {
+        let r = if i % 2 == 0 { 0.13 } else { 0.09 };
+        mb.add_cylinder(at(0.0, y, z), r, r, 0.05, 8, STEEL);
+    }
+    mb.add_icosphere(at(0.0, 0.48, z), 0.17, 1, [1.0, 0.82, 0.66]);
+    mb.add_cylinder(at(0.0, 0.58, z), 0.16, 0.02, 0.26, 8, CANDY_RED);
+    mb.add_icosphere(at(0.0, 0.86, z), 0.05, 0, CANDY_WHITE);
+    mb.add_icosphere(at(0.0, 0.47, z + 0.17), 0.045, 0, CANDY_RED);
+    mb.build()
+}
+
+/// The translucent stream in front of a fan, starting at the fan's mouth.
+pub fn build_fan_stream() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let z = DEPTH * 0.5;
+    let x0 = 0.3;
+    mb.push_quad(
+        at(x0, -FAN_HALF_WIDTH * 0.7, z),
+        at(x0 + FAN_REACH, -FAN_HALF_WIDTH, z),
+        at(x0 + FAN_REACH, FAN_HALF_WIDTH, z),
+        at(x0, FAN_HALF_WIDTH * 0.7, z),
+        WHITE,
+    );
+    mb.build()
+}
+
+pub fn build_part(kind: Kind, flip: bool) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let z = DEPTH * 0.5;
+    match kind {
+        Kind::Plank => {
+            striped_bar(&mut mb, 1.0, 0.16, 8, CANDY_RED, CANDY_WHITE);
+            for x in [-0.9, 0.9] {
+                puck(&mut mb, x, 0.0, DEPTH, DEPTH + 0.03, 0.045, 6, GOLD);
             }
-            striped_plank(&mut mb, hi, lo, locked);
         }
-        Piece::Shelf => {
-            striped_plank(&mut mb, Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), locked);
-            for x in [0.2, 0.8] {
-                mb.add_box(Vec3::new(x, 0.21, 0.03), Vec3::new(0.08, 0.14, 0.06), trim);
+        Kind::Peg => {
+            puck(&mut mb, 0.0, 0.0, 0.0, DEPTH, 0.15, 10, GOLD);
+            puck(&mut mb, 0.0, 0.0, DEPTH, DEPTH + 0.03, 0.07, 8, CANDY_RED);
+        }
+        Kind::Trampoline => {
+            mb.add_box(at(0.0, 0.07, z), Vec3::new(1.1, 0.06, DEPTH), [0.20, 0.86, 0.48]);
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(1.2, 0.09, DEPTH * 0.9), [0.10, 0.30, 0.22]);
+            for x in [-0.52, 0.52] {
+                mb.add_box(at(x, -0.03, z), Vec3::new(0.16, 0.14, DEPTH + 0.04), STEEL);
             }
         }
-        Piece::Booster(dir) => {
-            mb.add_box(Vec3::new(0.5, -0.05, DEPTH * 0.5), Vec3::new(1.0, 0.1, DEPTH), RUBBER);
-            for x in [0.14, 0.5, 0.86] {
-                let m = Mat4::from_translation(Vec3::new(x, -0.05, 0.0))
-                    * Mat4::from_rotation_x(FRAC_PI_2);
-                mb.add_cylinder_transformed(m, 0.075, 0.075, DEPTH + 0.02, 6, trim);
+        Kind::Conveyor => {
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(1.72, 0.28, DEPTH), BELT);
+            for x in [-0.86, 0.86] {
+                puck(&mut mb, x, 0.0, 0.0, DEPTH, 0.14, 10, BELT);
+                puck(&mut mb, x, 0.0, DEPTH, DEPTH + 0.03, 0.08, 8, STEEL);
             }
-            mb.add_box(Vec3::new(0.5, 0.3, 0.025), Vec3::new(1.0, 0.6, 0.05), [0.10, 0.14, 0.20]);
-            let glow = if locked { [0.55, 0.85, 1.0] } else { GLOW_GREEN };
-            for x0 in [0.16, 0.44, 0.72] {
-                let z = 0.06;
-                let (back, tip) = match dir {
-                    Dir::Right => (x0, x0 + 0.2),
-                    Dir::Left => (x0 + 0.2, x0),
-                };
-                let a = Vec3::new(back, 0.12, z);
-                let b = Vec3::new(tip, 0.3, z);
-                let c = Vec3::new(back, 0.48, z);
-                if dir == Dir::Right {
-                    mb.push_triangle(a, b, c, glow);
+            // Chevrons on the face show which way the top of the belt runs.
+            let dir = if flip { -1.0 } else { 1.0 };
+            for x0 in [-0.5, -0.1, 0.3] {
+                let x = (x0 + 0.1) * dir;
+                let (a, b, c) = (at(x - 0.1 * dir, -0.09, DEPTH + 0.01), at(x + 0.1 * dir, 0.0, DEPTH + 0.01), at(x - 0.1 * dir, 0.09, DEPTH + 0.01));
+                if flip {
+                    mb.push_triangle(a, c, b, [0.45, 1.0, 0.55]);
                 } else {
-                    mb.push_triangle(a, c, b, glow);
+                    mb.push_triangle(a, b, c, [0.45, 1.0, 0.55]);
                 }
             }
         }
-        Piece::Spring => {
-            let z = DEPTH * 0.5;
-            mb.add_box(Vec3::new(0.5, -0.05, z), Vec3::new(0.9, 0.1, DEPTH), trim);
-            for (i, y) in [0.02, 0.09, 0.16].into_iter().enumerate() {
-                let r = if i % 2 == 0 { 0.2 } else { 0.15 };
-                mb.add_cylinder(Vec3::new(0.5, y, z), r, r, 0.045, 8, [0.72, 0.76, 0.82]);
+        Kind::Fan => {
+            mb.add_box(at(-0.12, 0.0, z), Vec3::new(0.36, 0.7, DEPTH), [0.16, 0.42, 0.62]);
+            mb.add_box(at(0.19, 0.31, z), Vec3::new(0.22, 0.08, DEPTH), STEEL);
+            mb.add_box(at(0.19, -0.31, z), Vec3::new(0.22, 0.08, DEPTH), STEEL);
+            mb.push_triangle(at(-0.2, -0.14, DEPTH + 0.01), at(0.0, 0.0, DEPTH + 0.01), at(-0.2, 0.14, DEPTH + 0.01), GOLD);
+        }
+        Kind::JackBox => {
+            mb.add_box(at(0.0, -0.02, z), Vec3::new(0.6, 0.56, DEPTH), [0.20, 0.36, 0.78]);
+            mb.add_box(at(0.0, 0.27, z), Vec3::new(0.64, 0.06, DEPTH + 0.04), GOLD);
+            slab(&mut mb, at(0.0, -0.1, DEPTH + 0.01), Vec3::new(0.2, 0.2, 0.02), FRAC_PI_4, GOLD);
+            // An arrow on the face shows which way it punches.
+            mb.push_triangle(at(-0.13, 0.08, DEPTH + 0.025), at(0.13, 0.08, DEPTH + 0.025), at(0.0, 0.24, DEPTH + 0.025), CANDY_WHITE);
+            // The crank.
+            mb.add_box(at(0.0, -0.33, z), Vec3::new(0.3, 0.05, 0.1), STEEL);
+        }
+        Kind::Seesaw => {
+            let (a, b, c) = (at(-0.3, -0.5, 0.0), at(0.3, -0.5, 0.0), at(0.0, -0.06, 0.0));
+            let front = Vec3::Z * DEPTH;
+            mb.push_triangle(a + front, b + front, c + front, GREEN);
+            mb.push_quad(a, a + front, c + front, c, [0.10, 0.44, 0.24]);
+            mb.push_quad(c, c + front, b + front, b, [0.10, 0.44, 0.24]);
+        }
+        Kind::Snowball => {
+            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.3, 2, |d| if (d.x * 7.0).sin() * (d.y * 5.0).cos() > 0.55 { [0.80, 0.88, 0.98] } else { [0.96, 0.98, 1.0] });
+        }
+        Kind::Balloon => {
+            mb.add_icosphere_colored(at(0.0, 0.02, z), 0.34, 2, |d| if d.x + d.y > 1.0 { [1.0, 0.72, 0.76] } else { [0.95, 0.22, 0.36] });
+            mb.add_cylinder(at(0.0, -0.4, z), 0.07, 0.02, 0.08, 6, [0.75, 0.14, 0.24]);
+            mb.add_box(at(0.0, -0.58, z), Vec3::new(0.02, 0.34, 0.02), CANDY_WHITE);
+        }
+        Kind::Nutcracker => {
+            mb.add_box(at(0.0, -0.39, z), Vec3::new(0.22, 0.12, DEPTH * 0.7), RUBBER);
+            mb.add_box(at(0.0, -0.21, z), Vec3::new(0.2, 0.24, DEPTH * 0.6), [0.18, 0.26, 0.62]);
+            mb.add_box(at(0.0, 0.03, z), Vec3::new(0.22, 0.26, DEPTH * 0.64), CANDY_RED);
+            mb.add_box(at(0.0, 0.03, z + DEPTH * 0.33), Vec3::new(0.05, 0.22, 0.02), GOLD);
+            mb.add_box(at(0.0, 0.23, z), Vec3::new(0.2, 0.16, DEPTH * 0.56), [1.0, 0.82, 0.66]);
+            mb.add_box(at(0.0, 0.2, z + DEPTH * 0.29), Vec3::new(0.14, 0.05, 0.03), CANDY_WHITE);
+            mb.add_box(at(0.0, 0.38, z), Vec3::new(0.22, 0.14, DEPTH * 0.6), RUBBER);
+            mb.add_box(at(0.0, 0.33, z + DEPTH * 0.3), Vec3::new(0.22, 0.03, 0.03), GOLD);
+        }
+        Kind::Crate => {
+            mb.add_box(at(0.0, 0.0, z), Vec3::splat(0.58).with_z(DEPTH * 0.9), WOOD);
+            let front = DEPTH * 0.95;
+            for (x, y, w, h) in [(0.0, 0.26, 0.6, 0.08), (0.0, -0.26, 0.6, 0.08), (-0.26, 0.0, 0.08, 0.6), (0.26, 0.0, 0.08, 0.6)] {
+                mb.add_box(at(x, y, front), Vec3::new(w, h, 0.04), WOOD_DARK);
             }
-            let pad = if locked { STEEL } else { CANDY_RED };
-            mb.add_cylinder(Vec3::new(0.5, 0.23, z), 0.36, 0.36, 0.07, 10, pad);
+            slab(&mut mb, at(0.0, 0.0, front), Vec3::new(0.66, 0.07, 0.03), FRAC_PI_4, WOOD_DARK);
         }
     }
     mb.build()
 }
 
-pub fn build_gift(cargo: Cargo) -> MeshData {
+/// Rough half-extents of a part in its own frame, for picking it up and framing it.
+pub fn part_half_extents(kind: Kind) -> Vec2 {
+    match kind {
+        Kind::Plank => Vec2::new(1.0, 0.08),
+        Kind::Peg => Vec2::splat(0.15),
+        Kind::Trampoline => Vec2::new(0.6, 0.1),
+        Kind::Conveyor => Vec2::new(1.0, 0.14),
+        Kind::Fan => Vec2::new(0.3, 0.35),
+        Kind::JackBox => Vec2::splat(0.3),
+        Kind::Seesaw => Vec2::new(1.2, 0.5),
+        Kind::Snowball => Vec2::splat(0.3),
+        Kind::Balloon => Vec2::splat(0.34),
+        Kind::Nutcracker => Vec2::new(0.11, 0.45),
+        Kind::Crate => Vec2::splat(0.3),
+    }
+}
+
+pub fn build_cargo(kind: CargoKind) -> MeshData {
     let mut mb = MeshBuilder::new();
-    match cargo {
-        Cargo::Present => {
-            mb.add_icosphere_colored(Vec3::ZERO, BALL_R, 2, |d| {
-                if d.x.abs() < 0.2 || d.z.abs() < 0.2 {
-                    GOLD
-                } else {
-                    [0.86, 0.13, 0.20]
-                }
-            });
-            mb.add_icosphere(Vec3::new(0.0, BALL_R * 0.98, 0.0), 0.07, 0, GOLD);
+    let z = DEPTH * 0.5;
+    match kind {
+        CargoKind::Present => {
+            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.25, 2, |d| if d.x.abs() < 0.2 || d.y.abs() < 0.2 { GOLD } else { [0.86, 0.13, 0.20] });
+            mb.add_icosphere(at(0.0, 0.0, z + 0.25), 0.06, 0, GOLD);
         }
-        Cargo::Bauble => {
-            mb.add_icosphere_colored(Vec3::ZERO, BALL_R, 2, |d| {
+        CargoKind::Parcel => {
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(0.48, 0.48, DEPTH * 0.9), [0.16, 0.62, 0.36]);
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(0.1, 0.49, DEPTH * 0.92), GOLD);
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(0.49, 0.1, DEPTH * 0.92), GOLD);
+            mb.add_icosphere(at(0.0, 0.0, DEPTH * 0.97), 0.07, 0, GOLD);
+        }
+        CargoKind::Bauble => {
+            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.22, 2, |d| {
                 if d.y.abs() < 0.16 {
                     [0.96, 0.98, 1.0]
                 } else if d.y > 0.0 {
@@ -162,7 +234,7 @@ pub fn build_gift(cargo: Cargo) -> MeshData {
                     [0.20, 0.52, 0.92]
                 }
             });
-            mb.add_cylinder(Vec3::new(0.0, BALL_R * 0.9, 0.0), 0.07, 0.06, 0.09, 6, GOLD);
+            mb.add_cylinder(at(0.0, 0.2, z), 0.06, 0.05, 0.08, 6, GOLD);
         }
     }
     mb.build()
@@ -170,64 +242,50 @@ pub fn build_gift(cargo: Cargo) -> MeshData {
 
 pub fn build_bell() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, -0.1, 0.0), 0.19, 0.07, 0.22, 8, GOLD);
-    mb.add_cylinder(Vec3::new(0.0, -0.13, 0.0), 0.22, 0.19, 0.04, 8, [1.0, 0.9, 0.5]);
-    mb.add_icosphere(Vec3::new(0.0, 0.14, 0.0), 0.05, 0, [1.0, 0.9, 0.5]);
-    mb.add_icosphere(Vec3::new(0.0, -0.15, 0.0), 0.06, 0, [0.78, 0.5, 0.12]);
+    mb.add_cylinder(at(0.0, -0.1, 0.0), 0.19, 0.07, 0.22, 8, GOLD);
+    mb.add_cylinder(at(0.0, -0.13, 0.0), 0.22, 0.19, 0.04, 8, [1.0, 0.9, 0.5]);
+    mb.add_icosphere(at(0.0, 0.14, 0.0), 0.05, 0, [1.0, 0.9, 0.5]);
+    mb.add_icosphere(at(0.0, -0.15, 0.0), 0.06, 0, [0.78, 0.5, 0.12]);
     mb.build()
 }
 
-/// A flat square picture frame, one cell across, centred on the origin.
+/// A flat rectangular frame one unit across, centred on the origin.
 pub fn build_frame(thickness: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
     let t = thickness;
-    let white = [1.0, 1.0, 1.0];
-    mb.add_box(Vec3::new(0.0, 0.5 - t * 0.5, 0.0), Vec3::new(1.0, t, 0.02), white);
-    mb.add_box(Vec3::new(0.0, -0.5 + t * 0.5, 0.0), Vec3::new(1.0, t, 0.02), white);
-    mb.add_box(Vec3::new(-0.5 + t * 0.5, 0.0, 0.0), Vec3::new(t, 1.0 - 2.0 * t, 0.02), white);
-    mb.add_box(Vec3::new(0.5 - t * 0.5, 0.0, 0.0), Vec3::new(t, 1.0 - 2.0 * t, 0.02), white);
+    mb.add_box(at(0.0, 0.5 - t * 0.5, 0.0), Vec3::new(1.0, t, 0.02), WHITE);
+    mb.add_box(at(0.0, -0.5 + t * 0.5, 0.0), Vec3::new(1.0, t, 0.02), WHITE);
+    mb.add_box(at(-0.5 + t * 0.5, 0.0, 0.0), Vec3::new(t, 1.0 - 2.0 * t, 0.02), WHITE);
+    mb.add_box(at(0.5 - t * 0.5, 0.0, 0.0), Vec3::new(t, 1.0 - 2.0 * t, 0.02), WHITE);
     mb.build()
 }
 
-/// The big GO button, centred on the origin.
+/// A round push button of diameter 1 facing the camera.
 pub fn build_button() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let white = [1.0, 1.0, 1.0];
-    let m = Mat4::from_rotation_x(FRAC_PI_2);
-    mb.add_cylinder_transformed(m, 0.5, 0.46, 0.22, 16, white);
+    puck(&mut mb, 0.0, 0.0, 0.0, 0.22, 0.5, 18, WHITE);
     mb.build()
 }
 
 pub fn build_spark() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::ZERO, Vec3::new(0.13, 0.13, 0.03), [1.0, 1.0, 1.0]);
+    mb.add_box(Vec3::ZERO, Vec3::new(0.13, 0.13, 0.03), WHITE);
     mb.build()
 }
 
 /// Breadcrumb dots along the last attempt's path.
 pub fn build_trail(points: &[Vec2]) -> MeshData {
     let mut mb = MeshBuilder::new();
-    let z = DEPTH * 0.5;
+    let z = DEPTH + 0.05;
     for p in points {
-        let r = 0.045;
-        let c = Vec3::new(p.x, p.y, z);
-        mb.push_quad(
-            c + Vec3::new(-r, 0.0, 0.0),
-            c + Vec3::new(0.0, -r, 0.0),
-            c + Vec3::new(r, 0.0, 0.0),
-            c + Vec3::new(0.0, r, 0.0),
-            [1.0, 1.0, 1.0],
-        );
+        let r = 0.06;
+        let c = at(p.x, p.y, z);
+        mb.push_quad(c + at(-r, 0.0, 0.0), c + at(0.0, -r, 0.0), c + at(r, 0.0, 0.0), c + at(0.0, r, 0.0), WHITE);
     }
     mb.build()
 }
 
-/// World-space x of the left edge of column `x`.
-pub fn board_x(board: &Board, x: f32) -> f32 {
-    x - board.w as f32 * 0.5
-}
-
-/// Where the tray's slots sit: the level's pieces, then the GO button.
+/// Where the tray's slots sit: the level's part kinds, then the GO button.
 #[derive(Clone, Debug)]
 pub struct TrayLayout {
     pub slot_w: f32,
@@ -236,11 +294,10 @@ pub struct TrayLayout {
 }
 
 impl TrayLayout {
-    pub fn new(board: &Board, pieces: usize) -> Self {
-        let slots = pieces + 1;
-        let slot_w = (board.w as f32 + 0.6) / slots as f32;
-        let slot_w = slot_w.min(1.45);
-        Self { slot_w, left: -slot_w * slots as f32 * 0.5, slots }
+    pub fn new(kinds: usize) -> Self {
+        let slots = kinds + 1;
+        let slot_w = ((BOARD_W + 0.5) / slots as f32).min(1.5);
+        Self { slot_w, left: BOARD_W * 0.5 - slot_w * slots as f32 * 0.5, slots }
     }
 
     pub fn center(&self, slot: usize) -> Vec2 {
@@ -255,111 +312,64 @@ impl TrayLayout {
         let i = ((p.x - self.left) / self.slot_w).floor();
         (i >= 0.0 && (i as usize) < self.slots).then_some(i as usize)
     }
-}
 
-fn add_crate(mb: &mut MeshBuilder, x: f32, y: f32) {
-    let z = DEPTH * 0.5;
-    mb.add_box(Vec3::new(x + 0.5, y + 0.45, z), Vec3::new(0.98, 1.1, DEPTH), WOOD);
-    let front = DEPTH + 0.01;
-    for (cx, cy, sx, sy) in [
-        (0.5, 0.93, 0.98, 0.12),
-        (0.5, -0.03, 0.98, 0.12),
-        (0.07, 0.45, 0.12, 0.84),
-        (0.93, 0.45, 0.12, 0.84),
-    ] {
-        mb.add_box(Vec3::new(x + cx, y + cy, front), Vec3::new(sx, sy, 0.04), WOOD_DARK);
+    /// Scale to draw a part at so it fits its slot.
+    pub fn icon_scale(&self, kind: Kind) -> f32 {
+        let half = part_half_extents(kind);
+        ((self.slot_w - 0.3) / (half.x * 2.0)).min((TRAY_H - 0.55) / (half.y * 2.0)).min(1.0)
     }
-    let m = Mat4::from_translation(Vec3::new(x + 0.5, y + 0.45, front))
-        * Mat4::from_rotation_z(FRAC_PI_4);
-    mb.add_box_transformed(m, Vec3::new(1.08, 0.1, 0.03), WOOD_DARK);
 }
 
-fn add_hopper(mb: &mut MeshBuilder, x: f32, y: f32) {
-    let c = Vec3::new(x + 0.5, y, DEPTH * 0.5);
-    mb.add_cylinder(c + Vec3::Y * 0.02, 0.3, 0.3, 0.16, 8, GOLD);
-    mb.add_cylinder(c + Vec3::Y * 0.18, 0.3, 0.5, 0.56, 8, [0.13, 0.55, 0.30]);
-    mb.add_cylinder(c + Vec3::Y * 0.74, 0.54, 0.54, 0.1, 8, GOLD);
-    mb.add_cylinder(c + Vec3::Y * 0.40, 0.42, 0.44, 0.1, 8, CANDY_WHITE);
-}
-
-fn add_sack(mb: &mut MeshBuilder, x: f32, y: f32) {
-    let c = Vec3::new(x + 0.5, y - LIP, DEPTH * 0.5);
-    mb.add_cylinder(c, 0.36, 0.46, 0.5, 9, [0.72, 0.12, 0.16]);
-    mb.add_cylinder(c + Vec3::Y * 0.5, 0.5, 0.5, 0.12, 9, CANDY_WHITE);
-    mb.add_cylinder(c + Vec3::Y * 0.62, 0.44, 0.44, 0.01, 9, [0.25, 0.05, 0.07]);
-    // A gold star tag on the front.
-    let tag = Vec3::new(x + 0.5, y + 0.14, DEPTH * 0.5 + 0.41);
-    mb.add_box_transformed(
-        Mat4::from_translation(tag) * Mat4::from_rotation_z(FRAC_PI_4),
-        Vec3::new(0.17, 0.17, 0.03),
-        GOLD,
-    );
-    mb.add_box(tag, Vec3::new(0.17, 0.17, 0.03), GOLD);
-}
-
-/// Everything about a level that never moves: wall, grid, crates, hopper, sack, the level's
-/// own track pieces and the tray plates.
-pub fn build_level(level: &Level, board: &Board, tray: &TrayLayout) -> MeshData {
+/// Everything about a level that never moves: wall, pegboard, blocks, the sack and the tray.
+pub fn build_level(level: &Level, tray: &TrayLayout) -> MeshData {
     let mut mb = MeshBuilder::new();
-    let w = board.w as f32;
-    let h = board.h as f32;
+    let (w, h) = (BOARD_W, BOARD_H);
 
-    // Workshop wall and the wooden frame of the pegboard.
-    mb.add_box(Vec3::new(0.0, h * 0.5 - 1.5, -0.6), Vec3::new(60.0, 44.0, 0.2), [0.09, 0.14, 0.22]);
-    mb.add_box(
-        Vec3::new(0.0, h * 0.5 - LIP, -0.22),
-        Vec3::new(w + 0.5, h + 0.5, 0.3),
-        WOOD_DARK,
-    );
-    // Grid tiles: a soft checkerboard so every cell reads as its own square.
-    for y in 0..board.h {
-        for x in 0..board.w {
-            let shade = if (x + y) % 2 == 0 { [0.20, 0.33, 0.42] } else { [0.17, 0.29, 0.38] };
-            let cx = board_x(board, x as f32) + 0.5;
-            let cy = y as f32 + 0.5 - LIP;
-            mb.add_box(Vec3::new(cx, cy, -0.06), Vec3::new(0.94, 0.94, 0.04), shade);
+    // Workshop wall, the wooden frame and the pegboard itself.
+    mb.add_box(at(w * 0.5, h * 0.5 - 1.5, -0.6), Vec3::new(60.0, 44.0, 0.2), [0.09, 0.14, 0.22]);
+    mb.add_box(at(w * 0.5, h * 0.5, -0.22), Vec3::new(w + 0.5, h + 0.5, 0.3), WOOD_DARK);
+    mb.add_box(at(w * 0.5, h * 0.5, -0.08), Vec3::new(w, h, 0.06), [0.17, 0.29, 0.38]);
+    // Peg holes on the half-unit, brighter on the whole unit, so distances are easy to judge.
+    for iy in 1..(h * 2.0) as i32 {
+        for ix in 1..(w * 2.0) as i32 {
+            let whole = ix % 2 == 0 && iy % 2 == 0;
+            let (s, c) = if whole { (0.07, [0.27, 0.42, 0.52]) } else { (0.04, [0.21, 0.34, 0.44]) };
+            mb.add_box(at(ix as f32 * 0.5, iy as f32 * 0.5, -0.045), Vec3::new(s, s, 0.02), c);
         }
     }
-    // Workshop floor the board stands on.
-    mb.add_box(Vec3::new(0.0, -LIP - 0.13, 0.2), Vec3::new(w + 0.9, 0.26, 1.3), WOOD);
+    // Floor the board stands on.
+    mb.add_box(at(w * 0.5, -0.14, 0.2), Vec3::new(w + 0.9, 0.28, 1.3), WOOD);
 
-    for y in 0..board.h {
-        for x in 0..board.w {
-            let wx = board_x(board, x as f32);
-            let wy = y as f32;
-            match board.get(x, y) {
-                Cell::Block => add_crate(&mut mb, wx, wy),
-                Cell::Hopper => add_hopper(&mut mb, wx, wy),
-                Cell::Goal => add_sack(&mut mb, wx, wy),
-                Cell::Track { piece, locked: true } => {
-                    let mesh = build_piece(piece, true);
-                    mb.add_mesh(&mesh, Mat4::from_translation(Vec3::new(wx, wy, 0.0)));
-                }
-                _ => {}
-            }
-        }
+    for wall in level.walls {
+        let c = at(wall.x + wall.w * 0.5, wall.y + wall.h * 0.5, DEPTH * 0.5);
+        mb.add_box(c, Vec3::new(wall.w, wall.h, DEPTH), WOOD);
+        // A darker border on the front face.
+        let t = 0.06_f32.min(wall.w * 0.25).min(wall.h * 0.25);
+        let front = DEPTH + 0.005;
+        mb.add_box(at(c.x, wall.y + wall.h - t * 0.5, front), Vec3::new(wall.w, t, 0.02), WOOD_DARK);
+        mb.add_box(at(c.x, wall.y + t * 0.5, front), Vec3::new(wall.w, t, 0.02), WOOD_DARK);
+        mb.add_box(at(wall.x + t * 0.5, c.y, front), Vec3::new(t, wall.h, 0.02), WOOD_DARK);
+        mb.add_box(at(wall.x + wall.w - t * 0.5, c.y, front), Vec3::new(t, wall.h, 0.02), WOOD_DARK);
     }
+
+    // Santa's sack: red cloth with a white cuff and a gold tag.
+    let (sx, sy) = level.sack;
+    let outer = SACK_INNER_HALF + 0.05;
+    let cloth = [0.72, 0.12, 0.16];
+    for side in [-1.0, 1.0] {
+        mb.add_box(at(sx + side * outer, sy + SACK_HEIGHT * 0.5, DEPTH * 0.5), Vec3::new(0.1, SACK_HEIGHT, DEPTH + 0.1), cloth);
+        mb.add_box(at(sx + side * outer, sy + SACK_HEIGHT - 0.06, DEPTH * 0.5), Vec3::new(0.16, 0.14, DEPTH + 0.16), CANDY_WHITE);
+    }
+    mb.add_box(at(sx, sy + 0.05, DEPTH * 0.5), Vec3::new(outer * 2.0 + 0.1, 0.1, DEPTH + 0.1), cloth);
+    mb.add_box(at(sx, sy + SACK_HEIGHT * 0.5, 0.01), Vec3::new(outer * 2.0, SACK_HEIGHT, 0.02), [0.40, 0.07, 0.10]);
+    let tag = at(sx, sy + 0.34, 0.03);
+    slab(&mut mb, tag, Vec3::new(0.26, 0.26, 0.02), FRAC_PI_4, GOLD);
+    slab(&mut mb, tag, Vec3::new(0.26, 0.26, 0.02), 0.0, GOLD);
 
     // Tray plates.
-    let plate = if level.cargo == Cargo::Bauble { [0.14, 0.20, 0.36] } else { [0.15, 0.22, 0.31] };
     for slot in 0..tray.slots {
         let c = tray.center(slot);
-        mb.add_box(
-            Vec3::new(c.x, c.y, -0.1),
-            Vec3::new(tray.slot_w - 0.12, TRAY_H - 0.1, 0.16),
-            plate,
-        );
+        mb.add_box(at(c.x, c.y, -0.1), Vec3::new(tray.slot_w - 0.12, TRAY_H - 0.1, 0.16), [0.15, 0.22, 0.31]);
     }
     mb.build()
-}
-
-/// Offset from the gift's touch-down point to its centre for a path heading along `along`.
-pub fn ride_offset(along: Vec2, on_slope: bool) -> Vec2 {
-    if on_slope && along.length_squared() > 1e-6 {
-        let d = along.normalize();
-        let n = Vec2::new(-d.y, d.x);
-        (if n.y < 0.0 { -n } else { n }) * BALL_R
-    } else {
-        Vec2::new(0.0, BALL_R)
-    }
 }

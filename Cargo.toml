@@ -29,6 +29,7 @@ js-sys = "0.3.107"
 console_error_panic_hook = "0.1.7"
 web-sys = { version = "0.3.107", features = [
     "console",
+    "AddEventListenerOptions",
     "AudioBuffer",
     "AudioBufferSourceNode",
     "AudioContext",
@@ -51,6 +52,7 @@ web-sys = { version = "0.3.107", features = [
     "PointerEvent",
     "Storage",
     "WebGl2RenderingContext",
+    "WheelEvent",
     "Window",
 ] }
 
@@ -64,7 +66,7 @@ codegen-units = 1
 [profile.dev.package.snowball-siege]
 opt-level = 2
 
-# Gift Chute's level tests brute-force every useful piece layout; keep that search quick.
+# Gift Chute runs whole rigid-body contraptions as ordinary tests; keep them quick.
 [profile.dev.package.gift-chute]
 opt-level = 2
 
