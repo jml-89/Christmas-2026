@@ -1,266 +1,146 @@
-//! The level list. Boards are drawn as ASCII art (see `Board::parse` for the glyphs).
+//! The level list.
 
-use crate::sim::{Board, Cargo, Dir, Piece};
+use crate::machine::{CargoKind, Kind, Level, Part, Wall};
 
-const R: Piece = Piece::Ramp(Dir::Right);
-const L: Piece = Piece::Ramp(Dir::Left);
-const S: Piece = Piece::Shelf;
-const BR: Piece = Piece::Booster(Dir::Right);
-#[allow(dead_code)]
-const BL: Piece = Piece::Booster(Dir::Left);
-const SP: Piece = Piece::Spring;
-
-#[derive(Debug)]
-pub struct Level {
-    pub name: &'static str,
-    /// Shown while building: what this level is teaching.
-    pub hint: &'static str,
-    pub rows: &'static [&'static str],
-    pub tray: &'static [(Piece, u8)],
-    pub cargo: Cargo,
-    /// Pieces allowed for the third star: the fewest that deliver with every bell.
-    pub par: u8,
-    /// A par solution, for demos and hints.
-    pub solution: &'static [(i32, i32, Piece)],
+const fn wall(x: f32, y: f32, w: f32, h: f32) -> Wall {
+    Wall { x, y, w, h }
 }
 
-impl Level {
-    pub fn board(&self) -> Board {
-        Board::parse(self.rows)
-    }
-
-    pub fn storage_key(&self) -> String {
-        format!("gift-chute.stars.{}", self.name.to_lowercase().replace(' ', "-"))
-    }
-}
-
-pub static LEVELS: [Level; 8] = [
+pub static LEVELS: [Level; 11] = [
     Level {
         name: "First Drop",
-        hint: "Pick the ramp, then tap a square under the hopper. A longer drop flies further.",
-        rows: &[
-            "H......",
-            ".......",
-            ".**....",
-            ".......",
-            ".......",
-            ".......",
-            ".......",
-            "...G...",
-        ],
-        tray: &[(R, 1)],
-        cargo: Cargo::Present,
+        hint: "Drag a plank under the present, turn it into a ramp, then press GO.",
+        walls: &[],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 1.5, 7.5)],
+        sack: (5.0, 0.0),
+        bells: &[(3.5, 3.0)],
+        tray: &[(Kind::Plank, 2)],
         par: 1,
-        solution: &[(0, 5, R)],
+        solution: &[Part::new(Kind::Plank, 2.0, 4.0).rot(-2)],
     },
     Level {
-        name: "Mind the Gap",
-        hint: "Shelves keep the gift rolling. Each point of speed carries it over one gap.",
-        rows: &[
-            "H......",
-            "\\.*.*.G",
-            "......#",
-            "......#",
-            "......#",
-            "......#",
-            "......#",
-            "......#",
-        ],
-        tray: &[(S, 3)],
-        cargo: Cargo::Present,
+        name: "Trampoline Park",
+        hint: "Trampolines throw things back up. Tilt one to send the present over the wall.",
+        walls: &[wall(3.5, 0.0, 0.5, 4.0)],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 1.0, 7.5)],
+        sack: (6.5, 0.0),
+        bells: &[(3.75, 5.5)],
+        tray: &[(Kind::Trampoline, 2), (Kind::Plank, 1)],
         par: 2,
-        solution: &[(2, 6, S), (4, 6, S)],
+        solution: &[],
     },
     Level {
-        name: "Switchback",
-        hint: "A ramp facing the other way sends the gift back where it came from.",
-        rows: &[
-            "..H....",
-            ".......",
-            ".......",
-            "####...",
-            ".....*.",
-            ".......",
-            "...*...",
-            "G......",
-        ],
-        tray: &[(R, 1), (L, 1), (S, 2)],
-        cargo: Cargo::Present,
+        name: "Snow Day",
+        hint: "The present is stuck on a shelf. Snowballs fall when you press GO: aim one at it.",
+        walls: &[wall(0.0, 5.0, 2.5, 0.3)],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 2.0, 5.55)],
+        sack: (5.5, 0.0),
+        bells: &[(3.0, 4.0)],
+        tray: &[(Kind::Snowball, 1), (Kind::Plank, 2)],
         par: 3,
-        solution: &[(2, 6, R), (3, 6, S), (5, 1, L)],
+        solution: &[],
     },
     Level {
-        name: "Up and Over",
-        hint: "Climbing a ramp costs one speed. Build up enough before the hill.",
-        rows: &[
-            ".......",
-            ".......",
-            ".......",
-            "H......",
-            "......G",
-            "#..../#",
-            "...*/##",
-            ".......",
-        ],
-        tray: &[(R, 3), (S, 1)],
-        cargo: Cargo::Present,
-        par: 2,
-        solution: &[(0, 3, R), (2, 1, R)],
-    },
-    Level {
-        name: "Conveyor Belt",
-        hint: "A booster shoves the gift its own way, even from a dead stop.",
-        rows: &[
-            "...H...",
-            ".......",
-            ".......",
-            "..###..",
-            "....*..",
-            ".......",
-            ".......",
-            "G......",
-        ],
-        tray: &[(BR, 1), (BL, 1), (S, 2)],
-        cargo: Cargo::Present,
-        par: 2,
-        solution: &[(3, 6, BR), (6, 3, BL)],
-    },
-    Level {
-        name: "Boing",
-        hint: "A spring tosses the gift three rows up and one square onward.",
-        rows: &[
-            ".......",
-            "....*.G",
-            "....###",
-            "H......",
-            ".......",
-            ".......",
-            ".......",
-            ".......",
-        ],
-        tray: &[(R, 1), (SP, 1), (S, 2)],
-        cargo: Cargo::Present,
+        name: "Nutcracker Suite",
+        hint: "The snowball cannot climb the step, but a row of toppling nutcrackers can pass its push along.",
+        walls: &[wall(0.0, 2.7, 3.5, 0.3), wall(3.5, 2.7, 2.35, 0.55), wall(3.25, 4.3, 3.0, 0.25)],
+        fixed: &[Part::new(Kind::Plank, 1.0, 4.0).rot(-1), Part::new(Kind::Snowball, 0.5, 4.75)],
+        cargo: &[(CargoKind::Present, 5.5, 3.5)],
+        sack: (6.9, 0.0),
+        bells: &[(6.2, 2.25)],
+        tray: &[(Kind::Nutcracker, 4)],
         par: 3,
-        solution: &[(0, 3, R), (1, 3, SP), (2, 6, S)],
+        solution: &[
+            Part::new(Kind::Nutcracker, 3.0, 3.5),
+            Part::new(Kind::Nutcracker, 3.75, 3.75),
+            Part::new(Kind::Nutcracker, 4.5, 3.75),
+        ],
+    },
+    Level {
+        name: "Parcel Post",
+        hint: "Square parcels will not roll. Conveyors carry them; flip one to reverse its belt.",
+        walls: &[wall(3.5, 0.0, 0.4, 2.5)],
+        fixed: &[],
+        cargo: &[(CargoKind::Parcel, 1.0, 7.5)],
+        sack: (6.75, 0.0),
+        bells: &[(4.0, 4.0)],
+        tray: &[(Kind::Conveyor, 2), (Kind::Plank, 1)],
+        par: 2,
+        solution: &[],
+    },
+    Level {
+        name: "Fling",
+        hint: "Drop something heavy on the high end of the seesaw. The higher the drop, the bigger the fling.",
+        walls: &[wall(3.4, 0.0, 0.35, 1.75)],
+        fixed: &[Part::new(Kind::Seesaw, 5.75, 0.5)],
+        cargo: &[(CargoKind::Present, 6.5, 0.6)],
+        sack: (2.25, 0.0),
+        bells: &[(4.5, 3.5)],
+        tray: &[(Kind::Snowball, 1), (Kind::Plank, 1), (Kind::Trampoline, 1)],
+        par: 2,
+        solution: &[],
+    },
+    Level {
+        name: "Pop Goes the Present",
+        hint: "A jack-in-the-box punches whatever lands on its lid. Turn it to aim.",
+        walls: &[wall(5.5, 0.0, 2.5, 4.5)],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 1.0, 7.5)],
+        sack: (6.75, 4.5),
+        bells: &[(4.0, 7.0)],
+        tray: &[(Kind::JackBox, 2), (Kind::Plank, 1)],
+        par: 1,
+        solution: &[],
     },
     Level {
         name: "Handle With Care",
-        hint: "Glass baubles smash if they drop more than one row onto anything hard. Ramps are soft.",
-        rows: &[
-            "H......",
-            ".......",
-            ".......",
-            "...*...",
-            ".......",
-            ".......",
-            ".......",
-            "...#..G",
-        ],
-        tray: &[(R, 2), (L, 1), (S, 2)],
-        cargo: Cargo::Bauble,
-        par: 2,
-        solution: &[(0, 3, R), (2, 3, L)],
+        hint: "Glass baubles shatter on hard landings. Trampolines and the sack are soft. A fan gets it moving.",
+        walls: &[wall(0.0, 6.0, 2.0, 0.3)],
+        fixed: &[],
+        cargo: &[(CargoKind::Bauble, 1.25, 6.52)],
+        sack: (6.5, 0.0),
+        bells: &[(4.0, 4.0)],
+        tray: &[(Kind::Fan, 1), (Kind::Trampoline, 2), (Kind::Plank, 2)],
+        par: 3,
+        solution: &[],
     },
     Level {
-        name: "Christmas Eve Rush",
-        hint: "Everything at once. Good luck!",
-        rows: &[
-            "...H...",
-            ".......",
-            "##...*.",
-            "G......",
-            "##.....",
-            "......*",
-            ".......",
-            "...#...",
-        ],
-        tray: &[(R, 1), (L, 2), (S, 1), (SP, 1)],
-        cargo: Cargo::Bauble,
+        name: "Up, Up and Away",
+        hint: "Balloons rise when you press GO. Planks overhead steer them, just like ramps upside down.",
+        walls: &[wall(4.5, 6.0, 2.5, 0.25)],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 6.4, 6.5)],
+        sack: (2.0, 0.0),
+        bells: &[(3.0, 3.5)],
+        tray: &[(Kind::Balloon, 2), (Kind::Plank, 2)],
         par: 3,
-        solution: &[(3, 5, R), (2, 1, SP), (6, 1, L)],
+        solution: &[],
+    },
+    Level {
+        name: "The Night Before",
+        hint: "Two deliveries, one sack, the whole toy box. There are lots of ways to do it.",
+        walls: &[wall(0.0, 5.5, 2.0, 0.3), wall(6.0, 5.5, 2.0, 0.3)],
+        fixed: &[],
+        cargo: &[(CargoKind::Present, 1.5, 6.05), (CargoKind::Parcel, 6.5, 6.04)],
+        sack: (4.0, 0.0),
+        bells: &[(2.0, 3.0), (6.0, 3.0)],
+        tray: &[(Kind::Snowball, 2), (Kind::Plank, 2), (Kind::Conveyor, 1), (Kind::Fan, 1), (Kind::Nutcracker, 2), (Kind::Trampoline, 1)],
+        par: 5,
+        solution: &[],
+    },
+    Level {
+        name: "Lab",
+        hint: "",
+        walls: &[wall(0.0, 2.7, 6.0, 0.3)],
+        fixed: &[Part::new(Kind::Plank, 1.0, 4.5).rot(-2), Part::new(Kind::Snowball, 0.5, 5.5)],
+        cargo: &[(CargoKind::Present, 5.6, 3.25)],
+        sack: (7.0, 0.0),
+        bells: &[],
+        tray: &[(Kind::Nutcracker, 6)],
+        par: 4,
+        solution: &[],
     },
 ];
-
-/// Draw a board with a layout snapped in, for test output.
-pub fn ascii(level: &Level, layout: &[(i32, i32, Piece)]) -> String {
-    let mut rows: Vec<Vec<char>> = level.rows.iter().map(|r| r.chars().collect()).collect();
-    let h = rows.len() as i32;
-    for (x, y, piece) in layout {
-        rows[(h - 1 - y) as usize][*x as usize] = match piece {
-            Piece::Ramp(Dir::Right) => '\\',
-            Piece::Ramp(Dir::Left) => '/',
-            Piece::Shelf => '_',
-            Piece::Booster(Dir::Right) => '>',
-            Piece::Booster(Dir::Left) => '<',
-            Piece::Spring => '^',
-        };
-    }
-    rows.into_iter().map(|r| r.into_iter().collect::<String>() + "\n").collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::solver::solve;
-
-    #[test]
-    fn every_level_parses_with_a_hopper_a_sack_and_a_tray() {
-        for level in &LEVELS {
-            let board = level.board();
-            assert_eq!(board.get(board.spawn.0, board.spawn.1), crate::sim::Cell::Hopper);
-            assert_eq!(board.get(board.goal.0, board.goal.1), crate::sim::Cell::Goal);
-            assert!(!level.tray.is_empty() && level.tray.len() <= 5, "{}", level.name);
-            assert!(!level.hint.is_empty());
-        }
-    }
-
-    #[test]
-    fn no_level_solves_itself() {
-        for level in &LEVELS {
-            let puzzle = crate::puzzle::Puzzle::new(level);
-            assert!(!puzzle.run().outcome.won(), "{} wins with no pieces", level.name);
-        }
-    }
-
-    #[test]
-    fn stored_solutions_earn_three_stars() {
-        for level in &LEVELS {
-            let mut puzzle = crate::puzzle::Puzzle::new(level);
-            for (x, y, piece) in level.solution {
-                assert_eq!(
-                    puzzle.tap(*x, *y, Some(*piece)),
-                    crate::puzzle::Tap::Placed(*piece),
-                    "{}: cannot place {piece:?} at {x},{y}",
-                    level.name
-                );
-            }
-            let run = puzzle.run();
-            assert_eq!(puzzle.stars(&run), 3, "{}: {:?}", level.name, run.outcome);
-        }
-    }
-
-    #[test]
-    fn par_is_the_true_minimum_for_every_bell() {
-        for level in &LEVELS {
-            let s = solve(level);
-            assert!(!s.truncated, "{}: search too big to prove", level.name);
-            assert_eq!(s.min_full, Some(level.par), "{}", level.name);
-        }
-    }
-
-    #[test]
-    #[ignore = "design aid: prints solver stats for every level"]
-    fn report() {
-        for (i, level) in LEVELS.iter().enumerate() {
-            let s = solve(level);
-            println!(
-                "{:>2} {:<18} wins {:>5} full {:>5} min_win {:?} min_full {:?} x{} par {} explored {}{}",
-                i + 1, level.name, s.wins, s.full_wins, s.min_win, s.min_full, s.min_full_count, level.par,
-                s.explored, if s.truncated { " TRUNCATED" } else { "" }
-            );
-            if let Some(best) = &s.best {
-                println!("{}", ascii(level, best));
-            }
-        }
-    }
-}
