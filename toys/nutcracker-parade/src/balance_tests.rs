@@ -1,5 +1,7 @@
 //! Whole-parade balance checks: hundreds of autopilot runs with different amounts of thought.
-//! `cargo test -p nutcracker-parade balance_report -- --ignored --nocapture` prints the table.
+//! `cargo test -p nutcracker-parade balance_report -- --ignored --nocapture` prints the table,
+//! and `power_report` prints what each toy, trinket and wave is worth without an autopilot's
+//! tastes in the way.
 
 use engine::sim::Rng;
 
@@ -140,4 +142,167 @@ fn no_toy_is_mandatory_and_none_is_a_trap() {
         assert!(without >= base - 0.3, "the parade cannot do without {kind:?}: {without} vs {base}");
         assert!(loves >= base - 0.45, "always grabbing {kind:?} sinks the run: {loves} vs {base}");
     }
+}
+
+/// A line of the size a player would have by `wave`: random toys, grown more than sprawled,
+/// with a random trinket from each wave so far.
+fn random_line(wave: u32, below: &mut dyn FnMut(usize) -> usize) -> Vec<crate::units::Member> {
+    use crate::run::{gift_pool, pool};
+    use crate::units::{LINE_CAP, MAX_COPIES, Member};
+    let mut line: Vec<Member> = Vec::new();
+    let picks = 3 + 2 * (wave - 1);
+    for p in 0..picks {
+        let w = (p.saturating_sub(3) / 2 + 1).min(wave);
+        let kind = pool(w)[below(pool(w).len())];
+        let gilded = if w >= 5 && below(8) == 0 { 2 } else { 1 };
+        let same: Vec<usize> = (0..line.len()).filter(|i| line[*i].toy.kind == kind && line[*i].toy.copies < MAX_COPIES).collect();
+        if line.len() >= LINE_CAP || (!line.is_empty() && below(100) < 55) {
+            let open: Vec<usize> = (0..line.len()).filter(|i| line[*i].toy.copies < MAX_COPIES).collect();
+            if let Some(&i) = same.first().or(open.get(below(open.len().max(1)))) {
+                line[i].toy.copies = (line[i].toy.copies + gilded).min(MAX_COPIES);
+            }
+        } else {
+            line.push(Member::with(kind, gilded, None));
+        }
+    }
+    for w in 1..wave {
+        let t = gift_pool(w)[below(gift_pool(w).len())];
+        let i = below(line.len());
+        line[i].trinket = Some(t);
+    }
+    line
+}
+
+fn wins_in_some_order(line: &[crate::units::Member], mice: &[crate::units::Mouse], perms: &[Vec<Vec<usize>>]) -> bool {
+    perms[line.len()].iter().any(|perm| {
+        let order: Vec<crate::units::Member> = perm.iter().map(|i| line[*i]).collect();
+        crate::battle::simulate(&order, mice).0
+    })
+}
+
+fn all_orders() -> Vec<Vec<Vec<usize>>> {
+    (0..=crate::units::LINE_CAP).map(crate::ai::permutations).collect()
+}
+
+/// How often random lines of the right size win `wave` (in their best order), and how much
+/// better or worse the lines holding each kind of toy do than that, in percentage points.
+fn gauntlet_at(wave: u32, n: u32) -> (f32, [f32; 11]) {
+    let (mice, perms) = (crate::run::wave_mice(wave), all_orders());
+    let mut rng = Rng::new(wave as u64 * 977 + 5);
+    let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+    let (mut with, mut wins, mut total) = ([0u32; 11], [0u32; 11], 0);
+    for _ in 0..n {
+        let line = random_line(wave, &mut below);
+        let won = wins_in_some_order(&line, &mice, &perms);
+        total += won as u32;
+        for k in ToyKind::ALL {
+            if line.iter().any(|m| m.toy.kind == k) {
+                with[k.index()] += 1;
+                wins[k.index()] += won as u32;
+            }
+        }
+    }
+    let base = 100.0 * total as f32 / n as f32;
+    (base, std::array::from_fn(|i| 100.0 * wins[i] as f32 / with[i].max(1) as f32 - base))
+}
+
+/// What one more trinket is worth on `wave`: the same random lines, each handed one extra
+/// trinket in the best hands and fought in the best order. Percentage points of wins gained.
+fn trinket_worth_at(wave: u32, n: u32) -> (f32, [f32; 8]) {
+    use crate::units::Trinket;
+    let (mice, perms) = (crate::run::wave_mice(wave), all_orders());
+    let mut rng = Rng::new(wave as u64 * 977 + 5);
+    let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
+    let (mut base, mut wins) = (0u32, [0u32; 8]);
+    for _ in 0..n {
+        let line = random_line(wave, &mut below);
+        base += wins_in_some_order(&line, &mice, &perms) as u32;
+        for t in Trinket::ALL {
+            let won = (0..line.len()).any(|i| {
+                let mut l = line.clone();
+                l[i].trinket = Some(t);
+                wins_in_some_order(&l, &mice, &perms)
+            });
+            wins[t.index()] += won as u32;
+        }
+    }
+    let pct = |w: u32| 100.0 * w as f32 / n as f32;
+    (pct(base), std::array::from_fn(|i| pct(wins[i]) - pct(base)))
+}
+
+/// The planner-free view, for tuning: `cargo test -p nutcracker-parade --release power_report
+/// -- --ignored --nocapture`. Random lines do not care what the autopilot likes, so this shows
+/// what a toy, a trinket or a wave is worth on its own.
+#[test]
+#[ignore]
+fn power_report() {
+    use crate::units::Trinket;
+    let cells = |names: Vec<String>, values: &[f32]| -> String {
+        names.iter().zip(values).map(|(n, v)| format!("{n:.5}{v:+4.0}")).collect::<Vec<_>>().join(" ")
+    };
+    for wave in 4..=27 {
+        let (base, toys) = gauntlet_at(wave, 2000);
+        println!("wave {wave:>2} win {base:>5.1}% | {}", cells(ToyKind::ALL.iter().map(|k| format!("{k:?}")).collect(), &toys));
+    }
+    for wave in [7, 9, 10, 12, 14, 15, 17, 19, 20] {
+        let (base, gifts) = trinket_worth_at(wave, 400);
+        println!("wave {wave:>2} win {base:>5.1}% | {}", cells(Trinket::ALL.iter().map(|t| format!("{t:?}")).collect(), &gifts));
+    }
+}
+
+#[test]
+fn no_trinket_outshines_the_rest() {
+    use crate::units::Trinket;
+    // The King, his first return, and deep in the second lap: where trinkets decide battles.
+    let mut worth = [0.0f32; 8];
+    for wave in [10, 15, 19] {
+        let (_, gains) = trinket_worth_at(wave, 250);
+        for t in Trinket::ALL {
+            assert!(gains[t.index()] > 2.0, "{t:?} does nothing for wave {wave}: {gains:?}");
+            worth[t.index()] += gains[t.index()];
+        }
+    }
+    let best = worth.iter().cloned().fold(f32::MIN, f32::max);
+    let worst = worth.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(best <= 3.0 * worst, "one trinket is worth three of another: {worth:?}");
+    // The Wind-up Key in particular used to be worth every other trinket put together.
+    let others = Trinket::ALL.iter().filter(|t| **t != Trinket::Key).map(|t| worth[t.index()]).fold(f32::MIN, f32::max);
+    assert!(worth[Trinket::Key.index()] <= 1.3 * others, "the Key is the only pick again: {worth:?}");
+}
+
+#[test]
+fn no_toy_drags_a_line_down_or_carries_it() {
+    let waves = [10, 15, 18, 20];
+    let mut mean = [0.0f32; 11];
+    for wave in waves {
+        let (_, edge) = gauntlet_at(wave, 1500);
+        for k in ToyKind::ALL {
+            mean[k.index()] += edge[k.index()] / waves.len() as f32;
+        }
+    }
+    for k in ToyKind::ALL {
+        let edge = mean[k.index()];
+        assert!(edge > -10.0, "lines with a {k:?} lose far more often ({edge:+.1} points): {mean:?}");
+        assert!(edge < 18.0, "lines with a {k:?} win far more often ({edge:+.1} points): {mean:?}");
+    }
+}
+
+#[test]
+fn the_endless_parade_climbs_steadily() {
+    // Three laps past the King. Every lap opens easier than the lap before ended (a breather),
+    // then climbs to the King's return without a free wave or a cliff on the way.
+    let odds: Vec<f32> = (11..=25).map(|wave| gauntlet_at(wave, 500).0).collect();
+    let laps: Vec<&[f32]> = odds.chunks(5).collect();
+    for (i, lap) in laps.iter().enumerate() {
+        assert!(lap[0] < 97.0, "lap {i} opens with a free wave: {odds:?}");
+        assert!(lap[4] < lap[0], "the King's return is no harder than the wave that opens lap {i}: {odds:?}");
+        for pair in lap.windows(2) {
+            assert!(pair[1] < pair[0] + 5.0, "lap {i} gets easier on the way to the King: {odds:?}");
+            assert!(pair[1] > pair[0] - 35.0, "lap {i} has a cliff in it: {odds:?}");
+        }
+    }
+    let mean = |lap: &[f32]| lap.iter().sum::<f32>() / lap.len() as f32;
+    assert!(mean(laps[0]) > mean(laps[1]) + 10.0 && mean(laps[1]) > mean(laps[2]) + 10.0, "{odds:?}");
+    assert!(mean(laps[0]) > 65.0, "the first lap past the King is already a wall: {odds:?}");
+    assert!(mean(laps[2]) < 35.0, "three laps in and the mice are still no threat: {odds:?}");
 }

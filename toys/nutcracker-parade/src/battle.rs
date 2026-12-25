@@ -11,7 +11,8 @@
 use std::collections::VecDeque;
 
 use crate::units::{
-    COCOA_MEND, CRACKER_BONUS, LINE_CAP, MOUSE_CAP, Member, Mouse, MouseKind, THIMBLE_ARMOR, Toy, ToyKind, Trinket,
+    COCOA_MEND, COOKIE_SIZE, CRACKER_BONUS, LINE_CAP, MOUSE_CAP, Member, Mouse, MouseKind, THIMBLE_ARMOR, Toy, ToyKind, Trinket,
+    by_star,
 };
 
 /// A battle that somehow runs this many clashes is called for the mice.
@@ -166,6 +167,8 @@ enum Trig {
 struct Pending {
     unit: u32,
     trig: Trig,
+    /// The Wind-up Key's second go: the same trick again at its 1-star size.
+    encore: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -192,15 +195,15 @@ fn toy_unit(id: u32, m: Member) -> Unit {
         hp: m.hp(),
         hp0: m.hp(),
         hp_max: m.hp(),
-        armor: if m.trinket == Some(Trinket::Thimble) { THIMBLE_ARMOR } else { 0 },
+        armor: if m.trinket == Some(Trinket::Thimble) { by_star(THIMBLE_ARMOR, toy.star()) } else { 0 },
         power: toy.power(),
         trinket: m.trinket,
         bubble: m.trinket == Some(Trinket::Bubble),
         cracker: m.trinket == Some(Trinket::Cracker),
         mini: 0,
-        // A Wind-up Key on a Nesting Doll means twice as many dolls inside.
+        // A Wind-up Key on a Nesting Doll means one more doll inside.
         spare: match (toy.kind, m.trinket) {
-            (ToyKind::Doll, Some(Trinket::Key)) => 2 * toy.power() as u8,
+            (ToyKind::Doll, Some(Trinket::Key)) => toy.power() as u8 + 1,
             (ToyKind::Doll, _) => toy.power() as u8,
             _ => 0,
         },
@@ -283,10 +286,10 @@ impl Battle {
     }
 
     fn enqueue(&mut self, unit: u32, trig: Trig, twice: bool) {
+        self.queue.push_back(Pending { unit, trig: trig.clone(), encore: false });
         if twice {
-            self.queue.push_back(Pending { unit, trig: trig.clone() });
+            self.queue.push_back(Pending { unit, trig, encore: true });
         }
-        self.queue.push_back(Pending { unit, trig });
     }
 
     /// Queue a trick for a unit that is still standing (twice if it carries the Wind-up Key).
@@ -394,7 +397,7 @@ impl Battle {
         let mut toy_dmg = self.toys[0].atk;
         if self.toys[0].cracker {
             self.toys[0].cracker = false;
-            toy_dmg += CRACKER_BONUS;
+            toy_dmg += by_star(CRACKER_BONUS, self.toys[0].star);
             self.events.push(BattleEvent::Trick { unit: toy, side: Side::Toys, slot: 0, name: "POP!" });
         }
         let mouse_dmg = self.mice[0].atk;
@@ -537,9 +540,20 @@ impl Battle {
 
     fn fire(&mut self, pending: Pending) {
         match pending.trig {
-            Trig::Faint(ghost) => return self.fire_parting(ghost),
+            Trig::Faint(mut ghost) => {
+                if pending.encore {
+                    ghost.power = encore_power(ghost.kind, ghost.star);
+                }
+                return self.fire_parting(ghost);
+            }
             Trig::Cookie(ghost) => {
-                let man = toy_unit(0, Member::new(ToyKind::Gingerbread));
+                // The Gingerbread Man is as big as the toy that carried the cookie.
+                let mut man = toy_unit(0, Member::new(ToyKind::Gingerbread));
+                man.star = ghost.star;
+                man.atk = by_star(COOKIE_SIZE, ghost.star);
+                man.hp = man.atk;
+                man.hp0 = man.hp;
+                man.hp_max = man.hp;
                 if self.toys.len() < LINE_CAP {
                     let slot = self.gap(&ghost);
                     self.events.push(BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot, name: "Fresh from the oven!" });
@@ -553,7 +567,7 @@ impl Battle {
         let Some((side, idx)) = self.find(pending.unit) else { return };
         let unit = self.line(side)[idx].clone();
         let id = unit.id;
-        let p = unit.power;
+        let p = if pending.encore { encore_power(unit.kind, unit.star).min(unit.power) } else { unit.power };
         match (pending.trig, unit.kind) {
             (Trig::Start, UnitKind::Toy(ToyKind::Cannon)) => {
                 if let Some(back) = self.mice.len().checked_sub(1) {
@@ -600,14 +614,14 @@ impl Battle {
             }
             (Trig::AfterAttack, UnitKind::Toy(ToyKind::Ballerina)) => {
                 self.call(&unit, idx);
-                self.buff(id, p, 0, id);
+                self.buff(id, p, p, id);
                 if idx == 0 && self.toys.len() > 1 {
                     let dancer = self.toys.remove(0);
                     self.toys.push(dancer);
                     self.events.push(BattleEvent::Twirl { id });
                     // Whoever steps up takes heart from the show.
                     let next = self.toys[0].id;
-                    self.buff(next, p, 0, id);
+                    self.buff(next, 2 * p, 2 * p, id);
                 }
             }
             (Trig::Knockout, UnitKind::Toy(ToyKind::Nutcracker)) => {
@@ -615,7 +629,7 @@ impl Battle {
                 self.buff(id, p, p, id);
             }
             (Trig::Cocoa, _) => {
-                let amount = COCOA_MEND.min(unit.hp_max - unit.hp);
+                let amount = by_star(COCOA_MEND, unit.star).min(unit.hp_max - unit.hp);
                 if amount > 0 {
                     self.line_mut(side)[idx].hp += amount;
                     self.events.push(BattleEvent::Mend { target: id, amount });
@@ -624,7 +638,7 @@ impl Battle {
             (Trig::FriendFainted, UnitKind::Toy(ToyKind::Angel)) => {
                 let front = self.toys[0].id;
                 self.call(&unit, idx);
-                self.buff(front, p, p, id);
+                self.buff(front, p, (p + 1) / 2, id);
             }
             (Trig::FriendFainted, UnitKind::Mouse(MouseKind::King)) => {
                 if unit.spare > 0 && self.mice.len() < MOUSE_CAP {
@@ -637,7 +651,7 @@ impl Battle {
             (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) => {
                 if self.find(new).is_some() {
                     self.call(&unit, idx);
-                    self.buff(new, 2 * p, p, id);
+                    self.buff(new, 2 * p, 2 * p, id);
                 }
             }
             _ => {}
@@ -692,6 +706,14 @@ impl Battle {
             }
             _ => {}
         }
+    }
+}
+
+/// The size of a Wind-up Key's encore: the trick as the toy would do it one star smaller.
+fn encore_power(kind: UnitKind, star: u8) -> i32 {
+    match kind {
+        UnitKind::Toy(k) => Toy::power_at(k, star.saturating_sub(1)),
+        UnitKind::Mouse(_) => 1,
     }
 }
 
@@ -892,15 +914,16 @@ mod tests {
         let evs = drain_tricks(&mut b);
         assert!(evs.iter().any(|e| matches!(e, BattleEvent::Twirl { .. })));
         assert!(b.toys[0].is_toy(Teddy) && b.toys[1].is_toy(Ballerina));
-        assert_eq!(b.toys[1].atk, 3);
-        assert_eq!(b.toys[0].atk, 1 + 1, "the toy stepping up takes heart");
+        assert_eq!((b.toys[1].atk, b.toys[1].hp_max), (3 + 1, 4 + 1));
+        // The toy stepping up takes heart: twice what she gains herself.
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (1 + 2, 6 + 2));
         // On her own she has nowhere to go but still sharpens up.
         let mut b = Battle::new(&plain(&[Ballerina]), &mice(&[MouseKind::Brute]));
         b.toys[0].hp = 20;
         through_clash(&mut b);
         let evs = drain_tricks(&mut b);
         assert!(!evs.iter().any(|e| matches!(e, BattleEvent::Twirl { .. })));
-        assert_eq!(b.toys[0].atk, 3);
+        assert_eq!(b.toys[0].atk, 4);
     }
 
     #[test]
@@ -915,6 +938,12 @@ mod tests {
         through_clash(&mut b);
         drain_tricks(&mut b);
         assert_eq!((b.toys[0].atk, b.toys[0].hp), (3, 4));
+        // A grown Angel's blessing is more sword than shield: +3/+2 at three stars.
+        let line = [Member::new(Jack), Member::new(Soldier), Member::with(Angel, 4, None)];
+        let mut b = Battle::new(&line, &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (2 + 3, 3 + 2));
     }
 
     #[test]
@@ -926,8 +955,8 @@ mod tests {
         let evs = drain_tricks(&mut b);
         let mine: Vec<_> = tricks(&evs).into_iter().filter(|n| *n != "Grrr!").collect();
         assert_eq!(mine, vec!["Surprise!", "Giddy-up!"]);
-        // Half of 3/5 rounded up is 2/3, plus the horse's +2/+1.
-        assert_eq!((b.toys[0].atk, b.toys[0].hp, b.toys[0].mini, b.toys[0].spare), (2 + 2, 3 + 1, 1, 1));
+        // Half of 3/6 is 2/3, plus the horse's +2/+2.
+        assert_eq!((b.toys[0].atk, b.toys[0].hp, b.toys[0].mini, b.toys[0].spare), (2 + 2, 3 + 2, 1, 1));
         assert_eq!(b.toys.len(), 2);
         // A two-star doll opens twice in all.
         let mut b = Battle::new(&[Member::with(Doll, 2, None)], &mice(&[MouseKind::Brute]));
@@ -942,7 +971,21 @@ mod tests {
         b.advance();
         assert_eq!(b.mice[0].hp, 9 - 8);
         assert_eq!(b.clashes, 0);
-        // A Nesting Doll holds twice the dolls, even in a full line.
+        // The encore is one star smaller than the trick itself: a three-star cannon lobs 15,
+        // then 9 (and a one-star toy, having nothing smaller, simply does it twice).
+        let mut b = Battle::new(&[Member::with(Cannon, 4, Some(Trinket::Key))], &mice(&[MouseKind::Brute]));
+        b.mice[0].hp = 40;
+        b.advance();
+        assert_eq!(b.mice[0].hp, 40 - 15);
+        b.advance();
+        assert_eq!(b.mice[0].hp, 40 - 15 - 9);
+        // Jack's parting BOING! gets its encore too.
+        let mut b = Battle::new(&[Member::with(Jack, 2, Some(Trinket::Key))], &mice(&[MouseKind::Brute, MouseKind::Brute]));
+        b.mice[1].hp = 30;
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.mice.last().map(|m| m.hp), Some(30 - 4 - 2));
+        // A Nesting Doll holds one more doll, even in a full line.
         let line = [with(Doll, Trinket::Key), Member::new(Teddy), Member::new(Teddy), Member::new(Teddy), Member::new(Teddy)];
         let mut b = Battle::new(&line, &mice(&[MouseKind::Brute]));
         through_clash(&mut b);
@@ -955,6 +998,10 @@ mod tests {
         // Sword: +3 attack.
         let b = Battle::new(&[with(Soldier, Trinket::Sword)], &mice(&[MouseKind::Brute]));
         assert_eq!(b.toys[0].atk, 5);
+        // Trinkets grow with the stars of the toy that carries them.
+        let sizes = |t: Trinket| [1u8, 2, 4].map(|copies| Battle::new(&[Member::with(Teddy, copies, Some(t))], &[]).toys[0].clone());
+        assert_eq!(sizes(Trinket::Sword).map(|u| u.atk), [1 + 3, 2 + 5, 4 + 7]);
+        assert_eq!(sizes(Trinket::Thimble).map(|u| u.armor), [2, 3, 4]);
         // Thimble: 2 less from every hit, never less than 1.
         let mut b = Battle::new(&[with(Teddy, Trinket::Thimble)], &mice(&[MouseKind::Brute, MouseKind::Pip]));
         through_clash(&mut b);
@@ -970,6 +1017,10 @@ mod tests {
         assert_eq!(b.mice[0].hp, 20 - 9);
         through_clash(&mut b);
         assert_eq!(b.mice[0].hp, 20 - 9 - 1);
+        let mut b = Battle::new(&[Member::with(Teddy, 4, Some(Trinket::Cracker))], &mice(&[MouseKind::Brute]));
+        b.mice[0].hp = 30;
+        through_clash(&mut b);
+        assert_eq!(b.mice[0].hp, 30 - 4 - 16, "a three-star toy pulls a bigger cracker");
         // Bubble Wrap: the first hit does nothing, and does not count as being hurt.
         let mut b = Battle::new(&[with(Robot, Trinket::Bubble)], &mice(&[MouseKind::Brute]));
         let evs = through_clash(&mut b);
@@ -989,11 +1040,23 @@ mod tests {
         through_clash(&mut b);
         let evs = drain_tricks(&mut b);
         assert!(evs.iter().any(|e| matches!(e, BattleEvent::Mend { .. })));
+        let mut b = Battle::new(&[Member::with(Teddy, 4, Some(Trinket::Cocoa))], &mice(&[MouseKind::Brute, MouseKind::Brute]));
+        b.mice[0].atk = 9;
+        through_clash(&mut b);
+        let evs = drain_tricks(&mut b);
+        assert!(evs.contains(&BattleEvent::Mend { target: b.toys[0].id, amount: 5 }), "a bigger mug for a bigger toy");
         // Cookie: a Gingerbread Man takes the fallen toy's place.
         let mut b = Battle::new(&[with(Jack, Trinket::Cookie), Member::new(Soldier)], &mice(&[MouseKind::Brute]));
         through_clash(&mut b);
         drain_tricks(&mut b);
         assert!(b.toys[0].is_toy(Gingerbread) && b.toys[1].is_toy(Soldier));
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (3, 3));
+        // ...and he is as big as the toy that carried him.
+        let mut b = Battle::new(&[Member::with(Jack, 4, Some(Trinket::Cookie))], &mice(&[MouseKind::Brute]));
+        b.mice[0].atk = 30;
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (9, 9));
         // A Doll passes her Cookie inward: the Gingerbread Man comes out of the last doll.
         let mut b = Battle::new(&[with(Doll, Trinket::Cookie)], &mice(&[MouseKind::Brute]));
         through_clash(&mut b);
@@ -1022,7 +1085,7 @@ mod tests {
         drain_tricks(&mut b);
         assert_eq!(b.mice.len(), 2);
         // The cannon at the back took the cheese, but Teddy's hug had just toughened it up.
-        assert_eq!(b.toys[1].hp, 2 + 1 - 2);
+        assert_eq!(b.toys[1].hp, 3 + 1 - 2);
     }
 
     #[test]

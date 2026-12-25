@@ -81,7 +81,7 @@ fn value(run: &Run, line: &[Option<Member>; LINE_CAP]) -> i32 {
     (if won { 10_000 } else { 0 }) + 4 * margin + 3 * bulk
 }
 
-fn permutations(n: usize) -> Vec<Vec<usize>> {
+pub(crate) fn permutations(n: usize) -> Vec<Vec<usize>> {
     fn go(rest: &mut Vec<usize>, cur: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         if rest.is_empty() {
             out.push(cur.clone());

@@ -175,27 +175,34 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
         4 => build(2, &[Pip, Bomber, Shield, Mouse, Slinger]),
         5 => build(3, &[Mouse, Brute, Slinger]),
         6 => build(4, &[Pip, Pip, Shield, Bomber, Shield, Slinger]),
-        7 => build(6, &[Shield, Brute, Slinger, Mouse, Bomber]),
-        8 => build(6, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
-        9 => build(7, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
+        7 => build(7, &[Shield, Brute, Slinger, Mouse, Bomber]),
+        8 => build(7, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
+        9 => build(9, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
         10 => {
             // The King himself is no tougher than his guard: his sweep and his whistle are.
-            let mut wave = build(6, &[King, Slinger, Pip, Bomber, Shield]);
-            wave[0].tier = 4;
+            let mut wave = build(7, &[King, Slinger, Pip, Bomber, Shield]);
+            wave[0].tier = 5;
             wave
         }
         _ => {
-            // The endless parade: the same shapes come round again, tougher every lap.
-            let tier = (8 + (wave - 11) * 4 / 5).min(80) as u8;
-            match (wave - 11) % 5 {
-                0 => build(tier, &[Pip, Pip, Shield, Bomber, Shield, Slinger, Slinger]),
-                1 => build(tier, &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),
-                2 => build(tier, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
-                3 => build(tier, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
+            // The endless parade: the same shapes come round again, tougher every lap, each
+            // lap climbing toward the King's next return. The shapes are not equally nasty at
+            // the same tier (twin rats bite far harder than a Pip-squeak screen), so each has
+            // its own starting tier and its own climb, tuned so the odds fall steadily.
+            let (lap, step) = ((wave - 11) / 5, (wave - 11) % 5);
+            // (The lap-squared term is what finally ends the parade: every lap climbs a
+            // little more steeply than the one before.)
+            let tier = |base: u32, climb_x2: u32| (base + (lap * climb_x2 + 1) / 2 + lap * lap / 3).min(80) as u8;
+            match step {
+                0 => build(tier(13, 6), &[Pip, Pip, Shield, Bomber, Brute, Slinger, Slinger]),
+                1 => build(tier(13, 4), &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),
+                2 => build(tier(12, 3), &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
+                3 => build(tier(14, 4), &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
                 // The King comes back every fifth wave, a little grander each time.
                 _ => {
-                    let mut wave = build(tier, &[King, Slinger, Brute, Bomber, Shield]);
-                    wave[0].tier = tier.saturating_sub(6);
+                    let guard = tier(10, 2);
+                    let mut wave = build(guard, &[King, Slinger, Brute, Bomber, Shield]);
+                    wave[0].tier = guard - 5;
                     wave
                 }
             }

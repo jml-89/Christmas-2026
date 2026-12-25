@@ -1231,7 +1231,11 @@ impl AppState {
 
     fn member_card(&self, m: Member, note: &str) -> String {
         let trinket = match m.trinket {
-            Some(t) => format!("<div class=\"parade-foe\">Carrying <b>{}</b>: {}</div>", t.name(), t.blurb()),
+            // On a Nesting Doll the Key is simply one more doll inside.
+            Some(Trinket::Key) if m.toy.kind == ToyKind::Doll => {
+                format!("<div class=\"parade-foe\">Carrying <b>{}</b>: one more doll nested inside</div>", Trinket::Key.name())
+            }
+            Some(t) => format!("<div class=\"parade-foe\">Carrying <b>{}</b>: {}</div>", t.name(), t.blurb_at(m.toy.star())),
             None => String::new(),
         };
         format!(
