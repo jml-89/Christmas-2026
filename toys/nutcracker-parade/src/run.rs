@@ -1,31 +1,31 @@
-//! One parade: draft toys off the shelf with the claw, line them up, watch them fight a wave of
-//! mice, repeat until the Mouse King falls (and then for as long as the toys can hold out).
+//! One parade: pick toys off the shelf and stand them in order, hand out a trinket, then watch
+//! the line fight a wave of mice. Repeat until the Mouse King falls (and then for as long as
+//! the toys can hold out).
 //!
-//! The whole thing is driven by one button. In the workshop the claw glides from toy to toy and
-//! a tap grabs whatever it is over; then it glides along the line and a tap drops the toy in.
-//! In battle the same tap rolls the drum.
+//! Nothing here is timed. Planning waits for the player for as long as they like; the battle
+//! plays itself and the only thing a tap can do to it is hurry it along.
 
 use engine::sim::Rng;
 
-use crate::battle::{Battle, BattleEvent, Roll, Side};
-use crate::units::{LINE_CAP, MAX_COPIES, Mouse, MouseKind, Toy, ToyKind};
+use crate::battle::{Battle, BattleEvent, Moment, Side};
+use crate::units::{LINE_CAP, MAX_COPIES, Member, Mouse, MouseKind, Toy, ToyKind, Trinket};
 
 pub const START_HEARTS: u8 = 3;
+/// Toys on the shelf each round.
 pub const SHELF: usize = 5;
+/// Trinkets on offer each round.
+pub const GIFTS: usize = 3;
 pub const KING_WAVE: u32 = 10;
-/// Picks before the first wave, and between waves after that.
+/// Toy picks before the first wave, and between waves after that.
 pub const FIRST_PICKS: u8 = 3;
 pub const WAVE_PICKS: u8 = 2;
 /// A lost wave is replayed with a bigger haul, so a line that hit a wall can be rebuilt.
 pub const RETRY_PICKS: u8 = 3;
-/// Taps this soon after the claw starts a new sweep are ignored (they were meant for the last screen).
-pub const TAP_GUARD: f32 = 0.3;
-/// Seconds the claw takes to lift a toy off the shelf / set it down on the line.
-pub const GRAB_TIME: f32 = 0.55;
-pub const DROP_TIME: f32 = 0.5;
-pub const MARCH_TIME: f32 = 1.0;
-/// A tap is ignored for this long after a wave ends so a late drum roll can't skip the result.
-pub const AFTERMATH_GUARD: f32 = 1.0;
+pub const MARCH_TIME: f32 = 1.1;
+/// A tap is ignored for this long after a wave ends so a stray one can't skip the result.
+pub const AFTERMATH_GUARD: f32 = 0.8;
+/// How much quicker the battle plays when hurried.
+pub const FAST: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
@@ -40,99 +40,49 @@ impl Offer {
     }
 }
 
-/// Somewhere the claw can set a toy down.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stop {
-    /// Squeeze in so the toy ends up at this slot (0 = front).
-    Insert(usize),
-    /// Merge into the same kind of toy standing at this slot.
-    Merge(usize),
-    /// The line is full: swap out the toy at this slot.
-    Replace(usize),
-    /// The line is full: back in the toy chest it goes.
-    Discard,
-}
-
-impl Stop {
-    /// Where the stop sits along the line, in slot units (inserts sit between slots).
-    pub fn slot_pos(self, line_len: usize) -> f32 {
-        match self {
-            Stop::Insert(g) => g as f32 - 0.5,
-            Stop::Merge(i) | Stop::Replace(i) => i as f32,
-            Stop::Discard => line_len as f32 + 0.2,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Title,
-    /// The claw glides over the shelf.
-    Browse,
-    Grab { t: f32, shelf: usize },
-    /// The claw glides over the line with a toy in its grip.
-    Place,
-    Drop { t: f32, stop: Stop },
+    /// Phase one: toys from the shelf onto the line, and the line into order.
+    Recruit,
+    /// Phase two: a trinket for one of the toys.
+    Equip,
     March { t: f32 },
     Battle,
     Aftermath { t: f32, won: bool },
     GameOver { t: f32 },
 }
 
-/// The claw's stop-and-go glide back and forth over `n` stops.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sweep {
-    pub n: usize,
-    pub t: f32,
-    pub dwell: f32,
-    pub travel: f32,
+/// What the player currently has picked up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// A toy (while recruiting) or a trinket (while equipping) on the shelf.
+    Shelf(usize),
+    /// A toy standing on the line.
+    Slot(usize),
 }
 
-impl Sweep {
-    pub fn new(n: usize, dwell: f32) -> Self {
-        Self { n, t: 0.0, dwell, travel: 0.17 }
-    }
-
-    fn stop_at(&self, k: usize) -> usize {
-        if self.n <= 1 {
-            return 0;
-        }
-        let cycle = 2 * (self.n - 1);
-        let k = k % cycle;
-        if k < self.n { k } else { cycle - k }
-    }
-
-    /// (stop it left, stop it is heading to, progress 0..1 between them).
-    pub fn state(&self) -> (usize, usize, f32) {
-        if self.n <= 1 {
-            return (0, 0, 0.0);
-        }
-        let leg = self.dwell + self.travel;
-        let k = (self.t / leg).floor().max(0.0);
-        let within = self.t - k * leg;
-        let from = self.stop_at(k as usize);
-        let to = self.stop_at(k as usize + 1);
-        let u = ((within - self.dwell) / self.travel).clamp(0.0, 1.0);
-        (from, to, u)
-    }
-
-    /// The stop a tap would pick right now.
-    pub fn index(&self) -> usize {
-        let (from, to, u) = self.state();
-        if u < 0.5 { from } else { to }
-    }
-
-    /// Continuous position in stop units, eased so the claw settles on each stop.
-    pub fn pos(&self) -> f32 {
-        let (from, to, u) = self.state();
-        let e = u * u * (3.0 - 2.0 * u);
-        from as f32 + (to as f32 - from as f32) * e
-    }
-
-    /// True while the claw is parked on a stop (as opposed to gliding between two).
-    pub fn settled(&self) -> bool {
-        self.state().2 <= 0.0
-    }
+/// What tapping a line slot would do right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotAction {
+    /// Nothing to do here.
+    None,
+    /// Pick this toy up.
+    Select,
+    /// Put the picked toy down again.
+    Deselect,
+    /// Set the shelf toy down in this empty slot.
+    Place,
+    /// Set it down here; the toys already here shuffle along to make room.
+    Squeeze,
+    /// Merge the shelf toy into the same kind of toy standing here.
+    Merge,
+    /// The line is full: the toy standing here goes back in the chest.
+    Replace,
+    /// Swap two slots of the line (either may be empty).
+    Swap,
+    /// Hand the picked trinket to the toy standing here.
+    Give,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,10 +91,8 @@ pub struct WaveReport {
     pub won: bool,
     pub points: u32,
     pub flawless: bool,
-    pub perfect: u32,
-    pub good: u32,
-    pub drum_bonus: i32,
     pub toys_lost: u32,
+    pub clashes: u32,
     /// This win toppled the Mouse King for the first time this run.
     pub crowned: bool,
 }
@@ -152,10 +100,15 @@ pub struct WaveReport {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEvent {
     DraftOpened { picks: u8 },
-    /// The claw moved over a new stop.
-    ClawTick,
-    Grabbed { shelf: usize, offer: Offer },
-    Placed { stop: Stop, toy: Toy, slot: Option<usize> },
+    EquipOpened,
+    Picked(Pick),
+    PutBack,
+    /// A shelf toy went onto the line at `slot`.
+    Placed { slot: usize, action: SlotAction, toy: Toy },
+    Swapped { a: usize, b: usize },
+    Equipped { slot: usize, trinket: Trinket },
+    /// A tap that could not do anything.
+    Refused,
     MarchStarted,
     BattleStarted,
     Battle(BattleEvent),
@@ -169,44 +122,45 @@ pub struct Run {
     pub wave: u32,
     pub hearts: u8,
     pub score: u32,
-    pub line: Vec<Toy>,
+    /// The line, front first. Gaps are allowed while planning and close up on the march.
+    pub line: [Option<Member>; LINE_CAP],
     pub enemy: Vec<Mouse>,
     pub phase: Phase,
     pub shelf: [Option<Offer>; SHELF],
+    pub gifts: [Option<Trinket>; GIFTS],
     pub picks_left: u8,
-    pub sweep: Sweep,
-    pub held: Option<Offer>,
-    pub stops: Vec<Stop>,
+    pub gift_picks_left: u8,
+    pub picked: Option<Pick>,
     pub battle: Option<Battle>,
+    /// The battle is being hurried along.
+    pub fast: bool,
+    /// Seconds until the battle's next moment.
+    wait: f32,
     pub crowned: bool,
     /// Highest wave beaten this run.
     pub cleared: u32,
-    pub perfects: u32,
     pub last: Option<WaveReport>,
     pub elapsed: f32,
-    last_index: usize,
-    /// Seconds since the claw began its current sweep.
-    sweep_age: f32,
     events: Vec<RunEvent>,
-}
-
-/// Seconds per beat: the march quickens as the parade goes on.
-pub fn beat_period(wave: u32) -> f32 {
-    (0.68 - 0.012 * wave.saturating_sub(1) as f32).max(0.52)
-}
-
-/// How long the claw rests on each stop.
-pub fn claw_dwell(wave: u32) -> f32 {
-    (0.68 - 0.015 * wave.saturating_sub(1) as f32).max(0.54)
 }
 
 /// The toys the workshop has unpacked by a given wave.
 pub fn pool(wave: u32) -> &'static [ToyKind] {
     use ToyKind::*;
     match wave {
-        0 | 1 => &[Soldier, Teddy, Cannon, Nutcracker],
-        2 => &[Soldier, Teddy, Cannon, Nutcracker, Jack, Drummer],
-        _ => &[Soldier, Teddy, Cannon, Nutcracker, Jack, Drummer, Ballerina, Angel],
+        0 | 1 => &[Soldier, Teddy, Cannon, Nutcracker, Jack, Doll],
+        2 => &[Soldier, Teddy, Cannon, Nutcracker, Jack, Doll, Drummer, Robot, Angel],
+        _ => &ToyKind::ALL,
+    }
+}
+
+/// The trinkets Santa's sack has in it by a given wave.
+pub fn gift_pool(wave: u32) -> &'static [Trinket] {
+    use Trinket::*;
+    match wave {
+        0..=2 => &[Sword, Thimble, Cracker, Bubble, Cookie],
+        3 => &[Sword, Thimble, Cracker, Bubble, Cookie, Tinsel, Cocoa],
+        _ => &Trinket::ALL,
     }
 }
 
@@ -215,26 +169,35 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
     use MouseKind::*;
     let build = |tier: u8, kinds: &[MouseKind]| kinds.iter().map(|k| crate::units::Mouse::new(*k, tier)).collect::<Vec<_>>();
     match wave {
-        0 | 1 => build(0, &[Mouse, Mouse, Mouse]),
-        2 => build(0, &[Mouse, Pip, Pip, Pip, Mouse]),
-        3 => build(1, &[Shield, Mouse, Mouse, Slinger]),
-        4 => build(1, &[Shield, Shield, Pip, Pip, Slinger, Slinger]),
-        5 => build(3, &[Mouse, Brute, Mouse, Slinger]),
-        6 => build(5, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
-        7 => build(5, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
-        8 => build(5, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
-        9 => build(7, &[Shield, Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
-        10 => build(8, &[King, Pip, Pip, Slinger, Slinger]),
+        0 | 1 => build(0, &[Mouse, Mouse]),
+        2 => build(0, &[Mouse, Pip, Pip, Mouse]),
+        3 => build(1, &[Shield, Mouse, Slinger]),
+        4 => build(2, &[Pip, Bomber, Shield, Mouse, Slinger]),
+        5 => build(3, &[Mouse, Brute, Slinger]),
+        6 => build(4, &[Pip, Pip, Shield, Bomber, Shield, Slinger]),
+        7 => build(6, &[Shield, Brute, Slinger, Mouse, Bomber]),
+        8 => build(6, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
+        9 => build(7, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
+        10 => {
+            // The King himself is no tougher than his guard: his sweep and his whistle are.
+            let mut wave = build(6, &[King, Slinger, Pip, Bomber, Shield]);
+            wave[0].tier = 4;
+            wave
+        }
         _ => {
             // The endless parade: the same shapes come round again, tougher every lap.
-            let tier = (8 + (wave - 11) * 2 / 3).min(60) as u8;
+            let tier = (8 + (wave - 11) * 4 / 5).min(80) as u8;
             match (wave - 11) % 5 {
-                0 => build(tier, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
-                1 => build(tier, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
-                2 => build(tier, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
-                3 => build(tier, &[Shield, Shield, Brute, Mouse, Slinger, Slinger]),
+                0 => build(tier, &[Pip, Pip, Shield, Bomber, Shield, Slinger, Slinger]),
+                1 => build(tier, &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),
+                2 => build(tier, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
+                3 => build(tier, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
                 // The King comes back every fifth wave, a little grander each time.
-                _ => build((8 + 2 * ((wave - 10) / 5)).min(60) as u8, &[King, Pip, Pip, Slinger, Slinger]),
+                _ => {
+                    let mut wave = build(tier, &[King, Slinger, Brute, Bomber, Shield]);
+                    wave[0].tier = tier.saturating_sub(6);
+                    wave
+                }
             }
         }
     }
@@ -246,7 +209,7 @@ pub fn wave_title(wave: u32) -> &'static str {
         0 | 1 => "Scouting party",
         2 => "Pip-squeak rush",
         3 => "Thimbles and cheese",
-        4 => "The pantry raid",
+        4 => "Firecrackers!",
         5 => "The Sewer Rat",
         6 => "Nibblers in armor",
         7 => "Rat and retinue",
@@ -258,26 +221,6 @@ pub fn wave_title(wave: u32) -> &'static str {
     }
 }
 
-/// Every way the held toy can go down on the line, front to back.
-pub fn stops_for(line: &[Toy], offer: Offer) -> Vec<Stop> {
-    let mergeable = |i: usize| line[i].kind == offer.kind && line[i].copies < MAX_COPIES;
-    let mut stops = Vec::new();
-    if line.len() < LINE_CAP {
-        for g in 0..=line.len() {
-            stops.push(Stop::Insert(g));
-            if g < line.len() && mergeable(g) {
-                stops.push(Stop::Merge(g));
-            }
-        }
-    } else if (0..line.len()).any(mergeable) {
-        stops.extend((0..line.len()).filter(|i| mergeable(*i)).map(Stop::Merge));
-    } else {
-        stops.extend((0..line.len()).map(Stop::Replace));
-        stops.push(Stop::Discard);
-    }
-    stops
-}
-
 impl Run {
     pub fn new(seed: u64) -> Self {
         Self {
@@ -285,22 +228,21 @@ impl Run {
             wave: 1,
             hearts: START_HEARTS,
             score: 0,
-            line: Vec::new(),
+            line: [None; LINE_CAP],
             enemy: wave_mice(1),
             phase: Phase::Title,
             shelf: [None; SHELF],
+            gifts: [None; GIFTS],
             picks_left: 0,
-            sweep: Sweep::new(1, claw_dwell(1)),
-            held: None,
-            stops: Vec::new(),
+            gift_picks_left: 0,
+            picked: None,
             battle: None,
+            fast: false,
+            wait: 0.0,
             crowned: false,
             cleared: 0,
-            perfects: 0,
             last: None,
             elapsed: 0.0,
-            last_index: 0,
-            sweep_age: 0.0,
             events: Vec::new(),
         }
     }
@@ -309,25 +251,21 @@ impl Run {
         std::mem::take(&mut self.events)
     }
 
-    /// Shelf slots that still have a toy on them, left to right.
-    pub fn shelf_stops(&self) -> Vec<usize> {
-        (0..SHELF).filter(|i| self.shelf[*i].is_some()).collect()
+    /// The line in fighting order, gaps closed.
+    pub fn members(&self) -> Vec<Member> {
+        self.line.iter().flatten().copied().collect()
     }
 
-    /// The shelf slot the claw would grab right now.
-    pub fn selected_shelf(&self) -> Option<usize> {
-        match self.phase {
-            Phase::Browse => self.shelf_stops().get(self.sweep.index()).copied(),
-            _ => None,
-        }
+    pub fn toy_count(&self) -> usize {
+        self.line.iter().flatten().count()
     }
 
-    /// The stop the claw would drop on right now.
-    pub fn selected_stop(&self) -> Option<Stop> {
-        match self.phase {
-            Phase::Place => self.stops.get(self.sweep.index()).copied(),
-            _ => None,
-        }
+    pub fn planning(&self) -> bool {
+        matches!(self.phase, Phase::Recruit | Phase::Equip)
+    }
+
+    fn pick_from<T: Copy>(&mut self, pool: &[T]) -> T {
+        pool[(self.rng.next_u64() % pool.len() as u64) as usize]
     }
 
     fn roll_shelf(&mut self) {
@@ -339,7 +277,7 @@ impl Run {
         };
         let mut offers: Vec<Offer> = Vec::with_capacity(SHELF);
         while offers.len() < SHELF {
-            let kind = pool[(self.rng.next_u64() % pool.len() as u64) as usize];
+            let kind = self.pick_from(pool);
             if offers.iter().filter(|o| o.kind == kind).count() >= 2 {
                 continue;
             }
@@ -347,9 +285,9 @@ impl Run {
             offers.push(Offer { kind, copies });
         }
         // Always something to build on: one toy the player already owns and can still grow.
-        let owned: Vec<ToyKind> = self.line.iter().filter(|t| t.copies < MAX_COPIES).map(|t| t.kind).collect();
+        let owned: Vec<ToyKind> = self.line.iter().flatten().filter(|m| m.toy.copies < MAX_COPIES).map(|m| m.toy.kind).collect();
         if !owned.is_empty() && !offers.iter().any(|o| owned.contains(&o.kind)) {
-            let kind = owned[(self.rng.next_u64() % owned.len() as u64) as usize];
+            let kind = self.pick_from(&owned);
             let slot = (self.rng.next_u64() % SHELF as u64) as usize;
             offers[slot] = Offer { kind, copies: 1 };
         }
@@ -358,92 +296,198 @@ impl Run {
         }
     }
 
+    fn roll_gifts(&mut self) {
+        let pool = gift_pool(self.wave);
+        let mut gifts: Vec<Trinket> = Vec::with_capacity(GIFTS);
+        while gifts.len() < GIFTS {
+            let t = self.pick_from(pool);
+            if !gifts.contains(&t) {
+                gifts.push(t);
+            }
+        }
+        for (slot, gift) in gifts.into_iter().enumerate() {
+            self.gifts[slot] = Some(gift);
+        }
+    }
+
     fn open_draft(&mut self, picks: u8) {
         self.roll_shelf();
+        self.gifts = [None; GIFTS];
         self.picks_left = picks;
-        self.held = None;
-        self.stops.clear();
+        self.gift_picks_left = 0;
+        self.picked = None;
         self.battle = None;
-        self.browse();
+        self.phase = Phase::Recruit;
         self.events.push(RunEvent::DraftOpened { picks });
     }
 
-    fn browse(&mut self) {
-        self.phase = Phase::Browse;
-        self.sweep = Sweep::new(self.shelf_stops().len(), claw_dwell(self.wave));
-        self.last_index = 0;
-        self.sweep_age = 0.0;
-    }
+    // --- Planning ---------------------------------------------------------------------------
 
-    /// Grab the toy in a shelf slot (the tap does this with whatever the claw is over).
-    pub fn grab(&mut self, shelf: usize) -> bool {
-        if self.phase != Phase::Browse || self.picks_left == 0 {
-            return false;
-        }
-        let Some(offer) = self.shelf.get(shelf).copied().flatten() else { return false };
-        self.shelf[shelf] = None;
-        self.held = Some(offer);
-        self.picks_left -= 1;
-        self.phase = Phase::Grab { t: 0.0, shelf };
-        self.events.push(RunEvent::Grabbed { shelf, offer });
-        true
-    }
-
-    /// Set the held toy down on one of the current stops.
-    pub fn place(&mut self, stop_idx: usize) -> bool {
-        if self.phase != Phase::Place {
-            return false;
-        }
-        let (Some(stop), Some(offer)) = (self.stops.get(stop_idx).copied(), self.held) else { return false };
-        let (toy, slot) = match stop {
-            Stop::Insert(g) => {
-                self.line.insert(g, offer.toy());
-                (offer.toy(), Some(g))
-            }
-            Stop::Merge(i) => {
-                self.line[i].copies = (self.line[i].copies + offer.copies).min(MAX_COPIES);
-                (self.line[i], Some(i))
-            }
-            Stop::Replace(i) => {
-                self.line[i] = offer.toy();
-                (offer.toy(), Some(i))
-            }
-            Stop::Discard => {
-                self.score += 20;
-                (offer.toy(), None)
-            }
+    /// Tap something on the shelf: a toy while recruiting, a trinket while equipping.
+    pub fn tap_shelf(&mut self, slot: usize) -> bool {
+        let there = match self.phase {
+            Phase::Recruit => self.picks_left > 0 && self.shelf.get(slot).copied().flatten().is_some(),
+            Phase::Equip => self.gift_picks_left > 0 && self.gifts.get(slot).copied().flatten().is_some(),
+            _ => return false,
         };
-        self.held = None;
-        self.stops.clear();
-        self.phase = Phase::Drop { t: 0.0, stop };
-        self.events.push(RunEvent::Placed { stop, toy, slot });
+        if !there {
+            self.events.push(RunEvent::Refused);
+            return false;
+        }
+        if self.picked == Some(Pick::Shelf(slot)) {
+            self.picked = None;
+            self.events.push(RunEvent::PutBack);
+        } else {
+            self.picked = Some(Pick::Shelf(slot));
+            self.events.push(RunEvent::Picked(Pick::Shelf(slot)));
+        }
         true
     }
 
-    /// The one button. `ahead` is how far past the last `step` the press really happened.
-    pub fn tap(&mut self, ahead: f32) -> Option<Roll> {
-        match self.phase {
-            Phase::Title => {
-                self.open_draft(FIRST_PICKS);
+    /// What a tap on line slot `slot` would do with whatever is picked up.
+    pub fn slot_action(&self, slot: usize) -> SlotAction {
+        if slot >= LINE_CAP {
+            return SlotAction::None;
+        }
+        let here = self.line[slot];
+        match (self.phase, self.picked) {
+            (Phase::Recruit | Phase::Equip, None) => {
+                if here.is_some() { SlotAction::Select } else { SlotAction::None }
             }
-            Phase::Browse if self.sweep_age >= TAP_GUARD => {
-                if let Some(shelf) = self.selected_shelf() {
-                    self.grab(shelf);
+            (Phase::Recruit | Phase::Equip, Some(Pick::Slot(from))) => {
+                if from == slot { SlotAction::Deselect } else { SlotAction::Swap }
+            }
+            (Phase::Recruit, Some(Pick::Shelf(s))) => {
+                let Some(offer) = self.shelf[s] else { return SlotAction::None };
+                match here {
+                    None => SlotAction::Place,
+                    Some(m) if m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES => SlotAction::Merge,
+                    Some(_) if self.toy_count() < LINE_CAP => SlotAction::Squeeze,
+                    // A toy that cannot grow any more is not thrown away for a copy of itself.
+                    Some(m) if m.toy.kind == offer.kind => SlotAction::None,
+                    Some(_) => SlotAction::Replace,
                 }
             }
-            Phase::Place if self.sweep_age >= TAP_GUARD => {
-                self.place(self.sweep.index());
+            (Phase::Equip, Some(Pick::Shelf(g))) => match here {
+                // Handing a toy the trinket it already carries would waste the pick.
+                Some(m) if m.trinket.is_none() || m.trinket != self.gifts[g] => SlotAction::Give,
+                _ => SlotAction::None,
+            },
+            _ => SlotAction::None,
+        }
+    }
+
+    /// Tap a slot of the line.
+    pub fn tap_slot(&mut self, slot: usize) -> SlotAction {
+        let action = self.slot_action(slot);
+        match (action, self.picked) {
+            (SlotAction::Select, _) => {
+                self.picked = Some(Pick::Slot(slot));
+                self.events.push(RunEvent::Picked(Pick::Slot(slot)));
             }
-            Phase::Battle => {
-                let roll = self.battle.as_mut().map(|b| b.tap(ahead));
-                self.pump_battle();
-                return roll;
+            (SlotAction::Deselect, _) => {
+                self.picked = None;
+                self.events.push(RunEvent::PutBack);
             }
-            Phase::Aftermath { t, .. } if t >= AFTERMATH_GUARD => self.leave_aftermath(),
+            (SlotAction::Swap, Some(Pick::Slot(from))) => {
+                self.line.swap(from, slot);
+                self.picked = None;
+                self.events.push(RunEvent::Swapped { a: from, b: slot });
+            }
+            (SlotAction::Place | SlotAction::Squeeze | SlotAction::Merge | SlotAction::Replace, Some(Pick::Shelf(s))) => {
+                let Some(offer) = self.shelf[s].take() else { return SlotAction::None };
+                let fresh = Member { toy: offer.toy(), trinket: None };
+                match action {
+                    SlotAction::Merge => {
+                        if let Some(m) = &mut self.line[slot] {
+                            m.toy.copies = (m.toy.copies + offer.copies).min(MAX_COPIES);
+                        }
+                    }
+                    SlotAction::Squeeze => {
+                        // Shuffle toward the nearest gap (the one behind, if two are as near).
+                        let gap = (0..LINE_CAP)
+                            .filter(|i| self.line[*i].is_none())
+                            .min_by_key(|i| (i.abs_diff(slot), *i < slot))
+                            .unwrap_or(slot);
+                        if gap > slot {
+                            self.line[slot..=gap].rotate_right(1);
+                        } else {
+                            self.line[gap..=slot].rotate_left(1);
+                        }
+                        self.line[slot] = Some(fresh);
+                    }
+                    _ => self.line[slot] = Some(fresh),
+                }
+                self.picks_left -= 1;
+                self.picked = None;
+                let toy = self.line[slot].map(|m| m.toy).unwrap_or(fresh.toy);
+                self.events.push(RunEvent::Placed { slot, action, toy });
+            }
+            (SlotAction::Give, Some(Pick::Shelf(g))) => {
+                let Some(trinket) = self.gifts[g].take() else { return SlotAction::None };
+                if let Some(m) = &mut self.line[slot] {
+                    m.trinket = Some(trinket);
+                }
+                self.gift_picks_left -= 1;
+                self.picked = None;
+                self.events.push(RunEvent::Equipped { slot, trinket });
+            }
+            _ => {
+                self.events.push(RunEvent::Refused);
+                return SlotAction::None;
+            }
+        }
+        action
+    }
+
+    /// Whether the big button would do anything right now.
+    pub fn can_go(&self) -> bool {
+        match self.phase {
+            Phase::Title | Phase::Battle => true,
+            Phase::Recruit | Phase::Equip => self.toy_count() > 0,
+            Phase::Aftermath { t, .. } => t >= AFTERMATH_GUARD,
+            Phase::GameOver { .. } | Phase::March { .. } => false,
+        }
+    }
+
+    /// The big button: start, move on to the next phase, hurry the battle, continue.
+    pub fn go(&mut self) -> bool {
+        if !self.can_go() {
+            self.events.push(RunEvent::Refused);
+            return false;
+        }
+        match self.phase {
+            Phase::Title => self.open_draft(FIRST_PICKS),
+            Phase::Recruit => {
+                self.shelf = [None; SHELF];
+                self.picks_left = 0;
+                self.picked = None;
+                self.roll_gifts();
+                self.gift_picks_left = 1;
+                self.phase = Phase::Equip;
+                self.events.push(RunEvent::EquipOpened);
+            }
+            Phase::Equip => {
+                self.gifts = [None; GIFTS];
+                self.gift_picks_left = 0;
+                self.picked = None;
+                // Close up the gaps: the toys march in the order they stand.
+                let members = self.members();
+                self.line = [None; LINE_CAP];
+                for (i, m) in members.into_iter().enumerate() {
+                    self.line[i] = Some(m);
+                }
+                self.phase = Phase::March { t: 0.0 };
+                self.events.push(RunEvent::MarchStarted);
+            }
+            Phase::Battle => self.fast = !self.fast,
+            Phase::Aftermath { .. } => self.leave_aftermath(),
             _ => {}
         }
-        None
+        true
     }
+
+    // --- Battle -----------------------------------------------------------------------------
 
     fn pump_battle(&mut self) {
         let Some(battle) = &mut self.battle else { return };
@@ -454,10 +498,9 @@ impl Run {
 
     fn finish_battle(&mut self, won: bool) {
         let Some(battle) = &self.battle else { return };
-        let stats = battle.stats;
         let flawless = won && battle.toys_lost == 0;
         let crowned = won && self.wave == KING_WAVE && !self.crowned;
-        let mut points = stats.perfect * 10 + stats.good * 5;
+        let mut points = 0;
         if won {
             points += 100 * self.wave + if flawless { 50 } else { 0 };
             self.cleared = self.cleared.max(self.wave);
@@ -470,16 +513,13 @@ impl Run {
             self.hearts = self.hearts.saturating_sub(1);
         }
         self.score += points;
-        self.perfects += stats.perfect;
         let report = WaveReport {
             wave: self.wave,
             won,
             points,
             flawless,
-            perfect: stats.perfect,
-            good: stats.good,
-            drum_bonus: stats.bonus,
             toys_lost: battle.toys_lost,
+            clashes: battle.clashes,
             crowned,
         };
         self.last = Some(report);
@@ -500,75 +540,48 @@ impl Run {
         self.open_draft(if won { WAVE_PICKS } else { RETRY_PICKS });
     }
 
+    /// Resolve the battle on the spot (the autopilot and the tests do not need to watch).
+    pub fn skip_battle(&mut self) {
+        if self.phase != Phase::Battle {
+            return;
+        }
+        if let Some(battle) = &mut self.battle {
+            let won = battle.play_out();
+            self.pump_battle();
+            self.finish_battle(won);
+        }
+    }
+
     pub fn step(&mut self, dt: f32) {
         self.elapsed += dt;
         match &mut self.phase {
-            Phase::Title => {}
-            Phase::Browse | Phase::Place => {
-                // The claw waits on its first stop until taps count.
-                if self.sweep_age >= TAP_GUARD {
-                    self.sweep.t += dt;
-                }
-                self.sweep_age += dt;
-                let idx = self.sweep.index();
-                if idx != self.last_index {
-                    self.last_index = idx;
-                    self.events.push(RunEvent::ClawTick);
-                }
-            }
-            Phase::Grab { t, .. } => {
-                *t += dt;
-                if *t >= GRAB_TIME {
-                    if let Some(offer) = self.held {
-                        self.stops = stops_for(&self.line, offer);
-                        self.phase = Phase::Place;
-                        self.sweep = Sweep::new(self.stops.len(), claw_dwell(self.wave));
-                        // Start the claw over the back of the line, where a new toy is safest.
-                        if self.sweep.n > 1 {
-                            self.sweep.t = (self.sweep.n - 1) as f32 * (self.sweep.dwell + self.sweep.travel);
-                        }
-                        self.last_index = self.sweep.index();
-                        self.sweep_age = 0.0;
-                    }
-                }
-            }
-            Phase::Drop { t, .. } => {
-                *t += dt;
-                if *t >= DROP_TIME {
-                    if self.picks_left > 0 && !self.shelf_stops().is_empty() {
-                        self.browse();
-                    } else {
-                        self.shelf = [None; SHELF];
-                        self.phase = Phase::March { t: 0.0 };
-                        self.events.push(RunEvent::MarchStarted);
-                    }
-                }
-            }
+            Phase::Title | Phase::Recruit | Phase::Equip => {}
             Phase::March { t } => {
                 *t += dt;
                 if *t >= MARCH_TIME {
-                    self.battle = Some(Battle::new(&self.line, &self.enemy, beat_period(self.wave)));
+                    self.battle = Some(Battle::new(&self.members(), &self.enemy));
                     self.phase = Phase::Battle;
+                    self.wait = 0.5;
                     self.events.push(RunEvent::BattleStarted);
                 }
             }
             Phase::Battle => {
-                if let Some(battle) = &mut self.battle {
-                    battle.step(dt);
-                }
-                self.pump_battle();
-                if let Some(won) = self.battle.as_ref().and_then(|b| b.outcome) {
-                    self.finish_battle(won);
+                self.wait -= dt * if self.fast { FAST } else { 1.0 };
+                while self.wait <= 0.0 {
+                    let Some(battle) = &mut self.battle else { break };
+                    if let Some(won) = battle.outcome {
+                        self.finish_battle(won);
+                        break;
+                    }
+                    self.wait += match battle.advance() {
+                        Some(Moment::Clash) => 0.85,
+                        Some(Moment::Trick) => 0.7,
+                        Some(Moment::End) | None => 0.6,
+                    };
+                    self.pump_battle();
                 }
             }
-            Phase::Aftermath { t, won } => {
-                *t += dt;
-                // Wins roll on by themselves; a loss or the coronation waits to be read.
-                let auto = if *won && !self.last.map(|r| r.crowned).unwrap_or(false) { 4.0 } else { 9.0 };
-                if *t >= auto {
-                    self.leave_aftermath();
-                }
-            }
+            Phase::Aftermath { t, .. } => *t += dt,
             Phase::GameOver { t } => *t += dt,
         }
     }
@@ -577,7 +590,7 @@ impl Run {
     pub fn toys_standing(&self) -> usize {
         match (&self.battle, self.phase) {
             (Some(b), Phase::Battle | Phase::Aftermath { .. }) => b.line(Side::Toys).len(),
-            _ => self.line.len(),
+            _ => self.toy_count(),
         }
     }
 }
@@ -586,147 +599,258 @@ impl Run {
 mod tests {
     use super::*;
 
-    fn settle(run: &mut Run) {
-        for _ in 0..400 {
-            let waiting = match run.phase {
-                Phase::Browse | Phase::Place => run.sweep_age >= TAP_GUARD,
-                Phase::Battle | Phase::Title | Phase::GameOver { .. } => true,
-                _ => false,
-            };
-            if waiting {
-                return;
-            }
-            run.step(0.05);
+    fn kinds(run: &Run) -> Vec<Option<ToyKind>> {
+        run.line.iter().map(|m| m.map(|m| m.toy.kind)).collect()
+    }
+
+    fn started(seed: u64) -> Run {
+        let mut run = Run::new(seed);
+        assert!(run.go());
+        assert_eq!(run.phase, Phase::Recruit);
+        run
+    }
+
+    fn put(run: &mut Run, slot: usize, kind: ToyKind) {
+        run.line[slot] = Some(Member::new(kind));
+    }
+
+    #[test]
+    fn the_first_draft_offers_five_toys_and_three_picks() {
+        let mut run = started(7);
+        assert_eq!(run.shelf.iter().flatten().count(), SHELF);
+        assert_eq!(run.picks_left, FIRST_PICKS);
+        // Nothing is on a clock: any amount of waiting changes nothing.
+        let before = format!("{:?}{:?}", run.shelf, run.line);
+        run.step(600.0);
+        assert_eq!(before, format!("{:?}{:?}", run.shelf, run.line));
+        assert_eq!(run.phase, Phase::Recruit);
+        for slot in 0..3 {
+            assert!(run.tap_shelf(slot));
+            assert_eq!(run.tap_slot(slot), SlotAction::Place);
         }
-        panic!("run never settled: {:?}", run.phase);
+        assert_eq!((run.toy_count(), run.picks_left), (3, 0));
+        // Out of picks: the shelf no longer answers.
+        assert!(!run.tap_shelf(3));
+        assert!(run.picked.is_none());
     }
 
     #[test]
-    fn sweep_ping_pongs_and_rests_on_every_stop() {
-        let mut s = Sweep::new(4, 0.5);
-        let mut seen = Vec::new();
-        for _ in 0..600 {
-            let i = s.index();
-            if seen.last() != Some(&i) {
-                seen.push(i);
-            }
-            assert!(s.pos() >= 0.0 && s.pos() <= 3.0);
-            s.t += 0.01;
+    fn tapping_twice_puts_a_toy_back() {
+        let mut run = started(7);
+        run.tap_shelf(1);
+        assert_eq!(run.picked, Some(Pick::Shelf(1)));
+        run.tap_shelf(1);
+        assert_eq!(run.picked, None);
+        assert_eq!(run.picks_left, FIRST_PICKS);
+        put(&mut run, 0, ToyKind::Teddy);
+        assert_eq!(run.tap_slot(0), SlotAction::Select);
+        assert_eq!(run.tap_slot(0), SlotAction::Deselect);
+        assert_eq!(run.tap_slot(3), SlotAction::None, "an empty slot with nothing in hand");
+    }
+
+    #[test]
+    fn toys_on_the_line_swap_freely() {
+        let mut run = started(7);
+        put(&mut run, 0, ToyKind::Teddy);
+        put(&mut run, 1, ToyKind::Soldier);
+        run.tap_slot(0);
+        assert_eq!(run.tap_slot(1), SlotAction::Swap);
+        assert_eq!(kinds(&run)[..2], [Some(ToyKind::Soldier), Some(ToyKind::Teddy)]);
+        // Into an empty slot, too.
+        run.tap_slot(1);
+        assert_eq!(run.tap_slot(4), SlotAction::Swap);
+        assert_eq!(kinds(&run), vec![Some(ToyKind::Soldier), None, None, None, Some(ToyKind::Teddy)]);
+        assert_eq!(run.picks_left, FIRST_PICKS, "reordering is free");
+    }
+
+    #[test]
+    fn a_shelf_toy_merges_squeezes_in_or_replaces() {
+        let mut run = started(7);
+        put(&mut run, 0, ToyKind::Teddy);
+        put(&mut run, 1, ToyKind::Soldier);
+        run.shelf[0] = Some(Offer { kind: ToyKind::Soldier, copies: 1 });
+        run.shelf[1] = Some(Offer { kind: ToyKind::Jack, copies: 1 });
+        run.shelf[2] = Some(Offer { kind: ToyKind::Angel, copies: 2 });
+        run.picks_left = 3;
+        // Same kind: merge.
+        run.tap_shelf(0);
+        assert_eq!(run.tap_slot(1), SlotAction::Merge);
+        assert_eq!(run.line[1].unwrap().toy.copies, 2);
+        // Different kind with room on the line: everyone shuffles back one.
+        run.tap_shelf(1);
+        assert_eq!(run.tap_slot(0), SlotAction::Squeeze);
+        assert_eq!(kinds(&run)[..3], [Some(ToyKind::Jack), Some(ToyKind::Teddy), Some(ToyKind::Soldier)]);
+        // A full line: the toy standing there makes way.
+        put(&mut run, 3, ToyKind::Cannon);
+        put(&mut run, 4, ToyKind::Cannon);
+        run.tap_shelf(2);
+        assert_eq!(run.slot_action(1), SlotAction::Replace);
+        run.tap_slot(1);
+        assert_eq!(run.line[1].unwrap().toy, Toy { kind: ToyKind::Angel, copies: 2 });
+        assert_eq!(run.picks_left, 0);
+        assert_eq!(run.shelf.iter().flatten().count(), SHELF - 3);
+    }
+
+    #[test]
+    fn squeezing_shuffles_toward_the_nearest_gap() {
+        let mut run = started(7);
+        for (slot, kind) in [(1, ToyKind::Teddy), (2, ToyKind::Soldier), (3, ToyKind::Cannon), (4, ToyKind::Angel)] {
+            put(&mut run, slot, kind);
         }
-        assert_eq!(&seen[..9], &[0, 1, 2, 3, 2, 1, 0, 1, 2]);
-        let lone = Sweep { t: 12.3, ..Sweep::new(1, 0.5) };
-        assert_eq!((lone.index(), lone.pos()), (0, 0.0));
-    }
-
-    #[test]
-    fn the_first_draft_fills_three_slots() {
-        let mut run = Run::new(7);
-        assert_eq!(run.phase, Phase::Title);
-        run.tap(0.0);
-        assert_eq!(run.phase, Phase::Browse);
-        assert_eq!(run.shelf_stops().len(), SHELF);
-        for pick in 0..3 {
-            settle(&mut run);
-            assert_eq!(run.phase, Phase::Browse, "pick {pick}");
-            run.tap(0.0);
-            settle(&mut run);
-            assert_eq!(run.phase, Phase::Place);
-            assert!(run.held.is_some());
-            run.tap(0.0);
-        }
-        settle(&mut run);
-        assert_eq!(run.phase, Phase::Battle);
-        let copies: u32 = run.line.iter().map(|t| t.copies as u32).sum();
-        assert_eq!(copies, 3);
-        assert_eq!(run.shelf_stops().len(), 0);
-    }
-
-    #[test]
-    fn taps_during_claw_animations_are_ignored() {
-        let mut run = Run::new(3);
-        run.tap(0.0);
-        // A double tap on the title must not also grab the first toy on the shelf.
-        run.tap(0.0);
-        assert_eq!((run.phase, run.picks_left), (Phase::Browse, FIRST_PICKS));
-        settle(&mut run);
-        run.tap(0.0);
-        assert!(matches!(run.phase, Phase::Grab { .. }));
-        let picks = run.picks_left;
-        run.tap(0.0);
-        run.tap(0.0);
-        assert!(matches!(run.phase, Phase::Grab { .. }));
-        assert_eq!(run.picks_left, picks);
-    }
-
-    #[test]
-    fn the_claw_waits_on_its_first_stop_until_taps_count() {
-        let mut run = Run::new(3);
-        run.tap(0.0);
-        let first = run.sweep.index();
-        let mut t = 0.0;
-        while t < TAP_GUARD {
-            assert_eq!(run.sweep.index(), first);
-            run.step(0.01);
-            t += 0.01;
-        }
-        // A full dwell is still to come once the guard lifts.
-        for _ in 0..((claw_dwell(1) - 0.05) / 0.01) as u32 {
-            run.step(0.01);
-        }
-        assert_eq!(run.sweep.index(), first);
-        assert!(run.sweep.settled());
-    }
-
-    #[test]
-    fn a_full_line_swaps_or_sends_toys_back_to_the_chest() {
-        let mut run = Run::new(3);
-        run.line = [ToyKind::Teddy, ToyKind::Soldier, ToyKind::Soldier, ToyKind::Cannon, ToyKind::Angel].map(Toy::new).to_vec();
-        run.phase = Phase::Place;
-        run.held = Some(Offer { kind: ToyKind::Jack, copies: 1 });
-        run.stops = stops_for(&run.line, run.held.unwrap());
-        let chest = run.stops.iter().position(|s| *s == Stop::Discard).unwrap();
-        assert!(run.place(chest));
-        assert_eq!((run.score, run.line.len()), (20, LINE_CAP));
-        run.phase = Phase::Place;
-        run.held = Some(Offer { kind: ToyKind::Jack, copies: 2 });
-        run.stops = stops_for(&run.line, run.held.unwrap());
-        let swap = run.stops.iter().position(|s| *s == Stop::Replace(4)).unwrap();
-        assert!(run.place(swap));
-        assert_eq!(run.line[4], Toy { kind: ToyKind::Jack, copies: 2 });
-    }
-
-    #[test]
-    fn stops_offer_gaps_merges_and_swaps() {
-        let soldier = Offer { kind: ToyKind::Soldier, copies: 1 };
-        assert_eq!(stops_for(&[], soldier), vec![Stop::Insert(0)]);
-        let line = [Toy::new(ToyKind::Teddy), Toy::new(ToyKind::Soldier)];
+        run.shelf[0] = Some(Offer { kind: ToyKind::Jack, copies: 1 });
+        run.tap_shelf(0);
+        assert_eq!(run.tap_slot(2), SlotAction::Squeeze);
         assert_eq!(
-            stops_for(&line, soldier),
-            vec![Stop::Insert(0), Stop::Insert(1), Stop::Merge(1), Stop::Insert(2)]
+            kinds(&run),
+            vec![Some(ToyKind::Teddy), Some(ToyKind::Soldier), Some(ToyKind::Jack), Some(ToyKind::Cannon), Some(ToyKind::Angel)]
         );
-        let full = [Toy::new(ToyKind::Teddy); LINE_CAP];
-        let stops = stops_for(&full, soldier);
-        assert_eq!(stops.len(), LINE_CAP + 1);
-        assert_eq!(stops[LINE_CAP], Stop::Discard);
-        let teddy = Offer { kind: ToyKind::Teddy, copies: 1 };
-        assert!(stops_for(&full, teddy).iter().all(|s| matches!(s, Stop::Merge(_))));
-        let maxed = [Toy { kind: ToyKind::Teddy, copies: MAX_COPIES }; LINE_CAP];
-        assert!(stops_for(&maxed, teddy).contains(&Stop::Discard));
-        // Stops always run front to back so the claw can sweep along the line.
-        let pos: Vec<f32> = stops_for(&line, soldier).iter().map(|s| s.slot_pos(line.len())).collect();
-        assert!(pos.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
-    fn merging_grows_a_toy_and_caps() {
-        let mut run = Run::new(1);
-        run.line = vec![Toy { kind: ToyKind::Cannon, copies: MAX_COPIES - 1 }];
-        run.phase = Phase::Place;
-        run.held = Some(Offer { kind: ToyKind::Cannon, copies: 2 });
-        run.stops = stops_for(&run.line, run.held.unwrap());
-        let idx = run.stops.iter().position(|s| matches!(s, Stop::Merge(_))).unwrap();
-        assert!(run.place(idx));
-        assert_eq!(run.line, vec![Toy { kind: ToyKind::Cannon, copies: MAX_COPIES }]);
+    fn merging_caps_and_keeps_the_trinket() {
+        let mut run = started(1);
+        run.line[2] = Some(Member::with(ToyKind::Cannon, MAX_COPIES - 1, Some(Trinket::Key)));
+        run.shelf[0] = Some(Offer { kind: ToyKind::Cannon, copies: 2 });
+        run.tap_shelf(0);
+        assert_eq!(run.tap_slot(2), SlotAction::Merge);
+        assert_eq!(run.line[2], Some(Member::with(ToyKind::Cannon, MAX_COPIES, Some(Trinket::Key))));
+        // Gilded and full: no more merging, it would squeeze in beside it instead.
+        run.shelf[1] = Some(Offer { kind: ToyKind::Cannon, copies: 1 });
+        run.tap_shelf(1);
+        assert_eq!(run.slot_action(2), SlotAction::Squeeze);
+    }
+
+    #[test]
+    fn phase_two_hands_out_one_trinket() {
+        let mut run = started(3);
+        assert!(!run.can_go(), "nobody to send to battle yet");
+        put(&mut run, 0, ToyKind::Teddy);
+        put(&mut run, 3, ToyKind::Soldier);
+        assert!(run.go());
+        assert_eq!(run.phase, Phase::Equip);
+        assert_eq!(run.gifts.iter().flatten().count(), GIFTS);
+        assert_eq!(run.shelf.iter().flatten().count(), 0);
+        let gift = run.gifts[1].unwrap();
+        assert!(run.tap_shelf(1));
+        assert_eq!(run.slot_action(2), SlotAction::None, "nobody standing there");
+        assert_eq!(run.tap_slot(3), SlotAction::Give);
+        assert_eq!(run.line[3].unwrap().trinket, Some(gift));
+        assert!(!run.tap_shelf(0), "one trinket a round");
+        // The line can still be reordered while equipping, and the trinket travels with its toy.
+        run.tap_slot(3);
+        assert_eq!(run.tap_slot(1), SlotAction::Swap);
+        assert_eq!(run.line[1].unwrap().trinket, Some(gift));
+        // A newer trinket replaces the old one.
+        run.gift_picks_left = 1;
+        let other = run.gifts.iter().flatten().copied().next().unwrap();
+        let at = run.gifts.iter().position(|g| *g == Some(other)).unwrap();
+        run.tap_shelf(at);
+        run.tap_slot(1);
+        assert_eq!(run.line[1].unwrap().trinket, Some(other));
+    }
+
+    #[test]
+    fn the_line_closes_up_on_the_march_and_the_battle_plays_itself() {
+        let mut run = started(3);
+        run.line[1] = Some(Member::with(ToyKind::Teddy, 5, None));
+        run.line[4] = Some(Member::with(ToyKind::Soldier, 5, None));
+        run.go();
+        run.go();
+        assert!(matches!(run.phase, Phase::March { .. }));
+        assert_eq!(kinds(&run), vec![Some(ToyKind::Teddy), Some(ToyKind::Soldier), None, None, None]);
+        let mut seconds = 0.0;
+        while !matches!(run.phase, Phase::Aftermath { .. }) {
+            run.step(0.05);
+            seconds += 0.05;
+            assert!(seconds < 120.0, "the battle never finished on its own");
+        }
+        assert!(seconds > 3.0, "a battle takes long enough to watch");
+        let report = run.last.unwrap();
+        assert!(report.won && report.flawless);
+        assert_eq!((report.points, run.score), (150, 150));
+        let evs = run.drain_events();
+        assert!(evs.iter().any(|e| matches!(e, RunEvent::Battle(BattleEvent::Clash { .. }))));
+        assert!(evs.iter().any(|e| matches!(e, RunEvent::Battle(BattleEvent::Ended { won: true }))));
+    }
+
+    #[test]
+    fn a_tap_in_battle_only_hurries_it_along() {
+        let time = |hurry: bool| {
+            let mut run = started(3);
+            run.line[0] = Some(Member::with(ToyKind::Teddy, 3, None));
+            run.line[1] = Some(Member::with(ToyKind::Soldier, 3, None));
+            run.go();
+            run.go();
+            let mut seconds = 0.0;
+            while !matches!(run.phase, Phase::Aftermath { .. }) {
+                if hurry && run.phase == Phase::Battle && !run.fast {
+                    run.go();
+                }
+                run.step(0.01);
+                seconds += 0.01;
+            }
+            (seconds, run.last.unwrap(), run.battle.as_ref().unwrap().toys.iter().map(|u| u.hp).collect::<Vec<_>>())
+        };
+        let (slow, report, hp) = time(false);
+        let (quick, report2, hp2) = time(true);
+        assert!(quick < slow * 0.6, "{quick} vs {slow}");
+        assert_eq!((report, hp), (report2, hp2), "hurrying must not change the result");
+    }
+
+    #[test]
+    fn losing_costs_a_heart_and_replays_the_wave_with_a_bigger_haul() {
+        let mut run = started(5);
+        put(&mut run, 0, ToyKind::Drummer);
+        run.wave = 5;
+        run.enemy = wave_mice(5);
+        run.go();
+        run.go();
+        run.step(MARCH_TIME);
+        assert_eq!(run.phase, Phase::Battle);
+        run.skip_battle();
+        assert_eq!(run.phase, Phase::Aftermath { t: 0.0, won: false });
+        assert_eq!(run.hearts, START_HEARTS - 1);
+        assert!(!run.go(), "guarded against a stray tap");
+        run.step(AFTERMATH_GUARD);
+        assert!(run.go());
+        assert_eq!((run.phase, run.wave), (Phase::Recruit, 5));
+        assert_eq!(run.enemy, wave_mice(5));
+        assert_eq!(kinds(&run)[0], Some(ToyKind::Drummer), "the line survives a lost battle");
+        assert_eq!(run.picks_left, RETRY_PICKS);
+    }
+
+    #[test]
+    fn the_last_heart_ends_the_parade() {
+        let mut run = started(5);
+        run.hearts = 1;
+        run.wave = 9;
+        run.enemy = wave_mice(9);
+        put(&mut run, 0, ToyKind::Drummer);
+        run.go();
+        run.go();
+        run.step(MARCH_TIME);
+        run.skip_battle();
+        run.step(AFTERMATH_GUARD);
+        run.go();
+        assert!(matches!(run.phase, Phase::GameOver { .. }));
+        assert!(run.drain_events().contains(&RunEvent::GameOver));
+    }
+
+    #[test]
+    fn toppling_the_king_crowns_the_run_once() {
+        let mut run = started(5);
+        run.wave = KING_WAVE;
+        run.enemy = vec![Mouse::new(MouseKind::Pip, 0)];
+        run.line[0] = Some(Member::with(ToyKind::Teddy, 5, None));
+        run.go();
+        run.go();
+        run.step(MARCH_TIME);
+        run.skip_battle();
+        assert!(run.crowned && run.last.unwrap().crowned);
+        assert_eq!(run.last.unwrap().points, 1000 + 50 + 500 + 750);
+        run.step(AFTERMATH_GUARD);
+        run.go();
+        assert_eq!((run.wave, run.phase, run.picks_left), (KING_WAVE + 1, Phase::Recruit, WAVE_PICKS));
     }
 
     #[test]
@@ -734,124 +858,49 @@ mod tests {
         for seed in 1..200 {
             let mut run = Run::new(seed);
             run.wave = 1 + (seed % 12) as u32;
-            run.line = vec![Toy::new(ToyKind::Angel), Toy::new(ToyKind::Drummer)];
+            put(&mut run, 1, ToyKind::Angel);
+            put(&mut run, 3, ToyKind::Horse);
             run.roll_shelf();
+            run.roll_gifts();
             let offers: Vec<Offer> = run.shelf.iter().flatten().copied().collect();
             assert_eq!(offers.len(), SHELF);
-            if run.wave >= 3 {
-                assert!(offers.iter().any(|o| matches!(o.kind, ToyKind::Angel | ToyKind::Drummer)));
-            }
+            assert!(offers.iter().any(|o| matches!(o.kind, ToyKind::Angel | ToyKind::Horse)));
             for kind in ToyKind::ALL {
                 assert!(offers.iter().filter(|o| o.kind == kind).count() <= 3);
             }
-            assert!(offers.iter().any(|o| o.toy().atk() > 0), "a shelf with nothing that fights");
-            assert!(offers.iter().all(|o| pool(run.wave).contains(&o.kind) || run.line.iter().any(|t| t.kind == o.kind)));
+            assert!(offers.iter().all(|o| o.kind != ToyKind::Gingerbread));
+            let gifts: Vec<Trinket> = run.gifts.iter().flatten().copied().collect();
+            assert_eq!(gifts.len(), GIFTS);
+            assert!(gifts[0] != gifts[1] && gifts[1] != gifts[2] && gifts[0] != gifts[2]);
+            assert!(gifts.iter().all(|g| gift_pool(run.wave).contains(g)));
         }
-    }
-
-    #[test]
-    fn losing_costs_a_heart_and_replays_the_wave() {
-        let mut run = Run::new(5);
-        run.line = vec![Toy::new(ToyKind::Drummer)];
-        run.wave = 5;
-        run.enemy = wave_mice(5);
-        run.phase = Phase::March { t: MARCH_TIME };
-        run.step(0.01);
-        assert_eq!(run.phase, Phase::Battle);
-        run.battle.as_mut().unwrap().play_out(|_| None);
-        run.step(0.01);
-        assert_eq!(run.phase, Phase::Aftermath { t: 0.0, won: false });
-        assert_eq!(run.hearts, START_HEARTS - 1);
-        run.tap(0.0);
-        assert!(matches!(run.phase, Phase::Aftermath { .. }), "guarded against a stray drum tap");
-        run.step(AFTERMATH_GUARD);
-        run.tap(0.0);
-        assert_eq!(run.phase, Phase::Browse);
-        assert_eq!(run.wave, 5);
-        assert_eq!(run.enemy, wave_mice(5));
-        assert_eq!(run.line, vec![Toy::new(ToyKind::Drummer)]);
-        assert_eq!(run.picks_left, RETRY_PICKS, "a lost wave is replayed with a bigger haul");
-    }
-
-    #[test]
-    fn the_last_heart_ends_the_parade() {
-        let mut run = Run::new(5);
-        run.hearts = 1;
-        run.line = vec![Toy::new(ToyKind::Drummer)];
-        run.phase = Phase::March { t: MARCH_TIME };
-        run.step(0.01);
-        run.battle.as_mut().unwrap().play_out(|_| None);
-        run.step(0.01);
-        run.step(20.0);
-        assert!(matches!(run.phase, Phase::GameOver { .. }));
-        assert!(run.drain_events().contains(&RunEvent::GameOver));
-    }
-
-    #[test]
-    fn winning_scores_and_moves_on() {
-        let mut run = Run::new(5);
-        run.line = vec![Toy { kind: ToyKind::Teddy, copies: 5 }, Toy { kind: ToyKind::Soldier, copies: 5 }];
-        run.phase = Phase::March { t: MARCH_TIME };
-        run.step(0.01);
-        run.battle.as_mut().unwrap().play_out(|_| None);
-        run.step(0.01);
-        let report = run.last.unwrap();
-        assert!(report.won && report.flawless);
-        assert_eq!(report.points, 150);
-        assert_eq!(run.score, 150);
-        run.step(5.0);
-        assert_eq!((run.wave, run.phase), (2, Phase::Browse));
-        assert_eq!(run.enemy, wave_mice(2));
-    }
-
-    #[test]
-    fn toppling_the_king_crowns_the_run_once() {
-        let mut run = Run::new(5);
-        run.wave = KING_WAVE;
-        run.enemy = vec![Mouse::new(MouseKind::Pip, 0)];
-        run.line = vec![Toy { kind: ToyKind::Teddy, copies: 5 }];
-        run.phase = Phase::March { t: MARCH_TIME };
-        run.step(0.01);
-        run.battle.as_mut().unwrap().play_out(|_| None);
-        run.step(0.01);
-        assert!(run.crowned && run.last.unwrap().crowned);
-        assert_eq!(run.last.unwrap().points, 1000 + 50 + 500 + 750);
-        run.step(5.0);
-        assert!(matches!(run.phase, Phase::Aftermath { .. }), "the coronation waits for a tap");
-        run.tap(0.0);
-        assert_eq!((run.wave, run.phase), (KING_WAVE + 1, Phase::Browse));
     }
 
     #[test]
     fn waves_fit_the_table_and_get_tougher() {
         let toughness = |w: u32| -> i32 { wave_mice(w).iter().map(|m| m.max_hp() * (1 + m.atk())).sum() };
-        for wave in 1..60 {
+        for wave in 1..80 {
             let mice = wave_mice(wave);
-            assert!(!mice.is_empty() && mice.len() <= crate::battle::MOUSE_CAP);
+            assert!(!mice.is_empty() && mice.len() <= crate::units::MOUSE_CAP);
             assert!(!wave_title(wave).is_empty());
         }
         assert!(toughness(10) > toughness(5) && toughness(5) > toughness(1));
-        for wave in 11..50 {
+        for wave in 11..60 {
             assert!(toughness(wave + 5) > toughness(wave), "lap after wave {wave}");
         }
-        assert!(beat_period(1) > beat_period(10) && beat_period(99) >= 0.5);
-        assert!(claw_dwell(1) > claw_dwell(10) && claw_dwell(99) >= 0.3);
     }
 
     #[test]
     fn same_seed_same_parade() {
         let play = |seed: u64| {
-            let mut run = Run::new(seed);
-            run.tap(0.0);
-            let mut log = Vec::new();
-            for _ in 0..3 {
-                settle(&mut run);
-                log.push(format!("{:?}", run.shelf));
-                run.tap(0.0);
-                settle(&mut run);
-                run.tap(0.0);
+            let mut run = started(seed);
+            let mut log = vec![format!("{:?}", run.shelf)];
+            for slot in 0..3 {
+                run.tap_shelf(slot);
+                run.tap_slot(slot);
             }
-            log.push(format!("{:?}", run.line));
+            run.go();
+            log.push(format!("{:?}", run.gifts));
             log
         };
         assert_eq!(play(42), play(42));
