@@ -89,16 +89,16 @@ const CRACKER_QUIPS: &[&str] = &[
 
 const KINGPIN_QUIPS: &[&str] = &[
     "BOW BEFORE THE KINGPIN!",
-    "My golden crown is unstoppable!",
-    "Bring your best Pro Shop tricks!",
-    "No bowler leaves my Citadel!",
+    "DOUBLE ARMOR! TRY TO BUDGE ME!",
+    "SURVIVE MY SKY GAUNTLET FIRST!",
+    "NO BOWLER LEAVES MY CITADEL!",
 ];
 
 const PANIC_SHOUTS: &[&str] = &[
-    "WHOA—IT'S SPLITTING!!",
+    "WHOA—IT CLEARED THE CHASM!!",
     "INCOMING SUPER-BALL!!",
     "SCATTER! SCATTER!!",
-    "NOT THE FRUITCAKE!!",
+    "HOLD THE SEESAW!!",
     "WATCH THE CRACKER ELF!!",
 ];
 
@@ -111,15 +111,16 @@ const HIT_YELPS: &[&str] = &[
 ];
 
 const KINGPIN_HIT_YELPS: &[&str] = &[
+    "MY ROYAL MANTLE!!",
     "MY CROWN!! MY GOLDEN CROWN!!",
     "IMPOSSIBLE!! ROYAL TUMBLE!!",
 ];
 
 const GUTTER_TAUNTS: &[&str] = &[
-    "HAHAHA! GUTTER BALL!",
+    "HAHAHA! FALL OUT!!",
+    "WATCH THAT FIRST STEP, SANTA!",
     "Union 1, Santa 0!",
-    "Should've bought Candy Rails!",
-    "Still standing, baby!",
+    "Mind the gap, big guy!",
 ];
 
 #[derive(Clone, Debug)]

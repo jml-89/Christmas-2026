@@ -5,9 +5,9 @@ use crate::stages::StageId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameMode {
-    /// 6-round North Pole Championship with Pro Shop drafts between rounds and the Giant Kingpin finale!
+    /// 6-round North Pole Championship with 3 hearts, stage clear quotas, Pro Shop drafts, and the Armored Kingpin finale!
     Championship,
-    /// Infinite escalating chaos with 3 hearts and unlimited Pro Shop stacking!
+    /// Infinite escalating SMB chaos with 3 hearts, rising quotas, faster hazards, and Pro Shop stacking!
     Endless,
     /// Practice any specific stage directly with 2 rolls per rack.
     Practice(StageId),
@@ -70,6 +70,8 @@ pub struct RollStyleStats {
     pub avalanche_crushes: u32,
     pub mid_air_power: bool,
     pub kingpin_down: bool,
+    pub kingpin_still_standing: bool,
+    pub fell_out: bool,
     pub golden_down: u32,
 }
 
@@ -80,7 +82,10 @@ pub struct RollReport {
     pub is_strike: bool,
     pub is_spare: bool,
     pub is_gutter: bool,
+    pub is_fall_out: bool,
     pub round_finished: bool,
+    pub quota_met: bool,
+    pub retrying_boss: bool,
     pub points_earned: u32,
     pub callouts: Vec<&'static str>,
     pub lost_heart: bool,
@@ -92,6 +97,7 @@ pub struct RoundHistory {
     pub round: usize,
     pub stage: StageId,
     pub cleared: bool,
+    pub quota_met: bool,
     pub is_strike: bool,
     pub is_spare: bool,
     pub knocked: usize,
@@ -159,6 +165,43 @@ impl RunState {
         }
     }
 
+    pub fn endless_loop(&self) -> usize {
+        if self.mode == GameMode::Endless {
+            (self.round.saturating_sub(1)) / StageId::ALL.len()
+        } else {
+            0
+        }
+    }
+
+    /// Hazard animation speed multiplier (scales upward on Endless Loop 2+).
+    pub fn hazard_speed_mult(&self) -> f32 {
+        (1.0 + 0.14 * (self.endless_loop() as f32)).min(1.55)
+    }
+
+    /// 4-tap timing meter speed multiplier (scales with stage difficulty and Endless loops).
+    pub fn meter_speed_mult(&self) -> f32 {
+        let base = self.current_stage().meter_speed_mult();
+        let endless_bump = 0.08 * (self.endless_loop() as f32);
+        (base + endless_bump).min(1.52)
+    }
+
+    /// Minimum elves that must be knocked in the current round to keep all hearts.
+    pub fn required_clears(&self) -> usize {
+        let ratio = match self.mode {
+            GameMode::Championship => self.current_stage().clear_quota_ratio(),
+            GameMode::Endless => {
+                (self.current_stage().clear_quota_ratio() + 0.04 * (self.endless_loop() as f32))
+                    .min(0.86)
+            }
+            GameMode::Practice(_) => return 0,
+        };
+        ((self.round_total_elves as f32) * ratio).ceil() as usize
+    }
+
+    pub fn round_knocked_so_far(&self) -> usize {
+        self.round_knocked_accum
+    }
+
     pub fn begin_round_with_elf_count(&mut self, total_elves: usize) {
         self.roll_in_round = 1;
         self.round_score_accum = 0;
@@ -169,14 +212,15 @@ impl RunState {
     pub fn record_roll(&mut self, stats: &RollStyleStats) -> RollReport {
         let is_strike = self.roll_in_round == 1 && stats.remaining == 0;
         let is_spare = self.roll_in_round > 1 && stats.remaining == 0;
-        let is_gutter = stats.knocked == 0;
+        let is_fall_out = stats.fell_out;
+        let is_gutter = stats.knocked == 0 && !is_fall_out;
 
         let mut callouts: Vec<&'static str> = Vec::new();
         let mut bonus_pts: f32 = 0.0;
 
         if stats.kingpin_down {
-            callouts.push("👑 KINGPIN DOWN! +100");
-            bonus_pts += 100.0;
+            callouts.push("👑 KINGPIN DOWN! +120");
+            bonus_pts += 120.0;
         }
         if stats.golden_down > 0 {
             callouts.push("⭐ GOLDEN ELF! +50");
@@ -188,7 +232,7 @@ impl RunState {
         }
         if stats.bank_shots > 0 {
             callouts.push("🎯 BANK SHOT!");
-            bonus_pts += 20.0 * (stats.bank_shots.min(3) as f32);
+            bonus_pts += 25.0 * (stats.bank_shots.min(3) as f32);
         }
         if stats.multi_ball_hits >= 2 {
             callouts.push("✨ MULTI-BALL SMASH!");
@@ -200,17 +244,17 @@ impl RunState {
         }
         if stats.mid_air_power {
             callouts.push("⚡ MID-AIR POWER!");
-            bonus_pts += 25.0;
+            bonus_pts += 35.0;
         }
 
         let round_factor = self.round as u32;
         if is_strike {
             self.strike_streak += 1;
-            let streak_bonus = (self.strike_streak.saturating_sub(1)) * 25;
-            bonus_pts += (60 * round_factor + streak_bonus) as f32;
+            let streak_bonus = (self.strike_streak.saturating_sub(1)) * 30;
+            bonus_pts += (65 * round_factor + streak_bonus) as f32;
         } else if is_spare {
             self.strike_streak = 0;
-            bonus_pts += (30 * round_factor) as f32;
+            bonus_pts += (35 * round_factor) as f32;
         } else if self.roll_in_round >= self.max_rolls() {
             self.strike_streak = 0;
         }
@@ -223,14 +267,22 @@ impl RunState {
 
         let round_finished = is_strike || is_spare || self.roll_in_round >= self.max_rolls();
         let mut lost_heart = false;
+        let mut quota_met = true;
+        let mut retrying_boss = false;
 
         if round_finished {
             let cleared = stats.remaining == 0;
             let stage = self.current_stage();
+            let req = self.required_clears();
+            let boss_requirement_missed =
+                self.mode == GameMode::Championship && self.round >= 6 && stats.kingpin_still_standing;
+            quota_met = self.round_knocked_accum >= req && !boss_requirement_missed;
+
             self.history.push(RoundHistory {
                 round: self.round,
                 stage,
                 cleared,
+                quota_met,
                 is_strike,
                 is_spare,
                 knocked: self.round_knocked_accum,
@@ -240,19 +292,36 @@ impl RunState {
 
             match self.mode {
                 GameMode::Championship => {
-                    if self.round >= 6 {
-                        self.phase = RunPhase::Victory;
+                    if !quota_met {
+                        lost_heart = true;
+                        self.hearts = self.hearts.saturating_sub(1);
+                        if boss_requirement_missed {
+                            callouts.push("👑 KINGPIN STANDS! -1 ❤️");
+                        } else {
+                            callouts.push("💔 QUOTA MISSED! -1 ❤️");
+                        }
+                    }
+                    if self.hearts == 0 {
+                        self.phase = RunPhase::GameOver;
+                    } else if self.round >= 6 {
+                        if quota_met {
+                            self.phase = RunPhase::Victory;
+                        } else {
+                            // Still alive on Round 6 — retry the Citadel boss!
+                            retrying_boss = true;
+                            self.roll_in_round = 1;
+                            self.phase = RunPhase::Playing;
+                        }
                     } else {
                         self.shop_choices = self.perks.roll_shop_choices(&mut self.rng);
                         self.phase = RunPhase::ProShop;
                     }
                 }
                 GameMode::Endless => {
-                    // Require at least 60% of the rack knocked down to keep all hearts!
-                    let ratio = (self.round_knocked_accum as f32) / (self.round_total_elves as f32);
-                    if ratio < 0.60 {
+                    if !quota_met {
                         lost_heart = true;
                         self.hearts = self.hearts.saturating_sub(1);
+                        callouts.push("💔 QUOTA MISSED! -1 ❤️");
                     }
                     if self.hearts == 0 {
                         self.phase = RunPhase::GameOver;
@@ -278,7 +347,10 @@ impl RunState {
             is_strike,
             is_spare,
             is_gutter,
+            is_fall_out,
             round_finished,
+            quota_met,
+            retrying_boss,
             points_earned,
             callouts,
             lost_heart,
@@ -320,10 +392,13 @@ mod tests {
                 elf_points: 120,
                 knocked: 10,
                 remaining: 0,
+                kingpin_down: expected_round == 6,
+                kingpin_still_standing: false,
                 ..Default::default()
             });
             assert!(rep.is_strike);
             assert!(rep.round_finished);
+            assert!(rep.quota_met);
             if expected_round < 6 {
                 assert_eq!(run.phase, RunPhase::ProShop);
                 assert_eq!(run.shop_choices.len(), 3);
@@ -333,7 +408,64 @@ mod tests {
             }
         }
         assert_eq!(run.perks.total_perks(), 5);
+        assert_eq!(run.hearts, 3);
         assert!(run.score > 1000);
+    }
+
+    #[test]
+    fn championship_can_now_be_lost_when_missing_three_quotas() {
+        let mut run = RunState::new(GameMode::Championship, 42);
+        assert_eq!(run.hearts, 3);
+        for i in 0..3 {
+            run.begin_round_with_elf_count(10);
+            for _ in 0..run.max_rolls() {
+                let rep = run.record_roll(&RollStyleStats {
+                    elf_points: 0,
+                    knocked: 0,
+                    remaining: 10,
+                    fell_out: true,
+                    ..Default::default()
+                });
+                if rep.round_finished {
+                    assert!(rep.lost_heart);
+                    assert!(!rep.quota_met);
+                }
+            }
+            if i < 2 {
+                assert_eq!(run.phase, RunPhase::ProShop);
+                run.pick_shop_perk(0);
+            } else {
+                assert_eq!(run.phase, RunPhase::GameOver);
+            }
+        }
+        assert_eq!(run.hearts, 0);
+    }
+
+    #[test]
+    fn championship_round_6_requires_toppling_kingpin_to_win() {
+        let mut run = RunState::new(GameMode::Championship, 11);
+        run.round = 6;
+        run.begin_round_with_elf_count(16);
+        // Clear 15/16 elves, leaving ONLY the Kingpin standing -> loses 1 heart and retries Round 6!
+        let _ = run.record_roll(&RollStyleStats {
+            elf_points: 100,
+            knocked: 8,
+            remaining: 8,
+            kingpin_still_standing: true,
+            ..Default::default()
+        });
+        let rep2 = run.record_roll(&RollStyleStats {
+            elf_points: 100,
+            knocked: 7,
+            remaining: 1,
+            kingpin_still_standing: true,
+            ..Default::default()
+        });
+        assert!(rep2.lost_heart);
+        assert!(rep2.retrying_boss);
+        assert_eq!(run.hearts, 2);
+        assert_eq!(run.round, 6);
+        assert_eq!(run.phase, RunPhase::Playing);
     }
 
     #[test]
