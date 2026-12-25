@@ -4996,3 +4996,415 @@ body {
     transform: translateY(3px);
   }
 }
+
+/* --- Yeti Surflympics: freestyle HUD and tap bars --- */
+.toy-surf .timing-meter {
+  display: none !important;
+}
+
+.toy-surf .toy-bottom-hud {
+  bottom: calc(6.6rem + env(safe-area-inset-bottom, 0px));
+}
+
+.toy-surf .hud-banner {
+  padding: 0.34rem 0.85rem;
+  font-size: 0.78rem;
+  background: rgba(7, 13, 24, 0.72);
+  border-width: 1px;
+}
+
+.toy-surf .hud-banner[hidden] {
+  display: none;
+}
+
+.toy-surf .scoreboard-wrap {
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+}
+
+.surf-hud {
+  position: fixed;
+  top: calc(3.7rem + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(430px, calc(100vw - 1.4rem));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  z-index: 9;
+  color: #f4f8ff;
+  font-weight: 800;
+}
+
+.surf-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.surf-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0.28rem 0.7rem 0.34rem;
+  border-radius: 12px;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.surf-stat small {
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #9fb4d6;
+}
+
+.surf-stat b {
+  font-size: 1.3rem;
+  font-weight: 900;
+  line-height: 1.1;
+  color: #8df0e4;
+  font-variant-numeric: tabular-nums;
+}
+
+.surf-stat-time {
+  flex: 0 0 5.2rem;
+}
+
+.surf-stat-time b {
+  color: #f4f8ff;
+}
+
+.surf-stat-time b.is-low {
+  color: #ff8b7c;
+  animation: surf-blink 0.5s steps(2) infinite;
+}
+
+@keyframes surf-blink {
+  50% { opacity: 0.45; }
+}
+
+.surf-mult {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 4.4rem;
+  border-radius: 12px;
+  font-size: 1.2rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #d2e6ff;
+}
+
+.surf-mult .t1 { color: #8cf2ff; }
+.surf-mult .t2 { color: #7dffb3; }
+.surf-mult .t3 { color: #ffdc59; }
+.surf-mult .t4 { color: #ff8cd9; text-shadow: 0 0 12px rgba(255, 140, 217, 0.7); }
+
+.surf-track {
+  position: relative;
+  height: 1.05rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(7, 13, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.surf-track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1f7f8f, #8df0e4);
+}
+
+.surf-track span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+/* Flight plan, judges and coaching: one card just above the bars. */
+.surf-jump {
+  position: fixed;
+  left: 50%;
+  bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  pointer-events: none;
+  z-index: 11;
+  color: #f4f8ff;
+  font-weight: 800;
+  width: max-content;
+  max-width: calc(100vw - 1.2rem);
+}
+
+.surf-jump:empty {
+  display: none;
+}
+
+.toy-surf:has(.surf-jump:not(:empty)) .toy-bottom-hud {
+  bottom: calc(10.4rem + env(safe-area-inset-bottom, 0px));
+}
+
+.surf-flight {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  padding: 0.4rem 1rem 0.45rem;
+  border-radius: 14px;
+  background: rgba(7, 13, 24, 0.8);
+  border: 1.5px solid #8df0e4;
+  font-variant-numeric: tabular-nums;
+}
+
+.surf-flight b {
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: #8df0e4;
+}
+
+.surf-flight i {
+  font-style: normal;
+  font-size: 0.8rem;
+  color: #ffe27a;
+}
+
+.surf-flight span {
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #b9cdf0;
+}
+
+.surf-flight em {
+  font-style: normal;
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #ff8b7c;
+}
+
+.surf-flight.is-warn {
+  border-color: #ff6a5c;
+  box-shadow: 0 0 18px rgba(255, 106, 92, 0.7);
+}
+
+.surf-flight.is-warn b {
+  color: #ff8b7c;
+}
+
+.surf-coach {
+  padding: 0.4rem 1.1rem 0.45rem;
+  border-radius: 14px;
+  background: #ffe27a;
+  color: #06101f;
+  font-size: 1rem;
+  font-weight: 900;
+  box-shadow: 0 0 20px rgba(255, 226, 122, 0.6);
+}
+
+.surf-judges {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.surf-judges span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 3.5rem;
+  padding: 0.2rem 0.5rem 0.3rem;
+  border-radius: 10px;
+  background: #f4f8ff;
+  color: #06101f;
+  font-size: 0.95rem;
+  line-height: 1.15;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  animation: surf-card 0.28s ease-out both;
+}
+
+.surf-judges span:nth-child(2) { animation-delay: 0.08s; }
+.surf-judges span:nth-child(3) { animation-delay: 0.16s; }
+
+.surf-judges b {
+  font-size: 1.3rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.surf-judges small {
+  font-size: 0.56rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #4a5d7d;
+}
+
+.surf-judges.is-flop span {
+  background: #ffd9d4;
+}
+
+@keyframes surf-card {
+  from { transform: translateY(14px) scale(0.8); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.surf-verdict {
+  padding: 0.12rem 0.8rem 0.16rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background: rgba(7, 13, 24, 0.8);
+}
+
+.surf-verdict.is-clean { color: #9ff5c4; }
+.surf-verdict.is-sloppy { color: #ffe27a; }
+.surf-verdict.is-flop { color: #ff8b7c; }
+
+/* The tap bars: one per thumb along the bottom edge. */
+.surf-bars {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  gap: 10px;
+  padding: 0 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  z-index: 10;
+  pointer-events: none;
+}
+
+.surf-bar {
+  flex: 1;
+  height: 5.2rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  border-radius: 18px;
+  border: 2px solid rgba(141, 240, 228, 0.55);
+  background: rgba(7, 22, 36, 0.55);
+  color: #eafcff;
+  font: inherit;
+  font-size: 1.9rem;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  backdrop-filter: blur(4px);
+  transition: background 0.18s, border-color 0.18s, transform 0.12s;
+}
+
+.surf-bar small {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a9d8e6;
+}
+
+.surf-bar.is-air {
+  border-color: rgba(255, 226, 122, 0.7);
+}
+
+.surf-bar.is-air small {
+  color: #ffe9a6;
+}
+
+.surf-bar.is-hit {
+  background: rgba(141, 240, 228, 0.5);
+  transform: scale(0.97);
+  transition: none;
+}
+
+.surf-bar.is-latched {
+  background: rgba(255, 226, 122, 0.3);
+  border-color: #ffe27a;
+  box-shadow: 0 0 20px rgba(255, 226, 122, 0.55);
+}
+
+.surf-bars.is-one .surf-bar + .surf-bar {
+  display: none;
+}
+
+.is-fullscreen.toy-surf .surf-hud,
+.toy-surf.is-fullscreen .surf-hud {
+  top: calc(3.2rem + env(safe-area-inset-top, 0px));
+}
+
+.surf-result .surf-medal {
+  font-size: 1.5rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+
+.surf-medal.is-none { color: #b9cdf0; font-size: 1.05rem; }
+.surf-medal.is-bronze { color: #e8a26b; }
+.surf-medal.is-silver { color: #dfe8f5; }
+.surf-medal.is-gold { color: #ffdc59; text-shadow: 0 0 16px rgba(255, 220, 89, 0.6); }
+.surf-medal.is-platinum { color: #a8fff4; text-shadow: 0 0 18px rgba(141, 240, 228, 0.8); }
+
+.toy-surf .score-pop {
+  text-align: center;
+}
+
+@media (max-width: 560px) {
+  .surf-ctl-word { display: none; }
+  .toy-surf .toy-topbar .pill-btn { white-space: nowrap; padding-left: 0.7rem; padding-right: 0.7rem; }
+}
+
+@media (max-width: 430px) {
+  .toy-surf .toy-topbar .pill-btn { padding-left: 0.5rem; padding-right: 0.5rem; font-size: 0.76rem; }
+  .toy-surf .toy-topbar,
+  .toy-surf .toy-topbar-left,
+  .toy-surf .toy-topbar-actions { gap: 0.25rem; }
+}
+
+@media (max-width: 520px) {
+  .toy-surf .score-pop {
+    white-space: normal;
+    max-width: 88vw;
+  }
+  .toy-surf .score-pop.tone-big {
+    font-size: 1.15rem;
+  }
+  .surf-stat b { font-size: 1.05rem; }
+  .surf-mult { font-size: 1rem; min-width: 3.7rem; }
+}
+
+@media (max-height: 480px) {
+  .surf-hud {
+    top: calc(3.3rem + env(safe-area-inset-top, 0px));
+    width: min(360px, calc(100vw - 1.4rem));
+    gap: 3px;
+  }
+  .surf-stat { padding: 0.12rem 0.6rem 0.16rem; flex-direction: row; align-items: baseline; gap: 0.4rem; }
+  .surf-stat b { font-size: 0.95rem; }
+  .surf-track { height: 0.85rem; }
+  .surf-bar { height: 3.4rem; font-size: 1.3rem; }
+  .surf-bars { justify-content: space-between; }
+  .surf-bars:not(.is-one) .surf-bar { flex: 0 0 30%; }
+  .surf-jump { bottom: calc(4.3rem + env(safe-area-inset-bottom, 0px)); }
+  .toy-surf .toy-bottom-hud { bottom: calc(4.4rem + env(safe-area-inset-bottom, 0px)); }
+  .toy-surf:has(.surf-jump:not(:empty)) .toy-bottom-hud { bottom: calc(7.6rem + env(safe-area-inset-bottom, 0px)); }
+  .toy-surf .scoreboard-wrap { top: 50%; }
+}

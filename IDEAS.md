@@ -83,6 +83,18 @@ A build-and-run contraption puzzle on the workshop wall. Vertical 1 was an on-ra
 
 ---
 
+### 11. Yeti Surflympics (`toys/yeti-surflympics`) — *Live (Vertical 1)*
+The arcade's second yeti toy and its first with no holding at all: a two-minute freestyle heat in the momentum-and-clean-entries genre, played entirely in taps.
+- **Loop:** the yeti duck-dives its board, carves back up, breaches, throws flips and has to come down nose-first. A clean entry keeps all the speed and adds a kick for every flip, so each jump can be bigger than the last — past the cloud deck (25 m), the northern lights (70 m), the Moon (150 m) and Santa's flight path (250 m), each a one-off bonus. A sloppy entry halves the marks and bleeds speed; a belly flop (or hitting the water mid-flip) scores nothing and ends the clean streak that multiplies the score up to ×3. Three penguin judges mark every jump for air, tricks and entry; the heat ends in a medal.
+- **Simulation:** under water the board travels where its nose points and drag grows with speed; in the air it is ballistic, the nose swings back onto the flight path by itself when it is not being spun, and the last jump still counts if the clock runs out mid-air. Dive too deep and the cold turns the yeti round.
+- **Tap-bar controls (the experiment):** three schemes on one or two on-screen bars, switched with the Controls button, `C` or `1`-`3`, and remembered.
+  - **Flick** — a tap is a nudge: 45° of carve under water, exactly one flip in the air (the opposite bar cancels one).
+  - **Latch** — a tap is a switch: start turning or spinning, tap again to stop. One tap at the bottom of a dive comes out as steep as it went in.
+  - **One Bar** — the yeti dives and carves itself; every tap is one more flip, banked under water for the next jump.
+  A flight card shows flips done, flips still owed and seconds to splashdown, and turns red when the order no longer fits.
+- **Debug:** `?demo` lets a bot play through the same taps a person has (it also proves in the tests that every scheme can reach platinum at well under two taps a second); `?controls=1..3` picks the scheme.
+- **Future ideas:** hoops in the sky, surface slides along a moving swell, a ghost of the best heat, a daily seeded sea.
+
 ## In Progress
 
 ### 1. Snowball Siege — Gingerbread Forts (`toys/snowball-siege`) — *In Progress (six-fort campaign)*
