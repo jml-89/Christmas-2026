@@ -34,8 +34,14 @@ const FOV_Y: f32 = 0.6;
 const NUDGE_RADIUS: f32 = 0.75;
 /// On touch screens a part carried from the tray rides this far above the finger.
 const TOUCH_LIFT: f32 = 0.9;
-const BUTTON_PITCH: f32 = 0.86;
-const BUTTON_RADIUS: f32 = 0.38;
+/// A lighter lift when a small placed part is dragged by touch, so it is not under the finger.
+const TOUCH_RELIFT: f32 = 0.6;
+/// The row of turn / flip / bin buttons under the tray.
+const ACTION_Y: f32 = TRAY_Y - TRAY_H * 0.5 - 0.62;
+const ACTION_XS: [f32; 4] = [2.05, 3.35, 4.65, 5.95];
+const BUTTON_RADIUS: f32 = 0.5;
+const HOLD_DELAY: f32 = 0.4;
+const HOLD_REPEAT: f32 = 0.13;
 /// Failed runs on a level before the peek is offered.
 const PEEK_AFTER: u32 = 3;
 
@@ -82,6 +88,8 @@ struct Drag {
     moved: bool,
     from_tray: bool,
     over_tray: bool,
+    pointer_id: i32,
+    touch: bool,
 }
 
 struct HudRefs {
@@ -109,7 +117,6 @@ struct Meshes {
     jack_head: GpuMesh,
     cargo: [GpuMesh; 3],
     bell: GpuMesh,
-    ring: GpuMesh,
     frame: GpuMesh,
     button: GpuMesh,
     spark: GpuMesh,
@@ -135,6 +142,8 @@ struct AppState {
     run: Option<Machine>,
     selected: Option<usize>,
     drag: Option<Drag>,
+    /// A turn button being held down: which pointer, which way, and when it next repeats.
+    held: Option<(i32, Action, f32)>,
     phase: Phase,
     best_stars: Vec<u8>,
     attempts: u32,
@@ -219,7 +228,6 @@ impl AppState {
                 up(scene::build_cargo(CargoKind::Bauble))?,
             ],
             bell: up(scene::build_bell())?,
-            ring: up(scene::build_ring(0.12))?,
             frame: up(scene::build_frame(0.05))?,
             button: up(scene::build_button())?,
             spark: up(scene::build_spark())?,
@@ -260,6 +268,7 @@ impl AppState {
             run: None,
             selected: None,
             drag: None,
+            held: None,
             phase: Phase::Build,
             best_stars,
             attempts: 0,
@@ -305,6 +314,7 @@ impl AppState {
         self.attempts = 0;
         self.fails = 0;
         self.peek = false;
+        self.demo = false;
         self.sparks.clear();
         self.popups.clear();
         self.back_to_build(false);
@@ -327,8 +337,8 @@ impl AppState {
 
     fn sync_level_button(&self) {
         if let Some(btn) = &self.hud.level_btn {
-            btn.set_text_content(Some(&format!("Level {}/{} \u{25b8}", self.level_idx + 1, LEVELS.len())));
-            let _ = btn.set_attribute("title", "Next level (N). P goes back.");
+            btn.set_text_content(Some(&format!("{}/{} \u{25b8}", self.level_idx + 1, LEVELS.len())));
+            let _ = btn.set_attribute("title", "Next level (N)");
         }
     }
 
@@ -352,20 +362,32 @@ impl AppState {
     fn back_to_build(&mut self, keep_trail: bool) {
         self.phase = Phase::Build;
         self.run = None;
-        self.drag = None;
+        self.held = None;
+        // A part still in hand over the tray goes back where it came from.
+        if let Some(drag) = self.drag.take() {
+            if drag.from_tray && (!drag.moved || drag.over_tray) && drag.idx < self.placed.len() {
+                self.placed.remove(drag.idx);
+            }
+        }
         self.selected = None;
         self.audio.set_roll_rumble(0.0, false);
         if let Some(el) = &self.hud.results {
             el.set_inner_html("");
         }
+        if !keep_trail {
+            self.trail.clear();
+            self.upload_trail();
+        }
+        self.rebuild();
+    }
+
+    fn upload_trail(&mut self) {
         if let Some(mesh) = self.trail_mesh.take() {
             self.renderer.delete_mesh(mesh);
         }
-        if keep_trail && !self.trail.is_empty() {
+        if !self.trail.is_empty() {
             self.trail_mesh = self.renderer.upload_mesh(&scene::build_trail(&self.trail)).ok();
         }
-        self.trail.clear();
-        self.rebuild();
     }
 
     fn player_conflict(&self) -> bool {
@@ -373,17 +395,15 @@ impl AppState {
     }
 
     fn start_run(&mut self) {
-        self.back_to_build(false);
-        if self.player_conflict() {
-            self.push_popup(
-                Vec3::new(BOARD_W * 0.5, BOARD_H * 0.5, DEPTH),
-                "Red parts are overlapping \u{2014} move them apart first".to_string(),
-                "score-pop tone-miss",
-                1.8,
-            );
+        if self.drag.is_some() {
+            return;
+        }
+        if self.phase == Phase::Build && self.player_conflict() {
+            self.push_popup(Vec3::new(BOARD_W * 0.5, BOARD_H * 0.5, DEPTH), "Red parts overlap".to_string(), "score-pop tone-miss", 1.8);
             self.audio.play_stone_clack(0.4, true);
             return;
         }
+        self.back_to_build(false);
         self.popups.clear();
         self.run = Some(Machine::new(self.level, &self.placed));
         self.phase = Phase::Running;
@@ -391,7 +411,6 @@ impl AppState {
         self.trail_clock = 0.0;
         self.attempts += 1;
         self.button_press = 1.0;
-        self.peek = false;
         self.audio.play_meter_lock(2);
     }
 
@@ -403,6 +422,9 @@ impl AppState {
     }
 
     fn primary(&mut self, now_ms: f64) {
+        if self.drag.is_some() {
+            return;
+        }
         match self.phase {
             Phase::Build => self.start_run(),
             Phase::Running => self.stop_run(),
@@ -456,24 +478,20 @@ impl AppState {
         }
     }
 
+    /// The buttons that apply to the selected part. They sit in a fixed row under the tray so
+    /// they never move under a finger or cover the board.
     fn action_buttons(&self) -> Vec<(Action, Vec2)> {
         let Some(part) = self.selected.and_then(|i| self.placed.get(i)) else { return Vec::new() };
-        let mut actions = Vec::new();
+        let mut out = Vec::new();
         if part.kind.rotatable() {
-            actions.push(Action::TurnLeft);
-            actions.push(Action::TurnRight);
+            out.push((Action::TurnLeft, Vec2::new(ACTION_XS[0], ACTION_Y)));
+            out.push((Action::TurnRight, Vec2::new(ACTION_XS[1], ACTION_Y)));
         }
         if part.kind.flippable() {
-            actions.push(Action::Flip);
+            out.push((Action::Flip, Vec2::new(ACTION_XS[2], ACTION_Y)));
         }
-        actions.push(Action::Remove);
-        let half = scene::part_half_extents(part.kind);
-        let (s, c) = part.angle().sin_cos();
-        let reach = s.abs() * half.x + c.abs() * half.y + 0.7;
-        let y = if part.pos.y + reach > BOARD_H - 0.35 { part.pos.y - reach } else { part.pos.y + reach };
-        let span = (actions.len() - 1) as f32 * BUTTON_PITCH;
-        let left = (part.pos.x - span * 0.5).clamp(0.45, (BOARD_W - 0.45 - span).max(0.45));
-        actions.into_iter().enumerate().map(|(i, a)| (a, Vec2::new(left + i as f32 * BUTTON_PITCH, y))).collect()
+        out.push((Action::Remove, Vec2::new(ACTION_XS[3], ACTION_Y)));
+        out
     }
 
     fn act(&mut self, action: Action) {
@@ -497,6 +515,7 @@ impl AppState {
                 self.audio.play_meter_lock(1);
             }
             Action::Remove => {
+                self.drag = None;
                 self.placed.remove(idx);
                 self.selected = None;
                 self.rebuild();
@@ -532,18 +551,36 @@ impl AppState {
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
+        self.demo = false;
         let client = Vec2::new(ev.client_x() as f32, ev.client_y() as f32);
         let world = self.world_at(client);
+        let on_go = self.tray.slot_at(world) == Some(self.tray.slots - 1);
         match self.phase {
             Phase::Running => return self.stop_run(),
-            Phase::Won { .. } => return self.primary(now_ms),
-            Phase::Done { .. } => self.back_to_build(true),
+            Phase::Won { at_ms, .. } => {
+                // NEXT moves on; a tap anywhere else goes back to tinker with the winning build.
+                if on_go {
+                    self.primary(now_ms);
+                } else if now_ms - at_ms > 700.0 {
+                    self.back_to_build(true);
+                }
+                return;
+            }
+            Phase::Done { .. } => {
+                self.back_to_build(true);
+                if !on_go {
+                    return;
+                }
+            }
             Phase::Build => {}
         }
 
         if let Some((action, _)) =
-            self.action_buttons().into_iter().find(|(_, c)| (*c - world).length() < BUTTON_RADIUS + 0.06)
+            self.action_buttons().into_iter().find(|(_, c)| (*c - world).length() < BUTTON_RADIUS + 0.08)
         {
+            if action != Action::Remove {
+                self.held = Some((ev.pointer_id(), action, self.time + HOLD_DELAY));
+            }
             return self.act(action);
         }
         if let Some(slot) = self.tray.slot_at(world) {
@@ -563,7 +600,7 @@ impl AppState {
             self.placed.push(Part::new(kind, world.x, world.y));
             let idx = self.placed.len() - 1;
             self.selected = Some(idx);
-            self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: true, over_tray: true });
+            self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: true, over_tray: true, pointer_id: ev.pointer_id(), touch });
             self.rebuild();
             self.audio.play_meter_lock(1);
             let _ = self.canvas.set_pointer_capture(ev.pointer_id());
@@ -573,7 +610,8 @@ impl AppState {
             Some(Ok(idx)) => {
                 self.selected = Some(idx);
                 let offset = self.placed[idx].pos - world;
-                self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: false, over_tray: false });
+                let touch = ev.pointer_type() != "mouse";
+                self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: false, over_tray: false, pointer_id: ev.pointer_id(), touch });
                 self.audio.play_meter_lock(1);
                 let _ = self.canvas.set_pointer_capture(ev.pointer_id());
             }
@@ -590,26 +628,39 @@ impl AppState {
         let client = Vec2::new(ev.client_x() as f32, ev.client_y() as f32);
         let world = self.world_at(client);
         let Some(drag) = &mut self.drag else { return };
-        if !drag.moved && (client - drag.start_client).length() < 6.0 {
+        if drag.pointer_id != ev.pointer_id() || (!drag.moved && (client - drag.start_client).length() < 6.0) {
             return;
         }
+        let Some(mut part) = self.placed.get(drag.idx).copied() else {
+            self.drag = None;
+            return;
+        };
+        if !drag.moved && drag.touch && !drag.from_tray && scene::part_half_extents(part.kind).max_element() < 0.5 {
+            drag.offset.y += TOUCH_RELIFT;
+        }
         drag.moved = true;
-        drag.over_tray = world.y < -0.35;
         let (idx, target) = (drag.idx, world + drag.offset);
-        let mut part = self.placed[idx];
+        drag.over_tray = target.y < -0.2;
         part.pos = target;
         self.place_at(idx, part);
     }
 
-    fn on_pointer_up(&mut self, _ev: &PointerEvent) {
+    fn on_pointer_up(&mut self, ev: &PointerEvent) {
+        if self.held.is_some_and(|h| h.0 == ev.pointer_id()) {
+            self.held = None;
+        }
+        if self.drag.as_ref().is_none_or(|d| d.pointer_id != ev.pointer_id()) {
+            return;
+        }
         let Some(drag) = self.drag.take() else { return };
-        if self.phase != Phase::Build {
+        if self.phase != Phase::Build || drag.idx >= self.placed.len() {
             return;
         }
         if drag.from_tray && !drag.moved {
-            // A plain tap on the tray: drop the part somewhere sensible on the board.
+            // A plain tap on the tray: drop the part on a free spot, fanned out across the board.
             let mut part = self.placed[drag.idx];
-            part.pos = Vec2::new(BOARD_W * 0.5, BOARD_H * 0.62);
+            let n = drag.idx as f32;
+            part.pos = Vec2::new(1.5 + (n * 2.25) % 5.5, BOARD_H * 0.62 - (n * 0.75) % 2.0);
             let mut others = self.placed.clone();
             others.remove(drag.idx);
             self.placed[drag.idx] = machine::nearest_free(self.level, &others, part, 3.0).unwrap_or(part.snapped());
@@ -628,9 +679,15 @@ impl AppState {
         }
     }
 
-    fn on_pointer_cancel(&mut self) {
+    fn on_pointer_cancel(&mut self, ev: &PointerEvent) {
+        if self.held.is_some_and(|h| h.0 == ev.pointer_id()) {
+            self.held = None;
+        }
+        if self.drag.as_ref().is_none_or(|d| d.pointer_id != ev.pointer_id()) {
+            return;
+        }
         if let Some(drag) = self.drag.take() {
-            if drag.from_tray {
+            if drag.from_tray && drag.idx < self.placed.len() {
                 self.placed.remove(drag.idx);
                 self.selected = None;
                 self.rebuild();
@@ -645,9 +702,10 @@ impl AppState {
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+        if ev.ctrl_key() || ev.meta_key() || ev.alt_key() || self.drag.is_some() {
             return;
         }
+        self.demo = false;
         let building = self.phase == Phase::Build;
         let key = ev.key();
         if ev.repeat() && !matches!(key.as_str(), "q" | "e" | "Q" | "E" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") {
@@ -706,7 +764,7 @@ impl AppState {
         if matches!(self.phase, Phase::Done { .. }) {
             self.back_to_build(true);
         }
-        self.peek = !self.peek;
+        self.peek = !self.peek && !self.level.solution.is_empty();
         self.audio.play_meter_lock(1);
     }
 
@@ -801,6 +859,8 @@ impl AppState {
             self.fails += 1;
             if outcome != Outcome::Broken {
                 self.audio.play_elf_panic(0.4);
+                let s = self.level.sack;
+                self.push_popup(Vec3::new(s.0, s.1 + 1.4, DEPTH), "Still empty!".to_string(), "score-pop tone-big", 1.8);
             }
             self.phase = Phase::Done { outcome };
         }
@@ -831,7 +891,7 @@ impl AppState {
              <div class=\"result-score\">{} delivered!</div>{bell_line}{par_line}{best_line}\
              <div>{}</div></div>",
             self.level.name,
-            if last { "Tap to play again from the top" } else { "Tap for the next level" },
+            if last { "NEXT starts again from the top \u{2022} tap elsewhere to keep tinkering" } else { "NEXT for the next level \u{2022} tap elsewhere to keep tinkering" },
         ));
     }
 
@@ -870,21 +930,33 @@ impl AppState {
             }
             // Breadcrumbs behind each gift, and a rumble for whatever is rolling.
             self.trail_clock += dt;
+            let mut grew = false;
             if let Some(run) = &self.run {
-                if self.trail_clock > 0.05 && self.trail.len() < 900 {
+                if self.trail_clock > 0.06 && self.trail.len() < 900 {
                     self.trail_clock = 0.0;
+                    let before = self.trail.len();
                     for id in &run.cargo_bodies {
                         let b = &run.world.bodies[*id];
                         if b.alive && b.vel.length() > 0.3 {
                             self.trail.push(b.pos);
                         }
                     }
+                    grew = self.trail.len() > before;
                 }
                 let fastest = run.cargo_bodies.iter().map(|id| run.world.bodies[*id].vel.length()).fold(0.0, f32::max);
                 self.audio.set_roll_rumble((fastest / 8.0).min(1.0), fastest > 0.5);
             }
+            if grew {
+                self.upload_trail();
+            }
             if let Some(outcome) = finished {
                 self.finish_run(outcome, now_ms);
+            }
+        }
+        if let Some((id, action, due)) = self.held {
+            if self.phase == Phase::Build && self.time >= due {
+                self.held = Some((id, action, self.time + HOLD_REPEAT));
+                self.act(action);
             }
         }
         if let Phase::Won { .. } = self.phase {
@@ -927,13 +999,13 @@ impl AppState {
         let status = match self.phase {
             Phase::Build => {
                 if self.peek {
-                    "The ghosts show one way to do it. Tap here (or H) to hide them.".to_string()
+                    "The green ghosts show one way to do it. There are others!".to_string()
                 } else if self.drag.as_ref().is_some_and(|d| d.over_tray && d.moved) {
                     "Let go to put it back in the tray".to_string()
                 } else if let Some(part) = self.selected.and_then(|i| self.placed.get(i)) {
                     part.kind.blurb().to_string()
-                } else if stuck {
-                    format!("{} Stuck? Tap here (or H) for a peek.", level.hint)
+                } else if stuck && !level.solution.is_empty() {
+                    format!("{} Stuck? Tap ? up top for a peek.", level.hint)
                 } else {
                     level.hint.to_string()
                 }
@@ -946,16 +1018,16 @@ impl AppState {
                     _ => "Everything has stopped, and the sack is still empty.",
                 };
                 if stuck {
-                    format!("{what} Tap to rebuild, or tap here (H) for a peek.")
+                    format!("{what} Tap to rebuild, or tap ? up top for a peek.")
                 } else {
                     format!("{what} Tap to rebuild \u{2014} the dots show where it went.")
                 }
             }
             Phase::Won { stars, .. } => {
                 if stars == 3 {
-                    "Perfect delivery! Tap for the next level.".to_string()
+                    "Perfect delivery! NEXT for the next level.".to_string()
                 } else {
-                    "Delivered! Tap for the next level, or press P to come back for three stars.".to_string()
+                    "Delivered! NEXT moves on, or tap the board to tinker for three stars.".to_string()
                 }
             }
         };
@@ -1005,7 +1077,16 @@ impl AppState {
         };
         label(&mut html, Vec3::new(go.x, go.y, 0.3), caption, font * 1.15, "#fff");
 
-        if self.phase == Phase::Build && self.drag.as_ref().is_none_or(|d| !d.moved) {
+        let best = self.best_stars[self.level_idx];
+        let stars: String = (0..3).map(|i| if i < best { '\u{2605}' } else { '\u{2606}' }).collect();
+        label(
+            &mut html,
+            Vec3::new(BOARD_W * 0.5, BOARD_H + 0.02, DEPTH),
+            &format!("{} {stars} &bull; {} part{} (par {})", self.level.name, self.placed.len(), if self.placed.len() == 1 { "" } else { "s" }, self.level.par),
+            font * 0.85,
+            "#ffe9a8",
+        );
+        if self.phase == Phase::Build {
             for (action, c) in self.action_buttons() {
                 let glyph = match action {
                     Action::TurnLeft => "\u{21ba}",
@@ -1013,7 +1094,7 @@ impl AppState {
                     Action::Flip => "\u{21c4}",
                     Action::Remove => "\u{2715}",
                 };
-                label(&mut html, Vec3::new(c.x, c.y, DEPTH + 0.3), glyph, font * 1.3, "#fff");
+                label(&mut html, Vec3::new(c.x, c.y, 0.3), glyph, font * 1.5, "#fff");
             }
         }
 
@@ -1042,7 +1123,7 @@ impl AppState {
         let bottom_px = 78.0_f32.min(css_h * 0.16);
         let world_w = BOARD_W + 0.9;
         let world_top = BOARD_H + 0.3;
-        let world_bottom = TRAY_Y - TRAY_H * 0.5 - 0.1;
+        let world_bottom = ACTION_Y - BUTTON_RADIUS - 0.12;
         let world_h = world_top - world_bottom;
         let avail_w = (css_w - 12.0).max(50.0);
         let avail_h = (css_h - top_px - bottom_px).max(50.0);
@@ -1094,6 +1175,11 @@ impl AppState {
                     let part = actor.part.map(|p| m.parts[p]);
                     let flip = part.is_some_and(|p| p.flip) as usize;
                     r.draw_mesh(&self.meshes.parts[kind.index()][flip], model, tint, 0.35, glow);
+                    if locked && !kind.is_loose() {
+                        // A steel bolt marks the level's own fixtures.
+                        let bolt = model * Mat4::from_translation(Vec3::Z * (DEPTH * 0.72)) * Mat4::from_scale(Vec3::new(0.4, 0.4, 0.3));
+                        r.draw_mesh(&self.meshes.parts[Kind::Peg.index()][0], bolt, [0.55, 0.60, 0.68], 0.8, 0.0);
+                    }
                     match kind {
                         Kind::Fan => {
                             let spin = if building { t * 2.0 } else { t * 26.0 };
@@ -1197,6 +1283,10 @@ impl AppState {
         let gm = Mat4::from_translation(Vec3::new(go.x, go.y, -0.02)) * Mat4::from_scale(Vec3::new(size * idle, size * idle, press));
         r.draw_mesh(&self.meshes.button, gm, go_tint, 0.6, 0.25);
 
+        // Breadcrumbs from this run, or the last one.
+        if let Some(trail) = &self.trail_mesh {
+            r.draw_translucent(trail, Mat4::IDENTITY, [1.0, 0.72, 0.35], 1.0, if building { 0.8 } else { 0.5 });
+        }
         if building {
             // Ghosts of one known solution.
             if self.peek {
@@ -1210,10 +1300,6 @@ impl AppState {
                     }
                 }
             }
-            // Breadcrumbs from the last run.
-            if let Some(trail) = &self.trail_mesh {
-                r.draw_translucent(trail, Mat4::IDENTITY, [1.0, 0.72, 0.35], 1.0, 0.7);
-            }
             // Selection frame and its buttons.
             if let Some(part) = self.selected.and_then(|i| self.placed.get(i)) {
                 let half = scene::part_half_extents(part.kind) + Vec2::splat(0.14);
@@ -1222,15 +1308,12 @@ impl AppState {
                     * Mat4::from_translation(Vec3::Z * (DEPTH + 0.04))
                     * Mat4::from_scale(Vec3::new(half.x * 2.0, half.y * 2.0, 1.0));
                 r.draw_mesh(&self.meshes.frame, m, tinted(GOLD, pulse), 0.0, 0.9);
-                if self.drag.as_ref().is_none_or(|d| !d.moved) {
-                    for (action, c) in self.action_buttons() {
-                        let color = if action == Action::Remove { [0.80, 0.22, 0.24] } else { [0.18, 0.42, 0.74] };
-                        let bm = Mat4::from_translation(Vec3::new(c.x, c.y, DEPTH + 0.05))
-                            * Mat4::from_scale(Vec3::new(BUTTON_RADIUS * 2.0, BUTTON_RADIUS * 2.0, 0.5));
-                        r.draw_mesh(&self.meshes.button, bm, color, 0.5, 0.25);
-                        let rm = Mat4::from_translation(Vec3::new(c.x, c.y, DEPTH + 0.17)) * Mat4::from_scale(Vec3::splat(BUTTON_RADIUS));
-                        r.draw_mesh(&self.meshes.ring, rm, WHITE, 0.0, 0.8);
-                    }
+                for (action, c) in self.action_buttons() {
+                    let color = if action == Action::Remove { [0.80, 0.22, 0.24] } else { [0.18, 0.42, 0.74] };
+                    let down = self.held.is_some_and(|h| h.1 == action);
+                    let bm = Mat4::from_translation(Vec3::new(c.x, c.y, -0.02))
+                        * Mat4::from_scale(Vec3::new(BUTTON_RADIUS * 1.9, BUTTON_RADIUS * 1.9, if down { 0.4 } else { 1.0 }));
+                    r.draw_mesh(&self.meshes.button, bm, color, 0.5, 0.25);
                 }
             }
         }
@@ -1353,7 +1436,7 @@ pub fn run() -> Result<(), String> {
     bind_pointer("pointerdown", |s, ev, now| s.on_pointer_down(ev, now))?;
     bind_pointer("pointermove", |s, ev, _| s.on_pointer_move(ev))?;
     bind_pointer("pointerup", |s, ev, _| s.on_pointer_up(ev))?;
-    bind_pointer("pointercancel", |s, _, _| s.on_pointer_cancel())?;
+    bind_pointer("pointercancel", |s, ev, _| s.on_pointer_cancel(ev))?;
 
     {
         let st = Rc::clone(&state);
@@ -1407,6 +1490,21 @@ pub fn run() -> Result<(), String> {
         }
         Ok(())
     };
+    // The shared shell has one level button; add a back arrow and a hint button beside it.
+    if let Some(next) = document.get_element_by_id("btn-alley") {
+        for (id, text, title, before) in [("btn-prev", "\u{25c2}", "Previous level (P)", true), ("btn-hint", "?", "Hint: show one way to do it (H)", false)] {
+            if let Ok(el) = document.create_element("button") {
+                el.set_id(id);
+                el.set_class_name("pill-btn");
+                el.set_text_content(Some(text));
+                let _ = el.set_attribute("type", "button");
+                let _ = el.set_attribute("title", title);
+                let _ = next.insert_adjacent_element(if before { "beforebegin" } else { "afterend" }, &el);
+            }
+        }
+    }
+    bind_button("btn-prev", AppState::prev_level)?;
+    bind_button("btn-hint", AppState::toggle_peek)?;
     bind_button("btn-alley", AppState::next_level)?;
     bind_button("btn-reset", AppState::clear_board)?;
     bind_button("btn-mute", AppState::toggle_mute)?;

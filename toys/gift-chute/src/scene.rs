@@ -149,7 +149,9 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
         Kind::JackBox => {
             mb.add_box(at(0.0, -0.02, z), Vec3::new(0.6, 0.56, DEPTH), [0.20, 0.36, 0.78]);
             mb.add_box(at(0.0, 0.27, z), Vec3::new(0.64, 0.06, DEPTH + 0.04), GOLD);
-            slab(&mut mb, at(0.0, -0.03, DEPTH + 0.01), Vec3::new(0.24, 0.24, 0.02), FRAC_PI_4, GOLD);
+            slab(&mut mb, at(0.0, -0.1, DEPTH + 0.01), Vec3::new(0.2, 0.2, 0.02), FRAC_PI_4, GOLD);
+            // An arrow on the face shows which way it punches.
+            mb.push_triangle(at(-0.13, 0.08, DEPTH + 0.025), at(0.13, 0.08, DEPTH + 0.025), at(0.0, 0.24, DEPTH + 0.025), CANDY_WHITE);
             // The crank.
             mb.add_box(at(0.0, -0.33, z), Vec3::new(0.3, 0.05, 0.1), STEEL);
         }
@@ -246,18 +248,6 @@ pub fn build_bell() -> MeshData {
     mb.build()
 }
 
-/// A flat ring of radius 1 in the x/y plane.
-pub fn build_ring(thickness: f32) -> MeshData {
-    let mut mb = MeshBuilder::new();
-    const N: usize = 28;
-    for i in 0..N {
-        let (a0, a1) = (i as f32 * TAU / N as f32, (i + 1) as f32 * TAU / N as f32);
-        let p = |a: f32, r: f32| at(a.cos() * r, a.sin() * r, 0.0);
-        mb.push_quad(p(a0, 1.0 - thickness), p(a1, 1.0 - thickness), p(a1, 1.0), p(a0, 1.0), WHITE);
-    }
-    mb.build()
-}
-
 /// A flat rectangular frame one unit across, centred on the origin.
 pub fn build_frame(thickness: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
@@ -287,7 +277,7 @@ pub fn build_trail(points: &[Vec2]) -> MeshData {
     let mut mb = MeshBuilder::new();
     let z = DEPTH + 0.05;
     for p in points {
-        let r = 0.04;
+        let r = 0.06;
         let c = at(p.x, p.y, z);
         mb.push_quad(c + at(-r, 0.0, 0.0), c + at(0.0, -r, 0.0), c + at(r, 0.0, 0.0), c + at(0.0, r, 0.0), WHITE);
     }

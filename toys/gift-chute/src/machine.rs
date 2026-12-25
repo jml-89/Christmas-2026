@@ -658,3 +658,216 @@ pub fn nearest_free(level: &Level, placed: &[Part], part: Part, radius: f32) -> 
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bare board with one piece of cargo, for trying parts out.
+    fn level(cargo: &'static [(CargoKind, f32, f32)], fixed: &'static [Part]) -> Level {
+        Level {
+            name: "Test",
+            hint: "",
+            walls: &[],
+            fixed,
+            cargo,
+            sack: (7.0, 0.0),
+            bells: &[],
+            tray: &[],
+            par: 9,
+            solution: &[],
+        }
+    }
+
+    fn run(m: &mut Machine, seconds: f32) {
+        for _ in 0..(seconds / STEP_DT) as usize {
+            m.step();
+        }
+    }
+
+    fn cargo(m: &Machine) -> &Body {
+        &m.world.bodies[m.cargo_bodies[0]]
+    }
+
+    #[test]
+    fn a_tilted_plank_rolls_the_present_downhill() {
+        let l = level(&[(CargoKind::Present, 2.0, 5.0)], &[]);
+        let mut m = Machine::new(&l, &[Part::new(Kind::Plank, 2.0, 4.0).rot(-2)]);
+        run(&mut m, 1.5);
+        assert!(cargo(&m).pos.x > 3.5, "only got to {}", cargo(&m).pos.x);
+    }
+
+    #[test]
+    fn a_trampoline_returns_most_of_a_drop_and_a_plank_does_not() {
+        let l = level(&[(CargoKind::Present, 2.0, 5.0)], &[]);
+        let peak_after_bounce = |part: Part| {
+            let mut m = Machine::new(&l, &[part]);
+            let mut bounced = false;
+            let mut peak: f32 = 0.0;
+            for _ in 0..(2.5 / STEP_DT) as usize {
+                m.step();
+                bounced |= cargo(&m).vel.y > 0.5;
+                if bounced {
+                    peak = peak.max(cargo(&m).pos.y);
+                }
+            }
+            peak
+        };
+        let tramp = peak_after_bounce(Part::new(Kind::Trampoline, 2.0, 1.0));
+        let plank = peak_after_bounce(Part::new(Kind::Plank, 2.0, 1.0));
+        assert!(tramp > 3.6 && tramp < 5.0, "trampoline peak {tramp}");
+        assert!(plank < 1.8, "plank peak {plank}");
+    }
+
+    #[test]
+    fn a_conveyor_carries_a_parcel_and_flipping_reverses_it() {
+        let l = level(&[(CargoKind::Parcel, 3.0, 3.5)], &[]);
+        for (flip, dir) in [(false, 1.0), (true, -1.0)] {
+            let mut part = Part::new(Kind::Conveyor, 3.0, 3.0);
+            part.flip = flip;
+            let mut m = Machine::new(&l, &[part]);
+            run(&mut m, 0.4);
+            assert!(cargo(&m).vel.x * dir > 1.5, "flip {flip}: speed {}", cargo(&m).vel.x);
+        }
+    }
+
+    #[test]
+    fn a_fan_blows_a_present_along_a_shelf_but_not_from_behind() {
+        let l = level(&[(CargoKind::Present, 2.0, 3.35)], &[]);
+        let shelf = Part::new(Kind::Plank, 2.5, 3.0);
+        let mut ahead = Machine::new(&l, &[shelf, Part::new(Kind::Plank, 4.5, 3.0), Part::new(Kind::Fan, 0.75, 3.5)]);
+        run(&mut ahead, 1.0);
+        assert!(cargo(&ahead).pos.x > 3.0, "blown to {}", cargo(&ahead).pos.x);
+        let mut behind = Machine::new(&l, &[shelf, Part::new(Kind::Fan, 3.25, 3.5)]);
+        run(&mut behind, 1.0);
+        assert!((cargo(&behind).pos.x - 2.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_jack_in_the_box_punches_along_its_lid() {
+        let l = level(&[(CargoKind::Present, 2.0, 3.0)], &[]);
+        let mut up = Machine::new(&l, &[Part::new(Kind::JackBox, 2.0, 1.0)]);
+        let mut fired = false;
+        let mut peak: f32 = 0.0;
+        for _ in 0..(2.0 / STEP_DT) as usize {
+            up.step();
+            fired |= up.events.iter().any(|e| matches!(e, Event::Jack { .. }));
+            peak = peak.max(cargo(&up).pos.y);
+        }
+        assert!(fired);
+        // 9.5 units a second straight up is about 4.5 units of height.
+        assert!(peak > 5.0 && peak < 6.5, "peak {peak}");
+
+        let mut tilted = Machine::new(&l, &[Part::new(Kind::JackBox, 2.0, 1.0).rot(-2)]);
+        run(&mut tilted, 1.2);
+        assert!(cargo(&tilted).pos.x > 4.0, "tilted box sent it to {}", cargo(&tilted).pos.x);
+    }
+
+    #[test]
+    fn a_seesaw_holds_its_rider_then_flings_it_when_a_snowball_lands() {
+        let l = level(&[(CargoKind::Present, 3.75, 0.6)], &[]);
+        let seesaw = Part::new(Kind::Seesaw, 3.0, 0.5);
+        let mut idle = Machine::new(&l, &[seesaw]);
+        assert!(!idle.conflicts().iter().any(|c| *c));
+        run(&mut idle, 2.0);
+        assert!(cargo(&idle).pos.y < 0.6 && (cargo(&idle).pos.x - 3.8).abs() < 0.4, "rider wandered to {:?}", cargo(&idle).pos);
+
+        let mut m = Machine::new(&l, &[seesaw, Part::new(Kind::Snowball, 2.0, 6.0)]);
+        let mut peak: f32 = 0.0;
+        for _ in 0..(3.0 / STEP_DT) as usize {
+            m.step();
+            peak = peak.max(cargo(&m).pos.y);
+        }
+        assert!(peak > 1.8, "flung only to {peak}");
+    }
+
+    #[test]
+    fn balloons_rise_and_everything_else_falls() {
+        let l = level(&[(CargoKind::Present, 6.0, 5.0)], &[]);
+        let parts = [
+            Part::new(Kind::Balloon, 1.0, 3.0),
+            Part::new(Kind::Snowball, 2.0, 3.0),
+            Part::new(Kind::Crate, 3.0, 3.0),
+            Part::new(Kind::Nutcracker, 4.0, 3.0),
+        ];
+        let mut m = Machine::new(&l, &parts);
+        run(&mut m, 3.0);
+        let y = |kind| {
+            let a = m.actors.iter().find(|a| a.role == Role::Part(kind)).unwrap();
+            m.world.bodies[a.body].pos.y
+        };
+        assert!(y(Kind::Balloon) > 8.0);
+        assert!(y(Kind::Snowball) < 0.4 && y(Kind::Crate) < 0.4 && y(Kind::Nutcracker) < 0.6);
+    }
+
+    #[test]
+    fn a_bauble_shatters_on_a_hard_landing_but_not_a_soft_one() {
+        let l = level(&[(CargoKind::Bauble, 2.0, 6.0)], &[]);
+        let mut hard = Machine::new(&l, &[]);
+        assert_eq!(hard.run_to_end(), Outcome::Broken);
+        let mut soft = Machine::new(&l, &[Part::new(Kind::Trampoline, 2.0, 1.0)]);
+        run(&mut soft, 3.0);
+        assert_ne!(soft.outcome, Some(Outcome::Broken));
+        // A gentle drop is fine too.
+        let low = level(&[(CargoKind::Bauble, 2.0, 1.0)], &[]);
+        assert_eq!(Machine::new(&low, &[]).run_to_end(), Outcome::Settled);
+    }
+
+    #[test]
+    fn dropping_cargo_into_the_sack_wins_and_bells_ring_for_anything_moving() {
+        static BELL: Level = Level {
+            name: "Bell",
+            hint: "",
+            walls: &[],
+            fixed: &[],
+            cargo: &[(CargoKind::Present, 7.0, 4.0)],
+            sack: (7.0, 0.0),
+            bells: &[(2.0, 2.0), (5.0, 8.5)],
+            tray: &[],
+            par: 1,
+            solution: &[],
+        };
+        let mut m = Machine::new(&BELL, &[Part::new(Kind::Snowball, 2.0, 5.0)]);
+        assert_eq!(m.run_to_end(), Outcome::Won);
+        assert_eq!(m.rung, vec![true, false]);
+        assert_eq!(stars(&BELL, &m), 2);
+        assert!(m.time < 3.0);
+    }
+
+    #[test]
+    fn overlaps_are_flagged_and_nearest_free_slides_clear_of_them() {
+        let l = level(&[(CargoKind::Present, 2.0, 5.0)], &[]);
+        let on_cargo = Part::new(Kind::Plank, 2.0, 5.0);
+        assert!(Machine::new(&l, &[on_cargo]).conflicts()[0]);
+        let crossed = [Part::new(Kind::Plank, 5.0, 3.0), Part::new(Kind::Plank, 5.0, 3.0).rot(6)];
+        assert_eq!(Machine::new(&l, &crossed).conflicts(), vec![true, true]);
+        let apart = [Part::new(Kind::Plank, 5.0, 3.0), Part::new(Kind::Plank, 5.0, 3.25)];
+        assert_eq!(Machine::new(&l, &apart).conflicts(), vec![false, false]);
+
+        let moved = nearest_free(&l, &[], on_cargo, 0.75).expect("room nearby");
+        assert!(moved.pos != on_cargo.pos && (moved.pos - on_cargo.pos).length() <= 0.76);
+        assert!(!Machine::new(&l, &[moved]).conflicts()[0]);
+        // Parts are kept on the board.
+        let off = Part::new(Kind::Peg, -3.0, 20.0).snapped();
+        assert!(off.pos.x >= SNAP && off.pos.y <= BOARD_H - SNAP);
+    }
+
+    #[test]
+    fn the_same_layout_always_plays_out_the_same() {
+        let l = level(&[(CargoKind::Parcel, 2.0, 8.0)], &[]);
+        let parts = [
+            Part::new(Kind::Plank, 2.0, 5.0).rot(-2),
+            Part::new(Kind::Seesaw, 5.0, 0.5),
+            Part::new(Kind::Snowball, 4.2, 7.0),
+            Part::new(Kind::Nutcracker, 6.5, 0.5),
+            Part::new(Kind::Balloon, 7.0, 3.0),
+            Part::new(Kind::Fan, 0.5, 1.0),
+        ];
+        let play = || {
+            let mut m = Machine::new(&l, &parts);
+            run(&mut m, 6.0);
+            m.world.bodies.iter().map(|b| (b.pos.x.to_bits(), b.pos.y.to_bits(), b.rot.s.to_bits())).collect::<Vec<_>>()
+        };
+        assert_eq!(play(), play());
+    }
+}
