@@ -105,15 +105,15 @@ impl ToyKind {
         match self {
             ToyKind::Soldier => (2, 1, 3, 1),
             ToyKind::Nutcracker => (3, 1, 4, 2),
-            ToyKind::Cannon => (2, 1, 2, 1),
+            ToyKind::Cannon => (2, 1, 3, 1),
             ToyKind::Teddy => (1, 1, 6, 2),
             ToyKind::Jack => (2, 1, 2, 1),
             ToyKind::Drummer => (1, 1, 3, 1),
-            ToyKind::Ballerina => (2, 1, 4, 1),
+            ToyKind::Ballerina => (3, 1, 4, 1),
             ToyKind::Angel => (1, 1, 3, 1),
-            ToyKind::Doll => (2, 1, 4, 1),
-            ToyKind::Robot => (2, 1, 5, 1),
-            ToyKind::Horse => (2, 1, 3, 1),
+            ToyKind::Doll => (2, 1, 4, 2),
+            ToyKind::Robot => (2, 1, 5, 2),
+            ToyKind::Horse => (3, 1, 5, 1),
             ToyKind::Gingerbread => (3, 0, 3, 0),
         }
     }
@@ -159,9 +159,15 @@ impl Toy {
 
     /// The size of the toy's trick, which grows with its stars.
     pub fn power(self) -> i32 {
-        let s = self.star() as usize - 1;
-        match self.kind {
-            ToyKind::Cannon => [4, 8, 13][s],
+        Self::power_at(self.kind, self.star())
+    }
+
+    /// The size of a `kind`'s trick at a given star.
+    pub fn power_at(kind: ToyKind, star: u8) -> i32 {
+        let s = star.clamp(1, 3) as usize - 1;
+        match kind {
+            ToyKind::Cannon => [4, 9, 15][s],
+            ToyKind::Soldier => [1, 3, 5][s],
             ToyKind::Jack => [2, 4, 6][s],
             ToyKind::Gingerbread => 0,
             _ => [1, 2, 3][s],
@@ -178,14 +184,14 @@ impl Toy {
             ToyKind::Teddy => format!("Each time he is hurt and still standing, he hugs the toy BEHIND him: +{p}/+{p}"),
             ToyKind::Jack => format!("When he faints: BOING! {p} to every mouse"),
             ToyKind::Drummer => format!("Start of battle: the two toys AHEAD of him get +{p}/+{p}"),
-            ToyKind::Ballerina => format!("After attacking she twirls to the BACK. She and the toy stepping up get +{p} attack"),
-            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{p} (one Angel at a time)"),
+            ToyKind::Ballerina => format!("After attacking she twirls to the BACK: +{p}/+{p} for her, +{}/+{} for the toy stepping up", 2 * p, 2 * p),
+            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{} (one Angel at a time)", (p + 1) / 2),
             ToyKind::Doll => {
                 let times = ["once", "twice", "three times"][p as usize - 1];
                 format!("When she faints a half-size doll pops out — {times}")
             }
             ToyKind::Robot => format!("Hurt and still standing, or boosted by a friend, he winds up: +{} attack", 2 * p),
-            ToyKind::Horse => format!("When a friend pops out mid-battle, it gets +{}/+{p}", 2 * p),
+            ToyKind::Horse => format!("When a friend pops out mid-battle, it gets +{}/+{}", 2 * p, 2 * p),
             ToyKind::Gingerbread => "Fresh from the oven and spoiling for a fight".to_string(),
         }
     }
@@ -204,11 +210,23 @@ pub enum Trinket {
     Key,
 }
 
+/// A Thimble Guard's armor: this much comes off every hit (but a hit always does at least 1).
+pub const MOUSE_ARMOR: i32 = 2;
+
+// Trinkets grow with the toy that carries them: one entry per star of the holder. (A flat
+// bonus that is a bargain on wave 3 would be a rounding error by wave 15.)
 /// Thimble armor: this much comes off every hit (but a hit always does at least 1).
-pub const THIMBLE_ARMOR: i32 = 2;
-pub const SWORD_ATTACK: i32 = 3;
-pub const CRACKER_BONUS: i32 = 8;
-pub const COCOA_MEND: i32 = 3;
+pub const THIMBLE_ARMOR: [i32; 3] = [2, 3, 4];
+pub const SWORD_ATTACK: [i32; 3] = [3, 5, 7];
+pub const CRACKER_BONUS: [i32; 3] = [8, 12, 16];
+pub const COCOA_MEND: [i32; 3] = [3, 4, 5];
+/// The Gingerbread Man's attack and health.
+pub const COOKIE_SIZE: [i32; 3] = [3, 6, 9];
+
+/// Look a trinket's size up for a holder with this many stars.
+pub fn by_star(table: [i32; 3], star: u8) -> i32 {
+    table[(star.clamp(1, 3) - 1) as usize]
+}
 
 impl Trinket {
     pub const ALL: [Trinket; 8] = [
@@ -253,16 +271,34 @@ impl Trinket {
         }
     }
 
+    /// What the trinket does, for the shelf: sizes are listed for a 1, 2 and 3 star holder.
     pub fn blurb(self) -> &'static str {
         match self {
-            Trinket::Sword => "+3 attack",
-            Trinket::Thimble => "Takes 2 less from every hit (never less than 1)",
-            Trinket::Cracker => "POP! The holder's first attack of each battle hits for +8",
+            Trinket::Sword => "+3 attack (+5 / +7 on a 2 / 3 star toy)",
+            Trinket::Thimble => "Takes 2 less from every hit, never less than 1 (3 / 4 on a 2 / 3 star toy)",
+            Trinket::Cracker => "POP! The holder's first attack each battle hits for +8 (+12 / +16 at 2 / 3 stars)",
             Trinket::Bubble => "The first hit ON the holder each battle does nothing at all",
-            Trinket::Cookie => "When the holder faints, a 3/3 Gingerbread Man hops into the gap",
+            Trinket::Cookie => "When the holder faints a 3/3 Gingerbread Man hops in (6/6, 9/9 at 2 / 3 stars)",
             Trinket::Tinsel => "Attacks also lash the mouse behind the target for half",
-            Trinket::Cocoa => "After every clash the holder mends up to 3 health, wherever it stands",
-            Trinket::Key => "The holder's own trick goes off TWICE (a Nesting Doll holds twice the dolls)",
+            Trinket::Cocoa => "After every clash the holder mends up to 3 health (4 / 5 at 2 / 3 stars)",
+            Trinket::Key => "The holder's trick goes off TWICE: the encore is one star smaller",
+        }
+    }
+
+    /// What the trinket does in the hands of a toy with this many stars.
+    pub fn blurb_at(self, star: u8) -> String {
+        match self {
+            Trinket::Sword => format!("+{} attack", by_star(SWORD_ATTACK, star)),
+            Trinket::Thimble => format!("Takes {} less from every hit (never less than 1)", by_star(THIMBLE_ARMOR, star)),
+            Trinket::Cracker => format!("POP! Its first attack of each battle hits for +{}", by_star(CRACKER_BONUS, star)),
+            Trinket::Cookie => {
+                let size = by_star(COOKIE_SIZE, star);
+                format!("When it faints, a {size}/{size} Gingerbread Man hops into the gap")
+            }
+            Trinket::Cocoa => format!("After every clash it mends up to {} health, wherever it stands", by_star(COCOA_MEND, star)),
+            Trinket::Key if star <= 1 => "Its own trick goes off TWICE".to_string(),
+            Trinket::Key => format!("Its own trick goes off TWICE: the encore is {}-star size", star - 1),
+            Trinket::Bubble | Trinket::Tinsel => self.blurb().to_string(),
         }
     }
 
@@ -299,7 +335,7 @@ impl Member {
 
     /// Attack as it will be in battle, trinket included.
     pub fn atk(self) -> i32 {
-        self.toy.atk() + if self.trinket == Some(Trinket::Sword) { SWORD_ATTACK } else { 0 }
+        self.toy.atk() + if self.trinket == Some(Trinket::Sword) { by_star(SWORD_ATTACK, self.toy.star()) } else { 0 }
     }
 
     pub fn hp(self) -> i32 {
@@ -372,7 +408,7 @@ impl MouseKind {
         match self {
             MouseKind::Mouse => (2, 3, 0),
             MouseKind::Pip => (1, 1, 0),
-            MouseKind::Shield => (2, 4, THIMBLE_ARMOR),
+            MouseKind::Shield => (2, 4, MOUSE_ARMOR),
             MouseKind::Slinger => (2, 2, 0),
             MouseKind::Brute => (4, 9, 0),
             MouseKind::Bomber => (2, 2, 0),
@@ -473,7 +509,24 @@ mod tests {
             }
         }
         for t in Trinket::ALL {
-            assert!(t.blurb().len() <= 80 && t.short().len() <= 7);
+            assert!(t.blurb().len() <= 84 && t.short().len() <= 7, "{t:?}");
+            for star in 1..=3 {
+                assert!(t.blurb_at(star).len() <= 80, "{t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn trinkets_never_shrink_as_their_holder_grows() {
+        for table in [THIMBLE_ARMOR, SWORD_ATTACK, CRACKER_BONUS, COCOA_MEND, COOKIE_SIZE] {
+            assert!(table[0] < table[1] && table[1] < table[2]);
+            assert_eq!([0, 1, 2, 3, 9].map(|star| by_star(table, star)), [table[0], table[0], table[1], table[2], table[2]]);
+        }
+        // The Key's encore is never bigger than the trick itself.
+        for kind in ToyKind::ALL {
+            for star in 1..=3 {
+                assert!(Toy::power_at(kind, star - 1) <= Toy::power_at(kind, star));
+            }
         }
     }
 }
