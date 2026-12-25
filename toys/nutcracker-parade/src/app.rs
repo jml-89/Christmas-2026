@@ -15,7 +15,7 @@ use crate::battle::{Battle, BattleEvent, Side, Style, UnitKind};
 use crate::run::{
     AFTERMATH_GUARD, GIFTS, MARCH_TIME, Phase, Pick, Run, RunEvent, SHELF, START_HEARTS, SlotAction, WaveReport, wave_title,
 };
-use crate::scene::{self, SHELF_Y, SHELF_Z, mouse_x, shelf_x, toy_x};
+use crate::scene::{self, CHEST_X, FIRE_X, SHELF_Y, SHELF_Z, mouse_x, shelf_x, toy_x};
 use crate::units::{LINE_CAP, MAX_COPIES, Member, Mouse, MouseKind, Toy, ToyKind, Trinket};
 
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
@@ -26,16 +26,17 @@ const CONFETTI: [[f32; 3]; 5] = [
     [0.42, 0.86, 1.0],
     [1.0, 0.98, 0.92],
 ];
-const GOLD_SPARKS: [[f32; 3]; 2] = [[1.0, 0.84, 0.3], [1.0, 0.96, 0.7]];
-const HEAL_SPARKS: [[f32; 3]; 2] = [[0.4, 1.0, 0.6], [0.8, 1.0, 0.85]];
-const FLUFF: [[f32; 3]; 2] = [[0.7, 0.68, 0.72], [0.9, 0.88, 0.9]];
-const SMOKE: [[f32; 3]; 2] = [[0.35, 0.33, 0.36], [0.6, 0.58, 0.6]];
+const GOLD_SPARKS: [[f32; 3]; 2] = [[1.0, 0.84, 0.30], [1.0, 0.96, 0.72]];
+const HEAL_SPARKS: [[f32; 3]; 2] = [[0.38, 1.0, 0.60], [0.80, 1.0, 0.88]];
+const FLUFF: [[f32; 3]; 2] = [[0.72, 0.70, 0.75], [0.92, 0.90, 0.94]];
+const SMOKE: [[f32; 3]; 2] = [[0.38, 0.36, 0.40], [0.65, 0.62, 0.66]];
+const EMBER_SPARKS: [[f32; 3]; 2] = [[1.0, 0.56, 0.14], [1.0, 0.86, 0.34]];
 const FLOOR_Y: f32 = 0.03;
-const FOV_WIDE: f32 = 0.77;
+const FOV_WIDE: f32 = 0.74;
 /// Tall screens look down the parade through a longer lens, so the far mice stay readable.
-const FOV_TALL: f32 = 0.5;
+const FOV_TALL: f32 = 0.50;
 /// How far back the mice loiter while the player is still planning.
-const AT_EASE: f32 = 1.3;
+const AT_EASE: f32 = 1.25;
 const BEST_SCORE_KEY: &str = "nutcracker-parade.best-score";
 const BEST_WAVE_KEY: &str = "nutcracker-parade.best-wave";
 
@@ -48,6 +49,47 @@ struct Spark {
     max_ttl: f32,
     gravity: f32,
     spin_phase: f32,
+}
+
+/// Expanding translucent floor shockwave ring on heavy blows, booms, clinks, and merges.
+struct Shockwave {
+    pos: Vec3,
+    color: [f32; 3],
+    age: f32,
+    dur: f32,
+    r0: f32,
+    r1: f32,
+}
+
+/// Luminous curved blade/whip crescent flash on melee attacks, lashes, and Mouse King sweeps.
+struct SlashFx {
+    pos: Vec3,
+    color: [f32; 3],
+    dir: f32,
+    scale: f32,
+    age: f32,
+    dur: f32,
+    tilt: f32,
+}
+
+/// Glowing parabolic magic orb flying from a trickster to the unit it buffs or mends.
+struct BeamFx {
+    from: Vec3,
+    to: Vec3,
+    color: [f32; 3],
+    age: f32,
+    dur: f32,
+    arc: f32,
+}
+
+/// Ambient floating dust motes and warm hearth embers drifting softly across the parlor.
+struct Mote {
+    pos: Vec3,
+    vel: Vec3,
+    color: [f32; 3],
+    scale: f32,
+    phase: f32,
+    ember: bool,
 }
 
 struct Popup {
@@ -64,8 +106,9 @@ struct Viz {
     side: Side,
     kind: UnitKind,
     x: f32,
-    /// Seconds since it last swung / did its trick / twirled (large = idle).
+    /// Seconds since it last swung / recoiled / did its trick / twirled (large = idle).
     lunge: f32,
+    recoil: f32,
     trick: f32,
     twirl: f32,
     flash: f32,
@@ -96,7 +139,7 @@ struct Shot {
     kind: ShotKind,
 }
 
-/// Something on screen that answers a tap.
+/// Something on screen that answers a hover or tap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Shelf(usize),
@@ -113,15 +156,18 @@ struct Hotspot {
 
 struct Meshes {
     room: GpuMesh,
+    window_panes: GpuMesh,
     toys: Vec<GpuMesh>,
     mice: Vec<GpuMesh>,
+    trinkets: Vec<GpuMesh>,
     halo: GpuMesh,
-    gift: GpuMesh,
-    ribbon: GpuMesh,
     ring: GpuMesh,
+    shock_ring: GpuMesh,
     disc: GpuMesh,
     arrow: GpuMesh,
     bulb: GpuMesh,
+    flame: GpuMesh,
+    slash: GpuMesh,
     ball: GpuMesh,
     cheese: GpuMesh,
     spark: GpuMesh,
@@ -176,7 +222,7 @@ struct Pose {
 
 impl Pose {
     fn at(pos: Vec3) -> Self {
-        Self { pos, yaw: 0.0, scale: 1.0, lean: 0.0, squash: 1.0, tint: WHITE, emissive: 0.08 }
+        Self { pos, yaw: 0.0, scale: 1.0, lean: 0.0, squash: 1.0, tint: WHITE, emissive: 0.06 }
     }
 }
 
@@ -188,6 +234,7 @@ struct AppState {
     audio: SynthAudio,
     meshes: Meshes,
     tree_bulbs: Vec<(Vec3, usize)>,
+    flame_spots: Vec<(Vec3, f32, bool)>,
 
     run: Run,
     runs: u64,
@@ -198,6 +245,8 @@ struct AppState {
     last_tap_ms: f64,
     last_time_ms: Option<f64>,
     time: f32,
+    /// Micro hit-stop freeze timer for juicy heavy impacts.
+    hitstop: f32,
     /// `?demo` in the URL lets the autopilot play: handy for previews.
     demo: bool,
     /// Started from `?wave=N`: a bot built this line, so nothing counts toward the saved bests.
@@ -206,6 +255,9 @@ struct AppState {
     demo_rng: Rng,
     /// A mouse the player tapped to read about.
     inspect: Option<usize>,
+    /// Whatever figure the pointer is currently hovering over.
+    hovered: Option<Target>,
+    cursor_pointer: bool,
     /// What phase the big button last saw, and when it changed: a double tap must not skip one.
     seen_phase: std::mem::Discriminant<Phase>,
     phase_since_ms: f64,
@@ -225,9 +277,17 @@ struct AppState {
     ghosts: Vec<Ghost>,
     shots: Vec<Shot>,
     sparks: Vec<Spark>,
+    shockwaves: Vec<Shockwave>,
+    slashes: Vec<SlashFx>,
+    beams: Vec<BeamFx>,
+    motes: Vec<Mote>,
     popups: Vec<Popup>,
     hotspots: Vec<Hotspot>,
     fx_rng: Rng,
+    /// Source unit of the most recent battle trick (so buff beams arc from trickster to target).
+    last_trick_unit: Option<u32>,
+    /// Live callout ticker for the battle header banner: (actor_name, trick_name, is_toy, ttl).
+    callout: Option<(String, &'static str, bool, f32)>,
     /// A little bounce for each line slot when something lands on it.
     slot_pop: [f32; LINE_CAP],
     ease: f32,
@@ -249,6 +309,19 @@ fn bump(u: f32) -> f32 {
     if (0.0..1.0).contains(&u) { (u * PI).sin() } else { 0.0 }
 }
 
+/// Anticipation pull-back (negative) followed by explosive forward snap (positive).
+fn lunge_curve(u: f32) -> f32 {
+    if !(0.0..1.0).contains(&u) {
+        return 0.0;
+    }
+    if u < 0.22 {
+        -0.28 * (u / 0.22 * PI).sin()
+    } else {
+        let f = (u - 0.22) / 0.78;
+        (f * PI).sin().powf(0.75)
+    }
+}
+
 fn lerp(a: f32, b: f32, u: f32) -> f32 {
     a + (b - a) * u
 }
@@ -261,15 +334,20 @@ fn stars(n: u8) -> String {
     "★".repeat(n as usize)
 }
 
+fn rgb_hex(c: [f32; 3]) -> String {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", ch(c[0]), ch(c[1]), ch(c[2]))
+}
+
 fn toy_label(toy: Toy) -> String {
     if toy.copies >= MAX_COPIES {
-        format!("{} ★★★ MAX", toy.kind.name())
+        format!("{} <span class=\"parade-stars\">★★★</span> <span class=\"parade-gilded\">MAX</span>", toy.kind.name())
     } else {
-        format!("{} {}", toy.kind.name(), stars(toy.star()))
+        format!("{} <span class=\"parade-stars\">{}</span>", toy.kind.name(), stars(toy.star()))
     }
 }
 
-/// A name short enough to sit under a figure.
+/// A name short enough to sit cleanly in a ground/shelf nameplate.
 fn short_name(kind: ToyKind) -> &'static str {
     match kind {
         ToyKind::Soldier => "Soldier",
@@ -283,12 +361,65 @@ fn short_name(kind: ToyKind) -> &'static str {
         ToyKind::Doll => "Doll",
         ToyKind::Robot => "Robot",
         ToyKind::Horse => "Horse",
-        ToyKind::Gingerbread => "Gingerbread",
+        ToyKind::Gingerbread => "Cookie",
     }
 }
 
-fn stats(atk: i32, hp: i32) -> String {
-    format!("⚔{atk} ♥{hp}")
+fn short_mouse(kind: MouseKind) -> &'static str {
+    match kind {
+        MouseKind::Mouse => "Trooper",
+        MouseKind::Pip => "Pip",
+        MouseKind::Shield => "Guard",
+        MouseKind::Slinger => "Slinger",
+        MouseKind::Brute => "Rat",
+        MouseKind::Bomber => "Bomber",
+        MouseKind::King => "King",
+    }
+}
+
+fn stats_inline(atk: i32, hp: i32) -> String {
+    format!("<span class=\"pt-atk\">⚔{atk}</span><span class=\"pt-hp\">♥{hp}</span>")
+}
+
+/// Structured split stat-pill HTML with optional HP bar, stars, trinket badge, or sub-label.
+fn unit_badge_html(
+    atk: i32,
+    hp: i32,
+    hp_max: Option<i32>,
+    atk_buffed: bool,
+    hp_buffed: bool,
+    star: u8,
+    trinket: Option<Trinket>,
+    sub: &str,
+) -> String {
+    let atk_cls = if atk_buffed { "pt-atk is-buffed" } else { "pt-atk" };
+    let hp_cls = if hp_max.is_some_and(|m| m > 0 && hp * 3 <= m) {
+        "pt-hp is-low"
+    } else if hp_buffed {
+        "pt-hp is-buffed"
+    } else {
+        "pt-hp"
+    };
+    let mut out = format!("<div class=\"pt-row\"><span class=\"{atk_cls}\">⚔{atk}</span><span class=\"{hp_cls}\">♥{hp}</span></div>");
+    if let Some(max_hp) = hp_max {
+        let pct = if max_hp > 0 { ((hp.max(0) as f32 / max_hp as f32) * 100.0).clamp(0.0, 100.0) } else { 0.0 };
+        let fill_cls = if pct <= 35.0 { " is-low" } else if hp_buffed { " is-buffed" } else { "" };
+        out.push_str(&format!("<div class=\"pt-bar\"><i class=\"{fill_cls}\" style=\"width:{pct:.0}%\"></i></div>"));
+    }
+    let has_stars = star >= 2;
+    if has_stars || trinket.is_some() || !sub.is_empty() {
+        out.push_str("<div class=\"pt-sub\">");
+        if has_stars {
+            out.push_str(&format!("<span class=\"pt-stars\">{}</span>", stars(star)));
+        }
+        if let Some(t) = trinket {
+            out.push_str(&format!("<span class=\"pt-trinket\" style=\"--tc:{}\">{}</span>", rgb_hex(t.color()), t.short()));
+        } else if !sub.is_empty() {
+            out.push_str(&format!("<span class=\"pt-note\">{sub}</span>"));
+        }
+        out.push_str("</div>");
+    }
+    out
 }
 
 fn unit_height(kind: UnitKind) -> f32 {
@@ -326,9 +457,36 @@ fn url_number(url: &str, key: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// World position of a trinket's place on the shelf (the three sit in the middle).
+/// World position of a trinket's place on the shelf (spread cleanly across slots 0, 2, 4).
 fn gift_x(slot: usize) -> f32 {
-    shelf_x(slot + (SHELF - GIFTS) / 2)
+    shelf_x((slot * 2).min(SHELF - 1))
+}
+
+fn init_motes(rng: &mut Rng) -> Vec<Mote> {
+    let mut motes = Vec::with_capacity(28);
+    // 14 warm hearth embers rising near the fireplace
+    for _ in 0..14 {
+        motes.push(Mote {
+            pos: Vec3::new(FIRE_X + rng.range_f32(-0.65, 0.65), rng.range_f32(0.3, 2.2), scene::WALL_Z + rng.range_f32(0.5, 1.1)),
+            vel: Vec3::new(rng.range_f32(-0.12, 0.12), rng.range_f32(0.35, 0.85), rng.range_f32(0.05, 0.25)),
+            color: if rng.next_f32() < 0.5 { EMBER_SPARKS[0] } else { EMBER_SPARKS[1] },
+            scale: rng.range_f32(0.28, 0.52),
+            phase: rng.range_f32(0.0, TAU),
+            ember: true,
+        });
+    }
+    // 14 soft golden holiday dust motes drifting across the parlor
+    for _ in 0..14 {
+        motes.push(Mote {
+            pos: Vec3::new(rng.range_f32(-7.0, 8.0), rng.range_f32(0.4, 4.4), rng.range_f32(-3.2, 1.8)),
+            vel: Vec3::new(rng.range_f32(-0.08, 0.08), rng.range_f32(0.06, 0.18), rng.range_f32(-0.04, 0.04)),
+            color: [1.0, 0.90, 0.62],
+            scale: rng.range_f32(0.22, 0.42),
+            phase: rng.range_f32(0.0, TAU),
+            ember: false,
+        });
+    }
+    motes
 }
 
 impl AppState {
@@ -390,17 +548,24 @@ impl AppState {
         for kind in MouseKind::ALL {
             mice.push(up(scene::build_mouse_kind(kind))?);
         }
+        let mut trinkets = Vec::new();
+        for t in Trinket::ALL {
+            trinkets.push(up(scene::build_trinket(t))?);
+        }
         let meshes = Meshes {
             room: up(scene::build_room())?,
+            window_panes: up(scene::build_window_panes())?,
             toys,
             mice,
+            trinkets,
             halo: up(scene::build_halo())?,
-            gift: up(scene::build_gift())?,
-            ribbon: up(scene::build_ribbon())?,
             ring: up(scene::build_ring(0.80))?,
+            shock_ring: up(scene::build_ring(0.58))?,
             disc: up(scene::build_disc())?,
             arrow: up(scene::build_arrow())?,
             bulb: up(scene::build_bulb())?,
+            flame: up(scene::build_flame())?,
+            slash: up(scene::build_slash())?,
             ball: up(scene::build_ball())?,
             cheese: up(scene::build_cheese())?,
             spark: up(scene::build_spark())?,
@@ -411,10 +576,8 @@ impl AppState {
         let mut run = Run::new(seed);
         let mut demo_rng = Rng::new(seed ^ 0xABCD);
         if start_wave > 1 {
-            // Debug/preview shortcut: let the autopilot march to the requested wave.
             let mut guard = 0;
             while (run.wave < start_wave || run.phase != Phase::Recruit) && guard < 5_000 {
-                // The preview bot cannot lose: it just replays a wave with more picks.
                 run.hearts = START_HEARTS;
                 if !ai::advance(&mut run, ai::Drafter::Planner, &mut demo_rng) {
                     break;
@@ -426,6 +589,8 @@ impl AppState {
             run.drain_events();
         }
 
+        let mut fx_rng = Rng::new(2026_1225);
+        let motes = init_motes(&mut fx_rng);
         let best_score = load_u32(&window, BEST_SCORE_KEY);
         let best_wave = load_u32(&window, BEST_WAVE_KEY);
         Ok(Self {
@@ -436,6 +601,7 @@ impl AppState {
             audio: SynthAudio::new(),
             meshes,
             tree_bulbs: scene::tree_bulbs(),
+            flame_spots: scene::flame_spots(),
             run,
             runs: 0,
             best_score,
@@ -445,15 +611,18 @@ impl AppState {
             last_tap_ms: -1000.0,
             last_time_ms: None,
             time: 0.0,
+            hitstop: 0.0,
             demo,
             preview: start_wave > 1,
             demo_wait: 0.0,
             demo_rng,
             inspect: None,
+            hovered: None,
+            cursor_pointer: false,
             seen_phase: std::mem::discriminant(&Phase::Title),
             phase_since_ms: -1000.0,
             skip_armed: false,
-            cam: Camera { yaw: 0.0, pitch: 0.4, dist: 14.0, target: Vec3::new(0.0, 1.0, -0.5), fov: FOV_WIDE },
+            cam: Camera { yaw: 0.0, pitch: 0.36, dist: 14.0, target: Vec3::new(0.0, 1.3, -0.6), fov: FOV_WIDE },
             cam_ready: false,
             cam_right: Vec3::X,
             cam_up: Vec3::Y,
@@ -463,10 +632,16 @@ impl AppState {
             viz: Vec::new(),
             ghosts: Vec::new(),
             shots: Vec::new(),
-            sparks: Vec::with_capacity(300),
+            sparks: Vec::with_capacity(340),
+            shockwaves: Vec::new(),
+            slashes: Vec::new(),
+            beams: Vec::new(),
+            motes,
             popups: Vec::new(),
             hotspots: Vec::new(),
-            fx_rng: Rng::new(2026_1225),
+            fx_rng,
+            last_trick_unit: None,
+            callout: None,
             slot_pop: [0.0; LINE_CAP],
             ease: 1.0,
             last_hud_pins: String::new(),
@@ -484,12 +659,19 @@ impl AppState {
         self.new_best = false;
         self.preview = false;
         self.inspect = None;
+        self.hovered = None;
         self.viz.clear();
         self.ghosts.clear();
         self.shots.clear();
         self.sparks.clear();
+        self.shockwaves.clear();
+        self.slashes.clear();
+        self.beams.clear();
         self.popups.clear();
+        self.last_trick_unit = None;
+        self.callout = None;
         self.cam_shake = 0.0;
+        self.hitstop = 0.0;
         self.demo_wait = 0.0;
         self.timestep.reset();
     }
@@ -520,26 +702,102 @@ impl AppState {
     fn sfx_hit(&mut self, style: Style) {
         let jitter = self.fx_rng.range_f32(0.92, 1.08);
         match style {
-            Style::Melee | Style::Lash => {
-                self.noise(1300.0 * jitter, 2.5, 0.0, 0.06, 0.10);
-                self.note(0, 300.0 * jitter, 180.0, 0.0, 0.05, 0.07);
+            Style::Melee => {
+                self.noise(1400.0 * jitter, 2.4, 0.0, 0.06, 0.11);
+                self.note(0, 290.0 * jitter, 150.0, 0.0, 0.06, 0.08);
+            }
+            Style::Lash => {
+                self.noise(3400.0 * jitter, 3.2, 0.0, 0.09, 0.12);
+                self.note(1, 980.0, 1560.0, 0.01, 0.08, 0.06);
             }
             Style::Shot => {
-                self.noise(2600.0, 3.0, 0.0, 0.04, 0.12);
-                self.note(3, 240.0, 110.0, 0.0, 0.06, 0.05);
+                self.noise(2700.0, 3.2, 0.0, 0.045, 0.13);
+                self.note(3, 260.0, 105.0, 0.0, 0.06, 0.055);
             }
             Style::Shell | Style::Boom => {
-                self.note(0, 150.0, 38.0, 0.0, 0.28, 0.22);
-                self.noise(380.0, 0.9, 0.0, 0.26, 0.16);
+                self.note(0, 160.0, 36.0, 0.0, 0.30, 0.24);
+                self.noise(400.0, 0.85, 0.0, 0.28, 0.18);
+                self.noise(2200.0, 2.5, 0.04, 0.14, 0.06);
             }
             Style::Cheese => {
-                self.note(0, 520.0 * jitter, 240.0, 0.0, 0.09, 0.07);
-                self.noise(500.0, 1.0, 0.05, 0.08, 0.07);
+                self.note(0, 520.0 * jitter, 220.0, 0.0, 0.10, 0.08);
+                self.noise(520.0, 1.0, 0.05, 0.08, 0.07);
             }
             Style::Sweep => {
-                self.noise(900.0, 0.8, 0.0, 0.20, 0.16);
-                self.note(2, 140.0, 70.0, 0.04, 0.18, 0.08);
+                self.noise(860.0, 0.75, 0.0, 0.22, 0.18);
+                self.note(2, 145.0, 62.0, 0.03, 0.20, 0.10);
             }
+        }
+    }
+
+    fn sfx_trick(&mut self, kind: Option<UnitKind>, side: Side) {
+        match kind {
+            Some(UnitKind::Toy(ToyKind::Drummer)) => {
+                // Crisp 4-stroke snare drum roll
+                for i in 0..4 {
+                    let d = i as f64 * 0.042;
+                    let f = if i == 3 { 2400.0 } else { 1750.0 + i as f32 * 140.0 };
+                    self.noise(f, 2.8, d, 0.04, if i == 3 { 0.12 } else { 0.075 });
+                    self.note(0, 195.0, 120.0, d, 0.045, 0.06);
+                }
+            }
+            Some(UnitKind::Toy(ToyKind::Ballerina)) => {
+                // Delicate music-box arpeggio
+                for (i, f) in [1318.5_f32, 1661.2, 1975.5, 2637.0].into_iter().enumerate() {
+                    self.note(0, f, f, i as f64 * 0.045, 0.14, 0.055);
+                }
+            }
+            Some(UnitKind::Toy(ToyKind::Jack)) => {
+                // Springy BOING!
+                self.note(1, 220.0, 740.0, 0.0, 0.10, 0.11);
+                self.note(1, 740.0, 460.0, 0.09, 0.12, 0.08);
+            }
+            Some(UnitKind::Toy(ToyKind::Angel)) => {
+                // Celestial harp shimmer
+                for (i, f) in [659.25_f32, 830.6, 987.77, 1318.5].into_iter().enumerate() {
+                    self.note(0, f, f * 1.01, i as f64 * 0.04, 0.22, 0.055);
+                }
+            }
+            Some(UnitKind::Toy(ToyKind::Robot)) => {
+                // Mechanical wind-up ratchet + power-up
+                for i in 0..3 {
+                    self.noise(3200.0, 4.5, i as f64 * 0.038, 0.025, 0.07);
+                }
+                self.note(2, 340.0, 760.0, 0.06, 0.14, 0.055);
+            }
+            Some(UnitKind::Toy(ToyKind::Nutcracker)) => {
+                // Woody jaw CRACK + heroic fifth
+                self.noise(1900.0, 3.0, 0.0, 0.045, 0.13);
+                self.note(1, 523.25, 523.25, 0.02, 0.09, 0.08);
+                self.note(1, 783.99, 783.99, 0.07, 0.13, 0.08);
+            }
+            Some(UnitKind::Toy(ToyKind::Horse)) => {
+                // Galloping wood clops + bright chime
+                self.note(0, 260.0, 140.0, 0.0, 0.04, 0.09);
+                self.note(0, 310.0, 170.0, 0.055, 0.04, 0.09);
+                self.note(1, 880.0, 1174.7, 0.09, 0.12, 0.07);
+            }
+            Some(UnitKind::Toy(ToyKind::Teddy)) => {
+                // Warm cozy major-third hug chord
+                self.note(0, 440.0, 440.0, 0.0, 0.14, 0.07);
+                self.note(0, 554.37, 554.37, 0.04, 0.15, 0.06);
+            }
+            Some(UnitKind::Toy(ToyKind::Doll)) => {
+                // Hollow wooden pop!
+                self.note(0, 340.0, 780.0, 0.0, 0.085, 0.10);
+            }
+            Some(UnitKind::Mouse(MouseKind::King)) => {
+                // Ominous royal brass fanfare
+                self.note(2, 196.0, 196.0, 0.0, 0.12, 0.08);
+                self.note(2, 233.08, 220.0, 0.10, 0.22, 0.09);
+            }
+            _ => match side {
+                Side::Toys => {
+                    self.note(1, 783.99, 783.99, 0.0, 0.08, 0.07);
+                    self.note(1, 1046.5, 1046.5, 0.06, 0.12, 0.06);
+                }
+                Side::Mice => self.sfx_squeak(true),
+            },
         }
     }
 
@@ -553,17 +811,17 @@ impl AppState {
 
     fn spawn_sparks(&mut self, origin: Vec3, count: usize, palette: &[[f32; 3]], speed: f32, up_bias: f32, gravity: f32) {
         for i in 0..count {
-            if self.sparks.len() >= 300 {
+            if self.sparks.len() >= 340 {
                 self.sparks.remove(0);
             }
             let ang = self.fx_rng.range_f32(0.0, TAU);
             let spd = self.fx_rng.range_f32(0.35, 1.0) * speed;
-            let life = self.fx_rng.range_f32(0.45, 1.0);
+            let life = self.fx_rng.range_f32(0.42, 0.95);
             self.sparks.push(Spark {
                 pos: origin,
                 vel: Vec3::new(ang.cos() * spd, self.fx_rng.range_f32(0.2, 1.0) * spd + up_bias, ang.sin() * spd),
                 color: palette[i % palette.len()],
-                scale: self.fx_rng.range_f32(0.6, 1.4),
+                scale: self.fx_rng.range_f32(0.6, 1.45),
                 ttl: life,
                 max_ttl: life,
                 gravity,
@@ -572,11 +830,47 @@ impl AppState {
         }
     }
 
+    fn spawn_shockwave(&mut self, pos: Vec3, color: [f32; 3], r0: f32, r1: f32, dur: f32) {
+        if self.shockwaves.len() >= 16 {
+            self.shockwaves.remove(0);
+        }
+        self.shockwaves.push(Shockwave {
+            pos: Vec3::new(pos.x, FLOOR_Y + 0.03, pos.z),
+            color,
+            age: 0.0,
+            dur,
+            r0,
+            r1,
+        });
+    }
+
+    fn spawn_slash(&mut self, pos: Vec3, color: [f32; 3], dir: f32, scale: f32, dur: f32) {
+        if self.slashes.len() >= 12 {
+            self.slashes.remove(0);
+        }
+        let tilt = self.fx_rng.range_f32(-0.32, 0.32);
+        self.slashes.push(SlashFx { pos, color, dir, scale, age: 0.0, dur, tilt });
+    }
+
+    fn spawn_beam(&mut self, from: Vec3, to: Vec3, color: [f32; 3], dur: f32) {
+        if self.beams.len() >= 16 {
+            self.beams.remove(0);
+        }
+        let dist = (to - from).length();
+        self.beams.push(BeamFx {
+            from,
+            to,
+            color,
+            age: 0.0,
+            dur,
+            arc: (0.45 + dist * 0.22).min(1.6),
+        });
+    }
+
     fn push_popup(&mut self, pos: Vec3, html: String, class: &'static str, ttl: f32) {
-        if self.popups.len() >= 16 {
+        if self.popups.len() >= 18 {
             self.popups.remove(0);
         }
-        // Battles can be hurried: popups keep pace so they never pile up.
         let ttl = if self.run.fast { ttl * 0.6 } else { ttl };
         self.popups.push(Popup { pos, html, class, ttl, max_ttl: ttl });
     }
@@ -597,6 +891,33 @@ impl AppState {
 
     // --- Input ------------------------------------------------------------------------------
 
+    fn hit_hotspot(&self, x: f32, y: f32) -> Option<Target> {
+        self.hotspots
+            .iter()
+            .map(|h| (((h.x - x).powi(2) + (h.y - y).powi(2)).sqrt() / h.radius, h.target))
+            .filter(|(d, _)| *d <= 1.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, t)| t)
+    }
+
+    fn on_pointer_move(&mut self, x: f32, y: f32) {
+        let hit = if self.run.planning() { self.hit_hotspot(x, y) } else { None };
+        self.hovered = hit;
+        let want_pointer = hit.is_some() || matches!(self.run.phase, Phase::Title | Phase::Aftermath { .. } | Phase::GameOver { .. });
+        if want_pointer != self.cursor_pointer {
+            self.cursor_pointer = want_pointer;
+            self.canvas.set_class_name(if want_pointer { "is-hover" } else { "" });
+        }
+    }
+
+    fn on_pointer_leave(&mut self) {
+        self.hovered = None;
+        if self.cursor_pointer {
+            self.cursor_pointer = false;
+            self.canvas.set_class_name("");
+        }
+    }
+
     /// The big button (also Space / Enter).
     fn press_go(&mut self, now_ms: f64) {
         if now_ms - self.last_tap_ms < 40.0 {
@@ -604,13 +925,11 @@ impl AppState {
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
-        // The button changes meaning with the phase: a quick second tap is not for the new one.
         if now_ms - self.phase_since_ms < 550.0 {
             return;
         }
         if let Phase::GameOver { t } = self.run.phase {
             if t > 1.2 {
-                // Straight back to a fresh shelf: the title card has been read already.
                 self.restart();
                 self.run.go();
             }
@@ -639,11 +958,9 @@ impl AppState {
     /// A tap on the playfield at canvas position (x, y) in CSS pixels.
     fn press_at(&mut self, x: f32, y: f32, now_ms: f64) {
         if self.run.phase == Phase::Battle {
-            // Nothing to do but watch (the button and Space change the speed).
             return;
         }
         if !self.run.planning() {
-            // Title and result cards: any tap carries on.
             return self.press_go(now_ms);
         }
         if now_ms - self.last_tap_ms < 40.0 {
@@ -651,13 +968,7 @@ impl AppState {
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
-        let hit = self
-            .hotspots
-            .iter()
-            .map(|h| (((h.x - x).powi(2) + (h.y - y).powi(2)).sqrt() / h.radius, h.target))
-            .filter(|(d, _)| *d <= 1.0)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, t)| t);
+        let hit = self.hit_hotspot(x, y);
         self.act(hit);
     }
 
@@ -677,7 +988,6 @@ impl AppState {
                 self.note(1, 700.0, 620.0, 0.0, 0.05, 0.05);
             }
             None => {
-                // A tap on nothing puts down whatever was picked up.
                 self.inspect = None;
                 if self.run.picked.take().is_some() {
                     self.note(0, 300.0, 220.0, 0.0, 0.06, 0.06);
@@ -715,7 +1025,6 @@ impl AppState {
             }
             _ if planning && shelf_key.is_some() => {
                 self.audio.unlock();
-                // In phase two the three trinkets answer to the first three shelf keys.
                 let limit = if self.run.phase == Phase::Equip { GIFTS } else { SHELF };
                 if let Some(i) = shelf_key.filter(|i| *i < limit) {
                     self.act(Some(Target::Shelf(i)));
@@ -754,6 +1063,11 @@ impl AppState {
         self.viz.clear();
         self.ghosts.clear();
         self.shots.clear();
+        self.shockwaves.clear();
+        self.slashes.clear();
+        self.beams.clear();
+        self.last_trick_unit = None;
+        self.callout = None;
         let Some(battle) = &self.run.battle else { return };
         for side in [Side::Toys, Side::Mice] {
             for (i, u) in battle.line(side).iter().enumerate() {
@@ -763,6 +1077,7 @@ impl AppState {
                     kind: u.kind,
                     x: Self::slot_x(side, i),
                     lunge: 9.0,
+                    recoil: 9.0,
                     trick: 9.0,
                     twirl: 9.0,
                     flash: 0.0,
@@ -780,6 +1095,10 @@ impl AppState {
                     self.viz.clear();
                     self.ghosts.clear();
                     self.shots.clear();
+                    self.shockwaves.clear();
+                    self.slashes.clear();
+                    self.beams.clear();
+                    self.callout = None;
                     self.note(1, 523.25, 523.25, 0.0, 0.10, 0.08);
                     self.note(1, 659.25, 659.25, 0.08, 0.14, 0.08);
                 }
@@ -787,7 +1106,7 @@ impl AppState {
                     self.note(1, 659.25, 659.25, 0.0, 0.10, 0.08);
                     self.note(1, 783.99, 783.99, 0.08, 0.14, 0.08);
                     for g in 0..GIFTS {
-                        self.spawn_sparks(Vec3::new(gift_x(g), SHELF_Y + 0.5, SHELF_Z), 8, &GOLD_SPARKS, 2.0, 1.5, 4.0);
+                        self.spawn_sparks(Vec3::new(gift_x(g), SHELF_Y + 0.55, SHELF_Z), 10, &GOLD_SPARKS, 2.1, 1.5, 4.0);
                     }
                 }
                 RunEvent::Picked(_) => self.note(1, 660.0, 880.0, 0.0, 0.06, 0.08),
@@ -797,32 +1116,35 @@ impl AppState {
                     let at = Vec3::new(toy_x(slot as f32), 0.0, 0.0);
                     self.slot_pop[slot] = 1.0;
                     if action == SlotAction::Merge {
-                        self.spawn_sparks(at + Vec3::Y * 0.8, 22, &GOLD_SPARKS, 3.2, 2.2, 5.0);
+                        self.spawn_sparks(at + Vec3::Y * 0.85, 26, &GOLD_SPARKS, 3.4, 2.4, 5.0);
+                        self.spawn_shockwave(at, [1.4, 1.15, 0.35], 0.35, 1.25, 0.42);
                         let label = if toy.copies >= MAX_COPIES { "MAX!".to_string() } else { stars(toy.star()) };
                         self.push_popup(
-                            at + Vec3::Y * (scene::toy_height(toy.kind) + 0.5),
-                            format!("{label}<small>{}</small>", stats(toy.atk(), toy.max_hp())),
+                            at + Vec3::Y * (scene::toy_height(toy.kind) + 0.45),
+                            format!("{label}<small>⚔{} ♥{}</small>", toy.atk(), toy.max_hp()),
                             "score-pop tone-big",
                             1.3,
                         );
                         self.audio.play_chimney_chime(toy.copies as u32, true);
                     } else {
-                        self.spawn_sparks(at + Vec3::Y * 0.1, 8, &FLUFF, 1.8, 0.6, 4.0);
+                        self.spawn_sparks(at + Vec3::Y * 0.12, 10, &GOLD_SPARKS, 1.8, 0.7, 4.2);
+                        self.spawn_shockwave(at, [1.1, 0.95, 0.55], 0.25, 0.78, 0.28);
                         self.note(0, 160.0, 70.0, 0.0, 0.10, 0.16);
                         self.noise(300.0, 1.2, 0.0, 0.05, 0.08);
                     }
                 }
                 RunEvent::Swapped { a, b } => {
-                    self.slot_pop[a] = 0.7;
-                    self.slot_pop[b] = 0.7;
+                    self.slot_pop[a] = 0.75;
+                    self.slot_pop[b] = 0.75;
                     self.note(0, 220.0, 330.0, 0.0, 0.08, 0.10);
                 }
                 RunEvent::Equipped { slot, trinket } => {
                     let kind = self.run.line[slot].map(|m| m.toy.kind).unwrap_or(ToyKind::Soldier);
                     let at = Vec3::new(toy_x(slot as f32), scene::toy_height(kind), 0.0);
                     self.slot_pop[slot] = 1.0;
-                    self.spawn_sparks(at, 18, &[trinket.color(), [1.0, 1.0, 1.0]], 2.6, 2.0, 5.0);
-                    self.push_popup(at + Vec3::Y * 0.5, trinket.name().to_string(), "score-pop tone-big", 1.3);
+                    self.spawn_sparks(at, 20, &[trinket.color(), [1.0, 1.0, 1.0]], 2.7, 2.0, 5.0);
+                    self.spawn_shockwave(Vec3::new(at.x, 0.0, 0.0), trinket.color(), 0.30, 1.05, 0.38);
+                    self.push_popup(at + Vec3::Y * 0.45, trinket.name().to_string(), "score-pop tone-big", 1.3);
                     self.audio.play_chimney_chime(2, true);
                 }
                 RunEvent::MarchStarted => self.audio.play_fanfare(FanfareKind::Spare),
@@ -854,48 +1176,58 @@ impl AppState {
 
     fn wave_ended(&mut self, report: WaveReport) {
         self.record_best();
+        self.callout = None;
         if report.crowned {
             self.audio.play_fanfare(FanfareKind::Strike);
             self.audio.play_fanfare(FanfareKind::GameOver);
-            for i in 0..6 {
+            for i in 0..7 {
                 let p = Vec3::new(self.fx_rng.range_f32(-5.0, 5.0), 2.5 + i as f32 * 0.3, self.fx_rng.range_f32(-1.5, 1.0));
-                self.spawn_sparks(p, 30, &CONFETTI, 5.0, 2.0, 5.0);
+                self.spawn_sparks(p, 34, &CONFETTI, 5.2, 2.2, 5.0);
             }
+            self.spawn_shockwave(Vec3::ZERO, [1.5, 1.2, 0.3], 0.4, 4.2, 0.7);
         } else if report.won {
             self.audio.play_fanfare(FanfareKind::Strike);
-            self.spawn_sparks(Vec3::new(toy_x(1.5), 2.2, 0.0), 40, &CONFETTI, 4.5, 2.5, 6.0);
+            self.spawn_sparks(Vec3::new(toy_x(1.5), 2.2, 0.0), 46, &CONFETTI, 4.6, 2.6, 5.8);
+            self.spawn_shockwave(Vec3::new(toy_x(1.0), 0.0, 0.0), [1.4, 1.15, 0.35], 0.3, 2.6, 0.5);
         } else {
             self.audio.play_fanfare(FanfareKind::Gutter);
-            self.cam_shake = 0.12;
+            self.cam_shake = 0.14;
         }
     }
 
     fn handle_battle_event(&mut self, ev: BattleEvent) {
+        let dur_mul = if self.run.fast { 0.5 } else { 1.0 };
         match ev {
             BattleEvent::Clash { toy, mouse } => {
+                self.last_trick_unit = None;
                 for v in self.viz.iter_mut().filter(|v| v.id == toy || v.id == mouse) {
                     v.lunge = 0.0;
                 }
+                self.spawn_shockwave(Vec3::ZERO, [1.3, 1.0, 0.45], 0.18, 0.95, 0.26 * dur_mul);
             }
             BattleEvent::Trick { unit, side, slot, name } => {
-                let (pos, height) = match self.viz_pos(unit) {
-                    Some((pos, kind)) => (pos, unit_height(kind)),
-                    None => (Vec3::new(Self::slot_x(side, slot), 0.0, 0.0), 1.2),
+                self.last_trick_unit = Some(unit);
+                let (pos, height, kind_opt) = match self.viz_pos(unit) {
+                    Some((pos, kind)) => (pos, unit_height(kind), Some(kind)),
+                    None => (Vec3::new(Self::slot_x(side, slot), 0.0, 0.0), 1.2, None),
                 };
                 if let Some(v) = self.viz.iter_mut().find(|v| v.id == unit) {
                     v.trick = 0.0;
                 }
+                // Subtle golden/crimson pulse ring beneath trickster
+                let ring_col = if side == Side::Toys { [1.4, 1.15, 0.35] } else { [1.35, 0.38, 0.30] };
+                self.spawn_shockwave(pos, ring_col, 0.22, 0.92, 0.34 * dur_mul);
                 if !name.is_empty() {
                     let class = if side == Side::Toys { "score-pop tone-big" } else { "score-pop tone-bad" };
-                    self.push_popup(pos + Vec3::Y * (height + 0.75), name.to_string(), class, 1.1);
+                    self.push_popup(pos + Vec3::Y * (height + 0.65), name.to_string(), class, 1.05);
+                    let actor = match kind_opt {
+                        Some(UnitKind::Toy(k)) => k.name().to_string(),
+                        Some(UnitKind::Mouse(k)) => k.name().to_string(),
+                        None => if side == Side::Toys { "Toy".into() } else { "Mouse".into() },
+                    };
+                    self.callout = Some((actor, name, side == Side::Toys, 1.85));
                 }
-                match side {
-                    Side::Toys => {
-                        self.note(1, 783.99, 783.99, 0.0, 0.08, 0.07);
-                        self.note(1, 1046.5, 1046.5, 0.06, 0.12, 0.06);
-                    }
-                    Side::Mice => self.sfx_squeak(true),
-                }
+                self.sfx_trick(kind_opt, side);
             }
             BattleEvent::Hit { source, target, damage, style, blunted } => {
                 let Some((tpos, tkind)) = self.viz_pos(target) else { return };
@@ -904,46 +1236,71 @@ impl AppState {
                 let from = source.and_then(|a| self.viz_pos(a));
                 if let Some(v) = self.viz.iter_mut().find(|v| v.id == target) {
                     v.flash = 1.0;
+                    v.recoil = 0.0;
                 }
-                let dur = if self.run.fast { 0.5 } else { 1.0 };
+                let hit_dir = if target_side == Some(Side::Mice) { 1.0 } else { -1.0 };
                 match (style, from) {
+                    (Style::Melee, _) => {
+                        let col = if target_side == Some(Side::Mice) { [1.4, 1.15, 0.45] } else { [1.35, 0.45, 0.38] };
+                        self.spawn_slash(tpos + Vec3::Y * 0.65, col, hit_dir, 0.68, 0.20 * dur_mul);
+                        if damage >= 6 {
+                            self.cam_shake = self.cam_shake.max(0.055);
+                            self.hitstop = self.hitstop.max(0.028 * dur_mul);
+                        }
+                    }
                     (Style::Shell, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(0.5, 0.9, 0.0), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.3 * dur, arc: 1.8, kind: ShotKind::Ball });
-                        self.spawn_sparks(fpos + Vec3::new(0.6, 0.9, 0.0), 6, &SMOKE, 1.4, 0.6, 1.0);
-                        self.spawn_sparks(tpos + Vec3::Y * 0.5, 12, &SMOKE, 3.0, 1.0, 4.0);
-                        self.cam_shake = self.cam_shake.max(0.05);
+                        self.shots.push(Shot { from: fpos + Vec3::new(0.5, 0.9, 0.0), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.30 * dur_mul, arc: 1.85, kind: ShotKind::Ball });
+                        self.spawn_sparks(fpos + Vec3::new(0.6, 0.9, 0.0), 8, &SMOKE, 1.6, 0.7, 1.0);
+                        self.spawn_sparks(tpos + Vec3::Y * 0.5, 16, &EMBER_SPARKS, 3.6, 1.4, 4.5);
+                        self.spawn_shockwave(tpos, [1.5, 0.72, 0.22], 0.25, 1.65, 0.42 * dur_mul);
+                        self.cam_shake = self.cam_shake.max(0.075);
+                        self.hitstop = self.hitstop.max(0.032 * dur_mul);
                     }
                     (Style::Cheese, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(-0.3, 0.8, 0.0), to: head - Vec3::Y * 0.4, age: 0.0, dur: 0.3 * dur, arc: 2.2, kind: ShotKind::Cheese });
+                        self.shots.push(Shot { from: fpos + Vec3::new(-0.3, 0.8, 0.0), to: head - Vec3::Y * 0.4, age: 0.0, dur: 0.30 * dur_mul, arc: 2.1, kind: ShotKind::Cheese });
+                        self.spawn_sparks(tpos + Vec3::Y * 0.6, 7, &GOLD_SPARKS, 2.2, 0.8, 5.0);
                     }
                     (Style::Shot, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(0.8, 0.75, 0.24), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.14 * dur, arc: 0.5, kind: ShotKind::Bullet });
-                        self.spawn_sparks(fpos + Vec3::new(0.85, 0.78, 0.24), 3, &GOLD_SPARKS, 1.2, 0.3, 1.0);
+                        self.shots.push(Shot { from: fpos + Vec3::new(0.8, 0.75, 0.24), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.14 * dur_mul, arc: 0.45, kind: ShotKind::Bullet });
+                        self.spawn_sparks(fpos + Vec3::new(0.85, 0.78, 0.24), 5, &GOLD_SPARKS, 1.5, 0.4, 1.0);
+                        self.spawn_shockwave(tpos, [1.4, 1.2, 0.5], 0.15, 0.75, 0.24 * dur_mul);
                     }
                     (Style::Boom, _) => {
-                        self.spawn_sparks(tpos + Vec3::Y * 0.5, 14, &CONFETTI, 4.0, 2.0, 6.0);
-                        self.cam_shake = self.cam_shake.max(0.09);
+                        self.spawn_sparks(tpos + Vec3::Y * 0.55, 18, &CONFETTI, 4.3, 2.2, 6.0);
+                        self.spawn_shockwave(tpos, [1.5, 0.55, 0.25], 0.25, 1.95, 0.45 * dur_mul);
+                        self.cam_shake = self.cam_shake.max(0.10);
+                        self.hitstop = self.hitstop.max(0.035 * dur_mul);
                     }
-                    (Style::Sweep, _) => self.cam_shake = self.cam_shake.max(0.07),
-                    (Style::Lash, _) => self.spawn_sparks(head - Vec3::Y * 0.3, 8, &[Trinket::Tinsel.color()], 2.6, 0.8, 5.0),
+                    (Style::Sweep, _) => {
+                        self.spawn_slash(tpos + Vec3::Y * 0.72, [1.45, 0.24, 0.28], -1.0, 1.05, 0.26 * dur_mul);
+                        self.spawn_shockwave(tpos, [1.4, 0.26, 0.28], 0.25, 1.35, 0.36 * dur_mul);
+                        self.cam_shake = self.cam_shake.max(0.085);
+                        self.hitstop = self.hitstop.max(0.030 * dur_mul);
+                    }
+                    (Style::Lash, _) => {
+                        self.spawn_slash(tpos + Vec3::Y * 0.72, [0.35, 1.45, 0.65], 1.0, 0.85, 0.22 * dur_mul);
+                        self.spawn_sparks(head - Vec3::Y * 0.3, 10, &[Trinket::Tinsel.color(), WHITE], 2.8, 0.9, 5.0);
+                    }
                     _ => {}
                 }
                 let palette: &[[f32; 3]] = if target_side == Some(Side::Mice) { &FLUFF } else { &GOLD_SPARKS };
-                self.spawn_sparks(head - Vec3::Y * 0.4, 5, palette, 2.2, 0.8, 6.0);
+                self.spawn_sparks(head - Vec3::Y * 0.4, 6, palette, 2.4, 0.9, 6.0);
                 let class = if target_side == Some(Side::Toys) { "score-pop tone-bad" } else { "score-pop" };
-                let jx = self.fx_rng.range_f32(-0.25, 0.25);
+                let jx = self.fx_rng.range_f32(-0.22, 0.22);
                 let text = if blunted { format!("−{damage}<small>clink!</small>") } else { format!("−{damage}") };
-                self.push_popup(head + Vec3::new(jx, 0.15, 0.0), text, class, 0.8);
+                self.push_popup(head + Vec3::new(jx, 0.12, 0.0), text, class, 0.82);
                 if blunted {
-                    self.note(1, 2200.0, 1800.0, 0.0, 0.06, 0.05);
+                    self.spawn_shockwave(tpos, [0.85, 0.92, 1.2], 0.22, 0.95, 0.28 * dur_mul);
+                    self.note(1, 2200.0, 1800.0, 0.0, 0.06, 0.06);
                 }
                 self.sfx_hit(style);
             }
             BattleEvent::Popped { target } => {
                 if let Some((pos, kind)) = self.viz_pos(target) {
                     let mid = pos + Vec3::Y * (unit_height(kind) * 0.6);
-                    self.spawn_sparks(mid, 14, &[Trinket::Bubble.color(), [1.0, 1.0, 1.0]], 3.0, 1.0, 3.0);
-                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.4), "pop!<small>no damage</small>".into(), "score-pop tone-miss", 0.9);
+                    self.spawn_sparks(mid, 18, &[Trinket::Bubble.color(), WHITE], 3.2, 1.1, 3.0);
+                    self.spawn_shockwave(pos, [0.55, 1.1, 1.4], 0.35, 1.35, 0.36 * dur_mul);
+                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.35), "POP!<small>blocked</small>".into(), "score-pop tone-miss", 0.92);
                     self.noise(4200.0, 3.0, 0.0, 0.04, 0.14);
                 }
             }
@@ -953,24 +1310,38 @@ impl AppState {
                 }
                 if let Some((pos, kind)) = self.viz_pos(target) {
                     let side = self.viz.iter().find(|v| v.id == target).map(|v| v.side);
+                    // Launch a glowing synergy arc from the trickster to the recipient!
+                    if let Some(src_id) = self.last_trick_unit.filter(|&s| s != target) {
+                        if let Some((spos, skind)) = self.viz_pos(src_id) {
+                            let beam_col = if side == Some(Side::Toys) { [1.4, 1.15, 0.38] } else { [1.4, 0.42, 0.34] };
+                            self.spawn_beam(
+                                spos + Vec3::Y * (unit_height(skind) * 0.65),
+                                pos + Vec3::Y * (unit_height(kind) * 0.65),
+                                beam_col,
+                                0.30 * dur_mul,
+                            );
+                        }
+                    }
                     let text = match (atk, hp) {
                         (a, 0) => format!("+{a} ⚔"),
                         (0, h) => format!("+{h} ♥"),
                         (a, h) => format!("+{a}/+{h}"),
                     };
                     let class = if side == Some(Side::Toys) { "score-pop tone-heal" } else { "score-pop tone-bad" };
-                    self.spawn_sparks(pos + Vec3::Y * 0.6, 8, &HEAL_SPARKS, 1.6, 1.6, 0.5);
-                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.25), text, class, 1.0);
+                    self.spawn_sparks(pos + Vec3::Y * 0.65, 10, &HEAL_SPARKS, 1.8, 1.8, 0.5);
+                    self.spawn_shockwave(pos, if side == Some(Side::Toys) { [0.45, 1.35, 0.72] } else { [1.35, 0.45, 0.35] }, 0.22, 0.85, 0.32 * dur_mul);
+                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.22), text, class, 1.0);
                 }
-                self.note(1, 880.0, 1100.0, 0.05, 0.12, 0.05);
+                self.note(1, 880.0, 1100.0, 0.05, 0.12, 0.055);
             }
             BattleEvent::Mend { target, amount } => {
                 if let Some(v) = self.viz.iter_mut().find(|v| v.id == target) {
                     v.glow = 1.0;
                 }
                 if let Some((pos, kind)) = self.viz_pos(target) {
-                    self.spawn_sparks(pos + Vec3::Y * 0.6, 8, &HEAL_SPARKS, 1.6, 1.6, 0.5);
-                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.25), format!("+{amount} ♥<small>cocoa</small>"), "score-pop tone-heal", 0.9);
+                    self.spawn_sparks(pos + Vec3::Y * 0.65, 10, &HEAL_SPARKS, 1.6, 1.9, -0.4);
+                    self.spawn_shockwave(pos, [0.45, 1.35, 0.75], 0.22, 0.85, 0.32 * dur_mul);
+                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.22), format!("+{amount} ♥<small>cocoa</small>"), "score-pop tone-heal", 0.92);
                 }
                 self.note(1, 880.0, 880.0, 0.0, 0.16, 0.06);
             }
@@ -980,15 +1351,18 @@ impl AppState {
                     let pos = Vec3::new(v.x, 0.6, 0.0);
                     let scale = self.viz_scale(v.id, v.kind);
                     self.ghosts.push(Ghost { kind: v.kind, x: v.x, scale, age: 0.0 });
+                    self.hitstop = self.hitstop.max(0.025 * dur_mul);
                     match side {
                         Side::Mice => {
-                            self.spawn_sparks(pos, 12, &FLUFF, 3.0, 1.6, 6.0);
+                            self.spawn_sparks(pos, 16, &FLUFF, 3.2, 1.7, 6.0);
+                            self.spawn_shockwave(Vec3::new(v.x, 0.0, 0.0), [0.95, 0.90, 1.1], 0.25, 1.15, 0.34 * dur_mul);
                             self.sfx_squeak(matches!(v.kind, UnitKind::Mouse(MouseKind::Brute | MouseKind::King)));
                         }
                         Side::Toys => {
-                            self.spawn_sparks(pos, 12, &GOLD_SPARKS, 3.0, 1.6, 7.0);
+                            self.spawn_sparks(pos, 16, &GOLD_SPARKS, 3.2, 1.7, 7.0);
+                            self.spawn_shockwave(Vec3::new(v.x, 0.0, 0.0), [1.35, 0.85, 0.35], 0.25, 1.15, 0.34 * dur_mul);
                             self.noise(900.0, 1.5, 0.0, 0.12, 0.12);
-                            self.note(2, 300.0, 110.0, 0.0, 0.2, 0.06);
+                            self.note(2, 300.0, 110.0, 0.0, 0.2, 0.065);
                         }
                     }
                 }
@@ -997,18 +1371,36 @@ impl AppState {
                 let Some(battle) = &self.run.battle else { return };
                 let Some((_, slot, unit)) = battle.unit(id) else { return };
                 let kind = unit.kind;
-                // It pops up where its maker stands (or stood).
                 let x = self.viz_pos(from).map(|(p, _)| p.x).unwrap_or(Self::slot_x(side, slot));
-                self.viz.push(Viz { id, side, kind, x, lunge: 9.0, trick: 9.0, twirl: 9.0, flash: 0.0, glow: 0.6, spawn: 0.0 });
-                self.spawn_sparks(Vec3::new(x, 0.5, 0.0), 14, &CONFETTI, 3.0, 2.0, 6.0);
-                self.note(1, 520.0, 1040.0, 0.0, 0.12, 0.08);
+                self.viz.push(Viz {
+                    id,
+                    side,
+                    kind,
+                    x,
+                    lunge: 9.0,
+                    recoil: 9.0,
+                    trick: 9.0,
+                    twirl: 9.0,
+                    flash: 0.0,
+                    glow: 0.8,
+                    spawn: 0.0,
+                });
+                self.spawn_sparks(Vec3::new(x, 0.55, 0.0), 18, &CONFETTI, 3.2, 2.2, 6.0);
+                self.spawn_shockwave(Vec3::new(x, 0.0, 0.0), [1.4, 1.15, 0.4], 0.2, 1.2, 0.38 * dur_mul);
+                self.note(1, 520.0, 1040.0, 0.0, 0.12, 0.085);
             }
             BattleEvent::Twirl { id } => {
-                if let Some(v) = self.viz.iter_mut().find(|v| v.id == id) {
+                let vx = if let Some(v) = self.viz.iter_mut().find(|v| v.id == id) {
                     v.twirl = 0.0;
+                    Some(v.x)
+                } else {
+                    None
+                };
+                if let Some(x) = vx {
+                    self.spawn_sparks(Vec3::new(x, 0.8, 0.0), 12, &[Trinket::Key.color(), GOLD_SPARKS[0]], 2.2, 1.4, 2.0);
                 }
                 self.note(1, 1318.5, 1568.0, 0.0, 0.10, 0.06);
-                self.note(1, 1568.0, 2093.0, 0.08, 0.14, 0.05);
+                self.note(1, 1568.0, 2093.0, 0.08, 0.14, 0.055);
             }
             BattleEvent::Ended { .. } => {}
         }
@@ -1028,13 +1420,24 @@ impl AppState {
             self.seen_phase = phase_now;
             self.skip_armed = false;
             self.phase_since_ms = now_ms;
+            if !self.run.planning() {
+                self.hovered = None;
+            }
         }
 
         if self.demo {
             self.demo_drive(raw_dt);
         }
+        // Brief hit-stop pauses combat motion for crisp arcade impact feel.
+        let sim_dt = if self.hitstop > 0.0 {
+            self.hitstop = (self.hitstop - raw_dt).max(0.0);
+            raw_dt * 0.12
+        } else {
+            raw_dt
+        };
+
         let run = &mut self.run;
-        self.timestep.advance(raw_dt, |dt| run.step(dt));
+        self.timestep.advance(sim_dt, |dt| run.step(dt));
         self.handle_events();
 
         // Ease the mice forward for the march, back to their corner while planning.
@@ -1045,15 +1448,35 @@ impl AppState {
         };
         self.ease += (ease_target - self.ease) * (1.0 - (-10.0 * raw_dt).exp());
 
-        self.update_viz(raw_dt);
+        self.update_viz(sim_dt);
+        self.update_motes(raw_dt);
 
-        self.cam_shake = (self.cam_shake - raw_dt * 0.5).max(0.0);
+        if let Some((_, _, _, ttl)) = &mut self.callout {
+            *ttl -= raw_dt;
+            if *ttl <= 0.0 {
+                self.callout = None;
+            }
+        }
+
+        self.cam_shake = (self.cam_shake - raw_dt * 0.55).max(0.0);
         for p in &mut self.sparks {
             p.ttl -= raw_dt;
             p.vel.y -= p.gravity * raw_dt;
             p.pos += p.vel * raw_dt;
         }
         self.sparks.retain(|p| p.ttl > 0.0 && p.pos.y > 0.0);
+        for sw in &mut self.shockwaves {
+            sw.age += raw_dt;
+        }
+        self.shockwaves.retain(|sw| sw.age < sw.dur);
+        for sl in &mut self.slashes {
+            sl.age += raw_dt;
+        }
+        self.slashes.retain(|sl| sl.age < sl.dur);
+        for b in &mut self.beams {
+            b.age += raw_dt;
+        }
+        self.beams.retain(|b| b.age < b.dur);
         for p in &mut self.popups {
             p.ttl -= raw_dt;
         }
@@ -1069,9 +1492,9 @@ impl AppState {
 
         // Winners throw confetti.
         if let Phase::Aftermath { won: true, .. } = self.run.phase {
-            if self.fx_rng.next_f32() < raw_dt * 5.0 {
-                let p = Vec3::new(self.fx_rng.range_f32(-5.0, 0.0), self.fx_rng.range_f32(1.5, 3.0), self.fx_rng.range_f32(-1.0, 1.0));
-                self.spawn_sparks(p, 8, &CONFETTI, 3.0, 1.2, 5.0);
+            if self.fx_rng.next_f32() < raw_dt * 6.0 {
+                let p = Vec3::new(self.fx_rng.range_f32(-5.0, 0.5), self.fx_rng.range_f32(1.8, 3.3), self.fx_rng.range_f32(-1.0, 1.0));
+                self.spawn_sparks(p, 8, &CONFETTI, 3.2, 1.3, 4.8);
             }
         }
 
@@ -1080,8 +1503,31 @@ impl AppState {
         self.sync_overlay(view_proj);
     }
 
+    fn update_motes(&mut self, dt: f32) {
+        let t = self.time;
+        for m in &mut self.motes {
+            m.pos += m.vel * dt;
+            m.pos.x += (t * 1.4 + m.phase).sin() * dt * if m.ember { 0.25 } else { 0.14 };
+            if m.ember {
+                if m.pos.y > 2.35 {
+                    m.pos = Vec3::new(
+                        FIRE_X + self.fx_rng.range_f32(-0.55, 0.55),
+                        0.28,
+                        scene::WALL_Z + self.fx_rng.range_f32(0.55, 0.95),
+                    );
+                }
+            } else if m.pos.y > 4.6 || m.pos.x < -7.5 || m.pos.x > 8.5 {
+                m.pos = Vec3::new(
+                    self.fx_rng.range_f32(-6.5, 7.5),
+                    0.35,
+                    self.fx_rng.range_f32(-3.0, 1.6),
+                );
+            }
+        }
+    }
+
     fn update_viz(&mut self, dt: f32) {
-        let rate = if self.run.fast { 16.0 } else { 9.0 };
+        let rate = if self.run.fast { 16.0 } else { 9.5 };
         let k = 1.0 - (-rate * dt).exp();
         if let Some(battle) = &self.run.battle {
             for v in &mut self.viz {
@@ -1089,11 +1535,12 @@ impl AppState {
                     v.x += (Self::slot_x(v.side, i) - v.x) * k;
                 }
                 v.lunge += dt;
+                v.recoil += dt;
                 v.trick += dt;
                 v.twirl += dt;
-                v.flash = (v.flash - dt * 4.0).max(0.0);
+                v.flash = (v.flash - dt * 4.2).max(0.0);
                 v.glow = (v.glow - dt * 1.6).max(0.0);
-                v.spawn = (v.spawn + dt * 4.0).min(1.0);
+                v.spawn = (v.spawn + dt * 4.2).min(1.0);
             }
         }
         for p in &mut self.slot_pop {
@@ -1129,7 +1576,7 @@ impl AppState {
                 format!("Skip {n} pick{} — trinkets ▸", if n == 1 { "" } else { "s" })
             }
             Phase::Recruit => "Next: trinkets ▸".to_string(),
-            Phase::Equip if run.gift_picks_left > 0 => "Skip the trinket — fight ▸".to_string(),
+            Phase::Equip if run.gift_picks_left > 0 => "Skip trinket — fight ▸".to_string(),
             Phase::Equip => "To battle! ▸".to_string(),
             Phase::March { .. } => String::new(),
             Phase::Battle if run.fast => "▶ Normal speed".to_string(),
@@ -1137,7 +1584,7 @@ impl AppState {
             Phase::Aftermath { t, .. } if t < AFTERMATH_GUARD => String::new(),
             Phase::Aftermath { won: true, .. } => "Next wave ▸".to_string(),
             Phase::Aftermath { .. } if run.hearts == 0 => "Continue ▸".to_string(),
-            Phase::Aftermath { .. } => "Rebuild and try again ▸".to_string(),
+            Phase::Aftermath { .. } => "Rebuild & retry ▸".to_string(),
             Phase::GameOver { t } if t > 1.2 => "New parade ▸".to_string(),
             Phase::GameOver { .. } => String::new(),
         }
@@ -1155,37 +1602,34 @@ impl AppState {
             self.last_hud_pins = pins;
         }
 
-        let lead = if self.canvas.client_width() < 620 {
-            format!("{hearts} W{} • {} pts", run.wave, run.score)
-        } else {
-            format!("{hearts} W{}", run.wave)
-        };
+        let compact = self.canvas.client_width() < 620;
+        let prefix = if compact { format!("{hearts} W{} • ", run.wave) } else { String::new() };
         let status = match (run.phase, run.picked) {
-            (Phase::Title, _) => "Pick toys • line them up • hand out a trinket • watch them fight".to_string(),
-            (Phase::Recruit, Some(Pick::Shelf(_))) => format!("{lead} • Now tap a spot on your line"),
-            (Phase::Recruit | Phase::Equip, Some(Pick::Slot(_))) => format!("{lead} • Tap another spot to move it there"),
+            (Phase::Title, _) => "Pick toys • arrange their order • hand out a trinket • watch the chain reactions".to_string(),
+            (Phase::Recruit, Some(Pick::Shelf(_))) => format!("{prefix}Tap a medallion on the red carpet to place or merge"),
+            (Phase::Recruit | Phase::Equip, Some(Pick::Slot(_))) => format!("{prefix}Tap another medallion to swap positions"),
             (Phase::Recruit, None) if run.picks_left > 0 => {
                 let n = run.picks_left;
-                format!("{lead} • ① Tap a toy on the shelf ({n} pick{} left) — or two of yours to swap them", if n == 1 { "" } else { "s" })
+                format!("{prefix}Pick {n} toy{} from the shelf — or tap two on your line to swap", if n == 1 { "" } else { "s" })
             }
-            (Phase::Recruit, None) => format!("{lead} • ① Tap two of your toys to swap them, then move on"),
-            (Phase::Equip, Some(Pick::Shelf(_))) => format!("{lead} • Now tap the toy who should carry it"),
-            (Phase::Equip, None) if run.gift_picks_left > 0 => format!("{lead} • ② Tap a trinket, then the toy to carry it"),
-            (Phase::Equip, None) => format!("{lead} • ② Last chance to reorder — then to battle!"),
-            (Phase::March { .. }, _) => format!("{lead} • To arms!"),
-            (Phase::Battle, _) => format!("{lead} • ③ Sit back and watch — the toys fight on their own"),
+            (Phase::Recruit, None) => format!("{prefix}Reorder your line if you like, then move on to trinkets"),
+            (Phase::Equip, Some(Pick::Shelf(_))) => format!("{prefix}Tap the toy on your line who should carry it"),
+            (Phase::Equip, None) if run.gift_picks_left > 0 => format!("{prefix}Choose one trinket from the gallery for your line"),
+            (Phase::Equip, None) => format!("{prefix}Last chance to reorder — then march to battle!"),
+            (Phase::March { .. }, _) => format!("{prefix}Sound the drums — to arms!"),
+            (Phase::Battle, _) => format!("{prefix}Watch the parade clash — tap Faster or Space to speed up"),
             (Phase::Aftermath { t, won }, _) => {
                 if t < AFTERMATH_GUARD {
-                    if won { "Hurrah!".to_string() } else { "Oh no!".to_string() }
+                    if won { "Hurrah! The toys hold the parlor!".to_string() } else { "The mice broke through!".to_string() }
                 } else {
-                    format!("{lead} • Tap to carry on")
+                    format!("{prefix}Tap anywhere or press Space to continue")
                 }
             }
             (Phase::GameOver { t }, _) => {
-                if t > 1.2 { "Tap for a new parade".to_string() } else { "The parade is over".to_string() }
+                if t > 1.2 { "Tap anywhere or press Space for a new parade".to_string() } else { "The parade is over".to_string() }
             }
         };
-        let status = if self.demo { format!("DEMO — the game is playing itself • {}", status.split(" • ").last().unwrap_or("")) } else { status };
+        let status = if self.demo { format!("DEMO • {status}") } else { status };
         if status != self.last_hud_status {
             if let Some(el) = &self.hud.status {
                 el.set_text_content(Some(&status));
@@ -1218,7 +1662,6 @@ impl AppState {
     /// A line about the most notable mouse in the coming wave.
     fn enemy_hint(&self) -> String {
         let order = [MouseKind::King, MouseKind::Brute, MouseKind::Bomber, MouseKind::Shield, MouseKind::Slinger, MouseKind::Pip, MouseKind::Mouse];
-        // Prefer the kind this wave introduces (the earliest wave it appears in is this one).
         let seen_before = |k: MouseKind| (1..self.run.wave).any(|w| crate::run::wave_mice(w).iter().any(|m| m.kind == k));
         let present = |k: MouseKind| self.run.enemy.iter().any(|m| m.kind == k);
         order
@@ -1231,104 +1674,160 @@ impl AppState {
 
     fn member_card(&self, m: Member, note: &str) -> String {
         let trinket = match m.trinket {
-            // On a Nesting Doll the Key is simply one more doll inside.
             Some(Trinket::Key) if m.toy.kind == ToyKind::Doll => {
                 format!("<div class=\"parade-foe\">Carrying <b>{}</b>: one more doll nested inside</div>", Trinket::Key.name())
             }
-            Some(t) => format!("<div class=\"parade-foe\">Carrying <b>{}</b>: {}</div>", t.name(), t.blurb_at(m.toy.star())),
+            Some(t) => format!(
+                "<div class=\"parade-foe\"><span class=\"pt-trinket\" style=\"--tc:{}\">{}</span> {}</div>",
+                rgb_hex(t.color()),
+                t.name(),
+                t.blurb_at(m.toy.star())
+            ),
             None => String::new(),
         };
         format!(
-            "<div class=\"parade-name\">{} <span class=\"parade-stats\">{}</span></div><div>{}</div>{trinket}{note}",
+            "<div class=\"parade-name\">{} <span class=\"parade-stats\">{}</span></div><div class=\"parade-desc\">{}</div>{trinket}{note}",
             toy_label(m.toy),
-            stats(m.atk(), m.hp()),
+            stats_inline(m.atk(), m.hp()),
             m.toy.blurb()
         )
     }
 
     fn mouse_card(&self, mouse: Mouse) -> String {
+        let armor = if mouse.armor() > 0 {
+            format!(" <span class=\"parade-armor\">Armor {}</span>", mouse.armor())
+        } else {
+            String::new()
+        };
         format!(
-            "<div class=\"parade-name is-mouse\">{} <span class=\"parade-stats\">{}</span></div><div>{}</div>",
+            "<div class=\"parade-name is-mouse\">{} <span class=\"parade-stats\">{}{armor}</span></div><div class=\"parade-desc\">{}</div>",
             mouse.kind.name(),
-            stats(mouse.atk(), mouse.max_hp()),
+            stats_inline(mouse.atk(), mouse.max_hp()),
             mouse.kind.blurb()
         )
     }
 
+    fn offer_card(&self, s: usize) -> String {
+        let run = &self.run;
+        match run.shelf[s] {
+            Some(offer) => {
+                let owned = run.line.iter().flatten().any(|m| m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES);
+                let note = if owned && run.toy_count() >= LINE_CAP {
+                    "<div class=\"parade-note\">Tap your matching toy to MERGE — any other slot SWAPS OUT</div>"
+                } else if owned {
+                    "<div class=\"parade-note\">You have one — tap it to MERGE and grow its stars</div>"
+                } else if run.toy_count() >= LINE_CAP {
+                    "<div class=\"parade-note is-warn\">Line is full — tapping a toy SWAPS IT OUT for good</div>"
+                } else {
+                    ""
+                };
+                let gilded = if offer.copies > 1 { " <span class=\"parade-gilded\">2× GILDED</span>" } else { "" };
+                format!(
+                    "<div class=\"parade-name\">{}{gilded} <span class=\"parade-stats\">{}</span></div><div class=\"parade-desc\">{}</div>{note}",
+                    toy_label(offer.toy()),
+                    stats_inline(offer.toy().atk(), offer.toy().max_hp()),
+                    offer.toy().blurb()
+                )
+            }
+            None => String::new(),
+        }
+    }
+
+    fn trinket_card(&self, g: usize) -> String {
+        let run = &self.run;
+        match run.gifts[g] {
+            Some(t) => format!(
+                "<div class=\"parade-name\"><span class=\"pt-trinket is-lg\" style=\"--tc:{}\">◆</span> {}</div><div class=\"parade-desc\">{}</div>{}",
+                rgb_hex(t.color()),
+                t.name(),
+                t.blurb(),
+                if run.line.iter().flatten().any(|m| m.trinket.is_some()) {
+                    "<div class=\"parade-note is-warn\">Each toy carries one trinket — giving a new one replaces the old</div>"
+                } else {
+                    ""
+                }
+            ),
+            None => String::new(),
+        }
+    }
+
     fn card_html(&self) -> String {
         let run = &self.run;
-        let step = |n: u8, label: &str, now: bool| format!("<span class=\"parade-step{}\">{n} {label}</span>", if now { " is-now" } else { "" });
+        let step = |n: u8, label: &str, now: bool, done: bool| {
+            let cls = if now { " is-now" } else if done { " is-done" } else { "" };
+            format!("<span class=\"parade-step{cls}\">{n} {label}</span>")
+        };
         let steps = |now: u8| {
             format!(
                 "<div class=\"parade-steps\">{}{}{}</div>",
-                step(1, "Line up", now == 1),
-                step(2, "Trinket", now == 2),
-                step(3, "Watch", now == 3)
+                step(1, "Draft", now == 1, now > 1),
+                step(2, "Trinket", now == 2, now > 2),
+                step(3, "Parade", now == 3, false)
             )
         };
-        let wave_line = format!("<div class=\"parade-wave\">Wave {} — {}</div>", run.wave, wave_title(run.wave));
+        let boss_cls = if run.wave == 10 || (run.wave > 10 && (run.wave - 11) % 5 == 4) { " is-boss" } else { "" };
+        let wave_line = format!("<div class=\"parade-wave{boss_cls}\">Wave {} — {}</div>", run.wave, wave_title(run.wave));
         match run.phase {
             Phase::Title => format!(
-                "<div class=\"parade-card\"><div class=\"parade-title\">Nutcracker Parade</div>\
-                 <div>The Mouse King's army is coming for the presents!</div>\
-                 <ol class=\"parade-how\"><li><b>Pick toys</b> off the shelf and stand them in order — the front toy fights first</li>\
-                 <li><b>Hand out a trinket</b> to one of them</li>\
-                 <li><b>Watch</b>: every toy has a trick, and the tricks set each other off</li></ol>{}</div>",
+                "<div class=\"parade-card is-title\">\
+                 <div class=\"parade-crest\">✦ CHRISTMAS EVE PARLOR ✦</div>\
+                 <div class=\"parade-title\">Nutcracker Parade</div>\
+                 <div class=\"parade-lead\">The Mouse King's army is marching on the presents!</div>\
+                 <div class=\"parade-tri\">\
+                   <div class=\"parade-tri-item\"><b>1. Draft & Order</b><span>Pick toys off the gallery shelf — front fights first</span></div>\
+                   <div class=\"parade-tri-item\"><b>2. Gift a Trinket</b><span>Arm one toy with festive gear that scales with stars</span></div>\
+                   <div class=\"parade-tri-item\"><b>3. Watch the Chain</b><span>Every toy has a trick, and tricks set each other off</span></div>\
+                 </div>{}</div>",
                 if self.best_wave > 0 {
-                    format!("<div class=\"parade-wave\">Best: wave {} • {} points</div>", self.best_wave, self.best_score)
+                    format!("<div class=\"parade-best\">Best Parade: Wave {} • {} pts</div>", self.best_wave, self.best_score)
                 } else {
                     String::new()
                 }
             ),
             Phase::Recruit | Phase::Equip => {
                 let now = if run.phase == Phase::Recruit { 1 } else { 2 };
+                // Active pick/inspect takes priority; otherwise live pointer hover previews seamlessly!
                 let body = if let Some(mouse) = self.inspect.and_then(|i| run.enemy.get(i)) {
                     self.mouse_card(*mouse)
                 } else {
                     match (run.phase, run.picked) {
-                        (Phase::Recruit, Some(Pick::Shelf(s))) => match run.shelf[s] {
-                            Some(offer) => {
-                                let owned = run.line.iter().flatten().any(|m| m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES);
-                                let note = if owned && run.toy_count() >= LINE_CAP {
-                                    "<div class=\"parade-note\">You have one — tap it to MERGE. Any other toy you tap is SWAPPED OUT</div>"
-                                } else if owned {
-                                    "<div class=\"parade-note\">You have one — tap it to MERGE and grow it</div>"
-                                } else if run.toy_count() >= LINE_CAP {
-                                    "<div class=\"parade-note is-warn\">Line is full — the toy you tap is SWAPPED OUT for good</div>"
-                                } else {
-                                    ""
-                                };
-                                let gilded = if offer.copies > 1 { " <span class=\"parade-gilded\">counts as 2 copies</span>" } else { "" };
-                                format!(
-                                    "<div class=\"parade-name\">{}{gilded} <span class=\"parade-stats\">{}</span></div><div>{}</div>{note}",
-                                    toy_label(offer.toy()),
-                                    stats(offer.toy().atk(), offer.toy().max_hp()),
-                                    offer.toy().blurb()
-                                )
-                            }
-                            None => String::new(),
-                        },
-                        (Phase::Equip, Some(Pick::Shelf(g))) => match run.gifts[g] {
-                            Some(t) => format!(
-                                "<div class=\"parade-name\">{}</div><div>{}</div>{}",
-                                t.name(),
-                                t.blurb(),
-                                if run.line.iter().flatten().any(|m| m.trinket.is_some()) {
-                                    "<div class=\"parade-note is-warn\">A toy carries ONE trinket — a new one replaces the old</div>"
-                                } else {
-                                    ""
-                                }
-                            ),
-                            None => String::new(),
-                        },
+                        (Phase::Recruit, Some(Pick::Shelf(s))) => self.offer_card(s),
+                        (Phase::Equip, Some(Pick::Shelf(g))) => self.trinket_card(g),
                         (_, Some(Pick::Slot(i))) => run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default(),
-                        _ => format!("<div class=\"parade-foe is-plain\">{}</div>", self.enemy_hint()),
+                        _ => match (run.phase, self.hovered) {
+                            (Phase::Recruit, Some(Target::Shelf(s))) if run.shelf[s].is_some() => self.offer_card(s),
+                            (Phase::Equip, Some(Target::Shelf(g))) if run.gifts[g].is_some() => self.trinket_card(g),
+                            (_, Some(Target::Slot(i))) if run.line[i].is_some() => run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default(),
+                            (_, Some(Target::Mouse(i))) if run.enemy.get(i).is_some() => self.mouse_card(run.enemy[i]),
+                            _ => format!("<div class=\"parade-foe is-plain\">{}</div>", self.enemy_hint()),
+                        },
                     }
                 };
                 format!("<div class=\"parade-card\">{}{wave_line}{body}</div>", steps(now))
             }
-            Phase::March { .. } => format!("<div class=\"parade-card\">{}{wave_line}</div>", steps(3)),
-            Phase::Battle => String::new(),
+            Phase::March { .. } => format!("<div class=\"parade-card is-battle\">{}{wave_line}<div class=\"parade-callout is-toy\">To arms!</div></div>", steps(3)),
+            Phase::Battle => {
+                let (toys_n, mice_n) = self.run.battle.as_ref().map(|b| (b.toys.len(), b.mice.len())).unwrap_or((0, 0));
+                let toy_pips = "●".repeat(toys_n);
+                let mouse_pips = "●".repeat(mice_n);
+                let ticker = match &self.callout {
+                    Some((actor, trick, is_toy, _)) => format!(
+                        "<div class=\"parade-callout {}\"><b>{actor}:</b> {trick}</div>",
+                        if *is_toy { "is-toy" } else { "is-mouse" }
+                    ),
+                    None => "<div class=\"parade-callout is-idle\">Front toys clash — watch the tricks trigger</div>".to_string(),
+                };
+                format!(
+                    "<div class=\"parade-card is-battle\">\
+                     <div class=\"parade-battle-row\">\
+                       <span class=\"parade-pips is-toy\">{toy_pips}</span>\
+                       <span class=\"parade-wave{boss_cls}\">Wave {} — {}</span>\
+                       <span class=\"parade-pips is-mouse\">{mouse_pips}</span>\
+                     </div>{ticker}</div>",
+                    run.wave,
+                    wave_title(run.wave)
+                )
+            }
             Phase::Aftermath { t, .. } if t < 0.7 => String::new(),
             Phase::Aftermath { .. } => {
                 let Some(r) = run.last else { return String::new() };
@@ -1336,18 +1835,18 @@ impl AppState {
                     let stars_n = run.hearts.clamp(1, 3) as usize;
                     let star_str: String = (0..3).map(|i| if i < stars_n { '★' } else { '☆' }).collect();
                     format!(
-                        "<div class=\"result-card\"><div class=\"result-stars\">{star_str}</div>\
-                         <div class=\"parade-title\">The Mouse King is toppled!</div>\
+                        "<div class=\"result-card is-crown\"><div class=\"result-stars\">{star_str}</div>\
+                         <div class=\"parade-title\">The Mouse King is Toppled!</div>\
                          <div class=\"result-score\">+{} • Score {}</div>\
-                         <div class=\"result-new\">The presents are safe… but more mice are coming. How long can the parade hold?</div></div>",
+                         <div class=\"result-new\">The presents are safe… but the endless parade marches on!</div></div>",
                         r.points, run.score
                     )
                 } else if r.won {
-                    let flawless = if r.flawless { "<div class=\"result-new\">Flawless — not one toy toppled! +50</div>" } else { "" };
+                    let flawless = if r.flawless { "<div class=\"result-new\">✦ Flawless Parade — not one toy toppled! +50</div>" } else { "" };
                     format!(
-                        "<div class=\"result-card\"><div class=\"parade-title\">Wave {} cleared!</div>\
+                        "<div class=\"result-card\"><div class=\"parade-title\">Wave {} Cleared!</div>\
                          <div class=\"result-score\">+{} • Score {}</div>{flawless}\
-                         <div>Your toys are mended and back in line.</div></div>",
+                         <div class=\"parade-desc\">Your toys are mended and back in formation.</div></div>",
                         r.wave, r.points, run.score
                     )
                 } else {
@@ -1357,26 +1856,26 @@ impl AppState {
                         n => format!("{n} hearts left."),
                     };
                     let again = if run.hearts > 0 {
-                        "<div>Same mice again — with three fresh picks and another trinket. Try a new order!</div>"
+                        "<div class=\"parade-desc\">Same mice again — with 3 fresh picks and a new trinket. Try a fresh order!</div>"
                     } else {
                         ""
                     };
                     format!(
-                        "<div class=\"result-card\"><div class=\"parade-title\">The mice broke through!</div>\
+                        "<div class=\"result-card is-loss\"><div class=\"parade-title\">The Mice Broke Through!</div>\
                          <div class=\"result-lost\">♥ lost — {left}</div>{again}</div>"
                     )
                 }
             }
             Phase::GameOver { .. } => {
                 let best = if self.new_best {
-                    "<div class=\"result-new\">New best score!</div>".to_string()
+                    "<div class=\"result-new\">✦ New Best Score! ✦</div>".to_string()
                 } else {
-                    format!("<div>Best: {} • furthest wave {}</div>", self.best_score, self.best_wave)
+                    format!("<div class=\"parade-desc\">Best: {} • Furthest wave {}</div>", self.best_score, self.best_wave)
                 };
                 let crown = if run.crowned { "<div class=\"result-stars\">♛</div>" } else { "" };
                 format!(
-                    "<div class=\"result-card\">{crown}<div class=\"parade-title\">The parade is over</div>\
-                     <div>Waves cleared: {}</div>\
+                    "<div class=\"result-card\">{crown}<div class=\"parade-title\">The Parade is Over</div>\
+                     <div class=\"parade-desc\">Waves cleared: {}</div>\
                      <div class=\"result-score\">Score {}</div>{best}</div>",
                     run.cleared, run.score
                 )
@@ -1399,33 +1898,21 @@ impl AppState {
         let mut hotspots: Vec<Hotspot> = Vec::new();
         let run = &self.run;
 
-        // Tags are nudged down a row when they would sit on top of one another.
-        let big = vw >= 1500.0 && vh >= 800.0;
-        let char_w = if vw < 520.0 { 6.4 } else if big { 9.6 } else { 7.2 };
-        let row = if big { 22.0 } else { 16.0 };
-        let mut placed: Vec<(f32, f32, f32)> = Vec::new();
-        let mut tag = |html: &mut String, pos: Vec3, text: &str, sub: &str, class: &str| {
-            let Some((x, mut y)) = project(pos) else { return };
-            let w = text.chars().count().max(sub.chars().count()) as f32 * char_w + 12.0;
-            let rows = if sub.is_empty() { 1.0 } else { 1.8 };
-            for _ in 0..3 {
-                if placed.iter().any(|(px, py, pw)| (px - x).abs() < (pw + w) * 0.5 && (py - y).abs() < row * rows - 1.0) {
-                    y += row;
-                }
-            }
-            placed.push((x, y, w));
-            let sub = if sub.is_empty() { String::new() } else { format!("<small>{sub}</small>") };
+        let tag_raw = |html: &mut String, pos: Vec3, inner: &str, class: &str| {
+            let Some((x, y)) = project(pos) else { return };
+            let px = x.clamp(30.0, (vw - 30.0).max(30.0));
+            let py = y.clamp(54.0, (vh - 60.0).max(54.0));
             html.push_str(&format!(
-                r#"<div class="parade-tag {class}" style="left:{:.0}px;top:{:.0}px">{text}{sub}</div>"#,
-                x.round(),
-                y.round()
+                r#"<div class="parade-tag {class}" style="left:{:.0}px;top:{:.0}px">{inner}</div>"#,
+                px.round(),
+                py.round()
             ));
         };
-        // How big a slot looks on screen decides how forgiving a tap is.
+
         let reach = |a: Vec3, b: Vec3| -> f32 {
             match (project(a), project(b)) {
-                (Some(p), Some(q)) => (((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt() * 0.55).clamp(26.0, 90.0),
-                _ => 30.0,
+                (Some(p), Some(q)) => (((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt() * 0.54).clamp(26.0, 92.0),
+                _ => 32.0,
             }
         };
         let spot = |spots: &mut Vec<Hotspot>, pos: Vec3, radius: f32, target: Target| {
@@ -1439,110 +1926,171 @@ impl AppState {
             let slot_r = reach(Vec3::new(toy_x(0.0), 0.7, 0.0), Vec3::new(toy_x(1.0), 0.7, 0.0));
             for i in 0..LINE_CAP {
                 let x = toy_x(i as f32);
-                let feet = Vec3::new(x, -0.05, 0.75);
+                let feet = Vec3::new(x, -0.02, 0.88);
                 if run.planning() {
-                    // The figure, the ring it stands on and its tag all answer.
-                    spot(&mut hotspots, Vec3::new(x, 0.65, 0.0), slot_r, Target::Slot(i));
+                    spot(&mut hotspots, Vec3::new(x, 0.70, 0.0), slot_r, Target::Slot(i));
                     spot(&mut hotspots, Vec3::new(x, 0.0, 0.35), slot_r, Target::Slot(i));
-                    spot(&mut hotspots, feet, slot_r * 0.8, Target::Slot(i));
+                    spot(&mut hotspots, feet, slot_r * 0.85, Target::Slot(i));
                 }
                 let action = if run.picked.is_some() { run.slot_action(i) } else { SlotAction::None };
                 let word = match action {
                     SlotAction::Place if i == 0 => "FRONT",
-                    SlotAction::Place => "HERE",
-                    SlotAction::Squeeze => "SQUEEZE IN",
+                    SlotAction::Place => "PLACE",
+                    SlotAction::Squeeze => "SQUEEZE",
                     SlotAction::Merge => "MERGE",
                     SlotAction::Replace => "SWAP OUT",
-                    SlotAction::Swap => "MOVE HERE",
+                    SlotAction::Swap => "SWAP",
                     SlotAction::Give if run.line[i].is_some_and(|m| m.trinket.is_some()) => "REPLACE",
                     SlotAction::Give => "GIVE",
                     SlotAction::Deselect | SlotAction::Select | SlotAction::None => "",
                 };
                 match run.line[i] {
                     Some(m) => {
-                        let class = if run.picked == Some(Pick::Slot(i)) { "is-toy is-selected" } else { "is-toy" };
-                        // What a merge would make of this toy, spelled out before the tap.
+                        let sel = run.picked == Some(Pick::Slot(i));
+                        let hov = self.hovered == Some(Target::Slot(i));
+                        let mut cls = String::from("is-toy");
+                        if sel {
+                            cls.push_str(" is-selected");
+                        } else if hov {
+                            cls.push_str(" is-hovered");
+                        }
+                        if action == SlotAction::Merge || action == SlotAction::Give {
+                            cls.push_str(" is-merge");
+                        } else if action == SlotAction::Replace {
+                            cls.push_str(" is-warn");
+                        }
                         let merged = match (action, run.picked) {
                             (SlotAction::Merge, Some(Pick::Shelf(s))) => run.shelf[s].map(|offer| {
                                 let grown = Member { toy: Toy { copies: (m.toy.copies + offer.copies).min(MAX_COPIES), ..m.toy }, ..m };
-                                format!("MERGE → {} {}", stars(grown.toy.star()), stats(grown.atk(), grown.hp()))
+                                format!("→ {} ⚔{} ♥{}", stars(grown.toy.star()), grown.atk(), grown.hp())
                             }),
-                            (SlotAction::Give, _) => m.trinket.map(|t| format!("LOSES {}", t.short().to_uppercase())),
-                            (SlotAction::Replace, _) => Some(match m.trinket {
-                                Some(t) => format!("THROWN OUT (+{})", t.short()),
-                                None => "THROWN OUT".to_string(),
-                            }),
+                            (SlotAction::Give, _) => m.trinket.map(|t| format!("−{}", t.short())),
+                            (SlotAction::Replace, _) => Some("SWAP OUT".to_string()),
                             _ => None,
                         };
-                        let sub = match (&merged, word, m.trinket) {
-                            (Some(text), ..) => text.as_str(),
-                            (None, "", Some(t)) => t.short(),
-                            (None, w, _) => w,
+                        let (trinket_pill, sub_text) = match (&merged, word) {
+                            (Some(text), _) => (None, text.as_str()),
+                            (None, w) if !w.is_empty() => (None, w),
+                            _ => match m.trinket {
+                                Some(t) => (Some(t), ""),
+                                None => (None, short_name(m.toy.kind)),
+                            },
                         };
-                        tag(&mut html, feet, &stats(m.atk(), m.hp()), sub, class);
+                        let inner = unit_badge_html(m.atk(), m.hp(), None, false, false, m.toy.star(), trinket_pill, sub_text);
+                        tag_raw(&mut html, feet, &inner, &cls);
                     }
-                    None if !word.is_empty() => tag(&mut html, feet, word, "", "is-spot"),
-                    None if run.planning() && run.toy_count() == 0 && i == 0 => tag(&mut html, feet, "front", "", "is-hint"),
+                    None if !word.is_empty() => tag_raw(&mut html, feet, word, "is-spot"),
+                    None if run.planning() && i == 0 => tag_raw(&mut html, feet, "FRONT ▸", "is-hint"),
                     None => {}
                 }
             }
             let mouse_r = reach(Vec3::new(mouse_x(0.0), 0.5, 0.0), Vec3::new(mouse_x(1.0), 0.5, 0.0));
+            let compact_mice = run.enemy.len() >= 5 || vw < 920.0;
             for (i, m) in run.enemy.iter().enumerate() {
                 let x = mouse_x(i as f32) + AT_EASE * self.ease;
-                let class = if self.inspect == Some(i) { "is-mouse is-selected" } else { "is-mouse" };
-                let name = if vw >= 900.0 { m.kind.name().trim_start_matches("The ") } else { "" };
-                tag(&mut html, Vec3::new(x, -0.05, 0.75), &stats(m.atk(), m.max_hp()), name, class);
+                let feet = Vec3::new(x, -0.02, 0.88);
+                let mut cls = String::from("is-mouse");
+                if self.inspect == Some(i) {
+                    cls.push_str(" is-selected");
+                } else if self.hovered == Some(Target::Mouse(i)) {
+                    cls.push_str(" is-hovered");
+                }
+                let label = if compact_mice {
+                    short_mouse(m.kind)
+                } else {
+                    m.kind.name().trim_start_matches("The ")
+                };
+                let inner = unit_badge_html(m.atk(), m.max_hp(), None, false, false, 1, None, label);
+                tag_raw(&mut html, feet, &inner, &cls);
                 if run.planning() {
-                    spot(&mut hotspots, Vec3::new(x, 0.5, 0.0), mouse_r, Target::Mouse(i));
-                    spot(&mut hotspots, Vec3::new(x, -0.05, 0.75), mouse_r * 0.8, Target::Mouse(i));
+                    spot(&mut hotspots, Vec3::new(x, 0.55, 0.0), mouse_r, Target::Mouse(i));
+                    spot(&mut hotspots, feet, mouse_r * 0.85, Target::Mouse(i));
                 }
             }
             let shelf_r = reach(Vec3::new(shelf_x(0), SHELF_Y, SHELF_Z), Vec3::new(shelf_x(1), SHELF_Y, SHELF_Z));
-            let label_at = |x: f32| Vec3::new(x, SHELF_Y - 0.22, SHELF_Z + 0.6);
+            let label_at = |x: f32| Vec3::new(x, SHELF_Y - 0.16, SHELF_Z + 0.62);
             if run.phase == Phase::Recruit {
                 for slot in 0..SHELF {
                     let Some(offer) = run.shelf[slot] else { continue };
-                    let class = if run.picked == Some(Pick::Shelf(slot)) { "is-offer is-selected" } else { "is-offer" };
+                    let mut cls = String::from("is-offer");
+                    if run.picked == Some(Pick::Shelf(slot)) {
+                        cls.push_str(" is-selected");
+                    } else if self.hovered == Some(Target::Shelf(slot)) {
+                        cls.push_str(" is-hovered");
+                    }
+                    if run.picks_left == 0 {
+                        cls.push_str(" is-spent");
+                    }
                     let toy = offer.toy();
-                    let name = if offer.copies > 1 { format!("{} ★★", short_name(offer.kind)) } else { short_name(offer.kind).to_string() };
-                    tag(&mut html, label_at(shelf_x(slot)), &stats(toy.atk(), toy.max_hp()), &name, class);
-                    spot(&mut hotspots, Vec3::new(shelf_x(slot), SHELF_Y + 0.6, SHELF_Z), shelf_r, Target::Shelf(slot));
-                    spot(&mut hotspots, label_at(shelf_x(slot)), shelf_r * 0.8, Target::Shelf(slot));
+                    let inner = unit_badge_html(toy.atk(), toy.max_hp(), None, false, false, toy.star(), None, short_name(offer.kind));
+                    tag_raw(&mut html, label_at(shelf_x(slot)), &inner, &cls);
+                    spot(&mut hotspots, Vec3::new(shelf_x(slot), SHELF_Y + 0.72, SHELF_Z), shelf_r, Target::Shelf(slot));
+                    spot(&mut hotspots, label_at(shelf_x(slot)), shelf_r * 0.85, Target::Shelf(slot));
                 }
             } else if run.phase == Phase::Equip {
                 for slot in 0..GIFTS {
                     let Some(trinket) = run.gifts[slot] else { continue };
-                    let class = if run.picked == Some(Pick::Shelf(slot)) { "is-offer is-selected" } else { "is-offer" };
-                    tag(&mut html, label_at(gift_x(slot)), trinket.name(), "", class);
-                    spot(&mut hotspots, Vec3::new(gift_x(slot), SHELF_Y + 0.4, SHELF_Z), shelf_r, Target::Shelf(slot));
-                    spot(&mut hotspots, label_at(gift_x(slot)), shelf_r * 0.8, Target::Shelf(slot));
+                    let mut cls = String::from("is-offer is-trinket-tag");
+                    if run.picked == Some(Pick::Shelf(slot)) {
+                        cls.push_str(" is-selected");
+                    } else if self.hovered == Some(Target::Shelf(slot)) {
+                        cls.push_str(" is-hovered");
+                    }
+                    if run.gift_picks_left == 0 {
+                        cls.push_str(" is-spent");
+                    }
+                    let inner = format!(
+                        "<span class=\"pt-dot\" style=\"background:{}\"></span>{}",
+                        rgb_hex(trinket.color()),
+                        trinket.name()
+                    );
+                    tag_raw(&mut html, label_at(gift_x(slot)), &inner, &cls);
+                    spot(&mut hotspots, Vec3::new(gift_x(slot), SHELF_Y + 0.45, SHELF_Z), shelf_r, Target::Shelf(slot));
+                    spot(&mut hotspots, label_at(gift_x(slot)), shelf_r * 0.85, Target::Shelf(slot));
                 }
             }
         } else if let (Phase::Battle | Phase::Aftermath { .. }, Some(battle)) = (run.phase, &run.battle) {
-            // Attack and health in numbers under every figure, as they change.
             for v in &self.viz {
                 let Some((side, _, unit)) = battle.unit(v.id) else { continue };
-                let class = if side == Side::Toys { "is-toy" } else { "is-mouse" };
-                let sub = match unit.trinket {
-                    Some(Trinket::Bubble) if !unit.bubble => "",
-                    Some(Trinket::Cracker) if !unit.cracker => "",
-                    Some(t) => t.short(),
-                    None if unit.armor > 0 => "Thimble",
-                    None => "",
+                let class = if side == Side::Toys { "is-toy is-live" } else { "is-mouse is-live" };
+                let active_trinket = match unit.trinket {
+                    Some(Trinket::Bubble) if !unit.bubble => None,
+                    Some(Trinket::Cracker) if !unit.cracker => None,
+                    other => other,
                 };
-                tag(&mut html, Vec3::new(v.x, -0.05, 0.75), &stats(unit.atk, unit.hp.max(0)), sub, class);
+                let armor_sub = if active_trinket.is_none() && unit.armor > 0 {
+                    format!("Armor {}", unit.armor)
+                } else {
+                    String::new()
+                };
+                let hp_buffed = unit.hp_max > unit.hp0;
+                let base_atk = match unit.kind {
+                    UnitKind::Toy(k) => Toy::new(k).atk(),
+                    UnitKind::Mouse(k) => Mouse::new(k, unit.tier).atk(),
+                };
+                let atk_buffed = unit.atk > base_atk;
+                let inner = unit_badge_html(
+                    unit.atk,
+                    unit.hp.max(0),
+                    Some(unit.hp_max),
+                    atk_buffed,
+                    hp_buffed,
+                    if side == Side::Toys { unit.star } else { 1 },
+                    active_trinket,
+                    &armor_sub,
+                );
+                tag_raw(&mut html, Vec3::new(v.x, -0.02, 0.88), &inner, class);
             }
         }
         self.hotspots = hotspots;
 
         for p in &self.popups {
             let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 0.8).min(0.45);
+            let world = p.pos + Vec3::Y * (age * 0.85).min(0.50);
             let Some((x, y)) = project(world) else { continue };
-            let py = y.clamp(70.0, (vh - 90.0).max(70.0));
-            let opacity = (p.ttl / 0.3).clamp(0.0, 1.0);
-            let pop = 1.0 + 0.5 * (1.0 - (age / 0.14).clamp(0.0, 1.0));
-            // Keep the whole label on screen: estimate its half-width from its longest line.
+            let py = y.clamp(78.0, (vh - 90.0).max(78.0));
+            let opacity = (p.ttl / 0.28).clamp(0.0, 1.0);
+            let pop = 1.0 + 0.45 * (1.0 - (age / 0.14).clamp(0.0, 1.0));
             let longest = p.html.split("<small>").map(|part| part.chars().count()).max().unwrap_or(4) as f32;
             let per_char = if p.class.contains("tone-big") { 8.5 } else { 5.5 };
             let half = (longest * per_char * pop).min(vw * 0.5 - 4.0).max(24.0) + 6.0;
@@ -1564,22 +2112,28 @@ impl AppState {
 
     /// Points the camera must keep on screen right now.
     fn key_points(&self) -> Vec<Vec3> {
-        let mut pts = vec![
-            Vec3::new(toy_x(4.6), 0.0, 1.1),
-            Vec3::new(toy_x(4.6), 2.1, -1.0),
-            Vec3::new(toy_x(0.0), 2.2, 0.0),
-            Vec3::new(mouse_x(0.0), 0.0, 1.1),
-        ];
         let planning = !matches!(self.run.phase, Phase::Battle | Phase::Aftermath { .. } | Phase::GameOver { .. });
-        let shown = self.run.battle.as_ref().map(|b| b.mice.len()).unwrap_or(0).max(self.run.enemy.len()).max(4);
-        let far = mouse_x(shown as f32 - 0.4) + if planning { AT_EASE } else { 0.0 };
-        pts.push(Vec3::new(far, 0.0, 1.0));
-        pts.push(Vec3::new(far, 2.4, -1.0));
+        let mut pts = vec![
+            Vec3::new(toy_x(4.4), 0.0, 1.15),
+            Vec3::new(toy_x(0.0), 2.1, 0.0),
+            Vec3::new(mouse_x(0.0), 0.0, 1.15),
+        ];
         if planning {
-            pts.push(Vec3::new(shelf_x(0) - 0.9, 0.0, SHELF_Z - 0.5));
-            pts.push(Vec3::new(shelf_x(0) - 0.9, SHELF_Y + 2.3, SHELF_Z));
-            pts.push(Vec3::new(shelf_x(4) + 0.9, SHELF_Y + 2.3, SHELF_Z));
+            // Keep the Toy Chest + safe hearts visible on the left, and the elevated gallery clean!
+            pts.push(Vec3::new(CHEST_X - 0.35, 0.2, 0.4));
+            pts.push(Vec3::new(CHEST_X - 0.15, 1.85, 0.0));
+            pts.push(Vec3::new(shelf_x(0) - 0.85, SHELF_Y + 2.05, SHELF_Z));
+            pts.push(Vec3::new(shelf_x(4) + 0.85, SHELF_Y + 2.05, SHELF_Z));
+        } else {
+            // Heroic tighter framing during battle!
+            let toys_n = self.run.battle.as_ref().map(|b| b.toys.len()).unwrap_or(self.run.toy_count()).clamp(2, LINE_CAP);
+            pts.push(Vec3::new(toy_x(toys_n as f32 - 0.3), 2.0, -0.4));
+            pts.push(Vec3::new(toy_x(toys_n as f32 - 0.3), 0.0, 1.15));
         }
+        let shown = self.run.battle.as_ref().map(|b| b.mice.len()).unwrap_or(0).max(self.run.enemy.len()).clamp(3, 7);
+        let far = mouse_x(shown as f32 - 0.4) + if planning { AT_EASE } else { 0.2 };
+        pts.push(Vec3::new(far, 0.0, 1.1));
+        pts.push(Vec3::new(far, 2.35, -0.9));
         pts
     }
 
@@ -1587,9 +2141,10 @@ impl AppState {
     fn fit_camera(&self, aspect: f32, css_h: f32) -> Camera {
         let pts = self.key_points();
         let tall = self.tall;
+        let in_battle = matches!(self.run.phase, Phase::Battle | Phase::Aftermath { .. });
         let mut cam = Camera {
-            yaw: 1.3 * tall,
-            pitch: lerp(0.40, 0.84, tall),
+            yaw: 1.28 * tall,
+            pitch: lerp(if in_battle { 0.33 } else { 0.37 }, 0.82, tall),
             dist: 1.0,
             target: Vec3::ZERO,
             fov: lerp(FOV_WIDE, FOV_TALL, tall),
@@ -1598,18 +2153,19 @@ impl AppState {
         let right = fwd.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(fwd).normalize_or_zero();
         let centre = pts.iter().copied().sum::<Vec3>() / pts.len() as f32;
-        // Safe area in NDC: clear of the top bar (and the card while planning), the big button
-        // and the banner.
-        let planning = !matches!(self.run.phase, Phase::Battle);
         let h = css_h.max(240.0);
-        // (On short screens the card sits in the corner instead of across the top.)
-        let top = 1.0 - 2.0 * (if planning && h >= 480.0 { 170.0 } else { 62.0 }) / h;
-        let bottom = -1.0 + 2.0 * 118.0 / h;
-        let side = 0.95;
+        let top_px = if in_battle {
+            if h >= 480.0 { 118.0 } else { 58.0 }
+        } else if h >= 480.0 {
+            162.0
+        } else {
+            60.0
+        };
+        let top = 1.0 - 2.0 * top_px / h;
+        let bottom = -1.0 + 2.0 * 116.0 / h;
+        let side = 0.94;
         let ty = (cam.fov * 0.5).tan();
         let tx = ty * aspect;
-        // In camera axes, a point at depth z fits if the eye's sideways/upward slide (a, b) lies in
-        // an interval that widens with distance; find the nearest distance where all overlap.
         let local: Vec<Vec3> = pts
             .iter()
             .map(|p| Vec3::new((*p - centre).dot(right), (*p - centre).dot(up), (*p - centre).dot(fwd)))
@@ -1650,7 +2206,7 @@ impl AppState {
         if shadow {
             self.renderer.draw_shadow(mesh, model, FLOOR_Y);
         }
-        self.renderer.draw_mesh(mesh, model, p.tint, 0.25, p.emissive);
+        self.renderer.draw_mesh(mesh, model, p.tint, 0.28, p.emissive);
     }
 
     fn unit_mesh(&self, kind: UnitKind) -> (&GpuMesh, [f32; 3]) {
@@ -1673,27 +2229,34 @@ impl AppState {
         )
     }
 
-    /// Stars over a toy's head, and beside them a bauble in the colour of its trinket.
-    fn draw_badges(&self, top: Vec3, star: u8, maxed: bool, trinket: Option<Trinket>) {
-        let scale = 0.5;
-        let tint = if maxed { [1.5, 1.2, 0.5] } else { [1.25, 0.95, 0.25] };
-        for i in 0..star {
-            let off = (i as f32 - (star as f32 - 1.0) * 0.5) * 0.27 * scale;
-            self.renderer.draw_mesh(&self.meshes.star, self.facing(top + self.cam_right * off, scale), tint, 0.0, 1.0);
+    /// Subtle ground aura for starred toys + miniature 3D trinket orbiting cleanly beside the holder
+    /// (zero overlap with the elevated gallery shelf!).
+    fn draw_unit_ornaments(&self, base_pos: Vec3, star: u8, maxed: bool, trinket: Option<Trinket>, scale: f32) {
+        let t = self.time;
+        if star >= 2 {
+            let col = if maxed { [1.55, 1.25, 0.45] } else { [1.35, 1.05, 0.30] };
+            let r = (0.44 + 0.025 * (t * 4.5 + base_pos.x).sin()) * scale;
+            let m = Mat4::from_translation(Vec3::new(base_pos.x, FLOOR_Y + 0.022, base_pos.z))
+                * Mat4::from_scale(Vec3::new(r, 1.0, r));
+            self.renderer.draw_translucent(&self.meshes.ring, m, col, 1.0, if star >= 3 { 0.72 } else { 0.46 });
         }
-        if let Some(t) = trinket {
-            let c = t.color();
-            let pos = top + self.cam_up * 0.26;
-            let pulse = 0.115 + 0.012 * (self.time * 4.0 + top.x).sin();
-            self.renderer.draw_mesh(&self.meshes.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(pulse)), [c[0] * 1.2, c[1] * 1.2, c[2] * 1.2], 0.3, 0.75);
+        if let Some(tr) = trinket {
+            // Miniature bespoke 3D trinket hovering neatly at shoulder height behind/beside the toy!
+            let bob = 0.045 * (t * 3.4 + base_pos.x * 1.3).sin();
+            let pos = Vec3::new(base_pos.x - 0.34 * scale, base_pos.y + 0.86 * scale + bob, base_pos.z - 0.22);
+            let m = Mat4::from_translation(pos)
+                * Mat4::from_rotation_y(t * 1.4 + base_pos.x)
+                * Mat4::from_scale(Vec3::splat(0.42 * scale));
+            self.renderer.draw_mesh(&self.meshes.trinkets[tr.index()], m, WHITE, 0.45, 0.22);
         }
     }
 
     fn draw_toy_extras(&self, kind: ToyKind, pose: &Pose) {
         if kind == ToyKind::Angel {
-            let glow = 1.1 + 0.2 * (self.time * 3.0).sin();
-            let model = Mat4::from_translation(pose.pos + Vec3::Y * (1.2 * pose.scale * pose.squash)) * Mat4::from_scale(Vec3::splat(pose.scale));
-            self.renderer.draw_mesh(&self.meshes.halo, model, [glow, glow * 0.85, 0.3], 0.0, 1.0);
+            let glow = 1.15 + 0.22 * (self.time * 3.2).sin();
+            let model = Mat4::from_translation(pose.pos + Vec3::Y * (1.22 * pose.scale * pose.squash))
+                * Mat4::from_scale(Vec3::splat(pose.scale));
+            self.renderer.draw_mesh(&self.meshes.halo, model, [glow, glow * 0.85, 0.32], 0.0, 1.0);
         }
     }
 
@@ -1705,37 +2268,37 @@ impl AppState {
             let (mesh, base_tint) = self.unit_mesh(v.kind);
             let scale = self.viz_scale(v.id, v.kind);
             let dir = if side == Side::Toys { 1.0 } else { -1.0 };
-            let hit = bump(v.lunge / (0.34 * pace));
-            let hop = bump(v.trick / (0.4 * pace));
-            let spin = v.twirl / (0.6 * pace);
+            let lunge_v = lunge_curve(v.lunge / (0.38 * pace));
+            let rec_v = bump(v.recoil / (0.24 * pace));
+            let hop = bump(v.trick / (0.42 * pace));
+            let spin = v.twirl / (0.60 * pace);
             let mut pose = Pose::at(Vec3::new(v.x, FLOOR_Y, 0.0));
             pose.yaw = if side == Side::Toys { 0.0 } else { PI };
             pose.scale = scale * (0.3 + 0.7 * smooth(v.spawn));
-            pose.pos.y += 0.025 * (t * 3.0 + v.id as f32 * 1.7).sin().abs() + 0.30 * hop;
-            pose.lean = -0.42 * hit;
-            pose.squash = 1.0 - 0.06 * hit + 0.10 * hop;
-            // The two at the front lean in toward each other: they are next.
+            pose.pos.y += 0.025 * (t * 3.0 + v.id as f32 * 1.7).sin().abs() + 0.34 * hop + 0.06 * rec_v;
+            pose.lean = -0.46 * lunge_v + 0.28 * rec_v;
+            pose.squash = 1.0 - 0.08 * lunge_v.max(0.0) + 0.12 * hop - 0.10 * rec_v;
             if idx == 0 && battle.outcome.is_none() {
-                pose.lean += 0.08;
+                pose.lean += 0.07;
                 pose.pos.x += dir * 0.06;
             }
             let reach = match v.kind {
                 UnitKind::Toy(ToyKind::Cannon) => 0.25,
-                UnitKind::Mouse(MouseKind::King) => 0.7,
-                _ => 0.55,
+                UnitKind::Mouse(MouseKind::King) => 0.74,
+                _ => 0.58,
             };
-            pose.pos.x += dir * reach * hit;
+            pose.pos.x += dir * reach * lunge_v - dir * 0.24 * rec_v;
             if spin < 1.0 {
                 pose.yaw += TAU * 2.0 * smooth(spin);
-                pose.pos.y += 0.5 * bump(spin);
+                pose.pos.y += 0.55 * bump(spin);
             }
             if cheer == Some(side) {
-                pose.pos.y += 0.28 * (t * 8.0 + v.id as f32).sin().abs();
+                pose.pos.y += 0.30 * (t * 8.0 + v.id as f32).sin().abs();
             }
-            pose.tint = mix3(base_tint, [1.9, 1.2, 1.1], v.flash);
-            pose.tint = mix3(pose.tint, if side == Side::Toys { [0.8, 1.6, 0.9] } else { [1.6, 0.8, 0.7] }, v.glow * 0.7);
-            pose.tint = mix3(pose.tint, [1.5, 1.3, 0.6], hop * 0.6);
-            pose.emissive = 0.08 + 0.5 * v.flash + 0.3 * v.glow + 0.3 * hop;
+            pose.tint = mix3(base_tint, [1.9, 1.25, 1.15], v.flash);
+            pose.tint = mix3(pose.tint, if side == Side::Toys { [0.85, 1.65, 0.95] } else { [1.6, 0.8, 0.7] }, v.glow * 0.7);
+            pose.tint = mix3(pose.tint, [1.55, 1.32, 0.62], hop * 0.6);
+            pose.emissive = 0.06 + 0.55 * v.flash + 0.32 * v.glow + 0.32 * hop;
             self.draw_pose(mesh, &pose, true);
             if let UnitKind::Toy(k) = v.kind {
                 self.draw_toy_extras(k, &pose);
@@ -1744,25 +2307,24 @@ impl AppState {
                     Some(Trinket::Cracker) if !unit.cracker => None,
                     other => other,
                 };
-                let top = Vec3::new(pose.pos.x, pose.pos.y + scene::toy_height(k) * pose.scale + 0.3, 0.0);
-                self.draw_badges(top, unit.star, false, carried);
+                self.draw_unit_ornaments(pose.pos, unit.star, false, carried, pose.scale);
             }
-            // Bubble Wrap still unpopped: a shimmer around the holder.
             if unit.bubble {
                 let h = unit_height(v.kind) * scale;
-                let model = Mat4::from_translation(pose.pos + Vec3::Y * (h * 0.5)) * Mat4::from_scale(Vec3::new(h * 0.36, h * 0.56, h * 0.36));
-                self.renderer.draw_translucent(&self.meshes.ball, model, Trinket::Bubble.color(), 1.0, 0.22 + 0.06 * (t * 5.0).sin());
+                let model = Mat4::from_translation(pose.pos + Vec3::Y * (h * 0.5))
+                    * Mat4::from_scale(Vec3::new(h * 0.38, h * 0.58, h * 0.38));
+                self.renderer.draw_translucent(&self.meshes.ball, model, Trinket::Bubble.color(), 1.0, 0.24 + 0.06 * (t * 5.0).sin());
             }
         }
         for g in &self.ghosts {
             let (mesh, tint) = self.unit_mesh(g.kind);
             let u = g.age / 0.7;
             let toy = matches!(g.kind, UnitKind::Toy(_));
-            let mut pose = Pose::at(Vec3::new(g.x, FLOOR_Y + 0.5 * bump(u * 1.2), 0.0));
+            let mut pose = Pose::at(Vec3::new(g.x, FLOOR_Y + 0.55 * bump(u * 1.2), 0.0));
             pose.yaw = if toy { 0.0 } else { PI };
-            pose.lean = 1.5 * smooth(u * 1.6);
+            pose.lean = 1.55 * smooth(u * 1.6);
             pose.scale = g.scale * (1.0 - smooth((u - 0.55) / 0.45));
-            pose.tint = mix3(tint, [0.6, 0.6, 0.7], u);
+            pose.tint = mix3(tint, [0.55, 0.55, 0.68], u);
             self.draw_pose(mesh, &pose, false);
         }
     }
@@ -1784,7 +2346,7 @@ impl AppState {
         self.tall = smooth((1.05 - aspect) / 0.3);
         let want = self.fit_camera(aspect, css_h as f32);
         if self.cam_ready {
-            let k = 1.0 - (-4.5 * raw_dt).exp();
+            let k = 1.0 - (-4.2 * raw_dt).exp();
             self.cam.yaw += (want.yaw - self.cam.yaw) * k;
             self.cam.pitch += (want.pitch - self.cam.pitch) * k;
             self.cam.dist += (want.dist - self.cam.dist) * k;
@@ -1807,27 +2369,31 @@ impl AppState {
         self.cam_right = self.cam_fwd.cross(Vec3::Y).normalize_or_zero();
         self.cam_up = self.cam_right.cross(self.cam_fwd).normalize_or_zero();
 
-        // --- Lighting: a dark living room, the tree, a warm pool over the parade ---
-        let flicker = 0.9 + 0.1 * (t * 2.3).sin();
+        // --- Warm Christmas Eve Fireside Lighting (Golden Hearth vs Moonlit Frost) ---
+        let fire_flicker = 0.90 + 0.08 * (t * 6.7).sin() + 0.05 * (t * 11.3).cos();
         let heat = 1.0 - self.ease;
         let env = LightingEnv {
-            clear_color: [0.02, 0.025, 0.06],
-            fog_color: [0.03, 0.035, 0.08],
-            light_dir: Vec3::new(-0.35, 0.85, 0.55).normalize(),
-            key_color: [0.74, 0.70, 0.78],
-            sky_color: [0.42, 0.42, 0.62],
-            ground_color: [0.24, 0.17, 0.16],
+            clear_color: [0.03, 0.03, 0.07],
+            fog_color: [0.04, 0.035, 0.07],
+            light_dir: Vec3::new(-0.28, 0.86, 0.52).normalize(),
+            key_color: [0.96, 0.84, 0.70],
+            sky_color: [0.38, 0.44, 0.68],
+            ground_color: [0.32, 0.19, 0.13],
             point_pos: [
-                scene::TREE + Vec3::new(-1.2, 2.6, 1.4),
-                Vec3::new(toy_x(2.0), 3.2, 1.6),
-                Vec3::new(mouse_x(2.5), 2.8, 1.6),
-                Vec3::new(shelf_x(2), SHELF_Y + 2.0, SHELF_Z + 1.2),
+                // 0: Crackling fireplace hearth glow
+                Vec3::new(FIRE_X, 1.35, scene::WALL_Z + 1.55),
+                // 1: Warm golden theatrical pool over the toy vanguard
+                Vec3::new(toy_x(2.0), 3.3, 1.8),
+                // 2: Cool moonlit/battle pool over the mouse army
+                Vec3::new(mouse_x(2.4), 2.9, 1.7),
+                // 3: Heirloom toyshop gallery showcase light (dims dramatically during Battle!)
+                Vec3::new(shelf_x(2), SHELF_Y + 2.1, SHELF_Z + 1.5),
             ],
             point_col: [
-                [1.0 * flicker, 0.75 * flicker, 0.4],
-                [1.05, 0.82, 0.55],
-                [0.45 + 0.3 * heat, 0.42, 0.7 - 0.2 * heat],
-                [0.6 * (1.0 - heat), 0.52 * (1.0 - heat), 0.36 * (1.0 - heat)],
+                [1.35 * fire_flicker, 0.72 * fire_flicker, 0.24 * fire_flicker],
+                [1.08 + 0.18 * heat, 0.86 + 0.10 * heat, 0.56],
+                [0.42 + 0.36 * heat, 0.48 + 0.08 * heat, 0.82 - 0.28 * heat],
+                [0.85 * (1.0 - heat * 0.72), 0.68 * (1.0 - heat * 0.72), 0.38 * (1.0 - heat * 0.72)],
             ],
         };
         self.renderer
@@ -1835,24 +2401,54 @@ impl AppState {
 
         let r = &self.renderer;
         let m = &self.meshes;
-        r.draw_mesh(&m.room, Mat4::IDENTITY, WHITE, 0.15, 0.0);
+        r.draw_mesh(&m.room, Mat4::IDENTITY, WHITE, 0.18, 0.0);
+        // Glowing moonlit winter-night window panes
+        r.draw_mesh(&m.window_panes, Mat4::IDENTITY, [0.95, 1.0, 1.15], 0.0, 0.70);
+
+        // Twinkling tree bulbs & parlor garland fairy lights
         for (i, (pos, ci)) in self.tree_bulbs.iter().enumerate() {
             let c = scene::BULB_COLORS[*ci];
-            let tw = 0.8 + 0.25 * (t * 2.2 + i as f32 * 1.9).sin();
-            let model = Mat4::from_translation(*pos) * Mat4::from_scale(Vec3::splat(1.6));
+            let tw = 0.78 + 0.28 * (t * 2.4 + i as f32 * 1.9).sin();
+            let s = if pos.x > 5.8 && pos.y < 4.7 { 1.45 } else { 1.05 };
+            let model = Mat4::from_translation(*pos) * Mat4::from_scale(Vec3::splat(s));
             r.draw_mesh(&m.bulb, model, [c[0] * tw, c[1] * tw, c[2] * tw], 0.0, 1.0);
         }
-        let star = Mat4::from_translation(scene::tree_top())
-            * Mat4::from_rotation_y(t * 0.7)
-            * Mat4::from_scale(Vec3::splat(2.0 + 0.1 * (t * 4.0).sin()));
-        r.draw_mesh(&m.star, star, [1.3, 1.1, 0.5], 0.0, 1.0);
 
-        // Hearts on the toy chest: the presents still safe.
+        // Animated flickering fireplace flames, mantel candles, and gallery brass sconces
+        for (i, &(pos, size, hearth)) in self.flame_spots.iter().enumerate() {
+            let p = i as f32 * 2.13;
+            let sway = (t * (if hearth { 9.5 } else { 5.2 }) + p).sin() * 0.16;
+            let stretch = 1.0 + 0.24 * (t * (if hearth { 12.0 } else { 6.8 }) + p * 1.7).cos();
+            let tint = if hearth {
+                [1.45, 0.96 + 0.18 * (t * 8.0 + p).sin(), 0.38]
+            } else {
+                [1.35, 1.08, 0.45]
+            };
+            let model = Mat4::from_translation(pos)
+                * Mat4::from_rotation_z(sway)
+                * Mat4::from_scale(Vec3::new(size, size * stretch, size));
+            r.draw_mesh(&m.flame, model, tint, 0.0, 1.0);
+        }
+
+        // Spinning golden Christmas tree topper star (cleanly clear of top-right UI!)
+        let star = Mat4::from_translation(scene::tree_top())
+            * Mat4::from_rotation_y(t * 0.75)
+            * Mat4::from_scale(Vec3::splat(1.75 + 0.10 * (t * 4.0).sin()));
+        r.draw_mesh(&m.star, star, [1.4, 1.15, 0.45], 0.0, 1.0);
+
+        // Glowing Hearts floating cleanly side-by-side over the carved Toy Chest on the left!
         for i in 0..START_HEARTS {
             let alive = i < self.run.hearts;
-            let pos = Vec3::new(toy_x(5.6), 1.75 + 0.05 * (t * 2.0 + i as f32).sin(), (i as f32 - 1.0) * 0.5);
-            let model = self.facing(pos, if alive { 1.0 } else { 0.7 });
-            r.draw_mesh(&m.heart, model, if alive { [1.3, 0.2, 0.3] } else { [0.2, 0.2, 0.28] }, 0.0, if alive { 0.9 } else { 0.3 });
+            let base = Vec3::new(CHEST_X + 0.08, 1.24 + 0.05 * (t * 2.3 + i as f32 * 1.2).sin(), 0.0);
+            let pos = base + self.cam_right * ((i as f32 - 1.0) * 0.40);
+            let model = self.facing(pos, if alive { 0.92 } else { 0.62 });
+            r.draw_mesh(
+                &m.heart,
+                model,
+                if alive { [1.45, 0.22, 0.32] } else { [0.22, 0.22, 0.30] },
+                0.0,
+                if alive { 0.95 } else { 0.3 },
+            );
         }
 
         let phase = self.run.phase;
@@ -1877,19 +2473,63 @@ impl AppState {
             let pos = s.from.lerp(s.to, u) + Vec3::Y * (s.arc * (u * PI).sin());
             match s.kind {
                 ShotKind::Ball => {
-                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.14)), [0.12, 0.12, 0.14], 0.6, 0.1)
+                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.15)), [0.14, 0.14, 0.16], 0.65, 0.15)
                 }
                 ShotKind::Cheese => r.draw_mesh(
                     &m.cheese,
-                    Mat4::from_translation(pos) * Mat4::from_rotation_z(t * 14.0) * Mat4::from_scale(Vec3::splat(1.3)),
+                    Mat4::from_translation(pos) * Mat4::from_rotation_z(t * 14.0) * Mat4::from_scale(Vec3::splat(1.35)),
                     WHITE,
                     0.2,
                     0.4,
                 ),
                 ShotKind::Bullet => {
-                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.07)), [1.4, 1.2, 0.6], 0.0, 1.0)
+                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.075)), [1.5, 1.25, 0.55], 0.0, 1.0)
                 }
             }
+        }
+
+        // Parabolic synergy / buff magic orbs + glow trails.
+        for b in &self.beams {
+            let u = (b.age / b.dur).clamp(0.0, 1.0);
+            for k in 0..4 {
+                let uk = (u - k as f32 * 0.075).clamp(0.0, 1.0);
+                let pos = b.from.lerp(b.to, uk) + Vec3::Y * (b.arc * (uk * PI).sin());
+                let rad = (0.14 - k as f32 * 0.028) * (1.0 - 0.35 * u);
+                let alpha = (1.0 - k as f32 * 0.22) * (1.0 - 0.5 * u);
+                r.draw_translucent(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(rad.max(0.02))), b.color, 1.0, alpha);
+            }
+        }
+
+        // Expanding shockwave rings.
+        for sw in &self.shockwaves {
+            let u = (sw.age / sw.dur).clamp(0.0, 1.0);
+            let rad = lerp(sw.r0, sw.r1, 1.0 - (1.0 - u) * (1.0 - u));
+            let alpha = (1.0 - u).powf(1.4) * 0.85;
+            let model = Mat4::from_translation(sw.pos) * Mat4::from_scale(Vec3::new(rad, 1.0, rad));
+            r.draw_translucent(&m.shock_ring, model, sw.color, 1.0, alpha);
+        }
+
+        // Sweeping blade / whip / King-sweep slash crescents.
+        for sl in &self.slashes {
+            let u = (sl.age / sl.dur).clamp(0.0, 1.0);
+            let s = sl.scale * (0.65 + 0.55 * smooth(u));
+            let alpha = (1.0 - u).powf(1.2) * 0.92;
+            let yaw = if sl.dir >= 0.0 { 0.0 } else { PI };
+            let swing = lerp(-0.55, 0.45, u);
+            let model = Mat4::from_translation(sl.pos)
+                * Mat4::from_rotation_y(yaw)
+                * Mat4::from_rotation_z(sl.tilt + swing)
+                * Mat4::from_scale(Vec3::splat(s));
+            r.draw_translucent(&m.slash, model, sl.color, 1.0, alpha);
+        }
+
+        // Ambient parlor dust motes & warm hearth embers.
+        for mt in &self.motes {
+            let pulse = 0.55 + 0.45 * (t * 3.0 + mt.phase).sin();
+            let s = mt.scale * (0.75 + 0.35 * pulse);
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 2.5 + mt.phase, t * 1.8, 0.0);
+            let model = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, mt.pos);
+            r.draw_translucent(&m.spark, model, mt.color, 1.0, if mt.ember { 0.82 * pulse } else { 0.48 * pulse });
         }
 
         // Confetti, fluff, sparks.
@@ -1898,14 +2538,14 @@ impl AppState {
             let s = p.scale * (0.3 + 0.7 * frac);
             let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let model = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
-            r.draw_mesh(&m.spark, model, p.color, 0.1, 0.8);
+            r.draw_mesh(&m.spark, model, p.color, 0.1, 0.85);
         }
 
         self.draw_markers(phase);
         view_proj
     }
 
-    /// The line, the shelf and the waiting mice while the player plans.
+    /// The line, the heirloom display gallery, and the waiting mice while the player plans.
     fn draw_planning(&self, phase: Phase) {
         let t = self.time;
         let run = &self.run;
@@ -1917,21 +2557,22 @@ impl AppState {
             let toy = member.toy;
             let x = toy_x(i as f32);
             let pop = self.slot_pop[i];
+            let hovered = self.hovered == Some(Target::Slot(i));
             let mut pose = Pose::at(Vec3::new(x, FLOOR_Y, 0.0));
             pose.pos.y += 0.02 * (t * 2.6 + i as f32 * 1.3).sin().abs();
             pose.squash = 1.0 + 0.18 * bump(1.0 - pop) * pop;
             pose.scale = 1.0 + 0.12 * pop;
             if marching {
-                pose.pos.y += 0.16 * (t * 9.0 + i as f32 * 0.9).sin().abs();
+                pose.pos.y += 0.18 * (t * 9.5 + i as f32 * 0.9).sin().abs();
             }
             if run.picked == Some(Pick::Slot(i)) {
                 pose.pos.y += 0.22 + 0.05 * (t * 8.0).sin();
-                pose.emissive = 0.3;
-                pose.tint = [1.2, 1.12, 0.8];
+                pose.emissive = 0.30;
+                pose.tint = [1.22, 1.14, 0.82];
             } else if run.picked.is_some() {
                 match run.slot_action(i) {
                     SlotAction::Merge | SlotAction::Give => {
-                        pose.tint = [1.3, 1.15, 0.6];
+                        pose.tint = [1.32, 1.16, 0.62];
                         pose.emissive = 0.24 + 0.12 * (t * 9.0).sin();
                     }
                     SlotAction::Replace => {
@@ -1940,16 +2581,20 @@ impl AppState {
                     }
                     _ => {}
                 }
+            } else if hovered {
+                pose.pos.y += 0.09;
+                pose.emissive = 0.20;
+                pose.scale *= 1.04;
             }
             self.draw_pose(&m.toys[toy.kind.index()], &pose, true);
             self.draw_toy_extras(toy.kind, &pose);
-            let top = Vec3::new(x, pose.pos.y + scene::toy_height(toy.kind) + 0.3, 0.0);
-            self.draw_badges(top, toy.star(), toy.copies >= MAX_COPIES, member.trinket);
+            self.draw_unit_ornaments(pose.pos, toy.star(), toy.copies >= MAX_COPIES, member.trinket, pose.scale);
         }
 
         // The mice wait their turn at the far end.
         for (i, mouse) in run.enemy.iter().enumerate() {
             let (mesh, tint) = self.unit_mesh(UnitKind::Mouse(mouse.kind));
+            let hovered = self.hovered == Some(Target::Mouse(i));
             let mut pose = Pose::at(Vec3::new(mouse_x(i as f32) + AT_EASE * self.ease, FLOOR_Y, 0.0));
             pose.yaw = PI;
             pose.scale = scene::mouse_scale(mouse.kind);
@@ -1957,70 +2602,96 @@ impl AppState {
             pose.pos.y += 0.03 * (t * 3.4 + i as f32 * 2.1).sin().abs();
             pose.lean = 0.05 * (t * 2.0 + i as f32).sin();
             if marching {
-                pose.pos.y += 0.10 * (t * 11.0 + i as f32 * 1.4).sin().abs();
+                pose.pos.y += 0.11 * (t * 11.0 + i as f32 * 1.4).sin().abs();
             }
-            if self.inspect == Some(i) {
-                pose.emissive = 0.3;
-                pose.pos.y += 0.08;
+            if self.inspect == Some(i) || hovered {
+                pose.emissive = if self.inspect == Some(i) { 0.30 } else { 0.18 };
+                pose.pos.y += if self.inspect == Some(i) { 0.10 } else { 0.06 };
             }
             self.draw_pose(mesh, &pose, true);
         }
 
-        // Things on the shelf turn to face the camera.
+        // Things on the heirloom display gallery turn slightly toward the viewer.
         let mut toward = self.cam.offset();
         toward.y = 0.0;
         let face = -toward.z.atan2(toward.x) + 0.35;
+        let deck_y = SHELF_Y + 0.055;
         if phase == Phase::Recruit {
             for slot in 0..SHELF {
                 let Some(offer) = run.shelf[slot] else { continue };
                 let chosen = run.picked == Some(Pick::Shelf(slot));
+                let hovered = self.hovered == Some(Target::Shelf(slot)) && run.picks_left > 0;
                 let spent = run.picks_left == 0;
-                let mut pose = Pose::at(Vec3::new(shelf_x(slot), SHELF_Y, SHELF_Z));
+                let mut pose = Pose::at(Vec3::new(shelf_x(slot), deck_y, SHELF_Z));
                 pose.yaw = face;
-                pose.scale = if chosen { 1.0 } else { 0.86 };
+                pose.scale = if chosen { 0.96 } else if hovered { 0.90 } else { 0.84 };
                 if chosen {
                     pose.pos.y += 0.14 + 0.05 * (t * 8.0).sin();
-                    pose.emissive = 0.3;
+                    pose.emissive = 0.30;
                     pose.yaw += 0.25 * (t * 3.0).sin();
+                } else if hovered {
+                    pose.pos.y += 0.08;
+                    pose.emissive = 0.18;
                 }
                 if offer.copies > 1 {
-                    pose.tint = [1.25, 1.12, 0.7];
-                    pose.emissive += 0.12;
+                    pose.tint = [1.28, 1.14, 0.72];
+                    pose.emissive += 0.14;
+                    let aura = Mat4::from_translation(Vec3::new(shelf_x(slot), deck_y + 0.015, SHELF_Z))
+                        * Mat4::from_scale(Vec3::new(0.42 + 0.03 * (t * 5.0).sin(), 1.0, 0.42 + 0.03 * (t * 5.0).sin()));
+                    self.renderer.draw_translucent(&m.ring, aura, [1.5, 1.2, 0.35], 1.0, 0.85);
                 }
                 if spent {
-                    pose.tint = [0.42, 0.42, 0.5];
+                    pose.tint = [0.42, 0.42, 0.50];
                     pose.emissive = 0.0;
                 }
                 self.draw_pose(&m.toys[offer.kind.index()], &pose, false);
                 self.draw_toy_extras(offer.kind, &pose);
-                let top = Vec3::new(shelf_x(slot), pose.pos.y + scene::toy_height(offer.kind) * pose.scale + 0.32, SHELF_Z);
-                self.draw_badges(top, offer.toy().star(), false, None);
             }
         } else if phase == Phase::Equip {
+            // Render the 8 bespoke, iconic 3D trinket models on velvet-and-brass pedestals!
             for slot in 0..GIFTS {
                 let Some(trinket) = run.gifts[slot] else { continue };
                 let chosen = run.picked == Some(Pick::Shelf(slot));
+                let hovered = self.hovered == Some(Target::Shelf(slot)) && run.gift_picks_left > 0;
                 let spent = run.gift_picks_left == 0;
-                let lift = if chosen { 0.2 + 0.06 * (t * 8.0).sin() } else { 0.03 * (t * 2.0 + slot as f32).sin().abs() };
-                let scale = if chosen { 1.15 } else { 1.0 };
-                let model = Mat4::from_translation(Vec3::new(gift_x(slot), SHELF_Y + lift, SHELF_Z))
-                    * Mat4::from_rotation_y(face + if chosen { t * 1.5 } else { 0.3 })
+                let lift = if chosen {
+                    0.22 + 0.06 * (t * 8.0).sin()
+                } else if hovered {
+                    0.12
+                } else {
+                    0.06 + 0.04 * (t * 2.4 + slot as f32 * 1.4).sin().abs()
+                };
+                let scale = if chosen { 1.38 } else if hovered { 1.24 } else { 1.12 };
+                let spin = if chosen { t * 1.8 } else { 0.38 * (t * 1.1 + slot as f32).sin() };
+                let pos = Vec3::new(gift_x(slot), deck_y + lift, SHELF_Z);
+                let model = Mat4::from_translation(pos)
+                    * Mat4::from_rotation_y(spin)
                     * Mat4::from_scale(Vec3::splat(scale));
+                let dim = if spent { 0.42 } else { 1.0 };
+                let emissive = if chosen { 0.36 } else if hovered { 0.24 } else { 0.14 };
+                self.renderer.draw_mesh(&m.trinkets[trinket.index()], model, [dim, dim, dim], 0.42, emissive);
+                // Soft color-matched pedestal glow halo under each trinket
                 let c = trinket.color();
-                let dim = if spent { 0.4 } else { 1.0 };
-                self.renderer.draw_mesh(&m.gift, model, [c[0] * dim, c[1] * dim, c[2] * dim], 0.3, if chosen { 0.35 } else { 0.12 });
-                self.renderer.draw_mesh(&m.ribbon, model, [dim, dim, 0.92 * dim], 0.4, 0.2);
+                let ring_s = if chosen { 0.46 } else { 0.38 };
+                let halo_m = Mat4::from_translation(Vec3::new(gift_x(slot), deck_y + 0.015, SHELF_Z))
+                    * Mat4::from_scale(Vec3::new(ring_s, 1.0, ring_s));
+                self.renderer.draw_translucent(&m.disc, halo_m, c, 1.0, if spent { 0.12 } else { 0.34 });
+                // Extra shimmer dome around Bubble Wrap on the shelf
+                if trinket == Trinket::Bubble && !spent {
+                    let b_m = Mat4::from_translation(pos + Vec3::Y * (0.40 * scale)) * Mat4::from_scale(Vec3::splat(0.46 * scale));
+                    self.renderer.draw_translucent(&m.ball, b_m, c, 1.0, 0.22 + 0.06 * (t * 5.0).sin());
+                }
             }
         }
     }
 
-    /// Translucent floor markers: where a picked-up toy or trinket can go.
+    /// Translucent floor markers: where a picked-up toy or trinket can go, plus hover rings.
     fn draw_markers(&self, phase: Phase) {
         let r = &self.renderer;
         let m = &self.meshes;
         let t = self.time;
         let pulse = 0.5 + 0.5 * (t * 6.0).sin();
-        let floor = FLOOR_Y + 0.02;
+        let floor = FLOOR_Y + 0.025;
         let run = &self.run;
 
         match phase {
@@ -2029,43 +2700,52 @@ impl AppState {
                     let at = Vec3::new(toy_x(i as f32), floor, 0.0);
                     let action = run.slot_action(i);
                     let live = run.picked.is_some();
+                    let hovered = self.hovered == Some(Target::Slot(i));
                     let (tint, alpha, size): ([f32; 3], f32, f32) = match action {
-                        SlotAction::Place | SlotAction::Swap | SlotAction::Squeeze if live => ([0.4, 1.2, 0.6], 0.5 + 0.3 * pulse, 0.5),
-                        SlotAction::Merge | SlotAction::Give => ([1.3, 1.05, 0.3], 0.6 + 0.3 * pulse, 0.54),
-                        SlotAction::Replace => ([1.3, 0.35, 0.3], 0.5 + 0.3 * pulse, 0.5),
-                        SlotAction::Deselect => ([1.3, 1.2, 0.8], 0.9, 0.54),
-                        // An empty slot with nothing in hand: just a faint outline of the pad.
-                        _ if run.line[i].is_none() => ([0.9, 0.9, 1.0], 0.16, 0.44),
+                        SlotAction::Place | SlotAction::Swap | SlotAction::Squeeze if live => ([0.42, 1.25, 0.65], 0.55 + 0.30 * pulse, 0.52),
+                        SlotAction::Merge | SlotAction::Give => ([1.38, 1.10, 0.30], 0.65 + 0.30 * pulse, 0.56),
+                        SlotAction::Replace => ([1.38, 0.35, 0.30], 0.55 + 0.30 * pulse, 0.52),
+                        SlotAction::Deselect => ([1.40, 1.25, 0.78], 0.92, 0.56),
+                        _ if hovered => ([1.35, 1.15, 0.55], 0.55, 0.50),
+                        _ if run.line[i].is_none() => ([1.0, 0.90, 0.65], 0.16, 0.44),
                         _ => continue,
                     };
                     let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(size, 1.0, size));
                     r.draw_translucent(&m.ring, model, tint, 1.0, alpha);
-                    // An arrow bobbing over every spot the picked-up thing can go.
                     let wants_arrow = live && run.line[i].is_none() && !matches!(action, SlotAction::Deselect | SlotAction::None | SlotAction::Select);
                     if wants_arrow {
-                        let top = 0.55;
-                        let model = Mat4::from_translation(Vec3::new(at.x, top + 0.12 * pulse, 0.0))
+                        let model = Mat4::from_translation(Vec3::new(at.x, 0.58 + 0.14 * pulse, 0.0))
                             * Mat4::from_rotation_y(t * 3.0)
-                            * Mat4::from_scale(Vec3::splat(0.7));
-                        r.draw_translucent(&m.arrow, model, tint, 1.0, 0.85);
+                            * Mat4::from_scale(Vec3::splat(0.72));
+                        r.draw_translucent(&m.arrow, model, tint, 1.0, 0.88);
                     }
                 }
-                // A ring under whatever is picked up on the shelf.
-                if let Some(Pick::Shelf(slot)) = run.picked {
+                // Highlight ring under picked or hovered shelf item.
+                let shelf_hl = match run.picked {
+                    Some(Pick::Shelf(slot)) => Some((slot, true)),
+                    _ => match self.hovered {
+                        Some(Target::Shelf(slot)) => Some((slot, false)),
+                        _ => None,
+                    },
+                };
+                if let Some((slot, picked)) = shelf_hl {
                     let x = if phase == Phase::Recruit { shelf_x(slot) } else { gift_x(slot) };
-                    let s = 0.5 + 0.04 * pulse;
-                    let model = Mat4::from_translation(Vec3::new(x, SHELF_Y + 0.02, SHELF_Z)) * Mat4::from_scale(Vec3::new(s, 1.0, s));
-                    r.draw_translucent(&m.ring, model, [1.3, 1.05, 0.3], 1.0, 0.9);
+                    let s = if picked { 0.48 + 0.04 * pulse } else { 0.44 };
+                    let model = Mat4::from_translation(Vec3::new(x, SHELF_Y + 0.075, SHELF_Z))
+                        * Mat4::from_scale(Vec3::new(s, 1.0, s));
+                    r.draw_translucent(&m.ring, model, [1.45, 1.18, 0.35], 1.0, if picked { 0.95 } else { 0.65 });
                 }
             }
             Phase::Battle => {
-                // A soft spotlight under the two who clash next.
+                // Warm golden vs crimson duel spotlight under the two front combatants.
                 for v in &self.viz {
                     let front = run.battle.as_ref().and_then(|b| b.unit(v.id)).is_some_and(|(_, idx, _)| idx == 0);
                     if front {
-                        let tint = if v.side == Side::Toys { [1.4, 1.1, 0.3] } else { [1.3, 0.3, 0.25] };
-                        let model = Mat4::from_translation(Vec3::new(v.x, floor, 0.0)) * Mat4::from_scale(Vec3::new(0.46, 1.0, 0.46));
-                        r.draw_translucent(&m.disc, model, tint, 1.0, 0.3);
+                        let tint = if v.side == Side::Toys { [1.45, 1.15, 0.32] } else { [1.38, 0.30, 0.28] };
+                        let s = 0.50 + 0.03 * pulse;
+                        let model = Mat4::from_translation(Vec3::new(v.x, floor, 0.0)) * Mat4::from_scale(Vec3::new(s, 1.0, s));
+                        r.draw_translucent(&m.disc, model, tint, 1.0, 0.32);
+                        r.draw_translucent(&m.ring, model, tint, 1.0, 0.62);
                     }
                 }
             }
@@ -2108,6 +2788,30 @@ pub fn run() -> Result<(), String> {
     }
 
     {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            if ev.is_primary() {
+                st.borrow_mut().on_pointer_move(ev.offset_x() as f32, ev.offset_y() as f32);
+            }
+        });
+        canvas
+            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
+            st.borrow_mut().on_pointer_leave();
+        });
+        canvas
+            .add_event_listener_with_callback("pointerleave", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointerleave bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             ev.prevent_default();
         });
@@ -2130,7 +2834,6 @@ pub fn run() -> Result<(), String> {
     }
 
     {
-        // The big button. Its own listener, so it works by tap, click and keyboard focus alike.
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
         if let Some(btn) = document.get_element_by_id("parade-go") {
