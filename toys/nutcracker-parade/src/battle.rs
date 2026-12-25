@@ -1,31 +1,35 @@
-//! The battle: two lines of units trading blows on a marching beat.
+//! The battle: two lines of units, front against front, and nobody touching anything.
 //!
-//! Everything resolves on the beat. Every unit counts beats down to its next action, all the
-//! actions of one beat land together, and then the fallen topple and the lines close up.
-//! The player's only input is the drum: a tap that lands on the beat doubles whatever the toys
-//! do on that beat, so the trick is to save it for the beat the big hitters swing on.
+//! Each clash the two front units hit each other at the same moment. Everything else is a
+//! trick: a trigger (start of battle, hurt, the toy ahead attacked, a friend fainted...) and an
+//! effect. Tricks go into a queue and resolve one at a time, oldest first, and may set off more
+//! tricks. When the queue is empty the fallen are counted and the next clash happens.
+//!
+//! There is no clock and no dice in here: the same two lines always fight the same battle.
+//! [`Battle::advance`] resolves one moment at a time so the screen can show them one by one.
 
-use crate::units::{Mouse, MouseKind, Toy, ToyKind};
+use std::collections::VecDeque;
 
-/// The drum cue sounds this long before the beat's blows land, so a slightly late tap still counts.
-pub const LATE: f32 = 0.10;
-/// Tap within this of the cue for a perfect roll.
-pub const PERFECT: f32 = 0.055;
-/// Tap up to this early for a good roll.
-pub const EARLY_GOOD: f32 = 0.14;
-/// Count-in beats before anyone swings.
-pub const LEAD_IN: u32 = 3;
-/// From this fighting beat on, the candle gutters and everybody starts taking damage.
-pub const FATIGUE_BEAT: u32 = 44;
-/// Beats between the King's whistles for another Pip-squeak.
-pub const KING_WHISTLE: i32 = 5;
-/// The mouse line never grows past this (the King stops whistling).
-pub const MOUSE_CAP: usize = 7;
+use crate::units::{
+    COCOA_MEND, CRACKER_BONUS, LINE_CAP, MOUSE_CAP, Member, Mouse, MouseKind, THIMBLE_ARMOR, Toy, ToyKind, Trinket,
+};
+
+/// A battle that somehow runs this many clashes is called for the mice.
+pub const CLASH_LIMIT: u32 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Toys,
     Mice,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Toys => Side::Mice,
+            Side::Mice => Side::Toys,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,19 +43,22 @@ pub struct Unit {
     pub id: u32,
     pub kind: UnitKind,
     pub star: u8,
-    pub hp: i32,
-    pub max_hp: i32,
     pub atk: i32,
+    pub hp: i32,
+    /// Health it walked in with (a Nesting Doll's little sister gets half of this).
+    pub hp0: i32,
     pub armor: i32,
-    pub cadence: u8,
-    /// Beats until the next action. 0 = wound up and waiting for something in reach.
-    pub timer: u8,
-    pub reach: usize,
-    /// Size of the special trick (aura, padding, heal, explosion, spin-up cap).
+    /// Size of its trick.
     pub power: i32,
-    /// Ballerina spin-up so far / beats since the King last whistled.
-    pub ramp: i32,
-    pub stun: u8,
+    pub trinket: Option<Trinket>,
+    /// Bubble Wrap not yet popped.
+    pub bubble: bool,
+    /// Party Cracker not yet pulled.
+    pub cracker: bool,
+    /// How many times a Nesting Doll has already opened (0 = full size).
+    pub mini: u8,
+    /// Dolls still nested inside / Pip-squeaks the King can still whistle up.
+    pub spare: u8,
     pub tier: u8,
 }
 
@@ -63,152 +70,129 @@ impl Unit {
         }
     }
 
-    fn is(&self, toy: ToyKind) -> bool {
+    fn is_toy(&self, toy: ToyKind) -> bool {
         self.kind == UnitKind::Toy(toy)
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Grade {
-    Perfect,
-    Good,
-    Fumble,
-}
+    fn is_mouse(&self, mouse: MouseKind) -> bool {
+        self.kind == UnitKind::Mouse(mouse)
+    }
 
-impl Grade {
-    pub fn mult(self) -> f32 {
-        match self {
-            Grade::Perfect => 2.0,
-            Grade::Good => 1.5,
-            Grade::Fumble => 1.0,
-        }
+    fn doubled(&self) -> bool {
+        self.trinket == Some(Trinket::Key)
     }
 }
 
-/// What a tap on the drum did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Roll {
-    /// On the beat: the toys' next blows are boosted.
-    Hit(Grade),
-    /// Off the beat: the drum needs a moment.
-    Fumble,
-    /// The drum is still ringing from the last roll.
-    NotReady,
-    /// During the count-in: graded for practice, costs nothing.
-    Practice(Grade),
-    /// Nothing to drum for.
-    Idle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StrikeStyle {
+pub enum Style {
     Melee,
-    Crack,
+    /// The Mouse King's sweep across two toys.
+    Sweep,
+    /// A Tin Soldier's shot.
+    Shot,
+    /// A cannonball.
     Shell,
     Cheese,
-    Sweep,
-    Twirl,
+    /// Jack's spring or a firecracker.
     Boom,
-    Candle,
+    /// The Tinsel Whip's second lash.
+    Lash,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BattleEvent {
-    /// A beat resolved. `fighting` is false during the count-in.
-    Beat { index: u32, fighting: bool, boosted: Option<Grade>, toy_damage: i32 },
-    Strike { attacker: Option<u32>, target: u32, damage: i32, style: StrikeStyle, boosted: bool },
-    Blocked { target: u32 },
-    Heal { healer: u32, target: u32, amount: i32 },
-    Stunned { target: u32 },
-    Died { id: u32, side: Side },
-    Summoned { id: u32 },
-    Rolled { roll: Roll },
-    DrumReady,
-    CandleLow,
+    /// The two front units swing at each other.
+    Clash { toy: u32, mouse: u32 },
+    /// A trick (or trinket) goes off. `slot` is where the unit stands, or stood when it fainted.
+    Trick { unit: u32, side: Side, slot: usize, name: &'static str },
+    /// `blunted`: armor took some of it.
+    Hit { source: Option<u32>, target: u32, damage: i32, style: Style, blunted: bool },
+    /// Bubble Wrap swallowed a hit whole.
+    Popped { target: u32 },
+    Buff { target: u32, atk: i32, hp: i32 },
+    Mend { target: u32, amount: i32 },
+    Faint { id: u32, side: Side },
+    /// A new unit joined mid-battle. `from` is the unit it came out of or was called by.
+    Summon { id: u32, side: Side, from: u32 },
+    /// The Ballerina twirled to the back of the line.
+    Twirl { id: u32 },
     Ended { won: bool },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DrumStats {
-    pub perfect: u32,
-    pub good: u32,
-    pub fumble: u32,
-    /// Rolls that landed on a beat where no toy did anything.
-    pub wasted: u32,
-    /// Extra damage and healing the drum added.
-    pub bonus: i32,
+/// How big a moment `advance` just resolved (the screen lingers accordingly).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    Clash,
+    Trick,
+    End,
 }
 
-struct Hit {
-    attacker: Option<u32>,
+/// What is left of a unit after it faints: enough to run its parting trick.
+#[derive(Clone, Debug)]
+struct Ghost {
+    id: u32,
     side: Side,
-    idx: usize,
-    damage: i32,
-    pierce: bool,
-    style: StrikeStyle,
-    boosted: bool,
-    strip: bool,
-    stun: bool,
+    slot: usize,
+    kind: UnitKind,
+    star: u8,
+    atk: i32,
+    hp0: i32,
+    power: i32,
+    mini: u8,
+    spare: u8,
 }
 
-/// What one unit will do when its beat comes.
-#[derive(Clone, Debug, Default)]
-struct Plan {
-    /// (target index in the opposing line, damage before armor, pierces armor)
-    hits: Vec<(usize, i32, bool)>,
-    /// (target index in the own line, amount)
-    heal: Option<(usize, i32)>,
-    style: Option<StrikeStyle>,
-    strip: bool,
-    stun: bool,
+#[derive(Clone, Debug)]
+enum Trig {
+    Start,
+    Hurt,
+    /// The unit directly ahead just attacked.
+    AheadAttacked,
+    AfterAttack,
+    Knockout,
+    Cocoa,
+    FriendFainted,
+    FriendSummoned(u32),
+    Faint(Ghost),
+    Cookie(Ghost),
 }
 
-impl Plan {
-    fn is_empty(&self) -> bool {
-        self.hits.is_empty() && self.heal.is_none()
-    }
-
-    fn magnitude(&self) -> i32 {
-        self.hits.iter().map(|h| h.1).sum::<i32>() + self.heal.map(|h| h.1).unwrap_or(0)
-    }
+#[derive(Clone, Debug)]
+struct Pending {
+    unit: u32,
+    trig: Trig,
 }
 
 #[derive(Clone, Debug)]
 pub struct Battle {
     pub toys: Vec<Unit>,
     pub mice: Vec<Unit>,
-    /// Seconds per beat.
-    pub period: f32,
-    /// Seconds since the last beat resolved.
-    pub clock: f32,
-    /// Beats resolved so far, count-in included.
-    pub beat: u32,
-    /// Beats until the drum can roll again.
-    pub cooldown: u8,
-    pending: Option<Grade>,
     pub outcome: Option<bool>,
-    pub stats: DrumStats,
+    pub clashes: u32,
     pub toys_lost: u32,
     pub start_toys: usize,
+    started: bool,
     next_id: u32,
+    queue: VecDeque<Pending>,
     events: Vec<BattleEvent>,
 }
 
-fn toy_unit(id: u32, toy: Toy) -> Unit {
+fn toy_unit(id: u32, m: Member) -> Unit {
+    let toy = m.toy;
     Unit {
         id,
         kind: UnitKind::Toy(toy.kind),
         star: toy.star(),
-        hp: toy.max_hp(),
-        max_hp: toy.max_hp(),
-        atk: toy.atk(),
-        armor: 0,
-        cadence: toy.cadence(),
-        timer: toy.cadence(),
-        reach: toy.reach(),
+        atk: m.atk(),
+        hp: m.hp(),
+        hp0: m.hp(),
+        armor: if m.trinket == Some(Trinket::Thimble) { THIMBLE_ARMOR } else { 0 },
         power: toy.power(),
-        ramp: 0,
-        stun: 0,
+        trinket: m.trinket,
+        bubble: m.trinket == Some(Trinket::Bubble),
+        cracker: m.trinket == Some(Trinket::Cracker),
+        mini: 0,
+        spare: if toy.kind == ToyKind::Doll { toy.power() as u8 } else { 0 },
         tier: 0,
     }
 }
@@ -218,52 +202,41 @@ fn mouse_unit(id: u32, mouse: Mouse) -> Unit {
         id,
         kind: UnitKind::Mouse(mouse.kind),
         star: 1,
-        hp: mouse.max_hp(),
-        max_hp: mouse.max_hp(),
         atk: mouse.atk(),
+        hp: mouse.max_hp(),
+        hp0: mouse.max_hp(),
         armor: mouse.armor(),
-        cadence: mouse.cadence(),
-        // Mice swing on the off-beat so volleys read as an exchange.
-        timer: mouse.cadence().saturating_sub(1).max(1),
-        reach: mouse.kind.reach(),
-        power: 0,
-        ramp: 0,
-        stun: 0,
+        power: mouse.power(),
+        trinket: None,
+        bubble: false,
+        cracker: false,
+        mini: 0,
+        spare: if mouse.kind == MouseKind::King { mouse.power() as u8 } else { 0 },
         tier: mouse.tier,
     }
 }
 
-/// Drum rolls are this many beats apart for a given line.
-pub fn drum_cooldown_for(toys: &[Toy]) -> u8 {
-    if toys.iter().any(|t| t.kind == ToyKind::Drummer) { 2 } else { 3 }
-}
-
 impl Battle {
-    pub fn new(toys: &[Toy], mice: &[Mouse], period: f32) -> Self {
+    pub fn new(toys: &[Member], mice: &[Mouse]) -> Self {
         let mut next_id = 1;
         let mut id = || {
             next_id += 1;
             next_id - 1
         };
-        let toy_units: Vec<Unit> = toys.iter().map(|t| toy_unit(id(), *t)).collect();
-        let mouse_units: Vec<Unit> = mice.iter().map(|m| mouse_unit(id(), *m)).collect();
-        let mut battle = Self {
+        let toy_units: Vec<Unit> = toys.iter().take(LINE_CAP).map(|t| toy_unit(id(), *t)).collect();
+        let mouse_units: Vec<Unit> = mice.iter().take(MOUSE_CAP).map(|m| mouse_unit(id(), *m)).collect();
+        Self {
             start_toys: toy_units.len(),
             toys: toy_units,
             mice: mouse_units,
-            period,
-            clock: 0.0,
-            beat: 0,
-            cooldown: 0,
-            pending: None,
             outcome: None,
-            stats: DrumStats::default(),
+            clashes: 0,
             toys_lost: 0,
+            started: false,
             next_id,
+            queue: VecDeque::new(),
             events: Vec::new(),
-        };
-        battle.check_outcome();
-        battle
+        }
     }
 
     pub fn drain_events(&mut self) -> Vec<BattleEvent> {
@@ -277,6 +250,13 @@ impl Battle {
         }
     }
 
+    fn line_mut(&mut self, side: Side) -> &mut Vec<Unit> {
+        match side {
+            Side::Toys => &mut self.toys,
+            Side::Mice => &mut self.mice,
+        }
+    }
+
     pub fn unit(&self, id: u32) -> Option<(Side, usize, &Unit)> {
         for side in [Side::Toys, Side::Mice] {
             if let Some((i, u)) = self.line(side).iter().enumerate().find(|(_, u)| u.id == id) {
@@ -286,897 +266,728 @@ impl Battle {
         None
     }
 
-    /// Fighting beats resolved so far (0 during the count-in).
-    pub fn fight_beat(&self) -> u32 {
-        self.beat.saturating_sub(LEAD_IN)
+    fn find(&self, id: u32) -> Option<(Side, usize)> {
+        self.unit(id).filter(|(_, _, u)| u.hp > 0).map(|(s, i, _)| (s, i))
     }
 
-    pub fn in_lead_in(&self) -> bool {
-        self.beat < LEAD_IN
-    }
-
-    /// How far through the current beat we are, 0..1.
-    pub fn phase(&self) -> f32 {
-        (self.clock / self.period).clamp(0.0, 1.0)
-    }
-
-    /// Seconds until the drum cue of the current beat (negative once it has sounded).
-    pub fn time_to_cue(&self) -> f32 {
-        self.period - LATE - self.clock
-    }
-
-    /// Phase (0..1) at which the drum cue sounds.
-    pub fn cue_phase(&self) -> f32 {
-        1.0 - LATE / self.period
-    }
-
-    pub fn drum_ready(&self) -> bool {
-        self.cooldown == 0 && self.pending.is_none() && self.outcome.is_none()
-    }
-
-    /// Beats between drum rolls: a Drummer Boy on his feet keeps the drum lively.
-    pub fn drum_interval(&self) -> u8 {
-        if self.toys.iter().any(|u| u.is(ToyKind::Drummer)) { 2 } else { 3 }
-    }
-
-    /// The roll already banked for the coming beat, if any.
-    pub fn pending_roll(&self) -> Option<Grade> {
-        self.pending
-    }
-
-    fn aura(line: &[Unit], idx: usize) -> i32 {
-        let mut bonus = 0;
-        if idx > 0 && line[idx - 1].is(ToyKind::Drummer) {
-            bonus += line[idx - 1].power;
+    fn enqueue(&mut self, unit: u32, trig: Trig, twice: bool) {
+        if twice {
+            self.queue.push_back(Pending { unit, trig: trig.clone() });
         }
-        if idx + 1 < line.len() && line[idx + 1].is(ToyKind::Drummer) {
-            bonus += line[idx + 1].power;
-        }
-        bonus
+        self.queue.push_back(Pending { unit, trig });
     }
 
-    /// What the unit at `idx` would do right now, ignoring its timer.
-    fn plan(&self, side: Side, idx: usize) -> Plan {
-        let (own, foe) = match side {
-            Side::Toys => (&self.toys, &self.mice),
-            Side::Mice => (&self.mice, &self.toys),
-        };
-        let unit = &own[idx];
-        let mut plan = Plan::default();
-        if foe.is_empty() {
-            return plan;
-        }
-        let in_reach = unit.reach == 0 || idx < unit.reach;
-        let back = foe.len() - 1;
-        match unit.kind {
-            UnitKind::Toy(kind) => {
-                let atk = unit.atk + Self::aura(own, idx);
-                match kind {
-                    ToyKind::Soldier if in_reach => {
-                        // A sharpshooter: picks off whichever mouse is closest to toppling
-                        // (the one furthest back if several are).
-                        let weakest = (0..foe.len()).min_by_key(|i| (foe[*i].hp, std::cmp::Reverse(*i))).unwrap_or(0);
-                        plan.hits.push((weakest, atk, false));
-                        plan.style = Some(StrikeStyle::Melee);
-                    }
-                    ToyKind::Teddy | ToyKind::Jack if in_reach => {
-                        plan.hits.push((0, atk, false));
-                        plan.style = Some(StrikeStyle::Melee);
-                    }
-                    ToyKind::Nutcracker if in_reach => {
-                        plan.hits.push((0, atk, true));
-                        plan.style = Some(StrikeStyle::Crack);
-                        plan.strip = unit.star >= 2;
-                        plan.stun = unit.star >= 3;
-                    }
-                    ToyKind::Ballerina if in_reach => {
-                        plan.hits.push((0, atk + unit.ramp, false));
-                        plan.style = Some(StrikeStyle::Twirl);
-                    }
-                    ToyKind::Cannon => {
-                        plan.hits.push((back, atk, true));
-                        if back > 0 && unit.star >= 2 {
-                            let splash = if unit.star >= 3 { atk } else { (atk + 1) / 2 };
-                            plan.hits.push((back - 1, splash, true));
-                        }
-                        plan.style = Some(StrikeStyle::Shell);
-                    }
-                    ToyKind::Angel => {
-                        let hurt = own
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, u)| u.hp < u.max_hp)
-                            .max_by_key(|(i, u)| (u.max_hp - u.hp, std::cmp::Reverse(*i)));
-                        if let Some((i, u)) = hurt {
-                            plan.heal = Some((i, unit.power.min(u.max_hp - u.hp)));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            UnitKind::Mouse(kind) => match kind {
-                MouseKind::Slinger => {
-                    plan.hits.push((back, unit.atk, false));
-                    plan.style = Some(StrikeStyle::Cheese);
-                }
-                MouseKind::King if in_reach => {
-                    plan.hits.push((0, unit.atk, false));
-                    if foe.len() > 1 {
-                        plan.hits.push((1, unit.atk, false));
-                    }
-                    plan.style = Some(StrikeStyle::Sweep);
-                }
-                MouseKind::King => {}
-                _ if in_reach => {
-                    plan.hits.push((0, unit.atk, false));
-                    plan.style = Some(StrikeStyle::Melee);
-                }
-                _ => {}
-            },
-        }
-        plan
+    /// Queue a trick for a unit that is still standing (twice if it carries the Wind-up Key).
+    fn trigger(&mut self, id: u32, trig: Trig) {
+        let twice = self.unit(id).is_some_and(|(_, _, u)| u.doubled());
+        self.enqueue(id, trig, twice);
     }
 
-    /// Will this unit act when the current beat resolves?
-    pub fn will_act(&self, side: Side, idx: usize) -> bool {
-        if self.outcome.is_some() || self.beat < LEAD_IN {
-            return false;
-        }
-        let unit = &self.line(side)[idx];
-        unit.stun == 0 && unit.cadence > 0 && unit.timer <= 1 && !self.plan(side, idx).is_empty()
-    }
-
-    /// Damage and healing the toys will deal when the current beat resolves (before the drum).
-    pub fn toy_power_next(&self) -> i32 {
-        (0..self.toys.len())
-            .filter(|i| self.will_act(Side::Toys, *i))
-            .map(|i| self.plan(Side::Toys, i).magnitude())
-            .sum()
-    }
-
-    /// The most the toys could do on any one of the next `beats` beats if nothing changed.
-    pub fn toy_power_peak(&self, beats: u8) -> i32 {
-        let mut best = 0;
-        for ahead in 0..beats {
-            let mut total = 0;
-            for (i, unit) in self.toys.iter().enumerate() {
-                if unit.cadence == 0 {
-                    continue;
-                }
-                let plan = self.plan(Side::Toys, i);
-                if plan.is_empty() {
-                    continue;
-                }
-                // Beats until this unit's next action, then every `cadence` after that.
-                let first = unit.timer.max(1) + unit.stun - 1;
-                if ahead >= first && (ahead - first) % unit.cadence == 0 {
-                    total += plan.magnitude();
-                }
-            }
-            best = best.max(total);
-        }
-        best
-    }
-
-    /// Tap the drum. `ahead` is how far past the last `step` the press really happened
-    /// (input arrives between simulation steps).
-    pub fn tap(&mut self, ahead: f32) -> Roll {
+    /// Resolve the next moment of the battle. Returns `None` once it is over.
+    pub fn advance(&mut self) -> Option<Moment> {
         if self.outcome.is_some() {
-            return Roll::Idle;
+            return None;
         }
-        let d = self.time_to_cue() - ahead.clamp(0.0, 0.05);
-        let grade = if d.abs() <= PERFECT && d >= -LATE {
-            Grade::Perfect
-        } else if (-LATE..=EARLY_GOOD).contains(&d) {
-            Grade::Good
-        } else {
-            Grade::Fumble
-        };
-        // The beat about to resolve is still part of the count-in: just practice.
-        let roll = if self.beat + 1 <= LEAD_IN {
-            Roll::Practice(grade)
-        } else if self.cooldown > 0 || self.pending.is_some() {
-            // Hammering a resting drum off the beat only makes it rest longer.
-            if grade == Grade::Fumble && self.cooldown > 0 {
-                self.cooldown = (self.cooldown + 1).min(self.drum_interval() + 1);
-            }
-            Roll::NotReady
-        } else if grade == Grade::Fumble {
-            // A fumbled roll costs more than a clean one.
-            self.cooldown = self.drum_interval() + 1;
-            self.stats.fumble += 1;
-            Roll::Fumble
-        } else {
-            self.pending = Some(grade);
-            Roll::Hit(grade)
-        };
-        self.events.push(BattleEvent::Rolled { roll });
-        roll
-    }
-
-    pub fn step(&mut self, dt: f32) {
-        if self.outcome.is_some() {
-            return;
-        }
-        self.clock += dt;
-        while self.clock >= self.period && self.outcome.is_none() {
-            self.clock -= self.period;
-            self.resolve_beat();
-        }
-    }
-
-    /// Resolve the next beat right now, as if the drum had been rolled with `roll`.
-    pub fn force_beat(&mut self, roll: Option<Grade>) {
-        if self.outcome.is_some() {
-            return;
-        }
-        if let Some(grade) = roll {
-            if self.beat >= LEAD_IN && self.drum_ready() && grade != Grade::Fumble {
-                self.pending = Some(grade);
-            }
-        }
-        self.clock = 0.0;
-        self.resolve_beat();
-    }
-
-    fn boosted(amount: i32, grade: Option<Grade>) -> i32 {
-        match grade {
-            // Halves round down, so a Good roll never quite matches a Perfect one.
-            Some(g) => (amount as f32 * g.mult()).floor() as i32,
-            None => amount,
-        }
-    }
-
-    fn resolve_beat(&mut self) {
-        self.beat += 1;
-        if self.beat <= LEAD_IN {
-            self.events.push(BattleEvent::Beat {
-                index: self.beat,
-                fighting: false,
-                boosted: None,
-                toy_damage: 0,
-            });
-            return;
-        }
-        let grade = self.pending.take();
-        let mut hits: Vec<Hit> = Vec::new();
-        let mut heals: Vec<(u32, usize, i32)> = Vec::new();
-        let mut toy_base = 0;
-        let mut toy_total = 0;
-
-        // 1. Everybody counts down; whoever reaches zero with something in reach acts.
-        for side in [Side::Toys, Side::Mice] {
-            for idx in 0..self.line(side).len() {
-                let (stunned, cadence) = {
-                    let line = match side {
-                        Side::Toys => &mut self.toys,
-                        Side::Mice => &mut self.mice,
-                    };
-                    let unit = &mut line[idx];
-                    if unit.stun > 0 {
-                        unit.stun -= 1;
-                        (true, unit.cadence)
-                    } else {
-                        unit.timer = unit.timer.saturating_sub(1);
-                        (false, unit.cadence)
-                    }
-                };
-                if stunned || cadence == 0 || self.line(side)[idx].timer > 0 {
-                    continue;
-                }
-                let plan = self.plan(side, idx);
-                if plan.is_empty() {
-                    continue;
-                }
-                let boost = if side == Side::Toys { grade } else { None };
-                let id = self.line(side)[idx].id;
-                let foe = if side == Side::Toys { Side::Mice } else { Side::Toys };
-                for (target, damage, pierce) in &plan.hits {
-                    let boosted = Self::boosted(*damage, boost);
-                    if side == Side::Toys {
-                        toy_base += damage;
-                        toy_total += boosted;
-                    }
-                    hits.push(Hit {
-                        attacker: Some(id),
-                        side: foe,
-                        idx: *target,
-                        damage: boosted,
-                        pierce: *pierce,
-                        style: plan.style.unwrap_or(StrikeStyle::Melee),
-                        boosted: boost.is_some(),
-                        strip: plan.strip,
-                        stun: plan.stun,
-                    });
-                }
-                if let Some((target, amount)) = plan.heal {
-                    let boosted = Self::boosted(amount, boost);
-                    toy_base += amount;
-                    toy_total += boosted;
-                    heals.push((id, target, boosted));
-                }
-                let line = match side {
-                    Side::Toys => &mut self.toys,
-                    Side::Mice => &mut self.mice,
-                };
-                let unit = &mut line[idx];
-                unit.timer = unit.cadence;
-                if unit.is(ToyKind::Ballerina) {
-                    unit.ramp = (unit.ramp + 1).min(unit.power);
-                }
-            }
-        }
-
-        // 2. Mending first, then every blow of the beat lands at once.
-        for (healer, target, amount) in heals {
-            let unit = &mut self.toys[target];
-            let amount = amount.min(unit.max_hp - unit.hp);
-            if amount > 0 {
-                unit.hp += amount;
-                self.events.push(BattleEvent::Heal { healer, target: unit.id, amount });
-            }
-        }
-        self.land(hits);
-
-        // 3. The candle gutters: a battle that drags on burns everyone down.
-        let fight_beat = self.fight_beat();
-        if fight_beat >= FATIGUE_BEAT {
-            if fight_beat == FATIGUE_BEAT {
-                self.events.push(BattleEvent::CandleLow);
-            }
-            let burn = 1 + ((fight_beat - FATIGUE_BEAT) / 3) as i32;
+        if !self.started {
+            self.started = true;
             for side in [Side::Toys, Side::Mice] {
-                let line = match side {
-                    Side::Toys => &mut self.toys,
-                    Side::Mice => &mut self.mice,
-                };
-                for unit in line.iter_mut().filter(|u| u.hp > 0) {
-                    unit.hp -= burn;
-                    self.events.push(BattleEvent::Strike {
-                        attacker: None,
-                        target: unit.id,
-                        damage: burn,
-                        style: StrikeStyle::Candle,
-                        boosted: false,
-                    });
+                let starters: Vec<u32> = self
+                    .line(side)
+                    .iter()
+                    .filter(|u| u.is_toy(ToyKind::Cannon) || u.is_toy(ToyKind::Drummer))
+                    .map(|u| u.id)
+                    .collect();
+                for id in starters {
+                    self.trigger(id, Trig::Start);
                 }
             }
         }
-
-        // 4. The fallen topple (Jack goes BOING, which can topple more).
-        self.sweep_dead(grade);
-
-        // 5. The King leads from the front and whistles Pip-squeaks up behind him.
-        if let Some(at) = self.mice.iter().position(|u| u.kind == UnitKind::Mouse(MouseKind::King)) {
-            let room = self.mice.len() < MOUSE_CAP && !self.toys.is_empty();
-            let king = &mut self.mice[at];
-            king.ramp += 1;
-            let tier = king.tier;
-            if king.ramp >= KING_WHISTLE && room {
-                king.ramp = 0;
-                let id = self.next_id;
-                self.next_id += 1;
-                let mut unit = mouse_unit(id, Mouse::new(MouseKind::Pip, tier));
-                unit.timer = unit.cadence;
-                self.mice.insert(at + 1, unit);
-                self.events.push(BattleEvent::Summoned { id });
+        loop {
+            if let Some(pending) = self.queue.pop_front() {
+                let before = self.events.len();
+                self.fire(pending);
+                self.settle();
+                if self.events.len() > before {
+                    return Some(Moment::Trick);
+                }
+                continue;
             }
-        }
-
-        // 6. The drum.
-        if let Some(g) = grade {
-            // A roll with nobody swinging is wasted: it scores nothing.
-            match g {
-                _ if toy_base == 0 => self.stats.wasted += 1,
-                Grade::Perfect => self.stats.perfect += 1,
-                _ => self.stats.good += 1,
-            }
-            self.stats.bonus += toy_total - toy_base;
-            self.cooldown = self.drum_interval();
-        }
-        let was_cooling = self.cooldown > 0;
-        self.cooldown = self.cooldown.saturating_sub(1);
-        self.events.push(BattleEvent::Beat {
-            index: self.beat,
-            fighting: true,
-            boosted: grade,
-            toy_damage: toy_total,
-        });
-        self.check_outcome();
-        if was_cooling && self.cooldown == 0 && self.outcome.is_none() {
-            self.events.push(BattleEvent::DrumReady);
-        }
-    }
-
-    fn land(&mut self, hits: Vec<Hit>) {
-        for hit in hits {
-            let line = match hit.side {
-                Side::Toys => &mut self.toys,
-                Side::Mice => &mut self.mice,
+            // A last-gasp double knockout goes to the toys.
+            let over = if self.mice.is_empty() {
+                Some(true)
+            } else if self.toys.is_empty() || self.clashes >= CLASH_LIMIT {
+                Some(false)
+            } else {
+                None
             };
-            let Some(unit) = line.get_mut(hit.idx) else { continue };
-            let mut damage = hit.damage;
-            if !hit.pierce && unit.armor > 0 {
-                if damage <= unit.armor {
-                    self.events.push(BattleEvent::Blocked { target: unit.id });
-                }
-                damage = (damage - unit.armor).max(1);
+            if let Some(won) = over {
+                self.outcome = Some(won);
+                self.events.push(BattleEvent::Ended { won });
+                return Some(Moment::End);
             }
-            if unit.is(ToyKind::Teddy) {
-                damage = (damage - unit.power).max(1);
-            }
-            unit.hp -= damage;
-            if hit.strip && unit.armor > 0 {
-                unit.armor = 0;
-            }
-            if hit.stun && unit.hp > 0 && unit.stun == 0 && unit.kind != UnitKind::Mouse(MouseKind::King) {
-                unit.stun = 1;
-                self.events.push(BattleEvent::Stunned { target: unit.id });
-            }
-            self.events.push(BattleEvent::Strike {
-                attacker: hit.attacker,
-                target: unit.id,
-                damage,
-                style: hit.style,
-                boosted: hit.boosted,
-            });
+            self.clash();
+            self.settle();
+            return Some(Moment::Clash);
         }
     }
 
-    fn sweep_dead(&mut self, grade: Option<Grade>) {
-        // Each pass removes the dead and lets any Jack among them go off against the survivors.
-        for _ in 0..16 {
-            let mut booms: Vec<(u32, i32)> = Vec::new();
-            for side in [Side::Toys, Side::Mice] {
-                let line = match side {
-                    Side::Toys => &mut self.toys,
-                    Side::Mice => &mut self.mice,
-                };
-                let mut i = 0;
-                while i < line.len() {
-                    if line[i].hp <= 0 {
-                        let unit = line.remove(i);
-                        if unit.is(ToyKind::Jack) {
-                            booms.push((unit.id, unit.power));
-                        }
-                        if side == Side::Toys {
-                            self.toys_lost += 1;
-                        }
-                        self.events.push(BattleEvent::Died { id: unit.id, side });
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-            if booms.is_empty() {
-                return;
-            }
-            let mut hits = Vec::new();
-            for (id, power) in booms {
-                let boosted = Self::boosted(power, grade);
-                self.stats.bonus += boosted - power;
-                for idx in 0..self.mice.len().min(3) {
-                    hits.push(Hit {
-                        attacker: Some(id),
-                        side: Side::Mice,
-                        idx,
-                        damage: boosted,
-                        pierce: true,
-                        style: StrikeStyle::Boom,
-                        boosted: grade.is_some(),
-                        strip: false,
-                        stun: false,
-                    });
-                }
-            }
-            self.land(hits);
-        }
-    }
-
-    fn check_outcome(&mut self) {
-        if self.outcome.is_some() {
-            return;
-        }
-        // A last-gasp double knockout goes to the toys.
-        let won = if self.mice.is_empty() {
-            true
-        } else if self.toys.is_empty() {
-            false
-        } else {
-            return;
-        };
-        self.outcome = Some(won);
-        self.events.push(BattleEvent::Ended { won });
-    }
-
-    /// Run the whole battle with a drum policy. For tests and the balance harness.
-    pub fn play_out(&mut self, mut drum: impl FnMut(&Battle) -> Option<Grade>) -> bool {
-        while self.outcome.is_none() {
-            let roll = if self.drum_ready() && !self.in_lead_in() { drum(self) } else { None };
-            self.force_beat(roll);
-        }
+    /// Run the whole battle at once. For tests, the autopilot and the balance harness.
+    pub fn play_out(&mut self) -> bool {
+        while self.advance().is_some() {}
         self.outcome.unwrap_or(false)
     }
+
+    /// Deal damage to the unit at `idx`. Returns true if that knocked it out.
+    fn hit(&mut self, side: Side, idx: usize, damage: i32, source: Option<u32>, style: Style, pierce: bool) -> bool {
+        let Some(unit) = self.line_mut(side).get_mut(idx) else { return false };
+        if unit.hp <= 0 {
+            return false;
+        }
+        let id = unit.id;
+        if unit.bubble {
+            unit.bubble = false;
+            self.events.push(BattleEvent::Popped { target: id });
+            return false;
+        }
+        let dealt = if pierce || unit.armor == 0 { damage } else { (damage - unit.armor).max(1) };
+        unit.hp -= dealt;
+        let alive = unit.hp > 0;
+        let touchy = unit.is_toy(ToyKind::Teddy) || unit.is_toy(ToyKind::Robot) || unit.is_mouse(MouseKind::Brute);
+        self.events.push(BattleEvent::Hit { source, target: id, damage: dealt, style, blunted: dealt < damage });
+        if alive && touchy {
+            self.trigger(id, Trig::Hurt);
+        }
+        !alive
+    }
+
+    fn buff(&mut self, id: u32, atk: i32, hp: i32) {
+        let Some((side, idx)) = self.find(id) else { return };
+        let unit = &mut self.line_mut(side)[idx];
+        unit.atk += atk;
+        unit.hp += hp;
+        self.events.push(BattleEvent::Buff { target: id, atk, hp });
+    }
+
+    fn clash(&mut self) {
+        self.clashes += 1;
+        let (toy, mouse) = (self.toys[0].id, self.mice[0].id);
+        self.events.push(BattleEvent::Clash { toy, mouse });
+
+        let mut toy_dmg = self.toys[0].atk;
+        if self.toys[0].cracker {
+            self.toys[0].cracker = false;
+            toy_dmg += CRACKER_BONUS;
+            self.events.push(BattleEvent::Trick { unit: toy, side: Side::Toys, slot: 0, name: "POP!" });
+        }
+        let mouse_dmg = self.mice[0].atk;
+        let cracks = self.toys[0].is_toy(ToyKind::Nutcracker);
+        let lash = self.toys[0].trinket == Some(Trinket::Tinsel);
+        let sweeps = self.mice[0].is_mouse(MouseKind::King);
+
+        let knocked_out = self.hit(Side::Mice, 0, toy_dmg, Some(toy), Style::Melee, cracks);
+        if lash {
+            self.hit(Side::Mice, 1, (toy_dmg + 1) / 2, Some(toy), Style::Lash, false);
+        }
+        let style = if sweeps { Style::Sweep } else { Style::Melee };
+        self.hit(Side::Toys, 0, mouse_dmg, Some(mouse), style, false);
+        if sweeps {
+            self.hit(Side::Toys, 1, mouse_dmg, Some(mouse), style, false);
+        }
+
+        if knocked_out && cracks {
+            self.trigger(toy, Trig::Knockout);
+        }
+        if let Some(behind) = self.toys.get(1).filter(|u| u.is_toy(ToyKind::Soldier)).map(|u| u.id) {
+            self.trigger(behind, Trig::AheadAttacked);
+        }
+        if let Some(behind) = self.mice.get(1).filter(|u| u.is_mouse(MouseKind::Slinger)).map(|u| u.id) {
+            self.trigger(behind, Trig::AheadAttacked);
+        }
+        if self.toys[0].is_toy(ToyKind::Ballerina) {
+            self.trigger(toy, Trig::AfterAttack);
+        }
+        if self.toys[0].trinket == Some(Trinket::Cocoa) {
+            self.enqueue(toy, Trig::Cocoa, false);
+        }
+    }
+
+    /// Carry off everyone who has run out of health and queue what their fainting sets off.
+    fn settle(&mut self) {
+        for side in [Side::Toys, Side::Mice] {
+            let mut idx = 0;
+            while idx < self.line(side).len() {
+                if self.line(side)[idx].hp > 0 {
+                    idx += 1;
+                    continue;
+                }
+                let unit = self.line_mut(side).remove(idx);
+                if side == Side::Toys {
+                    self.toys_lost += 1;
+                }
+                self.events.push(BattleEvent::Faint { id: unit.id, side });
+                let ghost = Ghost {
+                    id: unit.id,
+                    side,
+                    slot: idx,
+                    kind: unit.kind,
+                    star: unit.star,
+                    atk: unit.atk,
+                    hp0: unit.hp0,
+                    power: unit.power,
+                    mini: unit.mini,
+                    spare: unit.spare,
+                };
+                let parting = unit.is_toy(ToyKind::Jack)
+                    || (unit.is_toy(ToyKind::Doll) && unit.spare > 0)
+                    || unit.is_mouse(MouseKind::Bomber);
+                if parting {
+                    self.enqueue(unit.id, Trig::Faint(ghost.clone()), unit.doubled());
+                }
+                if unit.trinket == Some(Trinket::Cookie) {
+                    self.enqueue(unit.id, Trig::Cookie(ghost), false);
+                }
+                let mourners: Vec<u32> = self
+                    .line(side)
+                    .iter()
+                    .filter(|u| u.hp > 0 && (u.is_toy(ToyKind::Angel) || u.is_mouse(MouseKind::King)))
+                    .map(|u| u.id)
+                    .collect();
+                for id in mourners {
+                    self.trigger(id, Trig::FriendFainted);
+                }
+            }
+        }
+    }
+
+    /// Put a new unit into `side`'s line at `slot` (if there is room) and tell the Rocking Horses.
+    fn summon(&mut self, side: Side, slot: usize, from: u32, mut unit: Unit) -> bool {
+        let cap = if side == Side::Toys { LINE_CAP } else { MOUSE_CAP };
+        if self.line(side).len() >= cap {
+            return false;
+        }
+        unit.id = self.next_id;
+        self.next_id += 1;
+        let id = unit.id;
+        let slot = slot.min(self.line(side).len());
+        self.line_mut(side).insert(slot, unit);
+        self.events.push(BattleEvent::Summon { id, side, from });
+        let horses: Vec<u32> = self
+            .line(side)
+            .iter()
+            .filter(|u| u.id != id && u.hp > 0 && u.is_toy(ToyKind::Horse))
+            .map(|u| u.id)
+            .collect();
+        for horse in horses {
+            self.trigger(horse, Trig::FriendSummoned(id));
+        }
+        true
+    }
+
+    fn call(&mut self, unit: &Unit, slot: usize) {
+        let name = match unit.kind {
+            UnitKind::Toy(k) => k.trick(),
+            UnitKind::Mouse(k) => k.trick(),
+        };
+        self.events.push(BattleEvent::Trick { unit: unit.id, side: unit.side(), slot, name });
+    }
+
+    fn fire(&mut self, pending: Pending) {
+        match pending.trig {
+            Trig::Faint(ghost) => return self.fire_parting(ghost),
+            Trig::Cookie(ghost) => {
+                let man = toy_unit(0, Member::new(ToyKind::Gingerbread));
+                if self.toys.len() < LINE_CAP {
+                    self.events.push(BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot: ghost.slot, name: "Fresh from the oven!" });
+                    self.summon(ghost.side, ghost.slot, ghost.id, man);
+                }
+                return;
+            }
+            _ => {}
+        }
+        // Everything else needs the unit to still be standing.
+        let Some((side, idx)) = self.find(pending.unit) else { return };
+        let unit = self.line(side)[idx].clone();
+        let id = unit.id;
+        let p = unit.power;
+        match (pending.trig, unit.kind) {
+            (Trig::Start, UnitKind::Toy(ToyKind::Cannon)) => {
+                if let Some(back) = self.mice.len().checked_sub(1) {
+                    self.call(&unit, idx);
+                    self.hit(Side::Mice, back, p, Some(id), Style::Shell, false);
+                }
+            }
+            (Trig::Start, UnitKind::Toy(ToyKind::Drummer)) => {
+                let ahead: Vec<u32> = self.toys[idx.saturating_sub(2)..idx].iter().map(|u| u.id).collect();
+                if !ahead.is_empty() {
+                    self.call(&unit, idx);
+                }
+                for target in ahead.into_iter().rev() {
+                    self.buff(target, p, p);
+                }
+            }
+            (Trig::Hurt, UnitKind::Toy(ToyKind::Teddy)) => {
+                if let Some(behind) = self.toys.get(idx + 1).map(|u| u.id) {
+                    self.call(&unit, idx);
+                    self.buff(behind, p, p);
+                }
+            }
+            (Trig::Hurt, UnitKind::Toy(ToyKind::Robot)) => {
+                self.call(&unit, idx);
+                self.buff(id, 2 * p, 0);
+            }
+            (Trig::Hurt, UnitKind::Mouse(MouseKind::Brute)) => {
+                self.call(&unit, idx);
+                self.buff(id, 1, 0);
+            }
+            (Trig::AheadAttacked, UnitKind::Toy(ToyKind::Soldier)) => {
+                // The weakest mouse; the one furthest back if several are.
+                let weakest = (0..self.mice.len()).min_by_key(|i| (self.mice[*i].hp, std::cmp::Reverse(*i)));
+                if let Some(target) = weakest {
+                    self.call(&unit, idx);
+                    self.hit(Side::Mice, target, p, Some(id), Style::Shot, false);
+                }
+            }
+            (Trig::AheadAttacked, UnitKind::Mouse(MouseKind::Slinger)) => {
+                if let Some(back) = self.toys.len().checked_sub(1) {
+                    self.call(&unit, idx);
+                    self.hit(Side::Toys, back, unit.atk, Some(id), Style::Cheese, false);
+                }
+            }
+            (Trig::AfterAttack, UnitKind::Toy(ToyKind::Ballerina)) => {
+                self.call(&unit, idx);
+                if idx == 0 && self.toys.len() > 1 {
+                    let dancer = self.toys.remove(0);
+                    self.toys.push(dancer);
+                    self.events.push(BattleEvent::Twirl { id });
+                }
+                self.buff(id, p, 0);
+            }
+            (Trig::Knockout, UnitKind::Toy(ToyKind::Nutcracker)) => {
+                self.call(&unit, idx);
+                self.buff(id, p, p);
+            }
+            (Trig::Cocoa, _) => {
+                self.line_mut(side)[idx].hp += COCOA_MEND;
+                self.events.push(BattleEvent::Mend { target: id, amount: COCOA_MEND });
+            }
+            (Trig::FriendFainted, UnitKind::Toy(ToyKind::Angel)) => {
+                let front = self.toys[0].id;
+                self.call(&unit, idx);
+                self.buff(front, p, p);
+            }
+            (Trig::FriendFainted, UnitKind::Mouse(MouseKind::King)) => {
+                if unit.spare > 0 && self.mice.len() < MOUSE_CAP {
+                    self.mice[idx].spare -= 1;
+                    self.call(&unit, idx);
+                    let pip = mouse_unit(0, Mouse::new(MouseKind::Pip, unit.tier));
+                    self.summon(Side::Mice, idx + 1, id, pip);
+                }
+            }
+            (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) => {
+                if self.find(new).is_some() {
+                    self.call(&unit, idx);
+                    self.buff(new, 2 * p, p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tricks that go off as a unit leaves the table.
+    fn fire_parting(&mut self, ghost: Ghost) {
+        let name = match ghost.kind {
+            UnitKind::Toy(k) => k.trick(),
+            UnitKind::Mouse(k) => k.trick(),
+        };
+        let call = BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot: ghost.slot, name };
+        match ghost.kind {
+            UnitKind::Toy(ToyKind::Jack) => {
+                if self.mice.is_empty() {
+                    return;
+                }
+                self.events.push(call);
+                for idx in 0..self.mice.len() {
+                    self.hit(Side::Mice, idx, ghost.power, Some(ghost.id), Style::Boom, false);
+                }
+            }
+            UnitKind::Toy(ToyKind::Doll) => {
+                if self.toys.len() >= LINE_CAP {
+                    return;
+                }
+                let mut doll = toy_unit(0, Member::new(ToyKind::Doll));
+                doll.star = ghost.star;
+                doll.power = ghost.power;
+                doll.atk = ((ghost.atk + 1) / 2).max(1);
+                doll.hp = ((ghost.hp0 + 1) / 2).max(1);
+                doll.hp0 = doll.hp;
+                doll.mini = ghost.mini + 1;
+                doll.spare = ghost.spare - 1;
+                self.events.push(call);
+                self.summon(Side::Toys, ghost.slot, ghost.id, doll);
+            }
+            UnitKind::Mouse(MouseKind::Bomber) => {
+                if self.toys.is_empty() {
+                    return;
+                }
+                self.events.push(call);
+                for idx in 0..self.toys.len().min(2) {
+                    self.hit(Side::Toys, idx, ghost.power, Some(ghost.id), Style::Boom, false);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Fight a battle to the end and report who won and how battered the winner was: the sum of
+/// (attack + health) left standing, positive for the toys, negative for the mice.
+pub fn simulate(toys: &[Member], mice: &[Mouse]) -> (bool, i32) {
+    let mut battle = Battle::new(toys, mice);
+    let won = battle.play_out();
+    let left = |line: &[Unit]| line.iter().map(|u| u.atk + u.hp).sum::<i32>();
+    (won, if won { left(&battle.toys) } else { -left(&battle.mice) })
+}
+
+/// A stand-in so callers can name a plain toy without a trinket.
+pub fn plain(kinds: &[ToyKind]) -> Vec<Member> {
+    kinds.iter().map(|k| Member { toy: Toy::new(*k), trinket: None }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::MAX_COPIES;
-
-    fn toys(kinds: &[ToyKind]) -> Vec<Toy> {
-        kinds.iter().map(|k| Toy::new(*k)).collect()
-    }
+    use ToyKind::*;
 
     fn mice(kinds: &[MouseKind]) -> Vec<Mouse> {
         kinds.iter().map(|k| Mouse::new(*k, 0)).collect()
     }
 
-    fn skip_lead_in(b: &mut Battle) {
-        for _ in 0..LEAD_IN {
-            b.force_beat(None);
-        }
+    fn with(kind: ToyKind, trinket: Trinket) -> Member {
+        Member::with(kind, 1, Some(trinket))
     }
 
-    #[test]
-    fn nobody_swings_during_the_count_in() {
-        let mut b = Battle::new(&toys(&[ToyKind::Ballerina]), &mice(&[MouseKind::Pip]), 0.6);
-        skip_lead_in(&mut b);
-        assert_eq!(b.toys[0].hp, b.toys[0].max_hp);
-        assert_eq!(b.mice[0].hp, b.mice[0].max_hp);
-        assert!(b.drain_events().iter().all(|e| matches!(e, BattleEvent::Beat { fighting: false, .. })));
-    }
-
-    #[test]
-    fn soldier_fires_every_second_beat() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        skip_lead_in(&mut b);
-        let hp = b.mice[0].hp;
-        b.force_beat(None);
-        assert_eq!(b.mice[0].hp, hp);
-        b.force_beat(None);
-        assert_eq!(b.mice[0].hp, hp - 2);
-        b.force_beat(None);
-        b.force_beat(None);
-        assert_eq!(b.mice[0].hp, hp - 4);
-    }
-
-    #[test]
-    fn a_perfect_roll_doubles_the_beat_it_lands_on() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        skip_lead_in(&mut b);
-        b.toys[0].hp = 999;
-        b.mice[0].hp = 999;
-        let hp = b.mice[0].hp;
-        b.force_beat(None);
-        b.force_beat(Some(Grade::Perfect));
-        assert_eq!(b.mice[0].hp, hp - 4);
-        assert_eq!(b.stats.perfect, 1);
-        assert_eq!(b.stats.bonus, 2);
-        assert!(!b.drum_ready());
-        // Three beats between rolls without a drummer.
-        b.force_beat(Some(Grade::Perfect));
-        b.force_beat(Some(Grade::Perfect));
-        assert_eq!(b.stats.perfect, 1);
-        assert!(b.drum_ready());
-        // Hold it for the soldier's next volley rather than an empty beat.
-        b.force_beat(None);
-        b.force_beat(Some(Grade::Perfect));
-        assert_eq!(b.stats.perfect, 2);
-    }
-
-    #[test]
-    fn a_roll_on_an_empty_beat_is_wasted() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        skip_lead_in(&mut b);
-        b.force_beat(Some(Grade::Perfect));
-        assert_eq!(b.stats.wasted, 1);
-        assert_eq!(b.stats.bonus, 0);
-    }
-
-    #[test]
-    fn tap_timing_is_graded_against_the_cue() {
-        let fresh = || {
-            let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-            skip_lead_in(&mut b);
-            b
-        };
-        // Right on the cue.
-        let mut b = fresh();
-        b.step(0.6 - LATE);
-        assert_eq!(b.tap(0.0), Roll::Hit(Grade::Perfect));
-        assert_eq!(b.tap(0.0), Roll::NotReady);
-        // A touch late, just before the blows land.
-        let mut b = fresh();
-        b.step(0.6 - 0.02);
-        assert_eq!(b.tap(0.0), Roll::Hit(Grade::Good));
-        // A little early.
-        let mut b = fresh();
-        b.step(0.6 - LATE - 0.1);
-        assert_eq!(b.tap(0.0), Roll::Hit(Grade::Good));
-        // Way off the beat.
-        let mut b = fresh();
-        b.step(0.15);
-        assert_eq!(b.tap(0.0), Roll::Fumble);
-        assert!(!b.drum_ready());
-        for _ in 0..3 {
-            b.step(0.6);
-            assert!(!b.drum_ready(), "a fumble rests the drum longer than a clean roll");
-        }
-        b.step(0.6);
-        assert!(b.drum_ready());
-    }
-
-    #[test]
-    fn practice_taps_in_the_count_in_cost_nothing() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        b.step(0.1);
-        assert_eq!(b.tap(0.0), Roll::Practice(Grade::Fumble));
-        b.step(0.6 - LATE - 0.1);
-        assert_eq!(b.tap(0.0), Roll::Practice(Grade::Perfect));
-        assert_eq!(b.stats, DrumStats::default());
-        assert_eq!(b.cooldown, 0);
-    }
-
-    #[test]
-    fn stepping_and_forcing_agree() {
-        let line = toys(&[ToyKind::Teddy, ToyKind::Soldier, ToyKind::Cannon]);
-        let wave = mice(&[MouseKind::Shield, MouseKind::Mouse, MouseKind::Slinger]);
-        let mut a = Battle::new(&line, &wave, 0.6);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        a.play_out(|_| None);
-        while b.outcome.is_none() {
-            b.step(1.0 / 120.0);
-        }
-        assert_eq!(a.outcome, b.outcome);
-        assert_eq!(a.beat, b.beat);
-        assert_eq!(a.toys.len(), b.toys.len());
-    }
-
-    #[test]
-    fn armor_blunts_small_hits_but_not_the_nutcracker() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Shield]), 0.6);
-        skip_lead_in(&mut b);
-        let hp = b.mice[0].hp;
-        b.force_beat(None);
-        b.force_beat(None);
-        assert_eq!(b.mice[0].hp, hp - 1, "2 damage into 2 armor still chips 1");
-        assert!(b.drain_events().iter().any(|e| matches!(e, BattleEvent::Blocked { .. })));
-
-        let mut b = Battle::new(&toys(&[ToyKind::Nutcracker]), &mice(&[MouseKind::Shield]), 0.6);
-        skip_lead_in(&mut b);
-        for _ in 0..3 {
-            b.force_beat(None);
-        }
-        assert_eq!(b.mice[0].hp, hp - 4);
-    }
-
-    #[test]
-    fn a_two_star_nutcracker_breaks_armor_for_everyone() {
-        let line = [Toy { kind: ToyKind::Nutcracker, copies: 2 }, Toy::new(ToyKind::Soldier)];
-        let mut b = Battle::new(&line, &[Mouse::new(MouseKind::Shield, 4)], 0.6);
-        skip_lead_in(&mut b);
-        assert!(b.mice[0].armor > 0);
-        for _ in 0..3 {
-            b.force_beat(None);
-        }
-        assert_eq!(b.mice[0].armor, 0);
-    }
-
-    #[test]
-    fn cannon_shells_the_back_of_the_line() {
-        let line = toys(&[ToyKind::Teddy, ToyKind::Cannon]);
-        let wave = mice(&[MouseKind::Brute, MouseKind::Slinger]);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        skip_lead_in(&mut b);
-        for _ in 0..4 {
-            b.force_beat(None);
-        }
-        assert_eq!(b.mice.len(), 1, "the slinger at the back is gone");
-        assert_eq!(b.mice[0].kind, UnitKind::Mouse(MouseKind::Brute));
-    }
-
-    #[test]
-    fn slingers_pelt_the_back_toy() {
-        let line = toys(&[ToyKind::Teddy, ToyKind::Cannon]);
-        let wave = mice(&[MouseKind::Slinger]);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        skip_lead_in(&mut b);
-        b.force_beat(None);
-        b.force_beat(None);
-        assert_eq!(b.toys[1].hp, b.toys[1].max_hp - 2);
-        assert_eq!(b.toys[0].hp, b.toys[0].max_hp);
-    }
-
-    #[test]
-    fn teddy_padding_shrugs_off_nibbles() {
-        let mut b = Battle::new(&toys(&[ToyKind::Teddy]), &mice(&[MouseKind::Mouse]), 0.6);
-        skip_lead_in(&mut b);
-        b.force_beat(None);
-        assert_eq!(b.toys[0].hp, b.toys[0].max_hp - 1);
-    }
-
-    #[test]
-    fn drummer_lifts_his_neighbours_and_speeds_the_drum() {
-        let with = toys(&[ToyKind::Soldier, ToyKind::Drummer, ToyKind::Soldier]);
-        let mut b = Battle::new(&with, &mice(&[MouseKind::Brute]), 0.6);
-        assert_eq!(b.drum_interval(), 2);
-        skip_lead_in(&mut b);
-        let hp = b.mice[0].hp;
-        b.force_beat(None);
-        b.force_beat(None);
-        // Front soldier 2+1; the rear soldier is out of reach (slot 3 of reach 2).
-        assert_eq!(b.mice[0].hp, hp - 3);
-        assert_eq!(drum_cooldown_for(&[Toy { kind: ToyKind::Drummer, copies: 4 }]), 2);
-        assert_eq!(drum_cooldown_for(&toys(&[ToyKind::Soldier])), 3);
-        // The drum slows again the moment the Drummer Boy falls.
-        b.toys.retain(|u| !u.is(ToyKind::Drummer));
-        assert_eq!(b.drum_interval(), 3);
-    }
-
-    #[test]
-    fn soldiers_pick_off_the_weakest_mouse() {
-        let mut b = Battle::new(&toys(&[ToyKind::Teddy, ToyKind::Soldier]), &mice(&[MouseKind::Brute, MouseKind::Mouse, MouseKind::Slinger]), 0.6);
-        skip_lead_in(&mut b);
-        let slinger = b.mice[2].hp;
-        b.force_beat(None);
-        b.force_beat(None);
-        // The Slinger at the back has the least stuffing, so the soldier shoots over everyone at it.
-        assert_eq!(b.mice[2].hp, slinger - 2);
-        assert_eq!(b.mice[1].hp, b.mice[1].max_hp);
-    }
-
-    #[test]
-    fn hammering_a_resting_drum_makes_it_rest_longer() {
-        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        b.toys[0].hp = 999;
-        skip_lead_in(&mut b);
-        b.force_beat(None);
-        b.force_beat(Some(Grade::Perfect));
-        let resting = b.cooldown;
-        assert!(resting > 0);
-        b.step(0.15);
-        assert_eq!(b.tap(0.0), Roll::NotReady);
-        assert_eq!(b.cooldown, resting + 1);
-        // ...but never longer than a fumble would have cost.
-        for _ in 0..5 {
-            b.tap(0.0);
-        }
-        assert_eq!(b.cooldown, b.drum_interval() + 1);
-        // A well-timed early tap is just ignored.
-        let mut b2 = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
-        b2.toys[0].hp = 999;
-        skip_lead_in(&mut b2);
-        b2.force_beat(None);
-        b2.force_beat(Some(Grade::Perfect));
-        let resting = b2.cooldown;
-        b2.step(0.6 - LATE);
-        assert_eq!(b2.tap(0.0), Roll::NotReady);
-        assert_eq!(b2.cooldown, resting);
-    }
-
-    #[test]
-    fn ballerina_spins_up_to_her_cap() {
-        let mut b = Battle::new(&toys(&[ToyKind::Teddy, ToyKind::Ballerina]), &mice(&[MouseKind::Brute]), 0.6);
-        skip_lead_in(&mut b);
-        let mut dealt = Vec::new();
-        for _ in 0..6 {
-            b.force_beat(None);
-            for e in b.drain_events() {
-                if let BattleEvent::Strike { style: StrikeStyle::Twirl, damage, .. } = e {
-                    dealt.push(damage);
-                }
+    /// Advance until the next clash has resolved, returning everything that happened on the way.
+    fn through_clash(b: &mut Battle) -> Vec<BattleEvent> {
+        while let Some(m) = b.advance() {
+            if m != Moment::Trick {
+                break;
             }
         }
-        assert_eq!(dealt, vec![1, 2, 3, 4, 5, 5]);
+        b.drain_events()
+    }
+
+    /// Resolve every trick waiting in the queue (stops before the next clash).
+    fn drain_tricks(b: &mut Battle) -> Vec<BattleEvent> {
+        while !b.queue.is_empty() {
+            b.advance();
+        }
+        b.drain_events()
+    }
+
+    fn tricks(events: &[BattleEvent]) -> Vec<&'static str> {
+        events.iter().filter_map(|e| if let BattleEvent::Trick { name, .. } = e { Some(*name) } else { None }).collect()
     }
 
     #[test]
-    fn angel_mends_the_most_battered_toy() {
-        let line = toys(&[ToyKind::Teddy, ToyKind::Angel]);
-        let mut b = Battle::new(&line, &mice(&[MouseKind::Brute]), 0.6);
-        skip_lead_in(&mut b);
-        b.force_beat(None);
-        b.force_beat(None);
-        let hurt = b.toys[0].hp;
-        assert!(hurt < b.toys[0].max_hp);
-        b.force_beat(None);
-        assert_eq!(b.toys[0].hp, hurt + 3);
+    fn front_units_trade_blows_at_the_same_moment() {
+        let mut b = Battle::new(&plain(&[Nutcracker]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        // Both swung even though the Nutcracker did not survive the exchange.
+        assert!(b.toys.is_empty());
+        assert_eq!(b.mice[0].hp, 9 - 3);
+        assert!(!b.play_out());
     }
 
     #[test]
-    fn jack_goes_boing_when_he_breaks() {
-        let line = toys(&[ToyKind::Jack]);
-        let wave = mice(&[MouseKind::Brute, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip]);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        b.play_out(|_| None);
-        assert_eq!(b.outcome, Some(false));
-        // Two pips caught in the blast; the brute and the fourth mouse survive.
-        assert_eq!(b.mice.len(), 2);
-        assert!(b.mice[0].hp < b.mice[0].max_hp);
+    fn the_same_lines_always_fight_the_same_battle() {
+        let line = [with(Teddy, Trinket::Cocoa), Member::new(Soldier), with(Jack, Trinket::Key), Member::new(Angel), Member::new(Doll)];
+        let wave = mice(&[MouseKind::Shield, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Brute, MouseKind::Pip]);
+        let run = || {
+            let mut b = Battle::new(&line, &wave);
+            let mut log = Vec::new();
+            while b.advance().is_some() {
+                log.extend(b.drain_events());
+            }
+            (b.outcome, log)
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]
     fn a_double_knockout_goes_to_the_toys() {
-        let line = toys(&[ToyKind::Jack]);
-        let wave = mice(&[MouseKind::Mouse, MouseKind::Mouse]);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        b.play_out(|_| None);
-        assert!(b.toys.is_empty());
-        assert_eq!(b.outcome, Some(true));
+        let mut b = Battle::new(&plain(&[Soldier]), &[Mouse::new(MouseKind::Mouse, 0)]);
+        b.toys[0].hp = 2;
+        b.mice[0].hp = 2;
+        assert!(b.play_out());
+        assert!(b.toys.is_empty() && b.mice.is_empty());
+    }
+
+    #[test]
+    fn soldier_covers_the_toy_ahead_and_picks_the_weakest_mouse() {
+        let mut b = Battle::new(&plain(&[Teddy, Soldier]), &mice(&[MouseKind::Brute, MouseKind::Mouse, MouseKind::Slinger]));
+        let evs = through_clash(&mut b);
+        assert!(tricks(&evs).is_empty(), "nothing fires before the clash");
+        let evs = drain_tricks(&mut b);
+        assert!(tricks(&evs).contains(&"Covering fire!"));
+        // The Slinger at the back had the least health, so the shot went over everyone's head.
+        assert_eq!(b.mice[2].hp, 2 - 1);
+        assert_eq!(b.mice[1].hp, 3);
+        // Two soldiers do not chain: only the one right behind the attacker fires.
+        let mut b = Battle::new(&plain(&[Teddy, Soldier, Soldier]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        let evs = drain_tricks(&mut b);
+        assert_eq!(tricks(&evs).iter().filter(|n| **n == "Covering fire!").count(), 1);
+    }
+
+    #[test]
+    fn teddy_hugs_the_toy_behind_when_hurt() {
+        let mut b = Battle::new(&plain(&[Teddy, Soldier]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!((b.toys[1].atk, b.toys[1].hp), (3, 4));
+        // Nobody behind, nobody to hug.
+        let mut b = Battle::new(&plain(&[Teddy]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        assert!(tricks(&drain_tricks(&mut b)).iter().all(|n| *n != "Big hug!"));
+    }
+
+    #[test]
+    fn robot_and_rat_both_get_angrier_when_hurt() {
+        let mut b = Battle::new(&plain(&[Robot]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.toys[0].atk, 2 + 2);
+        assert_eq!(b.mice[0].atk, 4 + 1);
+    }
+
+    #[test]
+    fn cannon_opens_on_the_back_mouse_before_anyone_swings() {
+        let mut b = Battle::new(&plain(&[Teddy, Cannon]), &mice(&[MouseKind::Brute, MouseKind::Slinger]));
+        assert_eq!(b.advance(), Some(Moment::Trick));
+        assert_eq!(b.mice.len(), 1, "the slinger at the back is gone");
+        assert_eq!(b.clashes, 0);
+    }
+
+    #[test]
+    fn drummer_lifts_the_two_toys_ahead_of_him() {
+        let mut b = Battle::new(&plain(&[Soldier, Soldier, Soldier, Drummer, Soldier]), &mice(&[MouseKind::Brute]));
+        b.advance();
+        let atk: Vec<i32> = b.toys.iter().map(|u| u.atk).collect();
+        assert_eq!(atk, vec![2, 3, 3, 1, 2]);
+        assert_eq!(b.toys[1].hp, 4);
+        // At the very front he has nobody to drum for.
+        let mut b = Battle::new(&plain(&[Drummer, Soldier]), &mice(&[MouseKind::Brute]));
+        assert_eq!(b.advance(), Some(Moment::Clash));
+    }
+
+    #[test]
+    fn jack_goes_boing_at_every_mouse_when_he_faints() {
+        let mut b = Battle::new(&plain(&[Jack]), &mice(&[MouseKind::Brute, MouseKind::Pip, MouseKind::Mouse]));
+        assert!(!b.play_out());
+        // Clash took 2 off the rat, the spring 2 more; the Pip is gone and the trooper is hurt.
+        assert_eq!(b.mice.len(), 2);
+        assert_eq!((b.mice[0].hp, b.mice[1].hp), (9 - 4, 3 - 2));
+    }
+
+    #[test]
+    fn nutcracker_ignores_armor_and_grows_on_a_knockout() {
+        let mut b = Battle::new(&plain(&[Soldier]), &mice(&[MouseKind::Shield]));
+        let evs = through_clash(&mut b);
+        assert_eq!(b.mice[0].hp, 4 - 1, "2 damage into 2 armor still chips 1");
+        assert!(evs.iter().any(|e| matches!(e, BattleEvent::Hit { blunted: true, .. })));
+
+        let mut b = Battle::new(&plain(&[Nutcracker]), &mice(&[MouseKind::Shield, MouseKind::Mouse]));
+        b.toys[0].hp = 10;
+        through_clash(&mut b);
+        assert_eq!(b.mice[0].hp, 4 - 3);
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.mice.len(), 1);
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (3 + 1, 10 - 2 - 2 + 1));
+    }
+
+    #[test]
+    fn ballerina_twirls_to_the_back_and_sharpens_up() {
+        let mut b = Battle::new(&plain(&[Ballerina, Teddy]), &mice(&[MouseKind::Brute]));
+        b.toys[0].hp = 20;
+        through_clash(&mut b);
+        let evs = drain_tricks(&mut b);
+        assert!(evs.iter().any(|e| matches!(e, BattleEvent::Twirl { .. })));
+        assert!(b.toys[0].is_toy(Teddy) && b.toys[1].is_toy(Ballerina));
+        assert_eq!(b.toys[1].atk, 3);
+        // On her own she has nowhere to go but still sharpens up.
+        let mut b = Battle::new(&plain(&[Ballerina]), &mice(&[MouseKind::Brute]));
+        b.toys[0].hp = 20;
+        through_clash(&mut b);
+        let evs = drain_tricks(&mut b);
+        assert!(!evs.iter().any(|e| matches!(e, BattleEvent::Twirl { .. })));
+        assert_eq!(b.toys[0].atk, 3);
+    }
+
+    #[test]
+    fn angel_blesses_whoever_steps_up() {
+        let mut b = Battle::new(&plain(&[Jack, Soldier, Angel]), &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert!(b.toys[0].is_toy(Soldier));
+        assert_eq!((b.toys[0].atk, b.toys[0].hp), (3, 4));
+    }
+
+    #[test]
+    fn nesting_doll_opens_and_the_horse_spurs_the_little_one_on() {
+        let line = [Member::with(Doll, 2, None), Member::new(Horse)];
+        let mut b = Battle::new(&line, &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        through_clash(&mut b);
+        let evs = drain_tricks(&mut b);
+        let mine: Vec<_> = tricks(&evs).into_iter().filter(|n| *n != "Grrr!").collect();
+        assert_eq!(mine, vec!["Surprise!", "Giddy-up!"]);
+        // Half of 3/5 rounded up is 2/3, plus the horse's +2/+1.
+        assert_eq!((b.toys[0].atk, b.toys[0].hp, b.toys[0].mini, b.toys[0].spare), (2 + 2, 3 + 1, 1, 1));
+        assert_eq!(b.toys.len(), 2);
+        // A two-star doll opens twice in all.
+        let mut b = Battle::new(&[Member::with(Doll, 2, None)], &mice(&[MouseKind::Brute]));
+        b.play_out();
+        assert_eq!(b.toys_lost, 3);
+    }
+
+    #[test]
+    fn the_key_makes_a_trick_go_off_twice() {
+        let mut b = Battle::new(&[with(Cannon, Trinket::Key)], &mice(&[MouseKind::Brute]));
+        b.advance();
+        b.advance();
+        assert_eq!(b.mice[0].hp, 9 - 8);
+        assert_eq!(b.clashes, 0);
+        // Two dolls out of one, as long as there is room for them.
+        let mut b = Battle::new(&[with(Doll, Trinket::Key), Member::new(Soldier)], &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.toys.iter().filter(|u| u.is_toy(Doll)).count(), 2);
+    }
+
+    #[test]
+    fn trinkets_do_what_they_say() {
+        // Sword: +3 attack.
+        let b = Battle::new(&[with(Soldier, Trinket::Sword)], &mice(&[MouseKind::Brute]));
+        assert_eq!(b.toys[0].atk, 5);
+        // Thimble: 2 less from every hit, never less than 1.
+        let mut b = Battle::new(&[with(Teddy, Trinket::Thimble)], &mice(&[MouseKind::Brute, MouseKind::Pip]));
+        through_clash(&mut b);
+        assert_eq!(b.toys[0].hp, 6 - 2);
+        // Cracker: the first blow only.
+        let mut b = Battle::new(&[with(Teddy, Trinket::Cracker)], &mice(&[MouseKind::Brute]));
+        let evs = through_clash(&mut b);
+        assert_eq!(tricks(&evs), vec!["POP!"]);
+        assert_eq!(b.mice[0].hp, 9 - 7);
+        through_clash(&mut b);
+        assert_eq!(b.mice[0].hp, 9 - 7 - 1);
+        // Bubble Wrap: the first hit does nothing, and does not count as being hurt.
+        let mut b = Battle::new(&[with(Robot, Trinket::Bubble)], &mice(&[MouseKind::Brute]));
+        let evs = through_clash(&mut b);
+        assert!(evs.iter().any(|e| matches!(e, BattleEvent::Popped { .. })));
+        assert_eq!((b.toys[0].hp, b.toys[0].atk), (5, 2));
+        // Tinsel: half again to the mouse behind.
+        let mut b = Battle::new(&[with(Nutcracker, Trinket::Tinsel)], &mice(&[MouseKind::Brute, MouseKind::Mouse]));
+        through_clash(&mut b);
+        assert_eq!(b.mice[1].hp, 3 - 2);
+        // Cocoa: mends after each clash survived.
+        let mut b = Battle::new(&[with(Teddy, Trinket::Cocoa)], &mice(&[MouseKind::Mouse]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.toys[0].hp, 6 - 2 + 2);
+        // Cookie: a Gingerbread Man takes the fallen toy's place.
+        let mut b = Battle::new(&[with(Jack, Trinket::Cookie), Member::new(Soldier)], &mice(&[MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert!(b.toys[0].is_toy(Gingerbread) && b.toys[1].is_toy(Soldier));
+    }
+
+    #[test]
+    fn slingers_pelt_the_back_toy_when_the_mouse_ahead_attacks() {
+        let mut b = Battle::new(&plain(&[Teddy, Cannon]), &mice(&[MouseKind::Brute, MouseKind::Slinger, MouseKind::Slinger]));
+        // The cannon removes the rear slinger; the other one is right behind the rat.
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.mice.len(), 2);
+        // The cannon at the back took the cheese, but Teddy's hug had just toughened it up.
+        assert_eq!(b.toys[1].hp, 2 + 1 - 2);
+    }
+
+    #[test]
+    fn firecracker_mice_hurt_the_first_two_toys() {
+        let mut b = Battle::new(&plain(&[Nutcracker, Soldier, Soldier]), &mice(&[MouseKind::Bomber, MouseKind::Brute]));
+        through_clash(&mut b);
+        drain_tricks(&mut b);
+        assert_eq!(b.toys[0].hp, 4 - 2 - 2 + 1, "bitten, banged, then cheered by the knockout");
+        assert_eq!(b.toys[1].hp, 3 - 2);
+        assert_eq!(b.toys[2].hp, 3);
     }
 
     #[test]
     fn the_king_sweeps_two_toys_and_whistles_up_pips() {
-        let line = [
-            Toy { kind: ToyKind::Teddy, copies: MAX_COPIES },
-            Toy { kind: ToyKind::Teddy, copies: MAX_COPIES },
-        ];
-        let mut b = Battle::new(&line, &mice(&[MouseKind::King]), 0.6);
-        skip_lead_in(&mut b);
-        for _ in 0..5 {
-            b.force_beat(None);
+        let line = [Member::with(Teddy, MAX_COPIES_T, None), Member::with(Nutcracker, MAX_COPIES_T, None)];
+        let mut b = Battle::new(&line, &mice(&[MouseKind::King, MouseKind::Pip, MouseKind::Pip]));
+        let evs = through_clash(&mut b);
+        assert!(evs.iter().filter(|e| matches!(e, BattleEvent::Hit { style: Style::Sweep, .. })).count() == 2);
+        let spare = b.mice[0].spare;
+        assert!(spare >= 3);
+        // Knock out a Pip-squeak at the back: the King whistles up another right behind himself.
+        b.mice[2].hp = 0;
+        b.settle();
+        let evs = drain_tricks(&mut b);
+        assert!(tricks(&evs).contains(&"To me, Pip-squeaks!"));
+        assert_eq!(b.mice.len(), 3);
+        assert!(b.mice[0].is_mouse(MouseKind::King) && b.mice[1].is_mouse(MouseKind::Pip));
+        assert_eq!(b.mice[0].spare, spare - 1);
+        // He only has so many, so the battle ends.
+        assert!(b.play_out());
+        assert!(b.clashes < 60);
+    }
+
+    const MAX_COPIES_T: u8 = crate::units::MAX_COPIES;
+
+    #[test]
+    fn lines_never_overflow() {
+        let line = [with(Doll, Trinket::Key), with(Jack, Trinket::Cookie), Member::new(Horse), Member::new(Angel), with(Doll, Trinket::Key)];
+        let mut b = Battle::new(&line, &mice(&[MouseKind::King, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip]));
+        while b.advance().is_some() {
+            assert!(b.toys.len() <= LINE_CAP && b.mice.len() <= MOUSE_CAP);
         }
-        assert!(b.toys[0].hp < b.toys[0].max_hp);
-        assert!(b.toys[1].hp < b.toys[1].max_hp);
-        // He stays at the front; the Pip-squeak he whistled up tucks in behind him.
-        assert_eq!(b.mice.len(), 2);
-        assert_eq!(b.mice[0].kind, UnitKind::Mouse(MouseKind::King));
-        assert_eq!(b.mice[1].kind, UnitKind::Mouse(MouseKind::Pip));
     }
 
     #[test]
-    fn every_battle_ends_even_a_pillow_fight() {
-        // Nobody on the toy side can deal damage: the candle has to settle it.
-        let line = toys(&[ToyKind::Drummer, ToyKind::Angel, ToyKind::Drummer]);
-        let mut b = Battle::new(&line, &mice(&[MouseKind::Slinger]), 0.6);
-        b.play_out(|_| None);
-        assert!(b.outcome.is_some());
-        assert!(b.fight_beat() < FATIGUE_BEAT + 40);
-
-        let line = [Toy { kind: ToyKind::Teddy, copies: MAX_COPIES }, Toy { kind: ToyKind::Angel, copies: MAX_COPIES }];
-        let mut b = Battle::new(&line, &mice(&[MouseKind::Pip]), 0.6);
-        b.play_out(|_| None);
-        assert_eq!(b.outcome, Some(true));
-    }
-
-    #[test]
-    fn will_act_matches_what_happens() {
-        let line = toys(&[ToyKind::Teddy, ToyKind::Soldier, ToyKind::Cannon, ToyKind::Angel]);
-        let wave = mice(&[MouseKind::Shield, MouseKind::Brute, MouseKind::Slinger]);
-        let mut b = Battle::new(&line, &wave, 0.6);
-        skip_lead_in(&mut b);
-        for _ in 0..30 {
-            if b.outcome.is_some() {
-                break;
-            }
-            let predicted: Vec<u32> = (0..b.toys.len())
-                .filter(|i| b.will_act(Side::Toys, *i))
-                .map(|i| b.toys[i].id)
-                .collect();
-            let power = b.toy_power_next();
-            b.drain_events();
-            b.force_beat(None);
-            let mut acted: Vec<u32> = Vec::new();
-            let mut total = 0;
-            for e in b.drain_events() {
-                match e {
-                    BattleEvent::Strike { attacker: Some(id), style, .. } if style != StrikeStyle::Boom => {
-                        if predicted.contains(&id) || b.unit(id).map(|u| u.0) == Some(Side::Toys) {
-                            if !acted.contains(&id) {
-                                acted.push(id);
-                            }
+    fn every_battle_ends() {
+        // Every pairing of toys with every trinket against awkward waves: nothing loops forever.
+        let waves = [
+            mice(&[MouseKind::King, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Shield]),
+            mice(&[MouseKind::Pip; 7]),
+            vec![Mouse::new(MouseKind::Brute, 20), Mouse::new(MouseKind::Shield, 20)],
+        ];
+        for a in ToyKind::ALL {
+            for b in ToyKind::ALL {
+                for t in Trinket::ALL {
+                    let line = [Member::with(a, 4, Some(t)), Member::with(b, 2, Some(t)), Member::with(a, 1, None)];
+                    for wave in &waves {
+                        let mut battle = Battle::new(&line, wave);
+                        let mut moments = 0;
+                        while battle.advance().is_some() {
+                            moments += 1;
+                            assert!(moments < 2000, "{a:?} {b:?} {t:?} never ends");
                         }
+                        assert!(battle.clashes < CLASH_LIMIT, "{a:?} {b:?} {t:?} ran to the limit");
                     }
-                    BattleEvent::Heal { healer, .. } => acted.push(healer),
-                    BattleEvent::Beat { toy_damage, .. } => total = toy_damage,
-                    _ => {}
                 }
             }
-            for id in &predicted {
-                assert!(acted.contains(id) || b.unit(*id).is_none(), "predicted {id} did not act");
-            }
-            assert_eq!(power, total);
+        }
+    }
+
+    #[test]
+    fn every_moment_shows_something() {
+        let line = [with(Teddy, Trinket::Cocoa), Member::new(Soldier), with(Jack, Trinket::Key), Member::new(Angel), Member::new(Doll)];
+        let wave = mice(&[MouseKind::Shield, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Brute, MouseKind::Pip]);
+        let mut b = Battle::new(&line, &wave);
+        while b.advance().is_some() {
+            assert!(!b.drain_events().is_empty());
         }
     }
 }

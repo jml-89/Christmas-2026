@@ -1,4 +1,4 @@
-//! Low-poly tabletop: the parade ground under the tree, the toys, the mice and the claw.
+//! Low-poly tabletop: the parade ground under the tree, the toys, the mice and the shelf.
 //!
 //! Every figure is one static mesh facing +X with its feet on y = 0; the app brings them to life
 //! with bobs, leans and lunges.
@@ -16,8 +16,6 @@ pub const SPACING: f32 = 1.14;
 /// The shelf the new toys wait on, behind the player's line.
 pub const SHELF_Z: f32 = -2.35;
 pub const SHELF_Y: f32 = 1.5;
-/// Height the claw's rail runs at.
-pub const RAIL_Y: f32 = 4.3;
 pub const WALL_Z: f32 = -4.4;
 pub const WALL_X: f32 = 10.2;
 
@@ -62,7 +60,7 @@ pub const BULB_COLORS: [Rgb; 5] = [
     [1.0, 0.50, 0.90],
 ];
 
-/// World X of a toy slot (0 = front). Fractions are fine: the claw stops between slots.
+/// World X of a toy slot (0 = front).
 pub fn toy_x(slot: f32) -> f32 {
     -(FRONT + slot * SPACING)
 }
@@ -346,6 +344,110 @@ fn build_angel() -> MeshData {
     mb.build()
 }
 
+fn build_doll() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // A matryoshka: a round body, a rounder head, a painted face and apron.
+    blob(&mut mb, Vec3::new(0.0, 0.42, 0.0), Vec3::new(0.40, 0.44, 0.40), 1, RED);
+    blob(&mut mb, Vec3::new(0.0, 0.96, 0.0), Vec3::new(0.29, 0.30, 0.29), 1, RED);
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.34, 0.36, 0.08, 12, DEEP_RED);
+    mb.add_cylinder(Vec3::new(0.0, 0.70, 0.0), 0.31, 0.31, 0.05, 12, GOLD);
+    blob(&mut mb, Vec3::new(0.19, 0.98, 0.0), Vec3::new(0.14, 0.20, 0.19), 1, SKIN);
+    eyes(&mut mb, Vec3::new(0.19, 1.02, 0.0), 0.13, 0.07, 0.026);
+    for z in [-0.11, 0.11] {
+        mb.add_icosphere(Vec3::new(0.30, 0.93, z), 0.035, 0, CHEEK);
+    }
+    blob(&mut mb, Vec3::new(0.26, 0.42, 0.0), Vec3::new(0.17, 0.27, 0.24), 1, [0.98, 0.94, 0.84]);
+    for (y, z, c) in [(0.52, 0.0, GOLD), (0.38, -0.09, GREEN), (0.38, 0.09, BLUE), (0.28, 0.0, PINK)] {
+        mb.add_icosphere(Vec3::new(0.42, y, z), 0.045, 0, c);
+    }
+    mb.build()
+}
+
+fn build_robot() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    for z in [-0.14, 0.14] {
+        mb.add_box(Vec3::new(0.0, 0.16, z), Vec3::new(0.18, 0.32, 0.16), IRON);
+        mb.add_box(Vec3::new(0.05, 0.05, z), Vec3::new(0.30, 0.10, 0.20), TIN);
+    }
+    mb.add_box(Vec3::new(0.0, 0.62, 0.0), Vec3::new(0.40, 0.56, 0.52), TIN);
+    mb.add_box(Vec3::new(0.205, 0.66, 0.0), Vec3::new(0.02, 0.26, 0.32), [0.16, 0.24, 0.34]);
+    for (z, c) in [(-0.10, RED), (0.0, GOLD), (0.10, GREEN)] {
+        mb.add_icosphere(Vec3::new(0.22, 0.70, z), 0.04, 0, c);
+    }
+    for z in [-0.32, 0.32] {
+        rod(&mut mb, Vec3::new(0.0, 0.80, z), Vec3::new(0.26, 0.56, z), 0.055, IRON);
+        mb.add_box(Vec3::new(0.30, 0.54, z), Vec3::new(0.12, 0.12, 0.14), RED);
+    }
+    mb.add_box(Vec3::new(0.0, 1.10, 0.0), Vec3::new(0.34, 0.34, 0.40), [0.82, 0.86, 0.92]);
+    for z in [-0.10, 0.10] {
+        mb.add_icosphere(Vec3::new(0.17, 1.14, z), 0.06, 0, [1.0, 0.86, 0.3]);
+        mb.add_icosphere(Vec3::new(0.215, 1.14, z), 0.028, 0, BLACK);
+    }
+    mb.add_box(Vec3::new(0.175, 1.00, 0.0), Vec3::new(0.02, 0.04, 0.22), BLACK);
+    rod(&mut mb, Vec3::new(0.0, 1.27, 0.0), Vec3::new(0.0, 1.46, 0.0), 0.02, IRON);
+    mb.add_icosphere(Vec3::new(0.0, 1.50, 0.0), 0.06, 0, RED);
+    // The wind-up key in his back.
+    rod(&mut mb, Vec3::new(-0.20, 0.66, 0.0), Vec3::new(-0.40, 0.66, 0.0), 0.03, GOLD);
+    for y in [0.56, 0.76] {
+        wheel(&mut mb, Vec3::new(-0.42, y, 0.0), 0.10, 0.04, GOLD);
+    }
+    mb.build()
+}
+
+fn build_horse() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Rockers.
+    for z in [-0.20, 0.20] {
+        let pts = [Vec3::new(-0.52, 0.16, z), Vec3::new(-0.28, 0.04, z), Vec3::new(0.28, 0.04, z), Vec3::new(0.52, 0.16, z)];
+        for w in pts.windows(2) {
+            rod(&mut mb, w[0], w[1], 0.04, RED);
+        }
+        for x in [-0.24, 0.24] {
+            rod(&mut mb, Vec3::new(x, 0.06, z), Vec3::new(x * 0.8, 0.50, z * 0.7), 0.05, WOOD_LIGHT);
+        }
+    }
+    blob(&mut mb, Vec3::new(0.0, 0.64, 0.0), Vec3::new(0.40, 0.22, 0.20), 1, WOOD_LIGHT);
+    mb.add_box(Vec3::new(-0.02, 0.84, 0.0), Vec3::new(0.30, 0.06, 0.30), RED);
+    mb.add_box(Vec3::new(-0.02, 0.87, 0.0), Vec3::new(0.20, 0.02, 0.32), GOLD);
+    rod(&mut mb, Vec3::new(0.26, 0.70, 0.0), Vec3::new(0.42, 1.10, 0.0), 0.11, WOOD_LIGHT);
+    blob(&mut mb, Vec3::new(0.52, 1.16, 0.0), Vec3::new(0.20, 0.12, 0.11), 1, WOOD_LIGHT);
+    eyes(&mut mb, Vec3::new(0.50, 1.22, 0.0), 0.04, 0.10, 0.03);
+    for z in [-0.07, 0.07] {
+        mb.add_cylinder(Vec3::new(0.40, 1.24, z), 0.04, 0.0, 0.13, 4, WOOD);
+    }
+    for (i, y) in [0.80, 0.92, 1.04, 1.16].into_iter().enumerate() {
+        mb.add_box(Vec3::new(0.24 + i as f32 * 0.04, y, 0.0), Vec3::new(0.10, 0.12, 0.05), WOOD_DARK);
+    }
+    rod(&mut mb, Vec3::new(-0.38, 0.70, 0.0), Vec3::new(-0.58, 0.44, 0.0), 0.04, WOOD_DARK);
+    mb.build()
+}
+
+fn build_gingerbread() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    const GINGER: Rgb = [0.70, 0.42, 0.20];
+    mb.add_box(Vec3::new(0.0, 0.52, 0.0), Vec3::new(0.14, 0.46, 0.40), GINGER);
+    for z in [-0.12, 0.12] {
+        mb.add_box(Vec3::new(0.0, 0.16, z), Vec3::new(0.14, 0.32, 0.17), GINGER);
+    }
+    for z in [-1.0_f32, 1.0] {
+        mb.add_box_transformed(
+            Mat4::from_translation(Vec3::new(0.0, 0.62, z * 0.33)) * Mat4::from_rotation_x(z * 0.5),
+            Vec3::new(0.14, 0.15, 0.34),
+            GINGER,
+        );
+    }
+    mb.add_cylinder_transformed(Mat4::from_translation(Vec3::new(-0.07, 0.98, 0.0)) * Mat4::from_rotation_z(-FRAC_PI_2), 0.24, 0.24, 0.14, 10, GINGER);
+    eyes(&mut mb, Vec3::new(0.0, 1.02, 0.0), 0.08, 0.09, 0.03);
+    mb.add_box(Vec3::new(0.075, 0.90, 0.0), Vec3::new(0.02, 0.03, 0.16), WHITE);
+    for (y, c) in [(0.64, RED), (0.50, GREEN), (0.36, WHITE)] {
+        mb.add_icosphere(Vec3::new(0.08, y, 0.0), 0.04, 0, c);
+    }
+    for z in [-0.12, 0.12] {
+        mb.add_box(Vec3::new(0.075, 0.06, z), Vec3::new(0.02, 0.03, 0.17), WHITE);
+    }
+    mb.build()
+}
+
 pub fn build_toy(kind: ToyKind) -> MeshData {
     match kind {
         ToyKind::Soldier => build_soldier(),
@@ -356,6 +458,10 @@ pub fn build_toy(kind: ToyKind) -> MeshData {
         ToyKind::Drummer => build_drummer(),
         ToyKind::Ballerina => build_ballerina(),
         ToyKind::Angel => build_angel(),
+        ToyKind::Doll => build_doll(),
+        ToyKind::Robot => build_robot(),
+        ToyKind::Horse => build_horse(),
+        ToyKind::Gingerbread => build_gingerbread(),
     }
 }
 
@@ -469,6 +575,24 @@ fn build_brute() -> MeshData {
     mb.build()
 }
 
+fn build_bomber() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mouse_body(&mut mb, [0.50, 0.46, 0.44], [0.78, 0.74, 0.70]);
+    // Goggles, and a firecracker bigger than he is strapped to his back.
+    mb.add_box(Vec3::new(0.10, 0.80, 0.0), Vec3::new(0.26, 0.05, 0.40), WOOD_DARK);
+    for z in [-0.09, 0.09] {
+        mb.add_icosphere(Vec3::new(0.24, 0.79, z), 0.055, 0, [0.5, 0.86, 1.0]);
+    }
+    let tilt = Mat4::from_translation(Vec3::new(-0.24, 0.18, 0.0)) * Mat4::from_rotation_z(0.25);
+    mb.add_cylinder_transformed(tilt, 0.13, 0.13, 0.80, 8, RED);
+    for y in [0.14, 0.40, 0.66] {
+        mb.add_cylinder_transformed(tilt * Mat4::from_translation(Vec3::Y * y), 0.135, 0.135, 0.06, 8, GOLD);
+    }
+    rod(&mut mb, Vec3::new(-0.44, 0.95, 0.0), Vec3::new(-0.50, 1.14, 0.04), 0.015, WHITE);
+    mb.add_icosphere(Vec3::new(-0.51, 1.17, 0.04), 0.05, 0, [1.0, 0.7, 0.2]);
+    mb.build()
+}
+
 fn build_king() -> MeshData {
     let mut mb = MeshBuilder::new();
     mouse_body(&mut mb, [0.42, 0.38, 0.46], [0.70, 0.66, 0.72]);
@@ -498,6 +622,7 @@ pub fn build_mouse_kind(kind: MouseKind) -> MeshData {
         MouseKind::Shield => build_shield_mouse(),
         MouseKind::Slinger => build_slinger(),
         MouseKind::Brute => build_brute(),
+        MouseKind::Bomber => build_bomber(),
         MouseKind::King => build_king(),
     }
 }
@@ -507,6 +632,7 @@ pub fn mouse_scale(kind: MouseKind) -> f32 {
     match kind {
         MouseKind::Pip => 0.66,
         MouseKind::Brute => 1.55,
+        MouseKind::Bomber => 0.9,
         MouseKind::King => 1.9,
         _ => 1.0,
     }
@@ -520,6 +646,8 @@ pub fn toy_height(kind: ToyKind) -> f32 {
         ToyKind::Soldier => 1.5,
         ToyKind::Cannon => 0.8,
         ToyKind::Ballerina => 1.5,
+        ToyKind::Robot => 1.6,
+        ToyKind::Doll | ToyKind::Gingerbread => 1.3,
         _ => 1.4,
     }
 }
@@ -633,7 +761,7 @@ pub fn build_room() -> MeshData {
         present(&mut mb, Vec3::new(x, 0.0, z), size, yaw, paper, ribbon);
     }
 
-    // The display shelf the new toys wait on, and the claw's rail above it.
+    // The display shelf the new toys and trinkets wait on.
     let (sx0, sx1) = (shelf_x(0) - 0.75, shelf_x(4) + 0.75);
     let smid = (sx0 + sx1) * 0.5;
     mb.add_box(Vec3::new(smid, SHELF_Y - 0.06, SHELF_Z), Vec3::new(sx1 - sx0, 0.12, 1.1), WOOD_LIGHT);
@@ -641,13 +769,6 @@ pub fn build_room() -> MeshData {
     mb.add_box(Vec3::new(smid, SHELF_Y + 0.8, SHELF_Z - 0.56), Vec3::new(sx1 - sx0, 1.9, 0.08), [0.30, 0.22, 0.34]);
     for x in [sx0 + 0.08, sx1 - 0.08] {
         mb.add_box(Vec3::new(x, SHELF_Y * 0.5 + 0.4, SHELF_Z), Vec3::new(0.16, SHELF_Y + 0.9, 1.1), WOOD);
-    }
-    for x in [sx0 - 0.5, sx1 + 0.9] {
-        mb.add_box(Vec3::new(x, RAIL_Y * 0.5 + 0.1, SHELF_Z - 0.75), Vec3::new(0.16, RAIL_Y + 0.2, 0.16), IRON);
-        mb.add_box(Vec3::new(x, RAIL_Y + 0.12, -1.3), Vec3::new(0.14, 0.14, 3.2), IRON);
-    }
-    for z in [SHELF_Z, 0.0] {
-        mb.add_box(Vec3::new(smid + 0.2, RAIL_Y + 0.12, z), Vec3::new(sx1 - sx0 + 1.6, 0.10, 0.10), TIN);
     }
     // The toy chest spare toys go back into.
     mb.add_box(Vec3::new(toy_x(5.6), 0.36, 0.0), Vec3::new(1.2, 0.72, 1.5), [0.26, 0.42, 0.62]);
@@ -662,67 +783,22 @@ pub fn build_room() -> MeshData {
 
 // --- Props and effects ----------------------------------------------------------------------
 
-/// The claw's carriage and cable hub; the three fingers are drawn separately so they can close.
-pub fn build_claw_hub() -> MeshData {
+/// A wrapped present about 0.6 across, white paper and ribbon so both can be tinted.
+pub fn build_gift() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, -0.10, 0.0), 0.16, 0.20, 0.16, 8, RED);
-    mb.add_cylinder(Vec3::new(0.0, 0.06, 0.0), 0.09, 0.09, 0.08, 8, GOLD);
+    mb.add_box(Vec3::new(0.0, 0.26, 0.0), Vec3::new(0.56, 0.52, 0.56), WHITE);
+    mb.add_box(Vec3::new(0.0, 0.54, 0.0), Vec3::new(0.62, 0.10, 0.62), [0.92, 0.92, 0.92]);
     mb.build()
 }
 
-/// One claw finger hanging from the origin, curling inwards along +X.
-pub fn build_claw_finger() -> MeshData {
+/// The ribbon and bow that go on a gift (drawn separately so it keeps its own colour).
+pub fn build_ribbon() -> MeshData {
     let mut mb = MeshBuilder::new();
-    rod(&mut mb, Vec3::new(0.10, -0.06, 0.0), Vec3::new(0.34, -0.30, 0.0), 0.03, TIN);
-    rod(&mut mb, Vec3::new(0.34, -0.30, 0.0), Vec3::new(0.26, -0.56, 0.0), 0.03, TIN);
-    mb.add_icosphere(Vec3::new(0.26, -0.58, 0.0), 0.045, 0, RED);
-    mb.build()
-}
-
-/// A unit-length cable hanging down from the origin.
-pub fn build_cable() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, -1.0, 0.0), 0.02, 0.02, 1.0, 5, IRON);
-    mb.build()
-}
-
-/// The claw's trolley on the rail.
-pub fn build_trolley() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.22, 0.4), RED);
-    mb.add_box(Vec3::new(0.0, 0.14, 0.0), Vec3::new(0.3, 0.08, 0.3), GOLD);
-    mb.build()
-}
-
-/// The player's big parade drum, skin up, radius 1 at the rim.
-pub fn build_drum() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, -0.8, 0.0), 0.95, 0.95, 0.8, 16, RED);
-    mb.add_cylinder(Vec3::new(0.0, -0.84, 0.0), 1.0, 1.0, 0.10, 16, GOLD);
-    mb.add_cylinder(Vec3::new(0.0, -0.08, 0.0), 1.0, 1.0, 0.09, 16, GOLD);
-    for i in 0..8 {
-        let a0 = i as f32 / 8.0 * TAU;
-        let a1 = (i as f32 + 0.5) / 8.0 * TAU;
-        let a2 = (i as f32 + 1.0) / 8.0 * TAU;
-        let p = |a: f32, y: f32| Vec3::new(a.cos() * 0.965, y, a.sin() * 0.965);
-        rod(&mut mb, p(a0, -0.10), p(a1, -0.76), 0.018, WHITE);
-        rod(&mut mb, p(a1, -0.76), p(a2, -0.10), 0.018, WHITE);
+    mb.add_box(Vec3::new(0.0, 0.30, 0.0), Vec3::new(0.64, 0.61, 0.12), WHITE);
+    mb.add_box(Vec3::new(0.0, 0.30, 0.0), Vec3::new(0.12, 0.61, 0.64), WHITE);
+    for z in [-0.10, 0.10] {
+        blob(&mut mb, Vec3::new(0.0, 0.67, z), Vec3::new(0.07, 0.07, 0.12), 0, WHITE);
     }
-    mb.build()
-}
-
-/// The drum skin, separate so it can flash.
-pub fn build_drum_skin() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.93, 0.93, 0.02, 16, WHITE);
-    mb.build()
-}
-
-/// A drumstick lying along +X from the origin (the grip) to the tip.
-pub fn build_drumstick() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    rod(&mut mb, Vec3::ZERO, Vec3::new(1.1, 0.0, 0.0), 0.045, WOOD_LIGHT);
-    mb.add_icosphere(Vec3::new(1.14, 0.0, 0.0), 0.10, 0, WHITE);
     mb.build()
 }
 

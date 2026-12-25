@@ -1,11 +1,17 @@
-//! The cast: Santa's toys (the player's line) and the Mouse King's army.
+//! The cast: Santa's toys (the player's line), the trinkets they can carry, and the Mouse
+//! King's army.
 //!
-//! Everything here is plain data so the battle maths stays easy to read and to test.
+//! Everything here is plain data so the battle rules stay easy to read and to test. Every toy
+//! has an attack, a health and exactly one trick; a trick is a trigger ("when hurt", "when the
+//! toy ahead attacks", "when a friend faints"...) and an effect, and the fun is in how the
+//! tricks of neighbours feed each other.
 
-/// A toy can absorb this many copies of itself before it is "gilded" and stops merging.
-pub const MAX_COPIES: u8 = 7;
+/// A toy can absorb this many copies of itself before it stops merging.
+pub const MAX_COPIES: u8 = 6;
 /// How many toys fit on the parade line.
 pub const LINE_CAP: usize = 5;
+/// The mouse line never grows past this.
+pub const MOUSE_CAP: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToyKind {
@@ -17,10 +23,16 @@ pub enum ToyKind {
     Drummer,
     Ballerina,
     Angel,
+    Doll,
+    Robot,
+    Horse,
+    /// Never on the shelf: he hops out of a Gingerbread Cookie.
+    Gingerbread,
 }
 
 impl ToyKind {
-    pub const ALL: [ToyKind; 8] = [
+    /// The toys that can turn up on the shelf.
+    pub const ALL: [ToyKind; 11] = [
         ToyKind::Soldier,
         ToyKind::Nutcracker,
         ToyKind::Cannon,
@@ -29,6 +41,24 @@ impl ToyKind {
         ToyKind::Drummer,
         ToyKind::Ballerina,
         ToyKind::Angel,
+        ToyKind::Doll,
+        ToyKind::Robot,
+        ToyKind::Horse,
+    ];
+    /// Every toy that needs a model.
+    pub const MODELS: [ToyKind; 12] = [
+        ToyKind::Soldier,
+        ToyKind::Nutcracker,
+        ToyKind::Cannon,
+        ToyKind::Teddy,
+        ToyKind::Jack,
+        ToyKind::Drummer,
+        ToyKind::Ballerina,
+        ToyKind::Angel,
+        ToyKind::Doll,
+        ToyKind::Robot,
+        ToyKind::Horse,
+        ToyKind::Gingerbread,
     ];
 
     pub fn index(self) -> usize {
@@ -45,20 +75,46 @@ impl ToyKind {
             ToyKind::Drummer => "Drummer Boy",
             ToyKind::Ballerina => "Ballerina",
             ToyKind::Angel => "Tree Angel",
+            ToyKind::Doll => "Nesting Doll",
+            ToyKind::Robot => "Wind-up Robot",
+            ToyKind::Horse => "Rocking Horse",
+            ToyKind::Gingerbread => "Gingerbread Man",
         }
     }
 
-    /// (hp, hp per extra copy, attack, attack per extra copy, beats between actions)
-    fn base(self) -> (i32, i32, i32, i32, u8) {
+    /// What the trick is called when it goes off.
+    pub fn trick(self) -> &'static str {
         match self {
-            ToyKind::Soldier => (7, 3, 2, 1, 2),
-            ToyKind::Nutcracker => (11, 5, 4, 2, 2),
-            ToyKind::Cannon => (6, 3, 4, 2, 4),
-            ToyKind::Teddy => (13, 6, 1, 1, 2),
-            ToyKind::Jack => (5, 2, 3, 1, 2),
-            ToyKind::Drummer => (6, 3, 0, 0, 0),
-            ToyKind::Ballerina => (7, 3, 1, 0, 1),
-            ToyKind::Angel => (5, 2, 0, 0, 3),
+            ToyKind::Soldier => "Covering fire!",
+            ToyKind::Nutcracker => "CRACK!",
+            ToyKind::Cannon => "Opening salvo!",
+            ToyKind::Teddy => "Big hug!",
+            ToyKind::Jack => "BOING!",
+            ToyKind::Drummer => "Fall in!",
+            ToyKind::Ballerina => "Pirouette!",
+            ToyKind::Angel => "Blessing!",
+            ToyKind::Doll => "Surprise!",
+            ToyKind::Robot => "Overheating!",
+            ToyKind::Horse => "Giddy-up!",
+            ToyKind::Gingerbread => "",
+        }
+    }
+
+    /// (attack, attack per extra copy, health, health per extra copy)
+    fn base(self) -> (i32, i32, i32, i32) {
+        match self {
+            ToyKind::Soldier => (2, 1, 3, 1),
+            ToyKind::Nutcracker => (3, 1, 4, 2),
+            ToyKind::Cannon => (2, 1, 2, 1),
+            ToyKind::Teddy => (1, 1, 6, 2),
+            ToyKind::Jack => (2, 1, 2, 1),
+            ToyKind::Drummer => (1, 1, 3, 1),
+            ToyKind::Ballerina => (2, 1, 3, 1),
+            ToyKind::Angel => (1, 1, 3, 1),
+            ToyKind::Doll => (2, 1, 4, 1),
+            ToyKind::Robot => (2, 1, 5, 1),
+            ToyKind::Horse => (2, 1, 3, 1),
+            ToyKind::Gingerbread => (3, 0, 3, 0),
         }
     }
 }
@@ -91,78 +147,163 @@ impl Toy {
         self.copies.saturating_sub(1) as i32
     }
 
-    pub fn max_hp(self) -> i32 {
-        let (hp, gain, ..) = self.kind.base();
-        hp + gain * self.extra()
-    }
-
     pub fn atk(self) -> i32 {
-        let (_, _, atk, gain, _) = self.kind.base();
+        let (atk, gain, ..) = self.kind.base();
         atk + gain * self.extra()
     }
 
-    pub fn cadence(self) -> u8 {
-        self.kind.base().4
+    pub fn max_hp(self) -> i32 {
+        let (_, _, hp, gain) = self.kind.base();
+        hp + gain * self.extra()
     }
 
-    /// From how many slots back this toy can still reach the front mouse (0 = fires from anywhere).
-    pub fn reach(self) -> usize {
-        match self.kind {
-            ToyKind::Soldier => 1 + self.star() as usize,
-            ToyKind::Ballerina | ToyKind::Nutcracker | ToyKind::Jack => 2,
-            ToyKind::Cannon | ToyKind::Angel | ToyKind::Drummer => 0,
-            _ => 1,
-        }
-    }
-
-    /// The size of the toy's special trick: aura, padding, heal, explosion or spin-up cap.
+    /// The size of the toy's trick, which grows with its stars.
     pub fn power(self) -> i32 {
-        let c = self.copies as i32;
+        let s = self.star() as usize - 1;
         match self.kind {
-            ToyKind::Drummer => [1, 2, 4][self.star() as usize - 1],
-            ToyKind::Teddy => self.star() as i32,
-            ToyKind::Angel => 2 + c,
-            ToyKind::Jack => 3 + 2 * c,
-            ToyKind::Ballerina => 3 + c,
-            _ => 0,
+            ToyKind::Cannon => [4, 8, 13][s],
+            ToyKind::Jack => [2, 4, 6][s],
+            ToyKind::Gingerbread => 0,
+            _ => [1, 2, 3][s],
         }
     }
 
     /// One line for the HUD: what this toy does at its current size.
     pub fn blurb(self) -> String {
-        let (atk, p) = (self.atk(), self.power());
+        let p = self.power();
         match self.kind {
-            ToyKind::Soldier => format!(
-                "Sharpshooter: {atk} at the WEAKEST mouse every 2 beats, from the first {} slots",
-                self.reach()
-            ),
-            ToyKind::Nutcracker => {
-                let extra = match self.star() {
-                    1 => "",
-                    2 => " and breaks it for good",
-                    _ => ", breaks it and stuns",
-                };
-                format!("CRACK! {atk} every 2 beats from the first 2 slots. Ignores armor{extra}")
+            ToyKind::Soldier => format!("When the toy AHEAD of him attacks, he shoots the weakest mouse for {p}"),
+            ToyKind::Nutcracker => format!("Ignores thimble armor. When he knocks a mouse out he gains +{p}/+{p}"),
+            ToyKind::Cannon => format!("Start of battle: lobs {p} at the mouse at the BACK"),
+            ToyKind::Teddy => format!("When hurt, hugs the toy BEHIND him: +{p}/+{p}"),
+            ToyKind::Jack => format!("When he faints: BOING! {p} to every mouse"),
+            ToyKind::Drummer => format!("Start of battle: the two toys AHEAD of him get +{p}/+{p}"),
+            ToyKind::Ballerina => format!("After she attacks she twirls to the BACK of the line and gains +{p} attack"),
+            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{p}"),
+            ToyKind::Doll => {
+                let times = ["once", "twice", "three times"][p as usize - 1];
+                format!("When she faints a half-size doll pops out — {times}")
             }
-            ToyKind::Cannon => {
-                let extra = match self.star() {
-                    1 => "",
-                    2 => ", half to the next",
-                    _ => " AND the next one",
-                };
-                format!("Lobs {atk} at the BACK mouse every 4 beats{extra}. Ignores armor")
-            }
-            ToyKind::Teddy => format!("Big and soft: shrugs {p} off every hit. Swats for {atk} at the front"),
-            ToyKind::Jack => format!("Bops for {atk} from the first 2 slots. When he breaks: BOING! {p} to the first 3 mice"),
-            ToyKind::Drummer => {
-                format!("No attack. Toys next to him hit +{p}. While he stands, roll every 2nd beat, not every 3rd")
-            }
-            ToyKind::Ballerina => format!(
-                "Twirls every beat from the first 2 slots: 1, 2, 3… up to {} damage",
-                1 + p
-            ),
-            ToyKind::Angel => format!("Every 3 beats mends {p} on your most battered toy"),
+            ToyKind::Robot => format!("When hurt, winds himself up: +{} attack", 2 * p),
+            ToyKind::Horse => format!("When a friend pops out mid-battle, it gets +{}/+{p}", 2 * p),
+            ToyKind::Gingerbread => "Fresh from the oven and spoiling for a fight".to_string(),
         }
+    }
+}
+
+/// A trinket a toy can carry into battle. One each; a new one replaces the old.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Trinket {
+    Sword,
+    Thimble,
+    Cracker,
+    Bubble,
+    Cookie,
+    Tinsel,
+    Cocoa,
+    Key,
+}
+
+/// Thimble armor: this much comes off every hit (but a hit always does at least 1).
+pub const THIMBLE_ARMOR: i32 = 2;
+pub const SWORD_ATTACK: i32 = 3;
+pub const CRACKER_BONUS: i32 = 6;
+pub const COCOA_MEND: i32 = 2;
+
+impl Trinket {
+    pub const ALL: [Trinket; 8] = [
+        Trinket::Sword,
+        Trinket::Thimble,
+        Trinket::Cracker,
+        Trinket::Bubble,
+        Trinket::Cookie,
+        Trinket::Tinsel,
+        Trinket::Cocoa,
+        Trinket::Key,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Trinket::Sword => "Peppermint Sword",
+            Trinket::Thimble => "Thimble Helmet",
+            Trinket::Cracker => "Party Cracker",
+            Trinket::Bubble => "Bubble Wrap",
+            Trinket::Cookie => "Gingerbread Cookie",
+            Trinket::Tinsel => "Tinsel Whip",
+            Trinket::Cocoa => "Hot Cocoa",
+            Trinket::Key => "Wind-up Key",
+        }
+    }
+
+    /// A word short enough for the tag under a toy.
+    pub fn short(self) -> &'static str {
+        match self {
+            Trinket::Sword => "Sword",
+            Trinket::Thimble => "Thimble",
+            Trinket::Cracker => "Cracker",
+            Trinket::Bubble => "Bubble",
+            Trinket::Cookie => "Cookie",
+            Trinket::Tinsel => "Tinsel",
+            Trinket::Cocoa => "Cocoa",
+            Trinket::Key => "Key",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Trinket::Sword => "+3 attack",
+            Trinket::Thimble => "Takes 2 less from every hit (never less than 1)",
+            Trinket::Cracker => "POP! The holder's first attack of each battle hits for +6",
+            Trinket::Bubble => "The first hit of each battle does nothing at all",
+            Trinket::Cookie => "When the holder faints, a 3/3 Gingerbread Man hops into the gap",
+            Trinket::Tinsel => "Attacks also lash the mouse behind the target for half",
+            Trinket::Cocoa => "After every clash the holder survives, mends 2 health",
+            Trinket::Key => "The holder's own trick goes off TWICE",
+        }
+    }
+
+    /// The bauble colour that marks a toy carrying this trinket.
+    pub fn color(self) -> [f32; 3] {
+        match self {
+            Trinket::Sword => [1.0, 0.30, 0.34],
+            Trinket::Thimble => [0.74, 0.80, 0.92],
+            Trinket::Cracker => [1.0, 0.80, 0.22],
+            Trinket::Bubble => [0.52, 0.90, 1.0],
+            Trinket::Cookie => [0.78, 0.50, 0.24],
+            Trinket::Tinsel => [0.40, 1.0, 0.56],
+            Trinket::Cocoa => [0.62, 0.36, 0.26],
+            Trinket::Key => [1.0, 0.56, 0.92],
+        }
+    }
+}
+
+/// One toy on the line together with what it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub toy: Toy,
+    pub trinket: Option<Trinket>,
+}
+
+impl Member {
+    pub fn new(kind: ToyKind) -> Self {
+        Self { toy: Toy::new(kind), trinket: None }
+    }
+
+    pub fn with(kind: ToyKind, copies: u8, trinket: Option<Trinket>) -> Self {
+        Self { toy: Toy { kind, copies }, trinket }
+    }
+
+    /// Attack as it will be in battle, trinket included.
+    pub fn atk(self) -> i32 {
+        self.toy.atk() + if self.trinket == Some(Trinket::Sword) { SWORD_ATTACK } else { 0 }
+    }
+
+    pub fn hp(self) -> i32 {
+        self.toy.max_hp()
     }
 }
 
@@ -173,10 +314,21 @@ pub enum MouseKind {
     Shield,
     Slinger,
     Brute,
+    Bomber,
     King,
 }
 
 impl MouseKind {
+    pub const ALL: [MouseKind; 7] = [
+        MouseKind::Mouse,
+        MouseKind::Pip,
+        MouseKind::Shield,
+        MouseKind::Slinger,
+        MouseKind::Brute,
+        MouseKind::Bomber,
+        MouseKind::King,
+    ];
+
     pub fn index(self) -> usize {
         self as usize
     }
@@ -188,44 +340,48 @@ impl MouseKind {
             MouseKind::Shield => "Thimble Guard",
             MouseKind::Slinger => "Cheese Slinger",
             MouseKind::Brute => "Sewer Rat",
+            MouseKind::Bomber => "Firecracker Mouse",
             MouseKind::King => "The Mouse King",
+        }
+    }
+
+    pub fn trick(self) -> &'static str {
+        match self {
+            MouseKind::Slinger => "Cheese!",
+            MouseKind::Brute => "Grrr!",
+            MouseKind::Bomber => "BANG!",
+            MouseKind::King => "To me, Pip-squeaks!",
+            _ => "",
         }
     }
 
     pub fn blurb(self) -> &'static str {
         match self {
-            MouseKind::Mouse => "Mouse Troopers bite the front toy",
-            MouseKind::Pip => "Pip-squeaks nibble every beat, two at a time — soak them up or blow them up",
-            MouseKind::Shield => "Thimble Guards shrug 2 off every hit — crack them or shell them",
-            MouseKind::Slinger => "Cheese Slingers pelt your BACK toy — shell them or guard the rear",
-            MouseKind::Brute => "The Sewer Rat hits like a brick every 3 beats",
-            MouseKind::King => "The Mouse King leads from the front, sweeps your first two toys and whistles up Pip-squeaks",
+            MouseKind::Mouse => "No tricks: bites whoever is at the front",
+            MouseKind::Pip => "Tiny, but each one soaks up a whole attack",
+            MouseKind::Shield => "Thimble armor: takes 2 less from every hit (never less than 1)",
+            MouseKind::Slinger => "When the mouse AHEAD of it attacks, pelts your BACK toy",
+            MouseKind::Brute => "Every time it is hurt and survives it gets angrier: +1 attack",
+            MouseKind::Bomber => "When it faints: BANG! Hurts your first two toys",
+            MouseKind::King => "Sweeps your first TWO toys. When a mouse faints he whistles up a Pip-squeak",
         }
     }
 
-    /// (hp, attack, cadence, armor)
-    fn base(self) -> (i32, i32, u8, i32) {
+    /// (attack, health, armor)
+    fn base(self) -> (i32, i32, i32) {
         match self {
-            MouseKind::Mouse => (5, 2, 2, 0),
-            MouseKind::Pip => (2, 1, 1, 0),
-            MouseKind::Shield => (7, 2, 2, 2),
-            MouseKind::Slinger => (4, 2, 3, 0),
-            MouseKind::Brute => (22, 6, 3, 0),
-            MouseKind::King => (60, 3, 3, 1),
-        }
-    }
-
-    pub fn reach(self) -> usize {
-        match self {
-            MouseKind::Pip => 2,
-            MouseKind::Slinger => 0,
-            MouseKind::King => 0,
-            _ => 1,
+            MouseKind::Mouse => (2, 3, 0),
+            MouseKind::Pip => (1, 1, 0),
+            MouseKind::Shield => (2, 4, THIMBLE_ARMOR),
+            MouseKind::Slinger => (2, 2, 0),
+            MouseKind::Brute => (4, 9, 0),
+            MouseKind::Bomber => (2, 2, 0),
+            MouseKind::King => (4, 22, 0),
         }
     }
 }
 
-/// One mouse in a wave. `tier` toughens it up for the endless parade.
+/// One mouse in a wave. `tier` toughens it up as the parade goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mouse {
     pub kind: MouseKind,
@@ -238,21 +394,26 @@ impl Mouse {
     }
 
     pub fn max_hp(self) -> i32 {
-        let hp = self.kind.base().0;
+        let hp = self.kind.base().1;
         hp + (hp * 3 * self.tier as i32 + 5) / 10
     }
 
     pub fn atk(self) -> i32 {
-        let atk = self.kind.base().1;
-        atk + (atk * self.tier as i32 + 2) / 4
-    }
-
-    pub fn cadence(self) -> u8 {
-        self.kind.base().2
+        let atk = self.kind.base().0;
+        atk + (atk * self.tier as i32 + 2) / 5
     }
 
     pub fn armor(self) -> i32 {
-        self.kind.base().3
+        self.kind.base().2
+    }
+
+    /// The size of the mouse's trick: the Firecracker's bang, the King's spare Pip-squeaks.
+    pub fn power(self) -> i32 {
+        match self.kind {
+            MouseKind::Bomber => 2 + self.tier as i32 / 2,
+            MouseKind::King => 3 + self.tier as i32 / 4,
+            _ => 1,
+        }
     }
 }
 
@@ -267,12 +428,11 @@ mod tests {
             for copies in 2..=MAX_COPIES {
                 let toy = Toy { kind, copies };
                 assert!(toy.max_hp() > prev.max_hp(), "{kind:?} hp at {copies}");
-                assert!(toy.atk() >= prev.atk());
+                assert!(toy.atk() > prev.atk(), "{kind:?} attack at {copies}");
                 assert!(toy.power() >= prev.power());
-                assert!(
-                    toy.atk() > prev.atk() || toy.power() > prev.power() || toy.star() == prev.star(),
-                    "{kind:?} gains nothing but hp at {copies}"
-                );
+                if toy.star() > prev.star() {
+                    assert!(toy.power() > prev.power(), "{kind:?} gains no trick at {copies}");
+                }
                 prev = toy;
             }
         }
@@ -280,26 +440,40 @@ mod tests {
 
     #[test]
     fn stars_come_at_two_and_four_copies() {
-        assert_eq!([1, 2, 3, 4, 7].map(star_for), [1, 2, 2, 3, 3]);
+        assert_eq!([1, 2, 3, 4, MAX_COPIES].map(star_for), [1, 2, 2, 3, 3]);
     }
 
     #[test]
-    fn tiers_toughen_mice() {
-        for kind in [MouseKind::Mouse, MouseKind::Pip, MouseKind::Brute, MouseKind::King] {
-            let a = Mouse::new(kind, 0);
-            let b = Mouse::new(kind, 4);
-            assert!(b.max_hp() > a.max_hp());
-            assert!(b.atk() >= a.atk());
+    fn every_unit_can_hurt_something() {
+        // A clash always costs both sides health, which is what guarantees a battle ends.
+        for kind in ToyKind::MODELS {
+            assert!(Toy::new(kind).atk() >= 1 && Toy::new(kind).max_hp() >= 1);
+        }
+        for kind in MouseKind::ALL {
+            assert!(Mouse::new(kind, 0).atk() >= 1 && Mouse::new(kind, 0).max_hp() >= 1);
         }
     }
 
     #[test]
-    fn blurbs_fit_the_banner() {
-        for kind in ToyKind::ALL {
+    fn tiers_toughen_mice() {
+        for kind in MouseKind::ALL {
+            let a = Mouse::new(kind, 0);
+            let b = Mouse::new(kind, 5);
+            assert!(b.max_hp() > a.max_hp());
+            assert!(b.atk() > a.atk());
+        }
+    }
+
+    #[test]
+    fn blurbs_fit_the_card() {
+        for kind in ToyKind::MODELS {
             for copies in [1, 2, 4, MAX_COPIES] {
                 let text = Toy { kind, copies }.blurb();
                 assert!(text.len() <= 96, "{kind:?}: {text}");
             }
+        }
+        for t in Trinket::ALL {
+            assert!(t.blurb().len() <= 80 && t.short().len() <= 7);
         }
     }
 }

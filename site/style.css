@@ -4101,6 +4101,124 @@ body {
   text-align: center;
 }
 
+.parade-tag small {
+  display: block;
+  margin-top: -0.1rem;
+  font-size: 0.82em;
+  font-weight: 700;
+  text-align: center;
+  color: #ffe27a;
+}
+
+.parade-tag.is-selected small {
+  color: #5a3d06;
+}
+
+.parade-tag.is-spot {
+  color: #9ff5c4;
+  border-color: rgba(120, 240, 170, 0.5);
+}
+
+.parade-tag.is-hint {
+  color: #9fb4d8;
+  background: transparent;
+  border-color: transparent;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.parade-tag.is-toy,
+.parade-tag.is-mouse,
+.parade-tag.is-offer {
+  border-radius: 0.6rem;
+}
+
+.parade-steps {
+  display: flex;
+  justify-content: center;
+  gap: 0.35rem;
+  margin-bottom: 0.15rem;
+}
+
+.parade-step {
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #7f90b3;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.parade-step.is-now {
+  color: #2a1c04;
+  background: #ffe27a;
+  border-color: #fff3c4;
+}
+
+.parade-name.is-mouse {
+  color: #ffb199;
+}
+
+.parade-foe.is-plain {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* The one big button: next phase, hurry the battle, carry on. */
+.parade-go {
+  position: fixed;
+  left: 50%;
+  bottom: calc(3.4rem + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 30;
+  min-width: 11rem;
+  max-width: calc(100vw - 1.2rem);
+  padding: 0.7rem 1.4rem;
+  border: 2px solid #fff3c4;
+  border-radius: 999px;
+  background: linear-gradient(#ffe27a, #f2b53a);
+  color: #2a1c04;
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 900;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 0 rgba(90, 55, 0, 0.75), 0 10px 22px rgba(0, 0, 0, 0.45);
+  touch-action: manipulation;
+}
+
+.parade-go:active {
+  transform: translateX(-50%) translateY(3px);
+  box-shadow: 0 3px 0 rgba(90, 55, 0, 0.75), 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+
+.parade-go:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 3px;
+}
+
+.parade-go.is-quiet {
+  min-width: 0;
+  padding: 0.45rem 1rem;
+  background: rgba(9, 15, 30, 0.86);
+  color: #f4f8ff;
+  border-color: rgba(255, 255, 255, 0.35);
+  font-size: 0.85rem;
+  font-weight: 800;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+.parade-go[hidden] {
+  display: none;
+}
+
+.toy-parade .scoreboard-wrap:empty {
+  display: none;
+}
+
 @media (min-width: 1500px) and (min-height: 800px) {
   .toy-parade .scoreboard-wrap {
     max-width: 620px;
