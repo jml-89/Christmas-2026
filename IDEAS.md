@@ -56,6 +56,13 @@ The arcade's first stealth toy, and the first where the button means *stop*.
 - **Loop:** Cozy Cottage → Townhouse → Mistletoe Manor → Grand Lodge, each a longer room with more (and overlapping) watchers. Three cookies, a sunrise clock that turns the windows pink, "Phew!" / "Smooth!" streaks for cutting it fine, "Ghosted" bonuses for crossing a watched stretch without stopping, 3-star ratings and per-house best scores. Append `?demo` to the URL to watch Santa sneak by himself.
 - **Future ideas:** A cuckoo clock that masks noise while it chimes, creaky floorboards, a robot vacuum patrolling the runner, a return trip up the chimney, and a two-Santa relay.
 
+### 9. Nutcracker Parade (`toys/nutcracker-parade`) — *Live (Vertical 1)*
+The arcade's first auto-battler: plan the line, then watch it fight.
+- **Interaction:** 1 button, three jobs. A claw hops along the toy shelf — tap to grab the toy under it; it then hops along your line — tap to set the toy down at the front, the back, in a gap, or on top of a matching toy to merge it. In battle the same tap rolls a big drum: land it as the ring closes on the beat and every toy swinging on that beat hits ×2 (×1.5 if you are a little off; a fumble rests the drum).
+- **Simulation:** A beat-based lane battle. Each toy and mouse acts on its own cadence and all blows on a beat land together: Tin Soldiers snipe whichever mouse is closest to toppling, the Nutcracker cracks armor, the Toy Cannon lobs at the back rank, Teddy pads incoming hits, Jack-in-the-Box goes off when toppled, the Drummer Boy fires up his neighbours and keeps the drum lively, the Ballerina winds up faster and faster, the Angel mends the most-hurt toy. Against them: Troopers, quick Pips, armored Shield-bearers, Cheese Slingers that hit your back rank, Brutes and the Mouse King, who leads from the front, sweeps your first two toys and whistles up Pip-squeaks.
+- **Loop:** Pick three toys, then two more before every wave. Copies merge to ★★ and ★★★. Three hearts; a lost wave costs one and you replay it with three more picks. Topple the Mouse King on wave 10, then hold out as long as you can in the endless parade. Append `?demo` to the URL to watch it play itself.
+- **Future ideas:** Trinkets (a third kind of pick), a wind-up key that hastens one toy, a second lane, daily seeded parades and a rival's ghost line to beat.
+
 ---
 
 ## In Progress

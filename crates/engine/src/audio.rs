@@ -637,6 +637,34 @@ impl SynthAudio {
         }
     }
 
+    /// Generic building block for toy-specific sound effects: one enveloped tone sliding from
+    /// `start_freq` to `end_freq`, starting `delay` seconds from now.
+    /// `wave`: 0 sine, 1 triangle, 2 sawtooth, 3 square.
+    pub fn play_note(&mut self, wave: u8, start_freq: f32, end_freq: f32, delay: f64, duration: f64, gain: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        let osc = match wave {
+            0 => OscillatorType::Sine,
+            1 => OscillatorType::Triangle,
+            2 => OscillatorType::Sawtooth,
+            _ => OscillatorType::Square,
+        };
+        play_tone(ctx, osc, start_freq, end_freq, ctx.current_time() + delay.max(0.0), duration, gain);
+    }
+
+    /// Generic building block: one band-passed noise burst, starting `delay` seconds from now.
+    pub fn play_noise(&mut self, center_freq: f32, q: f32, delay: f64, duration: f64, gain: f32) {
+        if self.muted {
+            return;
+        }
+        let Some(ctx) = &self.ctx else { return };
+        if let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, center_freq, q, ctx.current_time() + delay.max(0.0), duration, gain);
+        }
+    }
+
     pub fn play_fanfare(&mut self, kind: FanfareKind) {
         if self.muted {
             return;
