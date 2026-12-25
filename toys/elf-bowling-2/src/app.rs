@@ -14,7 +14,9 @@ use crate::controls::{FourTapMeter, TapResult, TapStage};
 use crate::personality::{BubbleTone, ChatterDirector, profile_for};
 use crate::rules::{GameMode, RollReport, RunPhase, RunState};
 use crate::scene::{self, LEFT_SHOULDER, RIGHT_SHOULDER};
-use crate::sim::{BALL_RADIUS, BALL_START_Z, Bowling2Sim, ElfKind, ElfPin, Phase, SimEvent};
+use crate::sim::{
+    AimPreviewEnd, BALL_RADIUS, BALL_START_Z, Bowling2Sim, ElfKind, ElfPin, Phase, SimEvent,
+};
 use crate::stages::{HazardKind, StageId};
 
 struct SnowParticle {
@@ -80,6 +82,8 @@ struct GpuAimGuides {
     dash_inner: GpuMesh,
     target_outer: GpuMesh,
     target_inner: GpuMesh,
+    miss_outer: GpuMesh,
+    miss_inner: GpuMesh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,6 +259,8 @@ impl AppState {
             dash_inner: renderer.upload_mesh(&guides.dash_inner)?,
             target_outer: renderer.upload_mesh(&guides.target_outer)?,
             target_inner: renderer.upload_mesh(&guides.target_inner)?,
+            miss_outer: renderer.upload_mesh(&guides.miss_outer)?,
+            miss_inner: renderer.upload_mesh(&guides.miss_inner)?,
         };
         let shockwave_mesh = renderer.upload_mesh(&scene::build_shockwave_ring())?;
         let snow_mesh = renderer.upload_mesh(&scene::build_snowflake())?;
@@ -1221,29 +1227,46 @@ impl AppState {
             }
         }
 
-        // Launch Read Trajectory Guide (shorter on harder stages so players read SMB hazards!)
+        // Aim guide: the whole path this throw takes if launched now, bounces and all, ending in a
+        // bullseye on the first elf it reaches or a red X where the throw is lost.
         if self.sim.phase == Phase::Aiming && self.run.phase == RunPhase::Playing {
-            let cmd = self.meter.preview_command();
-            let pts = self.sim.preview_trajectory(cmd);
+            let preview = self.sim.preview_trajectory(self.meter.preview_command());
             let accent = self.sim.selected_ball.trail_rgb();
-            for i in 0..pts.len().saturating_sub(1) {
-                let p0 = pts[i];
-                let p1 = pts[i + 1];
-                let dir = p1 - p0;
+            let white = [1.0, 1.0, 1.0];
+            for pair in preview.points.windows(2) {
+                let dir = pair[1] - pair[0];
                 let yaw = dir.x.atan2(dir.z);
-                let xform = Mat4::from_translation(p0) * Mat4::from_rotation_y(yaw);
+                // Tilt each dash along the path so it lies on slopes and ramps and follows jumps.
+                let pitch = dir.y.atan2(Vec3::new(dir.x, 0.0, dir.z).length());
+                let xform = Mat4::from_translation(pair[0])
+                    * Mat4::from_rotation_y(yaw)
+                    * Mat4::from_rotation_x(-pitch);
                 self.renderer
-                    .draw_mesh(&self.aim_guides.dash_outer, xform, [1.0, 1.0, 1.0], 0.0, 0.25);
+                    .draw_mesh(&self.aim_guides.dash_outer, xform, white, 0.0, 0.25);
                 self.renderer
                     .draw_mesh(&self.aim_guides.dash_inner, xform, accent, 0.0, 0.92);
             }
-            if let Some(&end_pt) = pts.last() {
+            for &bounce in &preview.bounces {
+                let xform = Mat4::from_translation(bounce) * Mat4::from_scale(Vec3::splat(0.6));
+                self.renderer
+                    .draw_mesh(&self.aim_guides.target_outer, xform, white, 0.0, 0.30);
+                self.renderer
+                    .draw_mesh(&self.aim_guides.target_inner, xform, white, 0.0, 0.95);
+            }
+            if let Some(&end_pt) = preview.points.last() {
                 let pulse = 1.0 + (elapsed * 6.0).sin() * 0.09;
                 let xform = Mat4::from_translation(end_pt) * Mat4::from_scale(Vec3::splat(pulse));
-                self.renderer
-                    .draw_mesh(&self.aim_guides.target_outer, xform, [1.0, 1.0, 1.0], 0.0, 0.30);
-                self.renderer
-                    .draw_mesh(&self.aim_guides.target_inner, xform, accent, 0.0, 0.95);
+                if preview.end.is_miss() {
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.miss_outer, xform, white, 0.0, 0.30);
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.miss_inner, xform, white, 0.0, 0.95);
+                } else if preview.end == AimPreviewEnd::ElfImpact {
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.target_outer, xform, white, 0.0, 0.30);
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.target_inner, xform, accent, 0.0, 0.95);
+                }
             }
         }
 

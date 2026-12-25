@@ -65,6 +65,8 @@ pub struct AimGuideMeshes {
     pub dash_inner: MeshData,
     pub target_outer: MeshData,
     pub target_inner: MeshData,
+    pub miss_outer: MeshData,
+    pub miss_inner: MeshData,
 }
 
 pub const LEFT_SHOULDER: Vec3 = Vec3::new(-0.115, 0.40, 0.01);
@@ -1522,11 +1524,26 @@ pub fn build_aim_guide_meshes() -> AimGuideMeshes {
         GOLD_BRIGHT,
     );
 
+    // Lost-throw marker: a flat X where the ball gutters, falls off or is turned back.
+    let mut miss_outer = MeshBuilder::new();
+    let mut miss_inner = MeshBuilder::new();
+    for turn in [0.25_f32, -0.25] {
+        let spin = Mat4::from_rotation_y(turn * std::f32::consts::PI);
+        miss_outer.add_box_transformed(spin, Vec3::new(0.115, 0.016, 0.46), [0.06, 0.10, 0.18]);
+        miss_inner.add_box_transformed(
+            Mat4::from_translation(Vec3::new(0.0, 0.006, 0.0)) * spin,
+            Vec3::new(0.075, 0.018, 0.40),
+            CANDY_RED,
+        );
+    }
+
     AimGuideMeshes {
         dash_outer: dash_outer.build(),
         dash_inner: dash_inner.build(),
         target_outer: target_outer.build(),
         target_inner: target_inner.build(),
+        miss_outer: miss_outer.build(),
+        miss_inner: miss_inner.build(),
     }
 }
 
