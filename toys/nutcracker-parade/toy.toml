@@ -1,0 +1,8 @@
+slug = "nutcracker-parade"
+crate = "nutcracker-parade"
+title = "Nutcracker Parade"
+tagline = "The Mouse King's army is marching on the presents! Snatch tin soldiers, teddy bears and toy cannons off the shelf with the claw, line them up just so, then watch them fight on the beat — and roll the drum at the perfect moment to double their blows."
+badge = "WebGL2 • One-Button Auto-Battler"
+accent = "#e8b04a"
+controls_hint = "Tap or Space: Grab a toy • Set it down • Roll the drum on the beat • R New Parade • M Mute"
+order = 11

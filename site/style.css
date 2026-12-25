@@ -3957,6 +3957,7 @@ body {
   .toy-heist-hud .score-pop.tone-big {
     font-size: 1.15rem;
   }
+}
 
 /* --- Not a Creature Was Stirring: keep the delivery report off the tree on short screens --- */
 @media (max-height: 480px) {
@@ -3972,4 +3973,186 @@ body {
   white-space: normal;
   text-align: center;
   max-width: 92vw;
+}
+
+/* --- Nutcracker Parade: orders card up top, stat tags pinned under every figure --- */
+.toy-parade .scoreboard-wrap {
+  width: fit-content;
+  max-width: min(440px, calc(100vw - 1.2rem));
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  transform: none;
+  top: calc(3.1rem + env(safe-area-inset-top, 0px));
+  background: rgba(9, 15, 30, 0.82);
+}
+
+.parade-card {
+  padding: 0.4rem 0.95rem 0.5rem;
+  text-align: center;
+  color: #f4f8ff;
+  font-weight: 600;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.parade-card b {
+  color: #ffe27a;
+}
+
+.parade-wave {
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb4d8;
+}
+
+.parade-title {
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: #ffe27a;
+}
+
+.parade-name {
+  font-size: 1.02rem;
+  font-weight: 900;
+  color: #ffe27a;
+}
+
+.parade-stats {
+  margin-left: 0.3rem;
+  font-size: 0.86rem;
+  color: #f4f8ff;
+  white-space: nowrap;
+}
+
+.parade-gilded {
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #ffe27a;
+  color: #2a1c04;
+  font-size: 0.66rem;
+  vertical-align: middle;
+}
+
+.parade-note {
+  color: #9ff5c4;
+  font-weight: 800;
+}
+
+.parade-note.is-warn {
+  color: #ffb199;
+}
+
+.parade-foe {
+  margin-top: 0.2rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 0.72rem;
+  color: #c9bfe6;
+}
+
+.parade-how {
+  margin: 0.3rem 0 0.2rem;
+  padding-left: 1.3rem;
+  text-align: left;
+}
+
+.parade-tag {
+  position: fixed;
+  transform: translate(-50%, 0);
+  padding: 0.05rem 0.38rem;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #f4f8ff;
+  background: rgba(8, 13, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+}
+
+.parade-tag.is-mouse {
+  color: #ffc9b8;
+  border-color: rgba(255, 140, 110, 0.4);
+}
+
+.parade-tag.is-offer {
+  color: #ffe9a8;
+}
+
+.parade-tag.is-selected {
+  background: #ffe27a;
+  color: #2a1c04;
+  border-color: #fff3c4;
+  transform: translate(-50%, 0) scale(1.18);
+}
+
+.parade-tag.is-hp {
+  padding: 0 0.26rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  background: rgba(8, 13, 26, 0.6);
+  border-color: transparent;
+}
+
+.toy-parade .score-pop {
+  text-align: center;
+}
+
+@media (min-width: 1500px) and (min-height: 800px) {
+  .toy-parade .scoreboard-wrap {
+    max-width: 620px;
+  }
+  .parade-card {
+    font-size: 1.05rem;
+  }
+  .parade-name,
+  .parade-title {
+    font-size: 1.4rem;
+  }
+  .parade-wave,
+  .parade-foe {
+    font-size: 0.9rem;
+  }
+  .parade-tag {
+    font-size: 0.92rem;
+  }
+  .parade-tag.is-hp {
+    font-size: 0.8rem;
+  }
+  .toy-parade .hud-banner,
+  .toy-parade .toy-topbar-sub {
+    font-size: 1.05rem;
+  }
+}
+
+.toy-parade .score-pop.tone-heal {
+  color: #9ff5c4;
+  text-shadow: 0 2px 0 rgba(6, 12, 24, 0.95), 0 0 10px rgba(90, 240, 150, 0.6);
+}
+
+.toy-parade .hud-banner {
+  font-size: 0.8rem;
+}
+
+@media (max-width: 520px) {
+  .parade-card {
+    font-size: 0.74rem;
+    padding: 0.3rem 0.7rem 0.4rem;
+  }
+  .parade-tag {
+    font-size: 0.6rem;
+    padding: 0 0.28rem;
+  }
+}
+
+@media (max-height: 480px) {
+  .toy-parade .scoreboard-wrap {
+    left: auto;
+    right: calc(0.6rem + env(safe-area-inset-right, 0px));
+    margin-inline: 0;
+    max-width: 44vw;
+  }
 }
