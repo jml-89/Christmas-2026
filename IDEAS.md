@@ -10,6 +10,12 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Interaction:** 4-tap golf-style timing meter (Position → Direction → Spin → Power).
 - **Simulation:** Rigid-body Skid → Hook → Roll ball physics, capsule-capsule elf pins, curved ice lanes, 3D launch ramps, downhill mogul heightfields, and an Olympic ski jump chasm across 6 North Pole alleys.
 
+### 0b. Elf Bowling 2: Strike Back! (`toys/elf-bowling-2`) — *Live*
+- **Sequel pivot:** The elves unionized — living racks, 4 selectable Workshop Special Balls with a **5th-tap mid-roll Super Power**, pinball bank-shot rails, and a **6-round Roguelike Championship** with a Workshop Pro Shop upgrade draft between rounds culminating in the Giant Crowned Kingpin Boss.
+- **Interaction:** Same 1-button 4-tap swing (`Click / Tap / Space`), plus a **5th tap mid-roll** to trigger your ball's signature physics power (`Triple Split` bursts into 3–5 live balls; `Avalanche` grows bigger/heavier as it rolls and slams with a shockwave; `Cracker Bomb` detonates a radial blast; `Star Pinball` bounces off rails with no gutters and Magnet-Snaps at elves). Swap balls with `1–4` or the bottom rack pills.
+- **Simulation:** Multi-ball 3D rigid-body simulation (`Vec<Ball>` with ball-ball collisions), dynamic snowball growth, pinball rail bank shots, radial shockwave impulses, scurrying Dodger elves, fruitcake-armored Heavy Baker elves, fuse-lit chain-detonating Cracker elves, and a towering Kingpin boss with a detachable flying crown.
+- **Modes:** Championship (6 escalating arenas + Pro Shop drafts), Endless Chaos (3 hearts, infinite perk stacking), and Practice on any of the 6 stages. Append `?demo` to watch the autopilot bowl.
+
 ### 2. Santa's Chimney Drop (`toys/chimney-drop`) — *Live (Vertical 1)*
 - **Interaction:** 1-button tap to drop a gift as Santa's sleigh sweeps back and forth over a snowy low-poly village; a bombsight arc previews the drop and turns green on a clean swish.
 - **Simulation:** Inherited sleigh momentum, steady breezes and shifting gusts (telegraphed by streaking snow, drifting chimney smoke and swinging weathervanes), and tumbling gifts with spin + Coulomb friction that slide off snowy pitched roofs, rattle off chimney rims, and boing off snowmen and striped awnings. Deliveries light up each house, chain a combo multiplier, and score Swish / Bank Shot / Trick Shot bonuses.

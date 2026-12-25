@@ -4156,3 +4156,359 @@ body {
     max-width: 44vw;
   }
 }
+
+/* ============================================================
+   Elf Bowling 2: Strike Back! (.toy-eb2)
+   ============================================================ */
+
+.toy-eb2 .scoreboard-wrap {
+  max-width: 560px;
+}
+
+.eb2-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+  padding: 0.45rem 0.72rem;
+  border-radius: 14px;
+  background: rgba(11, 16, 30, 0.78);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+}
+
+.eb2-strip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.82rem;
+}
+
+.eb2-stage-name {
+  font-weight: 800;
+  color: #fde68a;
+  letter-spacing: 0.01em;
+}
+
+.eb2-stage-sub {
+  font-size: 0.72rem;
+  color: #cbd5e1;
+}
+
+.eb2-roll-pill {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.10);
+  padding: 0.14rem 0.52rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.eb2-rounds {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.28rem;
+}
+
+.eb2-rpip {
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 0.18rem 0.22rem;
+  border-radius: 8px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.eb2-rpip.is-current {
+  color: #1e1b08;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  border-color: #fef08a;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
+}
+
+.eb2-rpip.is-strike {
+  color: #ecfdf5;
+  background: rgba(16, 185, 129, 0.34);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.eb2-rpip.is-spare {
+  color: #e0f2fe;
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.eb2-rpip.is-done {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.22);
+}
+
+.eb2-perks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.26rem;
+}
+
+.eb2-perk-chip {
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.44);
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+}
+
+.eb2-ball-rack {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.26rem 0.38rem;
+  border-radius: 999px;
+  background: rgba(10, 15, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.eb2-ball-rack[hidden] {
+  display: none;
+}
+
+.eb2-ball-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.34rem 0.66rem;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.eb2-ball-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  transform: translateY(-1px);
+}
+
+.eb2-ball-btn.is-selected {
+  color: #090d16;
+  background: var(--ball-accent, #fbbf24);
+  border-color: #ffffff;
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ball-accent, #fbbf24) 65%, transparent);
+}
+
+.eb2-ball-btn.is-recommended:not(.is-selected)::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ball-accent, #fbbf24);
+  box-shadow: 0 0 6px var(--ball-accent, #fbbf24);
+}
+
+.eb2-ball-key {
+  font-size: 0.66rem;
+  opacity: 0.75;
+  padding: 0.02rem 0.28rem;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.24);
+}
+
+.toy-eb2 .hud-banner.is-power-ready {
+  color: #0b1120;
+  background: linear-gradient(90deg, #fde047, #38bdf8, #fde047);
+  background-size: 200% 100%;
+  border-color: #ffffff;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.75);
+  animation: eb2-power-pulse 0.65s ease-in-out infinite alternate;
+}
+
+@keyframes eb2-power-pulse {
+  from { transform: scale(1.0); }
+  to { transform: scale(1.05); }
+}
+
+.toy-eb2 .toy-bottom-hud {
+  gap: 0.36rem;
+  bottom: calc(0.6rem + env(safe-area-inset-bottom, 0px));
+}
+
+.elf-bubble.tone-boss {
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.94), rgba(180, 83, 9, 0.94));
+  border-color: #fde047;
+  color: #fef9c3;
+  font-weight: 800;
+  box-shadow: 0 6px 20px rgba(251, 191, 36, 0.45);
+}
+
+.eb2-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(6, 10, 22, 0.62);
+  backdrop-filter: blur(8px);
+}
+
+.eb2-modal[hidden] {
+  display: none;
+}
+
+.eb2-modal-panel {
+  width: min(760px, 95vw);
+  padding: 1.25rem 1.35rem;
+  border-radius: 20px;
+  background: linear-gradient(180deg, rgba(16, 23, 42, 0.95), rgba(10, 14, 28, 0.97));
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  text-align: center;
+}
+
+.eb2-modal-title {
+  margin: 0 0 0.95rem;
+  font-size: 1.22rem;
+  font-weight: 900;
+  color: #fde68a;
+  letter-spacing: 0.01em;
+}
+
+.eb2-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.78rem;
+}
+
+.eb2-shop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+  padding: 0.92rem;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(160deg, rgba(30, 41, 59, 0.88), rgba(15, 23, 42, 0.92));
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.eb2-shop-card:hover {
+  transform: translateY(-4px);
+  border-color: #fbbf24;
+  box-shadow: 0 12px 26px rgba(251, 191, 36, 0.26);
+}
+
+.eb2-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.eb2-card-badge {
+  font-size: 0.68rem;
+  font-weight: 900;
+  color: #0b1120;
+  background: #fbbf24;
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+}
+
+.eb2-card-lv {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #93c5fd;
+}
+
+.eb2-card-name {
+  font-size: 1.02rem;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.eb2-card-desc {
+  font-size: 0.78rem;
+  line-height: 1.38;
+  color: #cbd5e1;
+  flex: 1;
+}
+
+.eb2-card-key {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-top: 0.25rem;
+}
+
+.eb2-end-panel {
+  width: min(480px, 92vw);
+}
+
+.eb2-end-title {
+  margin: 0 0 0.45rem;
+  font-size: 1.35rem;
+  font-weight: 900;
+  color: #fde047;
+}
+
+.eb2-end-score {
+  font-size: 2.3rem;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 0 22px rgba(251, 191, 36, 0.45);
+}
+
+.eb2-end-meta {
+  margin: 0.35rem 0 0.75rem;
+  font-size: 0.86rem;
+  color: #cbd5e1;
+}
+
+.eb2-end-perks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.32rem;
+  margin-bottom: 1.05rem;
+}
+
+.eb2-end-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+@media (max-width: 640px) {
+  .eb2-shop-grid {
+    grid-template-columns: 1fr;
+  }
+  .eb2-ball-btn {
+    padding: 0.28rem 0.52rem;
+    font-size: 0.72rem;
+  }
+  .eb2-ball-key {
+    display: none;
+  }
+}
+

@@ -4,6 +4,7 @@ members = [
     "xtask",
     "crates/engine",
     "toys/elf-bowling",
+    "toys/elf-bowling-2",
     "toys/snowball-siege",
     "toys/chimney-drop",
     "toys/penguin-curling",
@@ -68,6 +69,9 @@ opt-level = 2
 
 # Gift Chute runs whole rigid-body contraptions as ordinary tests; keep them quick.
 [profile.dev.package.gift-chute]
+opt-level = 2
+
+[profile.dev.package.elf-bowling-2]
 opt-level = 2
 
 [profile.dev.package.glam]
