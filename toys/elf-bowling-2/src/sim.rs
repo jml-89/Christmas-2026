@@ -133,6 +133,41 @@ pub struct ThrowCommand {
     pub spin: f32,
 }
 
+/// How the aim-guide line ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AimPreviewEnd {
+    /// The ball reaches a standing (or already toppled) elf: the last point is the contact spot.
+    ElfImpact,
+    /// The ball drops into a gutter.
+    Gutter,
+    /// The ball falls off a sky-edge or into a chasm.
+    FellOut,
+    /// The ball stalls, is knocked back up the lane or clean out of it, or rolls off the deck
+    /// without touching an elf.
+    Missed,
+    /// The roll was still going when the preview ran out of time.
+    Undecided,
+}
+
+impl AimPreviewEnd {
+    /// Whether this throw is lost before it reaches any elf.
+    pub fn is_miss(self) -> bool {
+        matches!(self, Self::Gutter | Self::FellOut | Self::Missed)
+    }
+}
+
+/// The aim-guide line for one throw, see [`Bowling2Sim::preview_trajectory`].
+#[derive(Clone, Debug)]
+pub struct AimPreview {
+    /// Evenly spaced points under the ball, from the launch spot to where the line ends.
+    pub points: Vec<Vec3>,
+    /// Where the ball bounces off a bumper, gate, rail or edge-save along the way.
+    pub bounces: Vec<Vec3>,
+    pub end: AimPreviewEnd,
+    /// Seconds of roll the line covers.
+    pub duration: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Ball {
     pub id: usize,
@@ -1071,22 +1106,28 @@ impl Bowling2Sim {
         }
     }
 
-    fn update_dodger_elves(&mut self) {
+    /// Where a still-standing Dodger elf has scurried to at hazard time `clock` (`None` for everyone else).
+    fn dodger_x(&self, elf: &ElfPin, clock: f32) -> Option<f32> {
+        if elf.removed
+            || elf.hit
+            || elf.knocked
+            || elf.kind != ElfKind::Dodger
+            || elf.dodge_amp <= 0.0
+        {
+            return None;
+        }
         let deck_x = self.layout.pin_deck_x();
         let max_offset = LANE_HALF_WIDTH - 0.14;
+        let offset = (clock * elf.dodge_speed + elf.idle_phase).sin() * elf.dodge_amp;
+        Some((elf.home_pos.x + offset).clamp(deck_x - max_offset, deck_x + max_offset))
+    }
+
+    fn update_dodger_elves(&mut self) {
         let clock = self.hazard_clock();
-        for elf in &mut self.elves {
-            if elf.removed
-                || elf.hit
-                || elf.knocked
-                || elf.kind != ElfKind::Dodger
-                || elf.dodge_amp <= 0.0
-            {
-                continue;
+        for i in 0..self.elves.len() {
+            if let Some(x) = self.dodger_x(&self.elves[i], clock) {
+                self.elves[i].com.x = x;
             }
-            let offset = (clock * elf.dodge_speed + elf.idle_phase).sin() * elf.dodge_amp;
-            let x = (elf.home_pos.x + offset).clamp(deck_x - max_offset, deck_x + max_offset);
-            elf.com.x = x;
         }
     }
 
@@ -1122,147 +1163,28 @@ impl Bowling2Sim {
 
     fn resolve_ball_hazards(&mut self) {
         let clock = self.hazard_clock();
-        let layout = self.layout;
         for b_idx in 0..self.balls.len() {
             if self.balls[b_idx].in_gutter || self.balls[b_idx].fell_out {
                 continue;
             }
-            for (h_idx, h) in self.hazards.iter().enumerate() {
-                let (hx, hz) = h.world_pos_xz(&layout, clock);
-                let surf_y = layout.sample_surface_at(hx, hz, &self.moguls, clock).0;
-                match h.kind {
-                    HazardKind::TurboBoost => {
-                        let used = self
-                            .boost_used
-                            .get(b_idx)
-                            .and_then(|row| row.get(h_idx))
-                            .copied()
-                            .unwrap_or(false);
-                        if used {
-                            continue;
-                        }
-                        let ball = &mut self.balls[b_idx];
-                        if (ball.pos.x - hx).abs() < h.radius + ball.radius * 0.45
-                            && (ball.pos.z - hz).abs() < h.half_len_z
-                            && ball.grounded
-                        {
-                            if let Some(row) = self.boost_used.get_mut(b_idx) {
-                                if let Some(u) = row.get_mut(h_idx) {
-                                    *u = true;
-                                }
-                            }
-                            let horiz = Vec3::new(ball.vel.x, 0.0, ball.vel.z);
-                            let dir = if horiz.length_squared() > 0.01 {
-                                horiz.normalize()
-                            } else {
-                                Vec3::NEG_Z
-                            };
-                            ball.vel += dir * 3.6;
-                            self.events.push(SimEvent::BoostPad {
-                                pos: Vec3::new(hx, ball.pos.y, hz),
-                            });
-                        }
-                    }
-                    HazardKind::SpringPad => {
-                        let used = self
-                            .boost_used
-                            .get(b_idx)
-                            .and_then(|row| row.get(h_idx))
-                            .copied()
-                            .unwrap_or(false);
-                        if used {
-                            continue;
-                        }
-                        let ball = &mut self.balls[b_idx];
-                        let dx = ball.pos.x - hx;
-                        let dz = ball.pos.z - hz;
-                        let hit_r = h.radius + ball.radius * 0.45;
-                        if dx * dx + dz * dz < hit_r * hit_r && ball.grounded {
-                            if let Some(row) = self.boost_used.get_mut(b_idx) {
-                                if let Some(u) = row.get_mut(h_idx) {
-                                    *u = true;
-                                }
-                            }
-                            ball.vel.y = ball.vel.y.max(3.65);
-                            ball.vel.z -= 1.25;
-                            ball.grounded = false;
-                            self.events.push(SimEvent::SpringPadBounce {
-                                pos: Vec3::new(hx, ball.pos.y, hz),
-                            });
-                        }
-                    }
-                    HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
-                        let ball = &mut self.balls[b_idx];
-                        let rest = if ball.kind == BallKind::StarPinball {
-                            1.04
-                        } else {
-                            0.92
-                        };
-                        let min_pop = if ball.kind == BallKind::StarPinball {
-                            5.8
-                        } else {
-                            4.8
-                        };
-                        if let Some(strength) = collide_ball_with_bumper_2d(
-                            ball, hx, hz, surf_y, h.radius, 0.0, 0.0, rest, min_pop,
-                        ) {
-                            self.events.push(SimEvent::BumperHit {
-                                intensity: (strength / 12.0).clamp(0.25, 1.0),
-                                pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
-                            });
-                        }
-                    }
-                    HazardKind::OrbitBumper => {
-                        let ball = &mut self.balls[b_idx];
-                        let (hvx, hvz) = h.world_vel_xz(clock);
-                        let rest = if ball.kind == BallKind::StarPinball {
-                            1.05
-                        } else {
-                            0.92
-                        };
-                        if let Some(strength) = collide_ball_with_bumper_2d(
-                            ball, hx, hz, surf_y, h.radius, hvx, hvz, rest, 5.0,
-                        ) {
-                            self.events.push(SimEvent::BumperHit {
-                                intensity: (strength / 12.0).clamp(0.28, 1.0),
-                                pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
-                            });
-                        }
-                    }
-                    HazardKind::MovingGift => {
-                        let ball = &mut self.balls[b_idx];
-                        let (hvx, _) = h.world_vel_xz(clock);
-                        if let Some(strength) = collide_ball_with_bumper_2d(
-                            ball, hx, hz, surf_y, h.radius, hvx, 0.0, 0.80, 3.8,
-                        ) {
-                            self.events.push(SimEvent::BumperHit {
-                                intensity: (strength / 12.0).clamp(0.25, 1.0),
-                                pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
-                            });
-                        }
-                    }
-                    HazardKind::SlidingGate => {
-                        let ball = &mut self.balls[b_idx];
-                        let (hvx, _) = h.world_vel_xz(clock);
-                        if let Some(strength) = collide_ball_with_gate_box(
-                            ball,
-                            hx,
-                            hz,
-                            surf_y,
-                            h.radius,
-                            h.half_len_z,
-                            hvx,
-                            0.85,
-                            4.2,
-                        ) {
-                            self.events.push(SimEvent::BumperHit {
-                                intensity: (strength / 11.0).clamp(0.32, 1.0),
-                                pos: Vec3::new(ball.pos.x, ball.pos.y + 0.10, hz),
-                            });
-                        }
-                    }
+            // A ball without a pad-memory row (never the case after `launch`) simply forgets its pads.
+            let mut no_memory = Vec::new();
+            let used = match self.boost_used.get_mut(b_idx) {
+                Some(row) => row,
+                None => {
+                    no_memory.resize(self.hazards.len(), false);
+                    &mut no_memory
                 }
-            }
+            };
+            collide_ball_with_hazards(
+                &mut self.balls[b_idx],
+                &self.hazards,
+                &self.layout,
+                &self.moguls,
+                clock,
+                used,
+                &mut self.events,
+            );
         }
     }
 
@@ -1684,50 +1606,130 @@ impl Bowling2Sim {
         }
     }
 
-    /// Launch read trajectory guide: intentionally stops partway down the alley (and does NOT predict
-    /// live seesaws, moving gates, or crosswind gusts) so players must read SMB course conditions!
-    pub fn preview_trajectory(&self, cmd: ThrowCommand) -> Vec<Vec3> {
-        let mut sim_ball = Ball::from_throw(cmd, self.selected_ball, &self.perks);
-        let mut points = Vec::with_capacity(32);
-        let dt = 0.014;
-        let lane_len = (BALL_START_Z - self.layout.head_pin_z).abs();
-        let stop_z = BALL_START_Z - lane_len * self.stage.preview_length_ratio();
+    /// Aim guide: exactly where this throw goes if it is launched right now.
+    ///
+    /// It runs the same ball physics as a real roll, at the same step size and against the same
+    /// live hazard clock (bumpers, gates, pads, wind gusts, seesaw), so the line and the roll cannot
+    /// disagree. It follows the ball the whole way down the lane and stops at the first elf it
+    /// would touch, or wherever the throw is lost. Only the 5th-tap mid-roll power is not predicted.
+    pub fn preview_trajectory(&self, cmd: ThrowCommand) -> AimPreview {
+        const STEP_DT: f32 = 1.0 / 120.0;
+        const MAX_STEPS: usize = 540; // 4.5 s: longer than the slowest throw needs to reach the rack
+        const DASH_SPACING: f32 = 0.40;
+        const LIFT: f32 = 0.03;
+        // A ball bounced into the air can sail clean over the gutter; the line stops once it is past it.
+        const LEFT_LANE_MARGIN: f32 = 0.6;
+
+        let mut ball = Ball::from_throw(cmd, self.selected_ball, &self.perks);
         let full_rails = self.stage.has_full_pinball_rails();
         let snow_mult = self.stage.snow_growth_mult();
+        let mut pads_used = vec![false; self.hazards.len()];
+        let mut events = Vec::new();
 
-        for step_idx in 0..140 {
-            let _ = step_ball_physics(
-                &mut sim_ball,
-                dt,
-                false,
-                self.oil,
-                self.layout,
-                &self.ramps,
-                &self.moguls,
-                &self.gaps,
-                &self.surface_zones,
-                &[], // intentionally omit live wind gusts from static launch read
-                &self.rail_segments,
-                full_rails,
-                snow_mult,
-                0.0, // static neutral seesaw read
-            );
-            if step_idx % 4 == 0 {
-                let (sy, _, _) =
-                    self.layout
-                        .sample_surface_at(sim_ball.pos.x, sim_ball.pos.z, &self.moguls, 0.0);
-                let dot_y = (sim_ball.pos.y - sim_ball.radius + 0.025).max(sy + 0.025);
-                points.push(Vec3::new(sim_ball.pos.x, dot_y, sim_ball.pos.z));
-            }
-            if sim_ball.pos.z <= stop_z
-                || sim_ball.in_gutter
-                || sim_ball.fell_out
-                || sim_ball.vel.length() < 0.4
-            {
-                break;
+        let foot = |b: &Ball| b.pos - Vec3::Y * (b.radius - LIFT);
+        let mut points = vec![foot(&ball)];
+        let mut bounces = Vec::new();
+        let mut since_dash = 0.0;
+        let mut end = AimPreviewEnd::Undecided;
+
+        // Advance the clock exactly as `step` does, so even long pinball rallies stay bit-identical.
+        let mut elapsed = self.elapsed;
+        let mut steps = 0;
+        'roll: for _ in 0..MAX_STEPS {
+            steps += 1;
+            elapsed += STEP_DT;
+            let clock = elapsed * self.hazard_speed_mult;
+            for _ in 0..2 {
+                let before = ball.pos;
+                let lane_event = step_ball_physics(
+                    &mut ball,
+                    STEP_DT * 0.5,
+                    false,
+                    self.oil,
+                    self.layout,
+                    &self.ramps,
+                    &self.moguls,
+                    &self.gaps,
+                    &self.surface_zones,
+                    &self.wind_zones,
+                    &self.rail_segments,
+                    full_rails,
+                    snow_mult,
+                    clock,
+                );
+                events.extend(lane_event);
+                if !ball.in_gutter && !ball.fell_out {
+                    collide_ball_with_hazards(
+                        &mut ball,
+                        &self.hazards,
+                        &self.layout,
+                        &self.moguls,
+                        clock,
+                        &mut pads_used,
+                        &mut events,
+                    );
+                }
+                for ev in events.drain(..) {
+                    if matches!(
+                        ev,
+                        SimEvent::BumperHit { .. }
+                            | SimEvent::RailBank { .. }
+                            | SimEvent::EdgeSave { .. }
+                    ) {
+                        bounces.push(foot(&ball));
+                    }
+                }
+
+                since_dash += Vec3::new(ball.pos.x - before.x, 0.0, ball.pos.z - before.z).length();
+                if since_dash >= DASH_SPACING {
+                    since_dash = 0.0;
+                    points.push(foot(&ball));
+                }
+
+                let hits_elf = self.elves.iter().any(|elf| {
+                    if elf.removed {
+                        return false;
+                    }
+                    // Dodgers are followed to where they will be when the ball arrives.
+                    let dodge = self.dodger_x(elf, clock).map_or(0.0, |x| x - elf.com.x);
+                    let from_elf = ball.pos - Vec3::X * dodge;
+                    let (seg_a, seg_b) = elf.capsule_segment();
+                    let reach = ball.radius + elf.radius();
+                    let to_elf = closest_point_on_segment(from_elf, seg_a, seg_b) - from_elf;
+                    // Touching while already moving apart is not a hit, exactly as in the roll.
+                    to_elf.length_squared() < reach * reach && ball.vel.dot(to_elf) >= 0.0
+                });
+                end = if hits_elf {
+                    AimPreviewEnd::ElfImpact
+                } else if ball.fell_out {
+                    AimPreviewEnd::FellOut
+                } else if ball.in_gutter {
+                    AimPreviewEnd::Gutter
+                } else if ball.pos.z < self.layout.deck_end_z
+                    || ball.pos.z > BALL_START_Z + 0.8
+                    || ball.vel.length() < 0.4
+                    || (ball.pos.x - self.layout.center_x(ball.pos.z)).abs()
+                        > self.layout.half_width_at(ball.pos.z) + LEFT_LANE_MARGIN
+                {
+                    AimPreviewEnd::Missed
+                } else {
+                    continue;
+                };
+                break 'roll;
             }
         }
-        points
+
+        // Always finish on the ball's true last position so the end marker never falls short.
+        let last = foot(&ball);
+        if points.last().is_none_or(|p| p.distance(last) > 0.05) {
+            points.push(last);
+        }
+        AimPreview {
+            points,
+            bounces,
+            end,
+            duration: steps as f32 * STEP_DT,
+        }
     }
 }
 
@@ -2026,6 +2028,134 @@ fn step_ball_physics(
     }
 
     event
+}
+
+/// One ball against every lane hazard (bumpers, gates, boost & spring pads) at hazard time `clock`.
+/// Shared by the live roll and the aim preview so the preview can never disagree with the roll.
+/// `used` remembers which one-shot pads this ball has already triggered.
+fn collide_ball_with_hazards(
+    ball: &mut Ball,
+    hazards: &[LaneHazard],
+    layout: &LaneLayout,
+    moguls: &[MogulBump],
+    clock: f32,
+    used: &mut [bool],
+    events: &mut Vec<SimEvent>,
+) {
+    for (h_idx, h) in hazards.iter().enumerate() {
+        let (hx, hz) = h.world_pos_xz(layout, clock);
+        let surf_y = layout.sample_surface_at(hx, hz, moguls, clock).0;
+        match h.kind {
+            HazardKind::TurboBoost => {
+                if used.get(h_idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                if (ball.pos.x - hx).abs() < h.radius + ball.radius * 0.45
+                    && (ball.pos.z - hz).abs() < h.half_len_z
+                    && ball.grounded
+                {
+                    if let Some(u) = used.get_mut(h_idx) {
+                    *u = true;
+                }
+                    let horiz = Vec3::new(ball.vel.x, 0.0, ball.vel.z);
+                    let dir = if horiz.length_squared() > 0.01 {
+                        horiz.normalize()
+                    } else {
+                        Vec3::NEG_Z
+                    };
+                    ball.vel += dir * 3.6;
+                    events.push(SimEvent::BoostPad {
+                        pos: Vec3::new(hx, ball.pos.y, hz),
+                    });
+                }
+            }
+            HazardKind::SpringPad => {
+                if used.get(h_idx).copied().unwrap_or(false) {
+                    continue;
+                }
+                let dx = ball.pos.x - hx;
+                let dz = ball.pos.z - hz;
+                let hit_r = h.radius + ball.radius * 0.45;
+                if dx * dx + dz * dz < hit_r * hit_r && ball.grounded {
+                    if let Some(u) = used.get_mut(h_idx) {
+                    *u = true;
+                }
+                    ball.vel.y = ball.vel.y.max(3.65);
+                    ball.vel.z -= 1.25;
+                    ball.grounded = false;
+                    events.push(SimEvent::SpringPadBounce {
+                        pos: Vec3::new(hx, ball.pos.y, hz),
+                    });
+                }
+            }
+            HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
+                let rest = if ball.kind == BallKind::StarPinball {
+                    1.04
+                } else {
+                    0.92
+                };
+                let min_pop = if ball.kind == BallKind::StarPinball {
+                    5.8
+                } else {
+                    4.8
+                };
+                if let Some(strength) = collide_ball_with_bumper_2d(
+                    ball, hx, hz, surf_y, h.radius, 0.0, 0.0, rest, min_pop,
+                ) {
+                    events.push(SimEvent::BumperHit {
+                        intensity: (strength / 12.0).clamp(0.25, 1.0),
+                        pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
+                    });
+                }
+            }
+            HazardKind::OrbitBumper => {
+                let (hvx, hvz) = h.world_vel_xz(clock);
+                let rest = if ball.kind == BallKind::StarPinball {
+                    1.05
+                } else {
+                    0.92
+                };
+                if let Some(strength) = collide_ball_with_bumper_2d(
+                    ball, hx, hz, surf_y, h.radius, hvx, hvz, rest, 5.0,
+                ) {
+                    events.push(SimEvent::BumperHit {
+                        intensity: (strength / 12.0).clamp(0.28, 1.0),
+                        pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
+                    });
+                }
+            }
+            HazardKind::MovingGift => {
+                let (hvx, _) = h.world_vel_xz(clock);
+                if let Some(strength) = collide_ball_with_bumper_2d(
+                    ball, hx, hz, surf_y, h.radius, hvx, 0.0, 0.80, 3.8,
+                ) {
+                    events.push(SimEvent::BumperHit {
+                        intensity: (strength / 12.0).clamp(0.25, 1.0),
+                        pos: Vec3::new(hx, ball.pos.y + 0.08, hz),
+                    });
+                }
+            }
+            HazardKind::SlidingGate => {
+                let (hvx, _) = h.world_vel_xz(clock);
+                if let Some(strength) = collide_ball_with_gate_box(
+                    ball,
+                    hx,
+                    hz,
+                    surf_y,
+                    h.radius,
+                    h.half_len_z,
+                    hvx,
+                    0.85,
+                    4.2,
+                ) {
+                    events.push(SimEvent::BumperHit {
+                        intensity: (strength / 11.0).clamp(0.32, 1.0),
+                        pos: Vec3::new(ball.pos.x, ball.pos.y + 0.10, hz),
+                    });
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2505,6 +2635,120 @@ mod tests {
         }
     }
 
+    fn throw_grid() -> Vec<ThrowCommand> {
+        let mut grid = Vec::new();
+        for start_x in [-0.64_f32, -0.3, 0.0, 0.3, 0.64] {
+            for aim_angle in [-0.27_f32, -0.12, 0.0, 0.12, 0.27] {
+                for spin in [-1.0_f32, 0.0, 1.0] {
+                    for power in [0.22_f32, 0.6, 1.0] {
+                        grid.push(ThrowCommand { start_x, power, aim_angle, spin });
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    fn xz_distance_to_path(p: Vec3, path: &[Vec3]) -> f32 {
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        path.windows(2)
+            .map(|w| closest_point_on_segment(flat(p), flat(w[0]), flat(w[1])).distance(flat(p)))
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// The aim guide's whole promise: launch now and the ball follows the line, through every
+    /// bumper, gate, pad, gust and edge, until it reaches an elf (dodgers included) or is lost as drawn.
+    #[test]
+    fn aim_preview_matches_the_real_roll_on_every_stage() {
+        let (mut throws, mut undecided) = (0, 0);
+        for &stage in &StageId::ALL {
+            for &ball in &BallKind::ALL {
+                for (i, cmd) in throw_grid().into_iter().enumerate() {
+                    let mut sim = Bowling2Sim::new(7);
+                    sim.load_stage(stage, PerkLoadout::new());
+                    sim.set_selected_ball(ball);
+                    // Aim for a different length of time per throw so moving hazards are caught everywhere.
+                    for _ in 0..(i * 13 % 300) {
+                        sim.step(1.0 / 120.0);
+                    }
+                    let preview = sim.preview_trajectory(cmd);
+                    let what = format!("{stage:?} {ball:?} {cmd:?} -> {:?}", preview.end);
+                    assert!(preview.points.iter().all(|p| p.is_finite()), "{what}");
+
+                    sim.launch(cmd);
+                    let mut path = vec![sim.balls[0].pos];
+                    for _ in 0..(preview.duration * 120.0).round() as usize {
+                        sim.step(1.0 / 120.0);
+                        path.push(sim.balls[0].pos);
+                    }
+
+                    // The last point of an elf impact is the contact itself, which the roll then resolves.
+                    let drawn = preview.points.len()
+                        - usize::from(preview.end == AimPreviewEnd::ElfImpact);
+                    for p in &preview.points[..drawn] {
+                        let off = xz_distance_to_path(*p, &path);
+                        // Slack only for the corner a bounce cuts between two recorded roll positions
+                        // (a boosted ball covers 0.16 a step); still under half a ball radius.
+                        assert!(off < 0.085, "{what}: line is {off} away from the roll at {p}");
+                    }
+
+                    throws += 1;
+                    let b = &sim.balls[0];
+                    match preview.end {
+                        AimPreviewEnd::Gutter => assert!(b.in_gutter && sim.impacts == 0, "{what}"),
+                        AimPreviewEnd::FellOut => assert!(b.fell_out && sim.impacts == 0, "{what}"),
+                        AimPreviewEnd::Missed => assert!(sim.impacts == 0 && !b.in_gutter, "{what}"),
+                        AimPreviewEnd::ElfImpact => assert!(sim.impacts > 0, "{what}"),
+                        // A feeble throw can still be pinballing about when the preview's time is up.
+                        AimPreviewEnd::Undecided => undecided += 1,
+                    }
+                }
+            }
+        }
+        assert!(undecided * 100 < throws, "{undecided} of {throws} previews never resolved");
+    }
+
+    #[test]
+    fn aim_preview_runs_the_whole_lane_and_reports_how_the_throw_ends() {
+        let straight = |start_x: f32| ThrowCommand { start_x, power: 0.78, aim_angle: 0.0, spin: 0.0 };
+        let mut sim = Bowling2Sim::new(7);
+
+        // Workshop Kickoff: down the middle reaches the rack, so the line spans the lane.
+        sim.load_stage(StageId::WorkshopKickoff, PerkLoadout::new());
+        let hit = (0..400)
+            .find_map(|_| {
+                sim.step(1.0 / 120.0); // wait for the sweeping gift to clear the centre line
+                let preview = sim.preview_trajectory(straight(0.0));
+                (preview.end == AimPreviewEnd::ElfImpact).then_some(preview)
+            })
+            .expect("a centre throw reaches the rack at some point in the gift's sweep");
+        assert!(hit.points.last().unwrap().z < sim.layout.head_pin_z + 0.6);
+        // Dashes are evenly spaced, whatever the ball's speed.
+        for w in hit.points[..hit.points.len() - 1].windows(2) {
+            let gap = Vec3::new(w[1].x - w[0].x, 0.0, w[1].z - w[0].z).length();
+            assert!((0.38..0.46).contains(&gap), "dash gap {gap}");
+        }
+
+        // ...but a throw at the peppermint bumper guarding the waist is drawn bouncing off it.
+        let bumped = sim.preview_trajectory(straight(0.45));
+        assert!(!bumped.bounces.is_empty());
+        assert!(bumped.end.is_miss());
+
+        // Frosty Twin-Split: the lazy centre throw is drawn dropping into the void.
+        sim.load_stage(StageId::FrostyTwinSplit, PerkLoadout::new());
+        assert_eq!(sim.preview_trajectory(straight(0.0)).end, AimPreviewEnd::FellOut);
+
+        // Kingpin's Citadel: the piston gate never leaves the centre line open.
+        sim.load_stage(StageId::KingpinCitadel, PerkLoadout::new());
+        for _ in 0..12 {
+            for _ in 0..25 {
+                sim.step(1.0 / 120.0);
+            }
+            let gated = sim.preview_trajectory(straight(0.0));
+            assert!(!gated.bounces.is_empty() && gated.end.is_miss());
+        }
+    }
+
     #[test]
     fn all_six_stages_and_four_balls_settle_without_nans() {
         for &stage in &StageId::ALL {
@@ -2519,8 +2763,8 @@ mod tests {
                     spin: 0.0,
                 };
                 let preview = sim.preview_trajectory(cmd);
-                assert!(!preview.is_empty());
-                assert!(preview.iter().all(|p| p.is_finite()));
+                assert!(preview.points.len() >= 2);
+                assert!(preview.points.iter().all(|p| p.is_finite()));
 
                 sim.launch(cmd);
                 let _ = run_to_settle(&mut sim, Some(stage.layout().head_pin_z + 2.0));

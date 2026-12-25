@@ -87,18 +87,6 @@ impl StageId {
         }
     }
 
-    /// Fraction of lane length shown by the launch aim-guide (shorter on harder stages so you read the course!).
-    pub fn preview_length_ratio(self) -> f32 {
-        match self {
-            StageId::WorkshopKickoff => 0.50,
-            StageId::GingerbreadPinball => 0.45,
-            StageId::FrostyTwinSplit => 0.42,
-            StageId::CandyLaunchCarnival => 0.40,
-            StageId::AvalancheAlpine => 0.38,
-            StageId::KingpinCitadel => 0.36,
-        }
-    }
-
     pub fn recommended_ball(self) -> BallKind {
         match self {
             StageId::WorkshopKickoff => BallKind::CrackerBomb,
