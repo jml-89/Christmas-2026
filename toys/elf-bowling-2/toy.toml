@@ -1,0 +1,8 @@
+slug = "elf-bowling-2"
+crate = "elf-bowling-2"
+title = "Elf Bowling 2: Strike Back!"
+tagline = "The elves unionized! Same 4-tap swing plus a 5th-tap mid-roll power across 4 wild workshop balls, dodging/explosive/heavy elves, pinball bank rails, Pro Shop upgrades, and a Giant Kingpin Boss."
+badge = "WebGL2 • 5th-Tap Powers • Pro Shop"
+accent = "#f59e0b"
+controls_hint = "Tap / Space: 4-tap swing + 5th tap MID-ROLL POWER • 1-4 Swap Ball"
+order = 2
