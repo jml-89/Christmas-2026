@@ -218,22 +218,23 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
         0 | 1 => build(0, &[Mouse, Mouse, Mouse]),
         2 => build(0, &[Mouse, Pip, Pip, Pip, Mouse]),
         3 => build(1, &[Shield, Mouse, Mouse, Slinger]),
-        4 => build(2, &[Shield, Shield, Pip, Pip, Slinger, Slinger]),
+        4 => build(1, &[Shield, Shield, Pip, Pip, Slinger, Slinger]),
         5 => build(3, &[Mouse, Brute, Mouse, Slinger]),
-        6 => build(4, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
+        6 => build(5, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
         7 => build(5, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
         8 => build(5, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
-        9 => build(6, &[Shield, Shield, Brute, Mouse, Slinger, Slinger]),
-        10 => build(6, &[Shield, Mouse, King, Slinger, Slinger]),
+        9 => build(7, &[Shield, Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
+        10 => build(8, &[King, Pip, Pip, Slinger, Slinger]),
         _ => {
             // The endless parade: the same shapes come round again, tougher every lap.
-            let tier = (7 + (wave - 11)).min(60) as u8;
+            let tier = (8 + (wave - 11) * 2 / 3).min(60) as u8;
             match (wave - 11) % 5 {
                 0 => build(tier, &[Pip, Pip, Shield, Shield, Pip, Slinger, Slinger]),
                 1 => build(tier, &[Shield, Brute, Mouse, Mouse, Slinger, Slinger]),
                 2 => build(tier, &[Pip, Pip, Brute, Shield, Brute, Slinger, Slinger]),
                 3 => build(tier, &[Shield, Shield, Brute, Mouse, Slinger, Slinger]),
-                _ => build(tier, &[Shield, Mouse, King, Slinger, Slinger]),
+                // The King comes back every fifth wave, a little grander each time.
+                _ => build((8 + 2 * ((wave - 10) / 5)).min(60) as u8, &[King, Pip, Pip, Slinger, Slinger]),
             }
         }
     }
@@ -504,7 +505,10 @@ impl Run {
         match &mut self.phase {
             Phase::Title => {}
             Phase::Browse | Phase::Place => {
-                self.sweep.t += dt;
+                // The claw waits on its first stop until taps count.
+                if self.sweep_age >= TAP_GUARD {
+                    self.sweep.t += dt;
+                }
                 self.sweep_age += dt;
                 let idx = self.sweep.index();
                 if idx != self.last_index {
@@ -652,6 +656,43 @@ mod tests {
         run.tap(0.0);
         assert!(matches!(run.phase, Phase::Grab { .. }));
         assert_eq!(run.picks_left, picks);
+    }
+
+    #[test]
+    fn the_claw_waits_on_its_first_stop_until_taps_count() {
+        let mut run = Run::new(3);
+        run.tap(0.0);
+        let first = run.sweep.index();
+        let mut t = 0.0;
+        while t < TAP_GUARD {
+            assert_eq!(run.sweep.index(), first);
+            run.step(0.01);
+            t += 0.01;
+        }
+        // A full dwell is still to come once the guard lifts.
+        for _ in 0..((claw_dwell(1) - 0.05) / 0.01) as u32 {
+            run.step(0.01);
+        }
+        assert_eq!(run.sweep.index(), first);
+        assert!(run.sweep.settled());
+    }
+
+    #[test]
+    fn a_full_line_swaps_or_sends_toys_back_to_the_chest() {
+        let mut run = Run::new(3);
+        run.line = [ToyKind::Teddy, ToyKind::Soldier, ToyKind::Soldier, ToyKind::Cannon, ToyKind::Angel].map(Toy::new).to_vec();
+        run.phase = Phase::Place;
+        run.held = Some(Offer { kind: ToyKind::Jack, copies: 1 });
+        run.stops = stops_for(&run.line, run.held.unwrap());
+        let chest = run.stops.iter().position(|s| *s == Stop::Discard).unwrap();
+        assert!(run.place(chest));
+        assert_eq!((run.score, run.line.len()), (20, LINE_CAP));
+        run.phase = Phase::Place;
+        run.held = Some(Offer { kind: ToyKind::Jack, copies: 2 });
+        run.stops = stops_for(&run.line, run.held.unwrap());
+        let swap = run.stops.iter().position(|s| *s == Stop::Replace(4)).unwrap();
+        assert!(run.place(swap));
+        assert_eq!(run.line[4], Toy { kind: ToyKind::Jack, copies: 2 });
     }
 
     #[test]

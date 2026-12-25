@@ -4091,8 +4091,8 @@ body {
 
 .parade-tag.is-hp {
   padding: 0 0.26rem;
-  font-size: 0.62rem;
-  line-height: 1.25;
+  font-size: 0.75rem;
+  line-height: 1.2;
   background: rgba(8, 13, 26, 0.6);
   border-color: transparent;
 }
@@ -4122,7 +4122,8 @@ body {
   .parade-tag.is-hp {
     font-size: 0.8rem;
   }
-  .toy-parade .hud-banner {
+  .toy-parade .hud-banner,
+  .toy-parade .toy-topbar-sub {
     font-size: 1.05rem;
   }
 }

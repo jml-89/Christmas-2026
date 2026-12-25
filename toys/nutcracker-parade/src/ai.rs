@@ -47,11 +47,15 @@ fn worth(run: &Run, toy: Toy) -> i32 {
 
 /// Which shelf slot to grab.
 pub fn pick_offer(run: &Run) -> Option<usize> {
+    pick_offer_biased(run, |_| 0)
+}
+
+fn pick_offer_biased(run: &Run, bias: impl Fn(ToyKind) -> i32) -> Option<usize> {
     let full = run.line.len() >= LINE_CAP;
     run.shelf_stops().into_iter().max_by_key(|slot| {
         let offer = run.shelf[*slot].expect("shelf stop has an offer");
         let owned = run.line.iter().any(|t| t.kind == offer.kind && t.copies < MAX_COPIES);
-        let mut v = worth(run, offer.toy()) * 2;
+        let mut v = worth(run, offer.toy()) * 2 + bias(offer.kind);
         if owned {
             v += 5;
         } else if full {
@@ -146,6 +150,12 @@ pub enum Drafter {
     /// Grabs and drops wherever the claw happens to be.
     Random,
     Sensible,
+    /// Sensible, but never touches one kind of toy.
+    Without(ToyKind),
+    /// Sensible, but grabs one kind of toy whenever it is on the shelf.
+    Loves(ToyKind),
+    /// Grabs at random, but merges and lines toys up sensibly.
+    Casual,
 }
 
 /// Make the next decision instantly (no claw timing) and run any battle to its end.
@@ -158,8 +168,12 @@ pub fn advance(run: &mut Run, drafter: Drafter, drummer: Drummer, rng: &mut Rng)
         Phase::Browse => {
             let stops = run.shelf_stops();
             let slot = match drafter {
-                Drafter::Random => stops.get((rng.next_u64() % stops.len().max(1) as u64) as usize).copied(),
+                Drafter::Random | Drafter::Casual => {
+                    stops.get((rng.next_u64() % stops.len().max(1) as u64) as usize).copied()
+                }
                 Drafter::Sensible => pick_offer(run),
+                Drafter::Without(kind) => pick_offer_biased(run, |k| if k == kind { -1000 } else { 0 }),
+                Drafter::Loves(kind) => pick_offer_biased(run, |k| if k == kind { 1000 } else { 0 }),
             };
             if let Some(slot) = slot {
                 run.grab(slot);
@@ -168,7 +182,7 @@ pub fn advance(run: &mut Run, drafter: Drafter, drummer: Drummer, rng: &mut Rng)
         Phase::Place => {
             let idx = match drafter {
                 Drafter::Random => Some((rng.next_u64() % run.stops.len().max(1) as u64) as usize),
-                Drafter::Sensible => pick_stop(run),
+                _ => pick_stop(run),
             };
             run.place(idx.unwrap_or(0));
         }

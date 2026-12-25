@@ -17,9 +17,9 @@ pub const EARLY_GOOD: f32 = 0.14;
 pub const LEAD_IN: u32 = 3;
 /// From this fighting beat on, the candle gutters and everybody starts taking damage.
 pub const FATIGUE_BEAT: u32 = 44;
+/// Beats between the King's whistles for another Pip-squeak.
+pub const KING_WHISTLE: i32 = 5;
 /// The mouse line never grows past this (the King stops whistling).
-/// Beats the King will stand at the front before whistling for a bodyguard.
-pub const KING_WHISTLE: i32 = 4;
 pub const MOUSE_CAP: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,7 +352,14 @@ impl Battle {
             UnitKind::Toy(kind) => {
                 let atk = unit.atk + Self::aura(own, idx);
                 match kind {
-                    ToyKind::Soldier | ToyKind::Teddy | ToyKind::Jack if in_reach => {
+                    ToyKind::Soldier if in_reach => {
+                        // A sharpshooter: picks off whichever mouse is closest to toppling
+                        // (the one furthest back if several are).
+                        let weakest = (0..foe.len()).min_by_key(|i| (foe[*i].hp, std::cmp::Reverse(*i))).unwrap_or(0);
+                        plan.hits.push((weakest, atk, false));
+                        plan.style = Some(StrikeStyle::Melee);
+                    }
+                    ToyKind::Teddy | ToyKind::Jack if in_reach => {
                         plan.hits.push((0, atk, false));
                         plan.style = Some(StrikeStyle::Melee);
                     }
@@ -469,6 +476,10 @@ impl Battle {
         let roll = if self.beat + 1 <= LEAD_IN {
             Roll::Practice(grade)
         } else if self.cooldown > 0 || self.pending.is_some() {
+            // Hammering a resting drum off the beat only makes it rest longer.
+            if grade == Grade::Fumble && self.cooldown > 0 {
+                self.cooldown = (self.cooldown + 1).min(self.drum_interval() + 1);
+            }
             Roll::NotReady
         } else if grade == Grade::Fumble {
             // A fumbled roll costs more than a clean one.
@@ -635,20 +646,19 @@ impl Battle {
         // 4. The fallen topple (Jack goes BOING, which can topple more).
         self.sweep_dead(grade);
 
-        // 5. Left at the front for four beats, the King whistles up a trooper to hide behind:
-        //    the front rank always gets a few good swings at him first.
+        // 5. The King leads from the front and whistles Pip-squeaks up behind him.
         if let Some(at) = self.mice.iter().position(|u| u.kind == UnitKind::Mouse(MouseKind::King)) {
             let room = self.mice.len() < MOUSE_CAP && !self.toys.is_empty();
             let king = &mut self.mice[at];
-            king.ramp = if at == 0 { king.ramp + 1 } else { 0 };
+            king.ramp += 1;
             let tier = king.tier;
             if king.ramp >= KING_WHISTLE && room {
                 king.ramp = 0;
                 let id = self.next_id;
                 self.next_id += 1;
-                let mut unit = mouse_unit(id, Mouse::new(MouseKind::Mouse, tier));
+                let mut unit = mouse_unit(id, Mouse::new(MouseKind::Pip, tier));
                 unit.timer = unit.cadence;
-                self.mice.insert(0, unit);
+                self.mice.insert(at + 1, unit);
                 self.events.push(BattleEvent::Summoned { id });
             }
         }
@@ -1005,6 +1015,47 @@ mod tests {
     }
 
     #[test]
+    fn soldiers_pick_off_the_weakest_mouse() {
+        let mut b = Battle::new(&toys(&[ToyKind::Teddy, ToyKind::Soldier]), &mice(&[MouseKind::Brute, MouseKind::Mouse, MouseKind::Slinger]), 0.6);
+        skip_lead_in(&mut b);
+        let slinger = b.mice[2].hp;
+        b.force_beat(None);
+        b.force_beat(None);
+        // The Slinger at the back has the least stuffing, so the soldier shoots over everyone at it.
+        assert_eq!(b.mice[2].hp, slinger - 2);
+        assert_eq!(b.mice[1].hp, b.mice[1].max_hp);
+    }
+
+    #[test]
+    fn hammering_a_resting_drum_makes_it_rest_longer() {
+        let mut b = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
+        b.toys[0].hp = 999;
+        skip_lead_in(&mut b);
+        b.force_beat(None);
+        b.force_beat(Some(Grade::Perfect));
+        let resting = b.cooldown;
+        assert!(resting > 0);
+        b.step(0.15);
+        assert_eq!(b.tap(0.0), Roll::NotReady);
+        assert_eq!(b.cooldown, resting + 1);
+        // ...but never longer than a fumble would have cost.
+        for _ in 0..5 {
+            b.tap(0.0);
+        }
+        assert_eq!(b.cooldown, b.drum_interval() + 1);
+        // A well-timed early tap is just ignored.
+        let mut b2 = Battle::new(&toys(&[ToyKind::Soldier]), &mice(&[MouseKind::Brute]), 0.6);
+        b2.toys[0].hp = 999;
+        skip_lead_in(&mut b2);
+        b2.force_beat(None);
+        b2.force_beat(Some(Grade::Perfect));
+        let resting = b2.cooldown;
+        b2.step(0.6 - LATE);
+        assert_eq!(b2.tap(0.0), Roll::NotReady);
+        assert_eq!(b2.cooldown, resting);
+    }
+
+    #[test]
     fn ballerina_spins_up_to_her_cap() {
         let mut b = Battle::new(&toys(&[ToyKind::Teddy, ToyKind::Ballerina]), &mice(&[MouseKind::Brute]), 0.6);
         skip_lead_in(&mut b);
@@ -1017,7 +1068,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(dealt, vec![1, 2, 3, 4, 4, 4]);
+        assert_eq!(dealt, vec![1, 2, 3, 4, 5, 5]);
     }
 
     #[test]
@@ -1056,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn the_king_sweeps_two_toys_and_whistles_up_troopers() {
+    fn the_king_sweeps_two_toys_and_whistles_up_pips() {
         let line = [
             Toy { kind: ToyKind::Teddy, copies: MAX_COPIES },
             Toy { kind: ToyKind::Teddy, copies: MAX_COPIES },
@@ -1068,8 +1119,10 @@ mod tests {
         }
         assert!(b.toys[0].hp < b.toys[0].max_hp);
         assert!(b.toys[1].hp < b.toys[1].max_hp);
+        // He stays at the front; the Pip-squeak he whistled up tucks in behind him.
         assert_eq!(b.mice.len(), 2);
-        assert_eq!(b.mice[0].kind, UnitKind::Mouse(MouseKind::Mouse));
+        assert_eq!(b.mice[0].kind, UnitKind::Mouse(MouseKind::King));
+        assert_eq!(b.mice[1].kind, UnitKind::Mouse(MouseKind::Pip));
     }
 
     #[test]

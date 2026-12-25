@@ -52,6 +52,8 @@ struct Spark {
 }
 
 struct Popup {
+    /// Pinned beside the drum (which is glued to the screen) rather than to a spot in the room.
+    at_drum: bool,
     pos: Vec3,
     html: String,
     class: &'static str,
@@ -204,6 +206,7 @@ struct AppState {
     /// 0 = wide screen, side-on view; 1 = tall screen, looking down the parade from behind.
     tall: f32,
     aspect: f32,
+    css_h: f32,
 
     viz: Vec<Viz>,
     ghosts: Vec<Ghost>,
@@ -225,6 +228,7 @@ struct AppState {
     drum_grade: Option<Grade>,
     drum_show: f32,
     cue_armed: bool,
+    tap_wasted: bool,
     banner_flash: Option<(String, f32)>,
     ease: f32,
 
@@ -430,6 +434,7 @@ impl AppState {
             cam_shake: 0.0,
             tall: 0.0,
             aspect: 1.6,
+            css_h: 720.0,
             viz: Vec::new(),
             ghosts: Vec::new(),
             shots: Vec::new(),
@@ -447,6 +452,7 @@ impl AppState {
             drum_grade: None,
             drum_show: 0.0,
             cue_armed: true,
+            tap_wasted: false,
             banner_flash: None,
             ease: 1.0,
             last_hud_pins: String::new(),
@@ -597,7 +603,12 @@ impl AppState {
         if self.popups.len() >= 14 {
             self.popups.remove(0);
         }
-        self.popups.push(Popup { pos, html, class, ttl, max_ttl: ttl });
+        self.popups.push(Popup { at_drum: false, pos, html, class, ttl, max_ttl: ttl });
+    }
+
+    fn push_drum_popup(&mut self, html: String, class: &'static str, ttl: f32) {
+        self.popups.retain(|p| !p.at_drum);
+        self.popups.push(Popup { at_drum: true, pos: Vec3::ZERO, html, class, ttl, max_ttl: ttl });
     }
 
     fn viz_pos(&self, id: u32) -> Option<(Vec3, UnitKind)> {
@@ -614,9 +625,14 @@ impl AppState {
         let depth = 1.5;
         let half_h = depth * (self.cam.fov * 0.5).tan();
         let half_w = half_h * self.aspect;
-        let (nx, ny) = (lerp(0.0, 0.46, self.tall), lerp(-0.56, -0.62, self.tall));
+        let (nx, ny) = (lerp(0.0, 0.46, self.tall), self.drum_ndc_y());
         let pos = self.cam.pos() + self.cam_fwd * depth + self.cam_right * (nx * half_w) + self.cam_up * (ny * half_h);
         (pos, (0.2 * half_h).min(0.3 * half_w))
+    }
+
+    /// Screen height of the drum's centre: just clear of the status banner.
+    fn drum_ndc_y(&self) -> f32 {
+        -1.0 + 2.0 * 62.0 / self.css_h.max(240.0) + 0.27
     }
 
     fn drum_axis(&self) -> Vec3 {
@@ -646,7 +662,7 @@ impl AppState {
             .last_time_ms
             .map(|prev| ((now_ms - prev) * 0.001).clamp(0.0, 0.05) as f32)
             .unwrap_or(0.0);
-        self.run.tap(ahead);
+        self.tap(ahead);
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
@@ -669,6 +685,12 @@ impl AppState {
             "m" | "M" => self.toggle_mute(),
             _ => {}
         }
+    }
+
+    fn tap(&mut self, ahead: f32) {
+        // Judge "was anybody swinging?" now: by the time the event is handled the beat may have landed.
+        self.tap_wasted = self.run.battle.as_ref().is_some_and(|b| b.toy_power_next() == 0);
+        self.run.tap(ahead);
     }
 
     /// The `?demo` autopilot presses the one button like a player would.
@@ -702,7 +724,7 @@ impl AppState {
         };
         if tap {
             self.demo_wait = 0.0;
-            self.run.tap(0.0);
+            self.tap(0.0);
         }
     }
 
@@ -953,17 +975,17 @@ impl AppState {
                     .map(|v| v.x)
                     .unwrap_or(mouse_x(2.0));
                 self.viz.push(Viz { id, side: Side::Mice, kind, x: king_x, lunge: 9.0, flash: 0.0, heal: 0.0, spawn: 0.0 });
-                self.push_popup(Vec3::new(king_x, 2.6, 0.0), "To me, troopers!".into(), "score-pop tone-bad", 1.2);
+                self.push_popup(Vec3::new(king_x, 2.6, 0.0), "To me, Pip-squeaks!".into(), "score-pop tone-bad", 1.2);
                 self.sfx_squeak(true);
             }
             BattleEvent::Rolled { roll } => {
                 let top = self.drum_top();
                 match roll {
-                    Roll::Hit(_) if self.run.battle.as_ref().is_some_and(|b| b.toy_power_next() == 0) => {
+                    Roll::Hit(_) if self.tap_wasted => {
                         self.drum_hit = 0.0;
                         self.drum_grade = Some(Grade::Fumble);
                         self.sfx_roll(Grade::Fumble);
-                        self.push_popup(top, "Nobody was swinging!<small>roll on a GOLD beat</small>".into(), "score-pop tone-bad", 1.5);
+                        self.push_drum_popup("Nobody was swinging!<small>roll on a GOLD beat</small>".into(), "score-pop tone-bad", 1.5);
                         self.banner_flash = Some(("Wasted roll — wait for a GOLD beat".into(), 1.2));
                     }
                     Roll::Hit(grade) | Roll::Practice(grade) if grade != Grade::Fumble => {
@@ -978,7 +1000,7 @@ impl AppState {
                             (Grade::Perfect, true) => ("Perfect!<small>warm-up</small>", "score-pop"),
                             (_, true) => ("Good!<small>warm-up</small>", "score-pop"),
                         };
-                        self.push_popup(top, text.into(), class, 1.1);
+                        self.push_drum_popup(text.into(), class, 1.1);
                         let n = if grade == Grade::Perfect { 26 } else { 12 };
                         // The drum hangs right in front of the lens; throw its sparks out into the room
                         // along the same line of sight so they are not the size of the screen.
@@ -1001,7 +1023,7 @@ impl AppState {
                         } else {
                             "Off the beat!<small>the drum needs a rest</small>"
                         };
-                        self.push_popup(top, text.into(), "score-pop tone-miss", 1.1);
+                        self.push_drum_popup(text.into(), "score-pop tone-miss", 1.1);
                     }
                     Roll::NotReady => {
                         self.drum_hit = 0.0;
@@ -1055,7 +1077,7 @@ impl AppState {
         };
         self.ease += (ease_target - self.ease) * (1.0 - (-10.0 * raw_dt).exp());
 
-        let show_drum = matches!(self.run.phase, Phase::March { .. } | Phase::Battle);
+        let show_drum = self.run.phase == Phase::Battle;
         let k = 1.0 - (-8.0 * raw_dt).exp();
         self.drum_show += ((show_drum as u8 as f32) - self.drum_show) * k;
         self.drum_hit += raw_dt;
@@ -1249,7 +1271,11 @@ impl AppState {
             self.last_hud_pins = pins;
         }
 
-        let lead = format!("{hearts} W{}", run.wave);
+        let lead = if self.canvas.client_width() < 620 {
+            format!("{hearts} W{} • {}", run.wave, run.score)
+        } else {
+            format!("{hearts} W{}", run.wave)
+        };
         let status = match run.phase {
             Phase::Title => "Tap to open the toy shelf".to_string(),
             Phase::Browse | Phase::Grab { .. } => {
@@ -1476,14 +1502,17 @@ impl AppState {
             Phase::Title | Phase::Browse | Phase::Grab { .. } | Phase::Place | Phase::Drop { .. } | Phase::March { .. }
         );
         // Tags are nudged down a row when they would sit on top of one another.
-        let char_w = if vw < 520.0 { 6.4 } else { 7.2 };
+        let big = vw >= 1500.0 && vh >= 800.0;
+        let char_w = if vw < 520.0 { 6.4 } else if big { 9.6 } else { 7.2 };
+        let row = if big { 22.0 } else { 16.0 };
         let mut placed: Vec<(f32, f32, f32)> = Vec::new();
-        let mut tag = |html: &mut String, pos: Vec3, text: String, class: &str| {
-            let Some((x, mut y)) = project(pos) else { return };
+        let mut tag = |html: &mut String, off: (f32, f32), pos: Vec3, text: String, class: &str| {
+            let Some((x, y)) = project(pos) else { return };
+            let (x, mut y) = (x + off.0, y + off.1);
             let w = text.chars().count() as f32 * char_w + 12.0;
             for _ in 0..3 {
-                if placed.iter().any(|(px, py, pw)| (px - x).abs() < (pw + w) * 0.5 && (py - y).abs() < 15.0) {
-                    y += 16.0;
+                if placed.iter().any(|(px, py, pw)| (px - x).abs() < (pw + w) * 0.5 && (py - y).abs() < row - 1.0) {
+                    y += row;
                 }
             }
             placed.push((x, y, w));
@@ -1505,18 +1534,17 @@ impl AppState {
                     Stop::Discard => "TOY CHEST",
                 };
                 let at = self.stop_pos(stop);
-                tag(&mut html, Vec3::new(at.x, -0.05, 0.75), word.to_string(), "is-selected");
+                tag(&mut html, (0.0, 0.0), Vec3::new(at.x, -0.05, 0.75), word.to_string(), "is-selected");
             }
             for (i, toy) in self.run.line.iter().enumerate() {
                 let hidden = matches!(self.dropping, Some((_, Stop::Insert(_) | Stop::Replace(_), Some(s))) if s == i);
                 if !hidden {
                     let x = self.line_x.get(i).copied().unwrap_or(toy_x(i as f32));
-                    tag(&mut html, Vec3::new(x, -0.05, 0.75), toy_stats(*toy), "is-toy");
+                    tag(&mut html, (0.0, 0.0), Vec3::new(x, -0.05, 0.75), toy_stats(*toy), "is-toy");
                 }
             }
             for (i, m) in self.run.enemy.iter().enumerate() {
-                tag(
-                    &mut html,
+                tag(&mut html, (0.0, 0.0),
                     Vec3::new(mouse_x(i as f32) + AT_EASE * self.ease, -0.05, 0.75),
                     format!("⚔{} ♥{}", m.atk(), m.max_hp()),
                     "is-mouse",
@@ -1528,8 +1556,7 @@ impl AppState {
                     if let Some(offer) = self.run.shelf[slot] {
                         let class = if selected == Some(slot) { "is-offer is-selected" } else { "is-offer" };
                         let extra = if offer.copies > 1 { " ×2" } else { "" };
-                        tag(
-                            &mut html,
+                        tag(&mut html, (0.0, 0.0),
                             Vec3::new(shelf_x(slot), SHELF_Y - 0.22, SHELF_Z + 0.6),
                             format!("{}{extra}", toy_stats(offer.toy())),
                             class,
@@ -1543,13 +1570,16 @@ impl AppState {
                 let Some((side, _, unit)) = battle.unit(v.id) else { continue };
                 let text = if unit.armor > 0 { format!("{} 🛡{}", unit.hp.max(0), unit.armor) } else { unit.hp.max(0).to_string() };
                 let class = if side == Side::Toys { "is-hp is-toy" } else { "is-hp is-mouse" };
-                tag(&mut html, Vec3::new(v.x, unit_height(v.kind) + 0.62, 0.0), text, class);
+                // Just above the bar; beside it on tall screens, where the line runs up the page.
+                let off = if self.tall > 0.5 { (30.0, -8.0) } else { (0.0, -row - 6.0) };
+                tag(&mut html, off, Vec3::new(v.x, unit_height(v.kind) + 0.14, 0.0), text, class);
             }
         }
 
         for p in &self.popups {
             let age = p.max_ttl - p.ttl;
-            let Some((x, y)) = project(p.pos + Vec3::Y * (age * 0.8)) else { continue };
+            let world = if p.at_drum { self.drum_top() + self.cam_up * (age * 0.04) } else { p.pos + Vec3::Y * (age * 0.8) };
+            let Some((x, y)) = project(world) else { continue };
             let py = y.clamp(70.0, (vh - 90.0).max(70.0));
             let opacity = (p.ttl / 0.3).clamp(0.0, 1.0);
             let pop = 1.0 + 0.5 * (1.0 - (age / 0.14).clamp(0.0, 1.0));
@@ -1615,7 +1645,7 @@ impl AppState {
         // (On short screens the card sits in the corner instead of across the top.)
         let top = 1.0 - 2.0 * (if planning && h >= 480.0 { 150.0 } else { 62.0 }) / h;
         // In battle the bottom of the screen belongs to the drum.
-        let bottom = if self.run.phase == Phase::Battle { lerp(-0.2, -0.7, tall) } else { -1.0 + 2.0 * 56.0 / h };
+        let bottom = if self.run.phase == Phase::Battle { lerp(self.drum_ndc_y() + 0.36, -0.7, tall) } else { -1.0 + 2.0 * 56.0 / h };
         let side = 0.95;
         let ty = (cam.fov * 0.5).tan();
         let tx = ty * aspect;
@@ -1838,6 +1868,7 @@ impl AppState {
         }
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
         self.aspect = aspect;
+        self.css_h = css_h as f32;
         let t = self.time;
 
         // --- Camera: side-on for wide screens, down the parade from behind for tall ones ---
@@ -2156,7 +2187,7 @@ impl AppState {
             } else {
                 ([0.5, 0.55, 0.7], 0.22)
             };
-            if ttc > 0.0 {
+            if ttc > 0.0 && (ready || banked.is_some() || b.in_lead_in()) {
                 let model = base * Mat4::from_translation(Vec3::Y * 0.05) * Mat4::from_scale(Vec3::new(radius, 1.0, radius));
                 r.draw_translucent(&m.ring_thin, model, tint, 1.0, alpha);
             }

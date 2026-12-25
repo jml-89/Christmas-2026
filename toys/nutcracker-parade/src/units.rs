@@ -52,7 +52,7 @@ impl ToyKind {
     fn base(self) -> (i32, i32, i32, i32, u8) {
         match self {
             ToyKind::Soldier => (7, 3, 2, 1, 2),
-            ToyKind::Nutcracker => (10, 4, 4, 2, 3),
+            ToyKind::Nutcracker => (11, 5, 4, 2, 2),
             ToyKind::Cannon => (6, 3, 4, 2, 4),
             ToyKind::Teddy => (13, 6, 1, 1, 2),
             ToyKind::Jack => (5, 2, 3, 1, 2),
@@ -123,7 +123,7 @@ impl Toy {
             ToyKind::Teddy => self.star() as i32,
             ToyKind::Angel => 2 + c,
             ToyKind::Jack => 3 + 2 * c,
-            ToyKind::Ballerina => 2 + c,
+            ToyKind::Ballerina => 3 + c,
             _ => 0,
         }
     }
@@ -133,7 +133,7 @@ impl Toy {
         let (atk, p) = (self.atk(), self.power());
         match self.kind {
             ToyKind::Soldier => format!(
-                "Fires {atk} at the front mouse every 2 beats, from the first {} slots",
+                "Sharpshooter: {atk} at the WEAKEST mouse every 2 beats, from the first {} slots",
                 self.reach()
             ),
             ToyKind::Nutcracker => {
@@ -142,7 +142,7 @@ impl Toy {
                     2 => " and breaks it for good",
                     _ => ", breaks it and stuns",
                 };
-                format!("CRACK! {atk} every 3 beats from the first 2 slots. Ignores armor{extra}")
+                format!("CRACK! {atk} every 2 beats from the first 2 slots. Ignores armor{extra}")
             }
             ToyKind::Cannon => {
                 let extra = match self.star() {
@@ -155,7 +155,7 @@ impl Toy {
             ToyKind::Teddy => format!("Big and soft: shrugs {p} off every hit. Swats for {atk} at the front"),
             ToyKind::Jack => format!("Bops for {atk} from the first 2 slots. When he breaks: BOING! {p} to the first 3 mice"),
             ToyKind::Drummer => {
-                format!("No attack. Toys next to him hit +{p}. While he stands your drum rests 2 beats, not 3")
+                format!("No attack. Toys next to him hit +{p}. While he stands, roll every 2nd beat, not every 3rd")
             }
             ToyKind::Ballerina => format!(
                 "Twirls every beat from the first 2 slots: 1, 2, 3… up to {} damage",
@@ -199,7 +199,7 @@ impl MouseKind {
             MouseKind::Shield => "Thimble Guards shrug 2 off every hit — crack them or shell them",
             MouseKind::Slinger => "Cheese Slingers pelt your BACK toy — shell them or guard the rear",
             MouseKind::Brute => "The Sewer Rat hits like a brick every 3 beats",
-            MouseKind::King => "The Mouse King sweeps your front two toys and whistles up troopers to hide behind",
+            MouseKind::King => "The Mouse King leads from the front, sweeps your first two toys and whistles up Pip-squeaks",
         }
     }
 
@@ -219,7 +219,7 @@ impl MouseKind {
         match self {
             MouseKind::Pip => 2,
             MouseKind::Slinger => 0,
-            MouseKind::King => 3,
+            MouseKind::King => 0,
             _ => 1,
         }
     }
@@ -252,7 +252,7 @@ impl Mouse {
     }
 
     pub fn armor(self) -> i32 {
-        self.kind.base().3 + if self.kind == MouseKind::Shield { self.tier as i32 / 3 } else { 0 }
+        self.kind.base().3
     }
 }
 
