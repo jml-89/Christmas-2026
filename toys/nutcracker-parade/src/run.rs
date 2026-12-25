@@ -175,9 +175,9 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
         4 => build(2, &[Pip, Bomber, Shield, Mouse, Slinger]),
         5 => build(3, &[Mouse, Brute, Slinger]),
         6 => build(4, &[Pip, Pip, Shield, Bomber, Shield, Slinger]),
-        7 => build(5, &[Shield, Brute, Slinger, Mouse, Bomber]),
-        8 => build(5, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
-        9 => build(6, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
+        7 => build(6, &[Shield, Brute, Slinger, Mouse, Bomber]),
+        8 => build(6, &[Pip, Bomber, Brute, Slinger, Shield, Brute]),
+        9 => build(7, &[Shield, Shield, Slinger, Brute, Bomber, Mouse, Slinger]),
         10 => {
             // The King himself is no tougher than his guard: his sweep and his whistle are.
             let mut wave = build(6, &[King, Slinger, Pip, Bomber, Shield]);
@@ -186,7 +186,7 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
         }
         _ => {
             // The endless parade: the same shapes come round again, tougher every lap.
-            let tier = (7 + (wave - 11) * 4 / 5).min(80) as u8;
+            let tier = (8 + (wave - 11) * 4 / 5).min(80) as u8;
             match (wave - 11) % 5 {
                 0 => build(tier, &[Pip, Pip, Shield, Bomber, Shield, Slinger, Slinger]),
                 1 => build(tier, &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),
@@ -195,7 +195,7 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
                 // The King comes back every fifth wave, a little grander each time.
                 _ => {
                     let mut wave = build(tier, &[King, Slinger, Brute, Bomber, Shield]);
-                    wave[0].tier = tier.saturating_sub(3);
+                    wave[0].tier = tier.saturating_sub(6);
                     wave
                 }
             }
@@ -317,7 +317,6 @@ impl Run {
         self.gift_picks_left = 0;
         self.picked = None;
         self.battle = None;
-        self.fast = false;
         self.phase = Phase::Recruit;
         self.events.push(RunEvent::DraftOpened { picks });
     }
@@ -364,12 +363,16 @@ impl Run {
                     None => SlotAction::Place,
                     Some(m) if m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES => SlotAction::Merge,
                     Some(_) if self.toy_count() < LINE_CAP => SlotAction::Squeeze,
+                    // A toy that cannot grow any more is not thrown away for a copy of itself.
+                    Some(m) if m.toy.kind == offer.kind => SlotAction::None,
                     Some(_) => SlotAction::Replace,
                 }
             }
-            (Phase::Equip, Some(Pick::Shelf(_))) => {
-                if here.is_some() { SlotAction::Give } else { SlotAction::None }
-            }
+            (Phase::Equip, Some(Pick::Shelf(g))) => match here {
+                // Handing a toy the trinket it already carries would waste the pick.
+                Some(m) if m.trinket.is_none() || m.trinket != self.gifts[g] => SlotAction::Give,
+                _ => SlotAction::None,
+            },
             _ => SlotAction::None,
         }
     }

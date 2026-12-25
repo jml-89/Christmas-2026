@@ -4099,7 +4099,11 @@ body {
 
 .toy-parade .score-pop {
   text-align: center;
+  padding: 0.05rem 0.45rem;
+  border-radius: 0.6rem;
+  background: rgba(8, 13, 26, 0.72);
 }
+
 
 .parade-tag small {
   display: block;
@@ -4630,3 +4634,18 @@ body {
   }
 }
 
+
+@media (max-height: 480px) {
+  .parade-go {
+    left: auto;
+    right: calc(0.6rem + env(safe-area-inset-right, 0px));
+    bottom: calc(0.6rem + env(safe-area-inset-bottom, 0px));
+    transform: none;
+    min-width: 0;
+    padding: 0.5rem 1rem;
+    font-size: 0.9rem;
+  }
+  .parade-go:active {
+    transform: translateY(3px);
+  }
+}

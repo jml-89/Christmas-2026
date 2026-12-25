@@ -206,6 +206,11 @@ struct AppState {
     demo_rng: Rng,
     /// A mouse the player tapped to read about.
     inspect: Option<usize>,
+    /// What phase the big button last saw, and when it changed: a double tap must not skip one.
+    seen_phase: std::mem::Discriminant<Phase>,
+    phase_since_ms: f64,
+    /// Skipping unspent picks takes a second, confirming press.
+    skip_armed: bool,
 
     cam: Camera,
     cam_ready: bool,
@@ -261,6 +266,24 @@ fn toy_label(toy: Toy) -> String {
         format!("{} ★★★ MAX", toy.kind.name())
     } else {
         format!("{} {}", toy.kind.name(), stars(toy.star()))
+    }
+}
+
+/// A name short enough to sit under a figure.
+fn short_name(kind: ToyKind) -> &'static str {
+    match kind {
+        ToyKind::Soldier => "Soldier",
+        ToyKind::Nutcracker => "Nutcracker",
+        ToyKind::Cannon => "Cannon",
+        ToyKind::Teddy => "Teddy",
+        ToyKind::Jack => "Jack",
+        ToyKind::Drummer => "Drummer",
+        ToyKind::Ballerina => "Ballerina",
+        ToyKind::Angel => "Angel",
+        ToyKind::Doll => "Doll",
+        ToyKind::Robot => "Robot",
+        ToyKind::Horse => "Horse",
+        ToyKind::Gingerbread => "Gingerbread",
     }
 }
 
@@ -427,6 +450,9 @@ impl AppState {
             demo_wait: 0.0,
             demo_rng,
             inspect: None,
+            seen_phase: std::mem::discriminant(&Phase::Title),
+            phase_since_ms: -1000.0,
+            skip_armed: false,
             cam: Camera { yaw: 0.0, pitch: 0.4, dist: 14.0, target: Vec3::new(0.0, 1.0, -0.5), fov: FOV_WIDE },
             cam_ready: false,
             cam_right: Vec3::X,
@@ -578,20 +604,46 @@ impl AppState {
         }
         self.last_tap_ms = now_ms;
         self.audio.unlock();
+        // The button changes meaning with the phase: a quick second tap is not for the new one.
+        if now_ms - self.phase_since_ms < 550.0 {
+            return;
+        }
         if let Phase::GameOver { t } = self.run.phase {
             if t > 1.2 {
+                // Straight back to a fresh shelf: the title card has been read already.
                 self.restart();
+                self.run.go();
             }
             return;
         }
         self.inspect = None;
+        if self.would_skip() && !self.skip_armed {
+            self.skip_armed = true;
+            self.note(1, 520.0, 440.0, 0.0, 0.08, 0.07);
+            return;
+        }
+        self.skip_armed = false;
         self.run.go();
+    }
+
+    /// Whether the big button would throw away picks the player still has.
+    fn would_skip(&self) -> bool {
+        let run = &self.run;
+        match run.phase {
+            Phase::Recruit => run.toy_count() > 0 && run.picks_left > 0 && run.shelf.iter().flatten().count() > 0,
+            Phase::Equip => run.gift_picks_left > 0,
+            _ => false,
+        }
     }
 
     /// A tap on the playfield at canvas position (x, y) in CSS pixels.
     fn press_at(&mut self, x: f32, y: f32, now_ms: f64) {
+        if self.run.phase == Phase::Battle {
+            // Nothing to do but watch (the button and Space change the speed).
+            return;
+        }
         if !self.run.planning() {
-            // Outside planning there is nothing to aim at: any tap is the big button.
+            // Title and result cards: any tap carries on.
             return self.press_go(now_ms);
         }
         if now_ms - self.last_tap_ms < 40.0 {
@@ -610,6 +662,7 @@ impl AppState {
     }
 
     fn act(&mut self, target: Option<Target>) {
+        self.skip_armed = false;
         match target {
             Some(Target::Shelf(i)) => {
                 self.inspect = None;
@@ -970,6 +1023,12 @@ impl AppState {
         };
         self.last_time_ms = Some(now_ms);
         self.time += raw_dt;
+        let phase_now = std::mem::discriminant(&self.run.phase);
+        if phase_now != self.seen_phase {
+            self.seen_phase = phase_now;
+            self.skip_armed = false;
+            self.phase_since_ms = now_ms;
+        }
 
         if self.demo {
             self.demo_drive(raw_dt);
@@ -1059,6 +1118,9 @@ impl AppState {
 
     fn go_label(&self) -> String {
         let run = &self.run;
+        if self.skip_armed && self.would_skip() {
+            return "Sure? Tap again to skip".to_string();
+        }
         match run.phase {
             Phase::Title => "Start the parade ▸".to_string(),
             Phase::Recruit if run.toy_count() == 0 => String::new(),
@@ -1094,7 +1156,7 @@ impl AppState {
         }
 
         let lead = if self.canvas.client_width() < 620 {
-            format!("{hearts} W{} • {}", run.wave, run.score)
+            format!("{hearts} W{} • {} pts", run.wave, run.score)
         } else {
             format!("{hearts} W{}", run.wave)
         };
@@ -1123,6 +1185,7 @@ impl AppState {
                 if t > 1.2 { "Tap for a new parade".to_string() } else { "The parade is over".to_string() }
             }
         };
+        let status = if self.demo { format!("DEMO — the game is playing itself • {}", status.split(" • ").last().unwrap_or("")) } else { status };
         if status != self.last_hud_status {
             if let Some(el) = &self.hud.status {
                 el.set_text_content(Some(&status));
@@ -1222,14 +1285,16 @@ impl AppState {
                         (Phase::Recruit, Some(Pick::Shelf(s))) => match run.shelf[s] {
                             Some(offer) => {
                                 let owned = run.line.iter().flatten().any(|m| m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES);
-                                let note = if owned {
+                                let note = if owned && run.toy_count() >= LINE_CAP {
+                                    "<div class=\"parade-note\">You have one — tap it to MERGE. Any other toy you tap is SWAPPED OUT</div>"
+                                } else if owned {
                                     "<div class=\"parade-note\">You have one — tap it to MERGE and grow it</div>"
                                 } else if run.toy_count() >= LINE_CAP {
                                     "<div class=\"parade-note is-warn\">Line is full — the toy you tap is SWAPPED OUT for good</div>"
                                 } else {
                                     ""
                                 };
-                                let gilded = if offer.copies > 1 { " <span class=\"parade-gilded\">GILDED ×2</span>" } else { "" };
+                                let gilded = if offer.copies > 1 { " <span class=\"parade-gilded\">counts as 2 copies</span>" } else { "" };
                                 format!(
                                     "<div class=\"parade-name\">{}{gilded} <span class=\"parade-stats\">{}</span></div><div>{}</div>{note}",
                                     toy_label(offer.toy()),
@@ -1240,7 +1305,16 @@ impl AppState {
                             None => String::new(),
                         },
                         (Phase::Equip, Some(Pick::Shelf(g))) => match run.gifts[g] {
-                            Some(t) => format!("<div class=\"parade-name\">{}</div><div>{}</div>", t.name(), t.blurb()),
+                            Some(t) => format!(
+                                "<div class=\"parade-name\">{}</div><div>{}</div>{}",
+                                t.name(),
+                                t.blurb(),
+                                if run.line.iter().flatten().any(|m| m.trinket.is_some()) {
+                                    "<div class=\"parade-note is-warn\">A toy carries ONE trinket — a new one replaces the old</div>"
+                                } else {
+                                    ""
+                                }
+                            ),
                             None => String::new(),
                         },
                         (_, Some(Pick::Slot(i))) => run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default(),
@@ -1363,7 +1437,10 @@ impl AppState {
                 let x = toy_x(i as f32);
                 let feet = Vec3::new(x, -0.05, 0.75);
                 if run.planning() {
+                    // The figure, the ring it stands on and its tag all answer.
                     spot(&mut hotspots, Vec3::new(x, 0.65, 0.0), slot_r, Target::Slot(i));
+                    spot(&mut hotspots, Vec3::new(x, 0.0, 0.35), slot_r, Target::Slot(i));
+                    spot(&mut hotspots, feet, slot_r * 0.8, Target::Slot(i));
                 }
                 let action = if run.picked.is_some() { run.slot_action(i) } else { SlotAction::None };
                 let word = match action {
@@ -1373,20 +1450,35 @@ impl AppState {
                     SlotAction::Merge => "MERGE",
                     SlotAction::Replace => "SWAP OUT",
                     SlotAction::Swap => "MOVE HERE",
+                    SlotAction::Give if run.line[i].is_some_and(|m| m.trinket.is_some()) => "REPLACE",
                     SlotAction::Give => "GIVE",
                     SlotAction::Deselect | SlotAction::Select | SlotAction::None => "",
                 };
                 match run.line[i] {
                     Some(m) => {
                         let class = if run.picked == Some(Pick::Slot(i)) { "is-toy is-selected" } else { "is-toy" };
-                        let sub = match (word, m.trinket) {
-                            ("", Some(t)) => t.short(),
-                            (w, _) => w,
+                        // What a merge would make of this toy, spelled out before the tap.
+                        let merged = match (action, run.picked) {
+                            (SlotAction::Merge, Some(Pick::Shelf(s))) => run.shelf[s].map(|offer| {
+                                let grown = Member { toy: Toy { copies: (m.toy.copies + offer.copies).min(MAX_COPIES), ..m.toy }, ..m };
+                                format!("MERGE → {} {}", stars(grown.toy.star()), stats(grown.atk(), grown.hp()))
+                            }),
+                            (SlotAction::Give, _) => m.trinket.map(|t| format!("LOSES {}", t.short().to_uppercase())),
+                            (SlotAction::Replace, _) => Some(match m.trinket {
+                                Some(t) => format!("THROWN OUT (+{})", t.short()),
+                                None => "THROWN OUT".to_string(),
+                            }),
+                            _ => None,
+                        };
+                        let sub = match (&merged, word, m.trinket) {
+                            (Some(text), ..) => text.as_str(),
+                            (None, "", Some(t)) => t.short(),
+                            (None, w, _) => w,
                         };
                         tag(&mut html, feet, &stats(m.atk(), m.hp()), sub, class);
                     }
                     None if !word.is_empty() => tag(&mut html, feet, word, "", "is-spot"),
-                    None if run.planning() && i == 0 => tag(&mut html, feet, "front", "", "is-hint"),
+                    None if run.planning() && run.toy_count() == 0 && i == 0 => tag(&mut html, feet, "front", "", "is-hint"),
                     None => {}
                 }
             }
@@ -1394,9 +1486,11 @@ impl AppState {
             for (i, m) in run.enemy.iter().enumerate() {
                 let x = mouse_x(i as f32) + AT_EASE * self.ease;
                 let class = if self.inspect == Some(i) { "is-mouse is-selected" } else { "is-mouse" };
-                tag(&mut html, Vec3::new(x, -0.05, 0.75), &stats(m.atk(), m.max_hp()), "", class);
+                let name = if vw >= 900.0 { m.kind.name().trim_start_matches("The ") } else { "" };
+                tag(&mut html, Vec3::new(x, -0.05, 0.75), &stats(m.atk(), m.max_hp()), name, class);
                 if run.planning() {
                     spot(&mut hotspots, Vec3::new(x, 0.5, 0.0), mouse_r, Target::Mouse(i));
+                    spot(&mut hotspots, Vec3::new(x, -0.05, 0.75), mouse_r * 0.8, Target::Mouse(i));
                 }
             }
             let shelf_r = reach(Vec3::new(shelf_x(0), SHELF_Y, SHELF_Z), Vec3::new(shelf_x(1), SHELF_Y, SHELF_Z));
@@ -1405,10 +1499,11 @@ impl AppState {
                 for slot in 0..SHELF {
                     let Some(offer) = run.shelf[slot] else { continue };
                     let class = if run.picked == Some(Pick::Shelf(slot)) { "is-offer is-selected" } else { "is-offer" };
-                    let extra = if offer.copies > 1 { " ×2" } else { "" };
                     let toy = offer.toy();
-                    tag(&mut html, label_at(shelf_x(slot)), &format!("{}{extra}", stats(toy.atk(), toy.max_hp())), "", class);
+                    let name = if offer.copies > 1 { format!("{} ★★", short_name(offer.kind)) } else { short_name(offer.kind).to_string() };
+                    tag(&mut html, label_at(shelf_x(slot)), &stats(toy.atk(), toy.max_hp()), &name, class);
                     spot(&mut hotspots, Vec3::new(shelf_x(slot), SHELF_Y + 0.6, SHELF_Z), shelf_r, Target::Shelf(slot));
+                    spot(&mut hotspots, label_at(shelf_x(slot)), shelf_r * 0.8, Target::Shelf(slot));
                 }
             } else if run.phase == Phase::Equip {
                 for slot in 0..GIFTS {
@@ -1416,6 +1511,7 @@ impl AppState {
                     let class = if run.picked == Some(Pick::Shelf(slot)) { "is-offer is-selected" } else { "is-offer" };
                     tag(&mut html, label_at(gift_x(slot)), trinket.name(), "", class);
                     spot(&mut hotspots, Vec3::new(gift_x(slot), SHELF_Y + 0.4, SHELF_Z), shelf_r, Target::Shelf(slot));
+                    spot(&mut hotspots, label_at(gift_x(slot)), shelf_r * 0.8, Target::Shelf(slot));
                 }
             }
         } else if let (Phase::Battle | Phase::Aftermath { .. }, Some(battle)) = (run.phase, &run.battle) {
@@ -1437,7 +1533,7 @@ impl AppState {
 
         for p in &self.popups {
             let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 0.8);
+            let world = p.pos + Vec3::Y * (age * 0.8).min(0.45);
             let Some((x, y)) = project(world) else { continue };
             let py = y.clamp(70.0, (vh - 90.0).max(70.0));
             let opacity = (p.ttl / 0.3).clamp(0.0, 1.0);
@@ -1649,8 +1745,8 @@ impl AppState {
             }
             // Bubble Wrap still unpopped: a shimmer around the holder.
             if unit.bubble {
-                let r = unit_height(v.kind) * 0.62 * scale;
-                let model = Mat4::from_translation(pose.pos + Vec3::Y * r) * Mat4::from_scale(Vec3::splat(r));
+                let h = unit_height(v.kind) * scale;
+                let model = Mat4::from_translation(pose.pos + Vec3::Y * (h * 0.5)) * Mat4::from_scale(Vec3::new(h * 0.36, h * 0.56, h * 0.36));
                 self.renderer.draw_translucent(&self.meshes.ball, model, Trinket::Bubble.color(), 1.0, 0.22 + 0.06 * (t * 5.0).sin());
             }
         }
@@ -1941,9 +2037,9 @@ impl AppState {
                     let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(size, 1.0, size));
                     r.draw_translucent(&m.ring, model, tint, 1.0, alpha);
                     // An arrow bobbing over every spot the picked-up thing can go.
-                    let wants_arrow = live && !matches!(action, SlotAction::Deselect | SlotAction::None | SlotAction::Select);
+                    let wants_arrow = live && run.line[i].is_none() && !matches!(action, SlotAction::Deselect | SlotAction::None | SlotAction::Select);
                     if wants_arrow {
-                        let top = run.line[i].map(|mb| scene::toy_height(mb.toy.kind) + 0.95).unwrap_or(0.55);
+                        let top = 0.55;
                         let model = Mat4::from_translation(Vec3::new(at.x, top + 0.12 * pulse, 0.0))
                             * Mat4::from_rotation_y(t * 3.0)
                             * Mat4::from_scale(Vec3::splat(0.7));

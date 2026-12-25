@@ -109,7 +109,7 @@ impl ToyKind {
             ToyKind::Teddy => (1, 1, 6, 2),
             ToyKind::Jack => (2, 1, 2, 1),
             ToyKind::Drummer => (1, 1, 3, 1),
-            ToyKind::Ballerina => (2, 1, 3, 1),
+            ToyKind::Ballerina => (2, 1, 4, 1),
             ToyKind::Angel => (1, 1, 3, 1),
             ToyKind::Doll => (2, 1, 4, 1),
             ToyKind::Robot => (2, 1, 5, 1),
@@ -172,19 +172,19 @@ impl Toy {
     pub fn blurb(self) -> String {
         let p = self.power();
         match self.kind {
-            ToyKind::Soldier => format!("When the toy AHEAD of him attacks, he shoots the weakest mouse for {p}"),
-            ToyKind::Nutcracker => format!("Ignores thimble armor. When he knocks a mouse out he gains +{p}/+{p}"),
+            ToyKind::Soldier => format!("When the toy AHEAD of him attacks or does its trick, he shoots the weakest mouse for {p}"),
+            ToyKind::Nutcracker => format!("Ignores armor. Whenever ANY mouse faints while he is at the FRONT: +{p}/+{p}"),
             ToyKind::Cannon => format!("Start of battle: lobs {p} at the mouse at the BACK"),
-            ToyKind::Teddy => format!("When hurt, hugs the toy BEHIND him: +{p}/+{p}"),
+            ToyKind::Teddy => format!("Each time he is hurt and still standing, he hugs the toy BEHIND him: +{p}/+{p}"),
             ToyKind::Jack => format!("When he faints: BOING! {p} to every mouse"),
             ToyKind::Drummer => format!("Start of battle: the two toys AHEAD of him get +{p}/+{p}"),
-            ToyKind::Ballerina => format!("After she attacks she twirls to the BACK of the line and gains +{p} attack"),
-            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{p}"),
+            ToyKind::Ballerina => format!("After attacking she twirls to the BACK. She and the toy stepping up get +{p} attack"),
+            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{p} (one Angel at a time)"),
             ToyKind::Doll => {
                 let times = ["once", "twice", "three times"][p as usize - 1];
                 format!("When she faints a half-size doll pops out — {times}")
             }
-            ToyKind::Robot => format!("When hurt, winds himself up: +{} attack", 2 * p),
+            ToyKind::Robot => format!("Hurt and still standing, or boosted by a friend, he winds up: +{} attack", 2 * p),
             ToyKind::Horse => format!("When a friend pops out mid-battle, it gets +{}/+{p}", 2 * p),
             ToyKind::Gingerbread => "Fresh from the oven and spoiling for a fight".to_string(),
         }
@@ -207,8 +207,8 @@ pub enum Trinket {
 /// Thimble armor: this much comes off every hit (but a hit always does at least 1).
 pub const THIMBLE_ARMOR: i32 = 2;
 pub const SWORD_ATTACK: i32 = 3;
-pub const CRACKER_BONUS: i32 = 6;
-pub const COCOA_MEND: i32 = 2;
+pub const CRACKER_BONUS: i32 = 8;
+pub const COCOA_MEND: i32 = 3;
 
 impl Trinket {
     pub const ALL: [Trinket; 8] = [
@@ -257,12 +257,12 @@ impl Trinket {
         match self {
             Trinket::Sword => "+3 attack",
             Trinket::Thimble => "Takes 2 less from every hit (never less than 1)",
-            Trinket::Cracker => "POP! The holder's first attack of each battle hits for +6",
-            Trinket::Bubble => "The first hit of each battle does nothing at all",
+            Trinket::Cracker => "POP! The holder's first attack of each battle hits for +8",
+            Trinket::Bubble => "The first hit ON the holder each battle does nothing at all",
             Trinket::Cookie => "When the holder faints, a 3/3 Gingerbread Man hops into the gap",
             Trinket::Tinsel => "Attacks also lash the mouse behind the target for half",
-            Trinket::Cocoa => "After every clash the holder survives, mends 2 health",
-            Trinket::Key => "The holder's own trick goes off TWICE",
+            Trinket::Cocoa => "After every clash the holder mends up to 3 health, wherever it stands",
+            Trinket::Key => "The holder's own trick goes off TWICE (a Nesting Doll holds twice the dolls)",
         }
     }
 
@@ -358,12 +358,12 @@ impl MouseKind {
     pub fn blurb(self) -> &'static str {
         match self {
             MouseKind::Mouse => "No tricks: bites whoever is at the front",
-            MouseKind::Pip => "Tiny, but each one soaks up a whole attack",
+            MouseKind::Pip => "Tiny, but somebody still has to spend a whole swing on it",
             MouseKind::Shield => "Thimble armor: takes 2 less from every hit (never less than 1)",
             MouseKind::Slinger => "When the mouse AHEAD of it attacks, pelts your BACK toy",
             MouseKind::Brute => "Every time it is hurt and survives it gets angrier: +1 attack",
             MouseKind::Bomber => "When it faints: BANG! Hurts your first two toys",
-            MouseKind::King => "Sweeps your first TWO toys. When a mouse faints he whistles up a Pip-squeak",
+            MouseKind::King => "Sweeps your first TWO toys. When a mouse faints he whistles up a Pip-squeak (a few)",
         }
     }
 

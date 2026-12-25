@@ -821,20 +821,6 @@ pub fn build_disc() -> MeshData {
     mb.build()
 }
 
-pub fn build_unit_box() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::ZERO, Vec3::ONE, WHITE);
-    mb.build()
-}
-
-/// A "+" lying flat: squeeze a toy in here.
-pub fn build_plus() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::ZERO, Vec3::new(0.56, 0.03, 0.16), WHITE);
-    mb.add_box(Vec3::ZERO, Vec3::new(0.16, 0.03, 0.56), WHITE);
-    mb.build()
-}
-
 /// An arrow pointing down (-Y), tip at the origin.
 pub fn build_arrow() -> MeshData {
     let mut mb = MeshBuilder::new();
