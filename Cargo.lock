@@ -117,6 +117,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gift-chute"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "engine",
+ "glam",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "glam"
 version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

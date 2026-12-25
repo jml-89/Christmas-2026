@@ -1,0 +1,8 @@
+slug = "gift-chute"
+crate = "gift-chute"
+title = "Gift Chute"
+tagline = "Snap ramps, shelves, boosters and springs onto the workshop pegboard, hit GO, and watch the gift roll, fly and bounce its way into Santa's sack. Ring every bell with as few pieces as you can."
+badge = "WebGL2 • Build-and-Run Puzzle • 8 Levels"
+accent = "#3ddc84"
+controls_hint = "Tap a piece, tap a square • Tap a placed piece to lift it • GO or Space: Run • C Clear • N Next Level"
+order = 10
