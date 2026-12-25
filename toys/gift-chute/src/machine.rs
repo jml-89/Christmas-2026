@@ -606,7 +606,7 @@ impl Machine {
             .world
             .bodies
             .iter()
-            .any(|b| b.alive && b.is_dynamic() && (b.vel.length() > 0.06 || b.omega.abs() > 0.15));
+            .any(|b| b.alive && b.is_dynamic() && (b.vel.length() > 0.2 || b.omega.abs() > 0.6));
         self.still_for = if moving { 0.0 } else { self.still_for + dt };
         if self.won_for > 0.3 {
             self.outcome = Some(Outcome::Won);

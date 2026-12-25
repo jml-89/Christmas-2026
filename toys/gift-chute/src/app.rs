@@ -150,6 +150,7 @@ struct AppState {
     fails: u32,
     peek: bool,
     demo: bool,
+    narrow: bool,
 
     view: View,
     cam_pos: Vec3,
@@ -275,6 +276,7 @@ impl AppState {
             fails: 0,
             peek: false,
             demo,
+            narrow: false,
             view: View { view_proj: Mat4::IDENTITY, inv: Mat4::IDENTITY, css_w: 1.0, css_h: 1.0 },
             cam_pos: Vec3::ZERO,
             time: 0.0,
@@ -345,7 +347,12 @@ impl AppState {
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
         if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
+            btn.set_text_content(Some(match (self.narrow, muted) {
+                (true, true) => "\u{266a}\u{2715}",
+                (true, false) => "\u{266a}",
+                (false, true) => "SFX: OFF",
+                (false, false) => "SFX: ON",
+            }));
         }
     }
 
@@ -860,7 +867,9 @@ impl AppState {
             if outcome != Outcome::Broken {
                 self.audio.play_elf_panic(0.4);
                 let s = self.level.sack;
-                self.push_popup(Vec3::new(s.0, s.1 + 1.4, DEPTH), "Still empty!".to_string(), "score-pop tone-big", 1.8);
+                let (got, all) = (run.in_sack.iter().filter(|b| **b).count(), run.in_sack.len());
+                let word = if got == 0 { "Still empty!".to_string() } else { format!("{got} of {all}!") };
+                self.push_popup(Vec3::new(s.0, s.1 + 1.4, DEPTH), word, "score-pop tone-big", 1.8);
             }
             self.phase = Phase::Done { outcome };
         }
@@ -1012,9 +1021,11 @@ impl AppState {
             }
             Phase::Running => "Tap anywhere to stop and rebuild".to_string(),
             Phase::Done { outcome } => {
+                let got = self.run.as_ref().map_or(0, |r| r.in_sack.iter().filter(|b| **b).count());
                 let what = match outcome {
-                    Outcome::Broken => "The bauble smashed!",
+                    Outcome::Broken => "The bauble hit something hard too fast and smashed!",
                     Outcome::TimedOut => "Still going, but no delivery.",
+                    _ if got > 0 => "Everything has stopped with a gift still out.",
                     _ => "Everything has stopped, and the sack is still empty.",
                 };
                 if stuck {
@@ -1292,7 +1303,7 @@ impl AppState {
             if self.peek {
                 for part in self.level.solution {
                     let m = pose(part.pos, part.angle());
-                    let pulse = 0.45 + 0.15 * (t * 4.0).sin();
+                    let pulse = 0.28 + 0.12 * (t * 4.0).sin();
                     r.draw_translucent(&self.meshes.parts[part.kind.index()][part.flip as usize], m, [0.6, 1.0, 0.8], 0.6, pulse);
                     if part.kind == Kind::Seesaw {
                         let tilt = if part.flip { machine::SEESAW_TILT } else { -machine::SEESAW_TILT };
@@ -1437,6 +1448,9 @@ pub fn run() -> Result<(), String> {
     bind_pointer("pointermove", |s, ev, _| s.on_pointer_move(ev))?;
     bind_pointer("pointerup", |s, ev, _| s.on_pointer_up(ev))?;
     bind_pointer("pointercancel", |s, ev, _| s.on_pointer_cancel(ev))?;
+    // If the browser takes the pointer away mid-drag, treat it as a cancel rather than
+    // leaving a part stuck to a finger that is no longer there.
+    bind_pointer("lostpointercapture", |s, ev, _| s.on_pointer_cancel(ev))?;
 
     {
         let st = Rc::clone(&state);
@@ -1502,6 +1516,16 @@ pub fn run() -> Result<(), String> {
                 let _ = next.insert_adjacent_element(if before { "beforebegin" } else { "afterend" }, &el);
             }
         }
+    }
+    let narrow = window.inner_width().ok().and_then(|w| w.as_f64()).is_some_and(|w| w < 560.0);
+    if narrow {
+        if let Ok(Some(back)) = document.query_selector(".toy-topbar-left a.pill-btn") {
+            back.set_text_content(Some("\u{2190}"));
+        }
+        if let Some(mute) = document.get_element_by_id("btn-mute") {
+            mute.set_text_content(Some("\u{266a}"));
+        }
+        state.borrow_mut().narrow = true;
     }
     bind_button("btn-prev", AppState::prev_level)?;
     bind_button("btn-hint", AppState::toggle_peek)?;
