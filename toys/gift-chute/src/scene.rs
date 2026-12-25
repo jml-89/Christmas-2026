@@ -22,6 +22,7 @@ const GOLD: [f32; 3] = [1.0, 0.80, 0.24];
 const WOOD: [f32; 3] = [0.62, 0.42, 0.24];
 const WOOD_DARK: [f32; 3] = [0.36, 0.23, 0.13];
 const RUBBER: [f32; 3] = [0.17, 0.19, 0.24];
+const BELT: [f32; 3] = [0.38, 0.43, 0.54];
 const STEEL: [f32; 3] = [0.62, 0.70, 0.80];
 const GREEN: [f32; 3] = [0.13, 0.55, 0.30];
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
@@ -123,9 +124,9 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
             }
         }
         Kind::Conveyor => {
-            mb.add_box(at(0.0, 0.0, z), Vec3::new(1.72, 0.28, DEPTH), RUBBER);
+            mb.add_box(at(0.0, 0.0, z), Vec3::new(1.72, 0.28, DEPTH), BELT);
             for x in [-0.86, 0.86] {
-                puck(&mut mb, x, 0.0, 0.0, DEPTH, 0.14, 10, RUBBER);
+                puck(&mut mb, x, 0.0, 0.0, DEPTH, 0.14, 10, BELT);
                 puck(&mut mb, x, 0.0, DEPTH, DEPTH + 0.03, 0.08, 8, STEEL);
             }
             // Chevrons on the face show which way the top of the belt runs.

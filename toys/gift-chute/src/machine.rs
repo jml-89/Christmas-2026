@@ -501,6 +501,10 @@ impl Machine {
                 if along <= 0.0 || along >= FAN_REACH || across.abs() >= FAN_HALF_WIDTH + other.reach {
                     continue;
                 }
+                // Walls and other fixtures shelter whatever is behind them.
+                if self.world.fixed_between(mouth, self.world.bodies[other.body].pos, fan.body) {
+                    continue;
+                }
                 let push = FAN_PUSH * other.sail * (1.0 - along / FAN_REACH);
                 let body = &mut self.world.bodies[other.body];
                 if body.alive {
@@ -741,6 +745,10 @@ mod tests {
         let mut behind = Machine::new(&l, &[shelf, Part::new(Kind::Fan, 3.25, 3.5)]);
         run(&mut behind, 1.0);
         assert!((cargo(&behind).pos.x - 2.0).abs() < 0.05);
+        // A fan under the shelf is blocked by it.
+        let mut below = Machine::new(&l, &[shelf, Part::new(Kind::Fan, 2.0, 1.5).rot(6)]);
+        run(&mut below, 1.0);
+        assert!((cargo(&below).pos - Vec2::new(2.0, 3.33)).length() < 0.05, "moved to {:?}", cargo(&below).pos);
     }
 
     #[test]

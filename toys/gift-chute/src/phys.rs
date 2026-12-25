@@ -556,6 +556,44 @@ impl World {
         deepest
     }
 
+    /// Does anything fixed (other than body `skip`) lie across the straight line from `from`
+    /// to `to`?
+    pub fn fixed_between(&self, from: Vec2, to: Vec2, skip: usize) -> bool {
+        let d = to - from;
+        for (i, body) in self.bodies.iter().enumerate() {
+            if i == skip || !body.alive || body.is_dynamic() {
+                continue;
+            }
+            for shape in &body.shapes {
+                match &shape.geom {
+                    Geom::Circle { center, radius } => {
+                        let c = body.world_point(*center);
+                        let t = ((c - from).dot(d) / d.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                        if (from + d * t - c).length() < *radius {
+                            return true;
+                        }
+                    }
+                    Geom::Poly { verts, .. } => {
+                        for k in 0..verts.len() {
+                            let a = body.world_point(verts[k]);
+                            let e = body.world_point(verts[(k + 1) % verts.len()]) - a;
+                            let denom = cross(d, e);
+                            if denom.abs() < 1e-9 {
+                                continue;
+                            }
+                            let t = cross(a - from, e) / denom;
+                            let u = cross(a - from, d) / denom;
+                            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn find_manifolds(&mut self) {
         let old = std::mem::take(&mut self.manifolds);
         let shapes: Vec<Vec<WorldShape>> = self
