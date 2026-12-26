@@ -14,8 +14,8 @@ use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
 use crate::sim::{
     Action, Entry, GRAVITY, JumpReport, LANDMARKS, MAX_TRICK_SPINS, MEDAL_SCORES, Medal, MotionState, Phase,
-    RAIL_EARLY_LAUNCH_U, RAIL_GRACE, RAIL_LIP_U, RAIL_POP_GRACE, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE,
-    SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent, SurfSim, TapOutcome, medal_for,
+    RAIL_CATCH_END_MARGIN, RAIL_GRACE, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, STICK_EARLY_TOL,
+    SurfEvent, SurfSim, TapOutcome, medal_for,
 };
 
 const BEST_KEY: &str = "yeti-surflympics-best";
@@ -30,11 +30,13 @@ const HUD_HTML: &str = r#"
   <div id="surf-combo" class="surf-combo"><small>Bank</small><b>×1.0</b></div>
 </div>
 <div class="surf-track"><i id="surf-alt-fill"></i><span id="surf-alt-label">Cloud deck</span></div>
+<div id="surf-cue" class="surf-cue" role="status"></div>
 "#;
 
+/// The thumb pad carries no text: a thumb rests on it all heat, so what to do next is spelled
+/// out in the `surf-cue` banner at the top of the screen and the pad only glows.
 const BARS_HTML: &str = r#"
-<button id="surf-bar-trick" class="surf-bar surf-bar-left" type="button"></button>
-<button id="surf-bar-affix" class="surf-bar surf-bar-right" type="button"></button>
+<button id="surf-pad" class="surf-bar" type="button" aria-label="Tap"></button>
 "#;
 
 /// Tier colors for the 5 Star Rail altitude bands.
@@ -126,7 +128,8 @@ struct HudRefs {
     alt_fill: Option<HtmlElement>,
     alt_label: Option<HtmlElement>,
     jump: Option<HtmlElement>,
-    bar: [Option<HtmlElement>; 2],
+    cue: Option<HtmlElement>,
+    pad: Option<HtmlElement>,
 }
 
 struct AppState {
@@ -182,7 +185,7 @@ struct AppState {
     judge_timer: f32,
     bank_flash: f32,
     wipe_flash: f32,
-    bar_flash: [f32; 2],
+    pad_flash: f32,
     trail_timer: f32,
     sparks: Vec<Spark>,
     motes: Vec<Mote>,
@@ -202,8 +205,9 @@ struct AppState {
     last_alt_pct_half: i32,
     last_alt_label: String,
     last_jump: String,
-    last_bars: [String; 2],
-    last_bar_class: [String; 2],
+    last_cue: String,
+    last_cue_class: String,
+    last_pad_class: String,
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -296,7 +300,8 @@ impl AppState {
             alt_fill: get_el("surf-alt-fill"),
             alt_label: get_el("surf-alt-label"),
             jump: get_el("surf-jump"),
-            bar: [get_el("surf-bar-trick"), get_el("surf-bar-affix")],
+            cue: get_el("surf-cue"),
+            pad: get_el("surf-pad"),
         };
         if let Some(results) = &hud.results {
             let _ = results.set_attribute("aria-label", "Heat results");
@@ -378,7 +383,7 @@ impl AppState {
             judge_timer: 0.0,
             bank_flash: 0.0,
             wipe_flash: 0.0,
-            bar_flash: [0.0; 2],
+            pad_flash: 0.0,
             trail_timer: 0.0,
             sparks: Vec::with_capacity(420),
             motes,
@@ -396,8 +401,9 @@ impl AppState {
             last_alt_pct_half: -1,
             last_alt_label: String::new(),
             last_jump: "\u{0}".to_string(),
-            last_bars: [String::new(), String::new()],
-            last_bar_class: [String::new(), String::new()],
+            last_cue: String::new(),
+            last_cue_class: String::new(),
+            last_pad_class: String::new(),
         })
     }
 
@@ -417,7 +423,7 @@ impl AppState {
         self.judge_timer = 0.0;
         self.bank_flash = 0.0;
         self.wipe_flash = 0.0;
-        self.bar_flash = [0.0; 2];
+        self.pad_flash = 0.0;
         self.trail_timer = 0.0;
         self.last_score = u32::MAX;
         self.last_time = u32::MAX;
@@ -451,32 +457,25 @@ impl AppState {
         }
     }
 
-    fn tap(&mut self, action: Action, now_ms: f64) {
+    /// The one and only button: start a heat, or lock on / launch / skim / pop.
+    fn tap(&mut self, now_ms: f64) {
         self.audio.unlock();
-        let slot = match action {
-            Action::Trick => 0,
-            Action::Affix => 1,
-        };
         match self.sim.phase {
             Phase::Ready | Phase::Done => {
-                self.bar_flash[slot] = 0.16;
+                self.pad_flash = 0.16;
                 self.start_or_restart(now_ms);
             }
-            Phase::Heat | Phase::Final => match self.sim.tap(action) {
+            Phase::Heat | Phase::Final => match self.sim.tap(Action::Affix) {
                 TapOutcome::Accepted => {
-                    self.bar_flash[slot] = 0.16;
-                    let pitch = match action {
-                        Action::Trick => 620.0,
-                        Action::Affix => 520.0,
-                    };
-                    self.audio.play_note(1, pitch, pitch * 1.18, 0.0, 0.045, 0.04);
+                    self.pad_flash = 0.16;
+                    self.audio.play_note(1, 520.0, 520.0 * 1.18, 0.0, 0.045, 0.04);
                 }
                 TapOutcome::Blocked => {
-                    self.bar_flash[slot] = 0.12;
+                    self.pad_flash = 0.12;
                     self.audio.play_note(0, 185.0, 120.0, 0.0, 0.06, 0.055);
                 }
                 TapOutcome::Ignored => {
-                    // Silent on underwater-Right no-op or ignored grace taps.
+                    // Silent on underwater no-op or ignored grace taps.
                 }
             },
         }
@@ -487,18 +486,11 @@ impl AppState {
             return;
         }
         match ev.key().as_str() {
-            " " | "Enter" => {
+            " " | "Enter" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => {
                 ev.prevent_default();
-                self.start_or_restart(now_ms);
+                self.tap(now_ms);
             }
-            "a" | "A" | "ArrowLeft" | "w" | "W" | "ArrowUp" | "z" | "Z" => {
-                ev.prevent_default();
-                self.tap(Action::Trick, now_ms);
-            }
-            "d" | "D" | "ArrowRight" | "s" | "S" | "ArrowDown" | "x" | "X" => {
-                ev.prevent_default();
-                self.tap(Action::Affix, now_ms);
-            }
+            "a" | "A" | "d" | "D" | "w" | "W" | "s" | "S" | "z" | "Z" | "x" | "X" => self.tap(now_ms),
             "r" | "R" => self.restart(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
@@ -601,7 +593,7 @@ impl AppState {
                     save_u32(&self.window, RUNS_KEY, self.heats);
                     self.push_popup(
                         Vec2::new(2.0, 3.5),
-                        "PADDLE OUT!<small>Left: Spin &amp; Stick • Right: Star Rails &amp; Skim</small>".to_string(),
+                        "PADDLE OUT!<small>Tap to ride Star Rails, loops &amp; waves</small>".to_string(),
                         "score-pop tone-big",
                         PopupKind::Milestone,
                         1.8,
@@ -795,6 +787,7 @@ impl AppState {
                 SurfEvent::RailSnap {
                     pos,
                     tier,
+                    kind,
                     tight,
                     points,
                 } => {
@@ -814,10 +807,11 @@ impl AppState {
                         5.0,
                         Fx::Drop,
                     );
-                    let title = if tight { "STAR LOCK!" } else { "STAR RAIL!" };
+                    let name = kind.name();
+                    let lock = if tight { "STAR LOCK • " } else { "" };
                     self.push_popup(
                         pos + Vec2::Y * 2.6,
-                        format!("{title}<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
+                        format!("{name}!<small>{lock}+{points} • ×{:.1}</small>", self.sim.combo_mult),
                         "score-pop tone-big",
                         PopupKind::Rail,
                         1.0,
@@ -901,6 +895,29 @@ impl AppState {
                         "score-pop",
                         PopupKind::Rail,
                         0.6,
+                    );
+                }
+                SurfEvent::RailLoop { pos, count, points } => {
+                    self.audio.play_chimney_chime(count + 3, true);
+                    self.audio.play_note(1, 700.0, 1400.0, 0.0, 0.22, 0.10);
+                    self.flash = 1.0;
+                    self.cheer = self.cheer.max(1.2);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        26,
+                        &CONFETTI,
+                        9.0,
+                        Vec3::new(0.0, 3.0, 0.0),
+                        6.0,
+                        Fx::Drop,
+                    );
+                    let title = if count >= 2 { "DOUBLE LOOP!" } else { "LOOP-DE-LOOP!" };
+                    self.push_popup(
+                        pos + Vec2::Y * 3.0,
+                        format!("{title}<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
+                        "score-pop tone-big",
+                        PopupKind::Rail,
+                        1.1,
                     );
                 }
                 SurfEvent::RailClank { pos } => {
@@ -1116,14 +1133,9 @@ impl AppState {
         self.splash_fx(r.pos, (r.speed_after - r.speed_change).max(10.0), carry);
         self.judge_timer = 2.4;
         let stats = format!(
-            "{} flip{}{} • {:.0} m",
-            r.flips,
-            if r.flips == 1 { "" } else { "s" },
-            if r.rails > 0 {
-                format!(" • {} rail{}", r.rails, if r.rails == 1 { "" } else { "s" })
-            } else {
-                String::new()
-            },
+            "{} rail{} • {:.0} m",
+            r.rails,
+            if r.rails == 1 { "" } else { "s" },
             r.apex
         );
         match r.entry {
@@ -1217,14 +1229,14 @@ impl AppState {
                 None => String::new(),
             }
         };
-        let tip = if sim.total_tricks == 0 {
-            "<div class=\"result-tip\">Tip: tap Left in the air to start a spin, then tap Left again on the gold ring to stick it!</div>"
-        } else if sim.total_rails == 0 {
-            "<div class=\"result-tip\">Tip: tap Right as you approach a glowing Star Rail to lock on and multiply your bank!</div>"
+        let tip = if sim.total_rails == 0 {
+            "<div class=\"result-tip\">Tip: tap as you fly into a glowing Star Rail to lock on and multiply your bank!</div>"
+        } else if sim.super_lips == 0 {
+            "<div class=\"result-tip\">Tip: stay on the rail until it turns gold, then tap for a Super Lip Launch!</div>"
+        } else if sim.total_loops == 0 {
+            "<div class=\"result-tip\">Tip: hunt for rails with a loop in them and ride all the way round!</div>"
         } else if sim.total_skims == 0 {
-            "<div class=\"result-tip\">Tip: tap Right right above the waves to Water Skim, then pop in the gold Crest zone!</div>"
-        } else if sim.flops * 3 > sim.jumps.max(1) {
-            "<div class=\"result-tip\">Tip: stick your spins on gold before splashing down, and dive cleanly to bank big combos!</div>"
+            "<div class=\"result-tip\">Tip: tap just above the waves to Water Skim, then tap again on the gold crest!</div>"
         } else {
             ""
         };
@@ -1232,37 +1244,19 @@ impl AppState {
         el.set_inner_html(&format!(
             "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
              <div class=\"result-score\">{}</div>{best_line}{next}\
-             <div>highest {:.0} m • {} tricks • {} rails • {} skims</div>\
+             <div>highest {:.0} m • {} rails • {} loops • {} skims</div>\
              <div>best bank {} • {landmarks}/{} sky landmarks • {}/{} clean dives</div>\
              {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
             fmt_n(sim.score),
             sim.max_apex,
-            sim.total_tricks,
             sim.total_rails,
+            sim.total_loops,
             sim.total_skims,
             fmt_n(sim.best_bank),
             LANDMARKS.len(),
             sim.clean_entries,
             sim.jumps,
         ));
-    }
-
-    fn coach(&self) -> &'static str {
-        let sim = &self.sim;
-        if self.demo || !sim.running() || self.heats > 2 || sim.jumps >= 4 {
-            return "";
-        }
-        match sim.motion {
-            MotionState::Air if sim.trick_stick_zone().is_some() => "Gold ring! Tap LEFT to STICK IT!",
-            MotionState::Air if sim.can_snap_rail_now().is_some() => "Tap RIGHT to lock onto the Star Rail!",
-            MotionState::Air if sim.can_snap_skim_now() => "Tap RIGHT to Water Skim — or dive clean to bank!",
-            MotionState::Rail { .. } if sim.in_rail_lip_zone() => "Gold lip! Tap RIGHT for Super Lip Launch!",
-            MotionState::Skim if sim.in_skim_crest_zone() => "Gold crest! Tap RIGHT for max boost — or LEFT to spin!",
-            MotionState::Air if sim.total_tricks == 0 && !sim.flipping && sim.air_time > 0.2 => {
-                "Tap LEFT to spin, then tap LEFT on gold to stick!"
-            }
-            _ => "",
-        }
     }
 
     fn frame(&mut self, now_ms: f64) {
@@ -1345,9 +1339,7 @@ impl AppState {
         self.bank_flash = (self.bank_flash - raw_dt).max(0.0);
         self.wipe_flash = (self.wipe_flash - raw_dt).max(0.0);
         self.cam_shake = (self.cam_shake - raw_dt * 0.9).max(0.0);
-        for f in &mut self.bar_flash {
-            *f = (*f - raw_dt).max(0.0);
-        }
+        self.pad_flash = (self.pad_flash - raw_dt).max(0.0);
 
         // State-specific trail particle FX.
         self.trail_timer -= raw_dt;
@@ -1430,92 +1422,26 @@ impl AppState {
         }
     }
 
-    fn bar_state(&self) -> [(String, &'static str); 2] {
+    /// What the single button does right now: the cue banner's text and mood.
+    fn cue_state(&self) -> (String, &'static str) {
         let sim = &self.sim;
         match sim.phase {
             Phase::Ready => {
-                return [
-                    ("TRICK<small>tap to paddle out</small>".to_string(), "is-ready"),
-                    ("RAIL / SKIM<small>tap to paddle out</small>".to_string(), "is-ready"),
-                ];
+                return (
+                    "TAP TO PADDLE OUT<small>one button does it all</small>".to_string(),
+                    "is-ready",
+                );
             }
-            Phase::Done => {
-                return [
-                    ("TRICK<small>tap to surf again</small>".to_string(), "is-ready"),
-                    ("RAIL / SKIM<small>tap to surf again</small>".to_string(), "is-ready"),
-                ];
-            }
+            Phase::Done => return ("TAP TO SURF AGAIN".to_string(), "is-ready"),
             _ => {}
         }
 
-        let left = match sim.motion {
-            MotionState::Water => {
-                if sim.trick_lockout > 0.0 {
-                    ("LOCKED<small>wait for surface</small>".to_string(), "is-locked")
-                } else if sim.in_breach_window() {
-                    if sim.breach_flip_queued {
-                        ("BREACH!<small>spin armed</small>".to_string(), "is-gold")
-                    } else {
-                        ("BREACH SPIN!<small>tap on exit</small>".to_string(), "is-cyan")
-                    }
-                } else {
-                    ("TRICK<small>wait for breach…</small>".to_string(), "is-dim")
-                }
-            }
-            MotionState::Air => {
-                if sim.flipping {
-                    let danger = sim.time_to_splash() < 0.44 || sim.spin_turns() >= MAX_TRICK_SPINS as f32 + 0.08;
-                    if let Some((spins, _)) = sim.trick_stick_zone() {
-                        let deg = spins * 360;
-                        if danger {
-                            (format!("STICK {deg}°!<small>splash danger!</small>"), "is-danger")
-                        } else {
-                            (format!("STICK {deg}°!<small>tap now!</small>"), "is-gold")
-                        }
-                    } else if danger {
-                        ("DANGER!<small>wait for gold!</small>".to_string(), "is-danger")
-                    } else {
-                        let deg = sim.next_spin_target() * 360;
-                        (format!("SPIN {deg}°…<small>wait for gold</small>"), "is-cyan")
-                    }
-                } else if sim.trick_lockout > 0.0 {
-                    ("FUMBLED<small>recovering…</small>".to_string(), "is-locked")
-                } else if sim.trick_poise > 0.0 {
-                    ("STOMPED!<small>clean poise</small>".to_string(), "is-cyan")
-                } else if sim.can_claim_apex() && sim.arc_tricks == 0 {
-                    ("APEX SPIN!<small>tap for +35% trick</small>".to_string(), "is-gold")
-                } else if sim.arc_tricks >= 2 {
-                    ("STALE<small>hit rail to refresh</small>".to_string(), "is-dim")
-                } else {
-                    ("SPIN ⟲<small>tap, stick on gold</small>".to_string(), "is-air")
-                }
-            }
-            MotionState::Rail { .. } => {
-                if sim.rail_time < RAIL_POP_GRACE {
-                    ("GRINDING…<small>hold steady</small>".to_string(), "is-dim")
-                } else if sim.in_rail_star_pop_zone() {
-                    ("STAR POP!<small>high lift + spin</small>".to_string(), "is-cyan")
-                } else {
-                    ("RAIL POP<small>wait for star crystal</small>".to_string(), "is-air")
-                }
-            }
-            MotionState::Skim => {
-                if sim.skim_time < SKIM_GRACE {
-                    ("SKIMMING…<small>hold steady</small>".to_string(), "is-dim")
-                } else if sim.in_skim_crest_zone() {
-                    ("CREST SPIN!<small>style boost + spin</small>".to_string(), "is-gold")
-                } else {
-                    ("WAVE SPIN<small>wait for gold crest</small>".to_string(), "is-air")
-                }
-            }
-        };
-
-        let right = match sim.motion {
+        match sim.motion {
             MotionState::Water => {
                 if sim.phase == Phase::Final {
                     ("FINAL DIVE<small>land clean to bank!</small>".to_string(), "is-final")
                 } else {
-                    ("RAIL / SKIM<small>ready in air</small>".to_string(), "is-dim")
+                    ("SURFACING…<small>aim for a Star Rail</small>".to_string(), "is-dim")
                 }
             }
             MotionState::Air => {
@@ -1524,43 +1450,51 @@ impl AppState {
                 } else if sim.affix_lockout > 0.0 {
                     ("LOCKED<small>recovering…</small>".to_string(), "is-locked")
                 } else if sim.can_snap_rail_now().is_some() {
-                    ("STAR RAIL!<small>tap to lock on!</small>".to_string(), "is-gold")
-                } else if sim.is_mid_flip_blocked() && sim.rail_in_capture_range().is_some() {
-                    ("MID-SPIN!<small>stick spin first</small>".to_string(), "is-danger")
+                    ("TAP! STAR RAIL<small>lock on now</small>".to_string(), "is-gold")
                 } else if sim.can_snap_skim_now() {
-                    ("SKIM NOW!<small>tap to skim wave!</small>".to_string(), "is-cyan")
+                    (
+                        "TAP! WATER SKIM<small>or dive in to bank</small>".to_string(),
+                        "is-cyan",
+                    )
                 } else if sim.affix_window > 0.0 {
-                    ("AFFIXING…<small>catching</small>".to_string(), "is-cyan")
+                    ("REACHING…<small>catching</small>".to_string(), "is-cyan")
                 } else {
-                    ("RAIL / SKIM<small>time near target</small>".to_string(), "is-air")
+                    ("FLYING<small>tap when you reach a rail</small>".to_string(), "is-air")
                 }
             }
             MotionState::Rail { .. } => {
                 if sim.rail_time < RAIL_GRACE {
                     ("GRINDING!<small>hold the line</small>".to_string(), "is-cyan")
                 } else if sim.in_rail_lip_zone() {
-                    ("SUPER LIP!<small>tap to launch!</small>".to_string(), "is-gold")
-                } else if sim.rail_progress() >= RAIL_EARLY_LAUNCH_U {
-                    ("LAUNCH<small>wait for gold lip</small>".to_string(), "is-cyan")
+                    (
+                        "TAP! SUPER LIP<small>launch off the gold</small>".to_string(),
+                        "is-gold",
+                    )
+                } else if sim
+                    .current_rail()
+                    .is_some_and(|r| r.loop_marks().iter().any(|&m| m > sim.rail_s))
+                {
+                    (
+                        "LOOP AHEAD!<small>hold on for the gold lip</small>".to_string(),
+                        "is-cyan",
+                    )
                 } else {
-                    ("DROP OFF<small>wait for gold lip</small>".to_string(), "is-air")
+                    ("GRINDING<small>wait for the gold lip</small>".to_string(), "is-air")
                 }
             }
             MotionState::Skim => {
                 let max_t = sim.max_skim_time();
                 if sim.skim_time < SKIM_GRACE {
-                    ("SKIMMING…<small>wait for gold crest</small>".to_string(), "is-cyan")
+                    ("SKIMMING…<small>wait for the gold crest</small>".to_string(), "is-cyan")
                 } else if sim.skim_time >= max_t - 0.16 {
-                    ("POP NOW!<small>edge catch!</small>".to_string(), "is-danger")
+                    ("TAP NOW!<small>about to wipe out!</small>".to_string(), "is-danger")
                 } else if sim.in_skim_crest_zone() {
-                    ("CREST LAUNCH!<small>max boost!</small>".to_string(), "is-gold")
+                    ("TAP! CREST LAUNCH<small>max boost</small>".to_string(), "is-gold")
                 } else {
-                    ("WAVE POP<small>wait for gold crest</small>".to_string(), "is-air")
+                    ("SKIMMING…<small>wait for the gold crest</small>".to_string(), "is-air")
                 }
             }
-        };
-
-        [left, right]
+        }
     }
 
     fn sync_hud(&mut self, now_ms: f64) {
@@ -1568,7 +1502,7 @@ impl AppState {
 
         let pins = match self.best {
             Some(b) => format!("Best: {} • {}", fmt_n(b), medal_label(medal_for(b)).0),
-            None => "Best: — • Left: Spin & Stick • Right: Star Rails & Skim".to_string(),
+            None => "Best: — • Tap: Star Rails, loops & Water Skims".to_string(),
         };
         Self::set_html(&self.hud.pins, &mut self.last_pins, pins);
 
@@ -1671,35 +1605,31 @@ impl AppState {
                 None => String::new(),
             }
         } else {
-            let coach = self.coach();
-            if coach.is_empty() {
-                String::new()
-            } else {
-                format!("<div class=\"surf-coach\">{coach}</div>")
-            }
+            String::new()
         };
         Self::set_html(&self.hud.jump, &mut self.last_jump, jump);
 
-        // Always-on reactive split-screen bottom bars.
-        let bars = self.bar_state();
-        for (i, (label, mood)) in bars.into_iter().enumerate() {
-            Self::set_html(&self.hud.bar[i], &mut self.last_bars[i], label);
-            let side = if i == 0 { "surf-bar-left" } else { "surf-bar-right" };
-            let class = format!(
-                "surf-bar {side} {mood}{}",
-                if self.bar_flash[i] > 0.0 { " is-hit" } else { "" },
-            );
-            if class != self.last_bar_class[i] {
-                if let Some(el) = &self.hud.bar[i] {
-                    el.set_class_name(&class);
-                }
-                self.last_bar_class[i] = class;
+        // The cue banner says what a tap does; the thumb pad underneath only glows to match.
+        let (label, mood) = self.cue_state();
+        Self::set_html(&self.hud.cue, &mut self.last_cue, label);
+        let cue_class = format!("surf-cue {mood}");
+        if cue_class != self.last_cue_class {
+            if let Some(el) = &self.hud.cue {
+                el.set_class_name(&cue_class);
             }
+            self.last_cue_class = cue_class;
+        }
+        let pad_class = format!("surf-bar {mood}{}", if self.pad_flash > 0.0 { " is-hit" } else { "" });
+        if pad_class != self.last_pad_class {
+            if let Some(el) = &self.hud.pad {
+                el.set_class_name(&pad_class);
+            }
+            self.last_pad_class = pad_class;
         }
 
         let status = match sim.phase {
             Phase::Ready => {
-                "Auto-carves rightward • Left: Spin & Stick on Gold • Right: Star Rails & Wave Skim. Tap to start!"
+                "One button: tap to lock onto Star Rails, launch off the gold lip, and skim the waves. Tap to start!"
                     .to_string()
             }
             Phase::Heat => String::new(),
@@ -2080,16 +2010,15 @@ impl AppState {
         };
         let capture_tol = self.sim.rail_capture_tol();
         let blocked = self.sim.is_mid_flip_blocked() || self.sim.affix_lockout > 0.0;
-        let x_look = (20.0 + 0.55 * vel.x.max(0.0)).min(55.0);
-        let y_look = (13.0 + 0.35 * vel.y.abs()).min(30.0);
+        // How near a rail has to be before its reticle starts homing in.
+        let look = (13.0 + 0.35 * vel.length()).min(30.0);
 
         for rail in &self.sim.rails {
-            if rail.x1 < cam_x - half_w - 16.0 || rail.x0 > cam_x + half_w + 26.0 {
-                continue;
-            }
-            let min_y = rail.y0.min(rail.y1) + rail.bow - 3.0;
-            let max_y = rail.y0.max(rail.y1) + 4.0;
-            if max_y < cam_y - half_h - 10.0 || min_y > cam_y + half_h + 10.0 {
+            if rail.max.x < cam_x - half_w - 16.0
+                || rail.min.x > cam_x + half_w + 26.0
+                || rail.max.y < cam_y - half_h - 10.0
+                || rail.min.y > cam_y + half_h + 10.0
+            {
                 continue;
             }
 
@@ -2097,22 +2026,12 @@ impl AppState {
             let tier_col = RAIL_TIER_COLORS[(rail.tier as usize).min(4)];
             let dim = if rail.ridden && !is_active { 0.42 } else { 1.0 };
             let lip_pulse = 0.78 + 0.22 * (t * if is_active { 14.0 } else { 6.5 }).sin();
+            let lip_s = rail.lip_s();
 
-            let segs = 16;
             let rail_thick = (0.95 + 0.14 * rail.tier as f32) * grow.clamp(1.0, 2.0);
-            for i in 0..segs {
-                let u0 = i as f32 / segs as f32;
-                let u1 = (i + 1) as f32 / segs as f32;
-                let x0 = rail.x0 + rail.len() * u0;
-                let x1 = rail.x0 + rail.len() * u1;
-                let y0 = rail.y_at(x0);
-                let y1 = rail.y_at(x1);
-                let dx = x1 - x0;
-                let dy = y1 - y0;
-                let seg_len = (dx * dx + dy * dy).sqrt();
-                let ang = dy.atan2(dx);
-
-                let in_lip = u0 >= RAIL_LIP_U - 0.01;
+            for (pair, &s0) in rail.points().windows(2).zip(rail.point_lengths()) {
+                let d = pair[1] - pair[0];
+                let in_lip = s0 >= lip_s - 0.01;
                 let col = if in_lip {
                     let g = lerp3(tier_col, RAIL_LIP_GOLD, 0.72 + 0.28 * lip_pulse);
                     [g[0] * dim, g[1] * dim, g[2] * dim]
@@ -2120,38 +2039,31 @@ impl AppState {
                     [tier_col[0] * dim, tier_col[1] * dim, tier_col[2] * dim]
                 };
                 let glow = if in_lip { 0.95 * dim } else { 0.78 * dim };
-                let m = Mat4::from_translation(w(x0, y0, -0.22))
-                    * Mat4::from_rotation_z(ang)
-                    * Mat4::from_scale(Vec3::new(seg_len, rail_thick, rail_thick));
+                // A hair of overlap hides the joints on tight loops.
+                let m = Mat4::from_translation(w(pair[0].x, pair[0].y, -0.22))
+                    * Mat4::from_rotation_z(d.y.atan2(d.x))
+                    * Mat4::from_scale(Vec3::new(d.length() + 0.12, rail_thick, rail_thick));
                 self.renderer.draw_mesh(&self.rail_seg_mesh, m, col, 0.25, glow);
             }
 
-            // Star-crystal anchor posts, mid-rail Star Pop crystal, and pulsing golden lip beacon.
-            let star_pop_ready = is_active && self.sim.in_rail_star_pop_zone();
-            for (u, is_lip_beacon) in [(0.0_f32, false), (0.5, false), (RAIL_LIP_U, false), (1.0, true)] {
-                let sx = rail.x0 + rail.len() * u;
-                let sy = rail.y_at(sx);
-                let is_mid_star = (u - 0.5).abs() < 0.01;
+            // Star-crystal posts at each end, one in the heart of every loop, and a pulsing
+            // golden beacon at the tip of the lip.
+            let mut crystals = vec![(rail.start(), false, false), (rail.point_at(lip_s), true, false)];
+            crystals.extend(rail.loop_centres().iter().map(|&c| (c, false, false)));
+            crystals.push((rail.end(), true, true));
+            for (i, (at, gold, is_lip_beacon)) in crystals.into_iter().enumerate() {
                 let scale = if is_lip_beacon {
                     (1.25 + 0.22 * lip_pulse) * grow.clamp(1.0, 2.1)
-                } else if is_mid_star && star_pop_ready {
-                    (1.20 + 0.20 * lip_pulse) * grow.clamp(1.0, 2.1)
                 } else {
                     0.75 * grow.clamp(1.0, 1.9)
                 };
-                let col = if is_lip_beacon || u >= RAIL_LIP_U {
+                let col = if gold {
                     [RAIL_LIP_GOLD[0] * dim, RAIL_LIP_GOLD[1] * dim, RAIL_LIP_GOLD[2] * dim]
-                } else if is_mid_star && star_pop_ready {
-                    lerp3([0.38, 1.0, 0.96], RAIL_LIP_GOLD, 0.45 + 0.35 * lip_pulse)
                 } else {
                     [tier_col[0] * dim, tier_col[1] * dim, tier_col[2] * dim]
                 };
-                let spin = t * if is_lip_beacon || (is_mid_star && star_pop_ready) {
-                    3.0
-                } else {
-                    1.2
-                } + u * 3.0;
-                let m = Mat4::from_translation(w(sx, sy, -0.22))
+                let spin = t * if is_lip_beacon { 3.0 } else { 1.2 } + i as f32;
+                let m = Mat4::from_translation(w(at.x, at.y, -0.22))
                     * Mat4::from_rotation_z(spin)
                     * Mat4::from_scale(Vec3::splat(scale));
                 self.renderer.draw_mesh(
@@ -2159,63 +2071,48 @@ impl AppState {
                     m,
                     col,
                     0.1,
-                    if is_lip_beacon || (is_mid_star && star_pop_ready) {
-                        0.98 * dim
-                    } else {
-                        0.84 * dim
-                    },
+                    if is_lip_beacon { 0.98 * dim } else { 0.84 * dim },
                 );
             }
 
             // Dynamic Star Rail lock-on reticle (ONLY during Phase::Heat when snapping is active!).
-            if phase == Phase::Heat
-                && motion == MotionState::Air
-                && !rail.ridden
-                && yeti.x >= rail.x0 - x_look
-                && yeti.x <= rail.x1 - 2.5
-            {
-                let snap_x = yeti.x.clamp(rail.x0, (rail.x1 - 3.0).max(rail.x0));
-                let snap_y = rail.y_at(snap_x);
-                let vdist = (yeti.y - snap_y).abs();
+            if phase == Phase::Heat && motion == MotionState::Air && !rail.ridden {
+                let catch_end = (rail.len() - RAIL_CATCH_END_MARGIN).max(0.0);
+                let (near_s, near_dist) = rail.nearest(yeti, catch_end);
+                let in_range = near_dist <= capture_tol;
 
                 // Ballistic arc preview ~0.75 s ahead for clear advance telegraphing on fast/steep arcs.
-                let mut arc_snap_x: Option<f32> = None;
-                for step in 1..=15 {
+                let arc_s = (1..=15).find_map(|step| {
                     let ta = step as f32 * 0.05;
-                    let ax = yeti.x + vel.x * ta;
-                    let ay = yeti.y + vel.y * ta - 0.5 * GRAVITY * ta * ta;
-                    if ay <= 0.5 {
-                        break;
-                    }
-                    if ax >= rail.x0 - 1.5 && ax <= rail.x1 - 3.0 && (ay - rail.y_at(ax)).abs() <= capture_tol + 2.0 {
-                        arc_snap_x = Some(ax.clamp(rail.x0, (rail.x1 - 3.0).max(rail.x0)));
-                        break;
-                    }
-                }
+                    let ahead = yeti + vel * ta - Vec2::Y * (0.5 * GRAVITY * ta * ta);
+                    rail.capture_at(ahead, capture_tol + 2.0).map(|(s, _)| s)
+                });
 
-                if arc_snap_x.is_some() || vdist <= y_look {
-                    let in_x = yeti.x >= rail.x0 - 1.5 && yeti.x <= rail.x1 - 3.0;
-                    let in_range = in_x && vdist <= capture_tol;
-                    let tx = if in_x { snap_x } else { arc_snap_x.unwrap_or(snap_x) };
-                    let ty = rail.y_at(tx);
-                    if (tx - cam_x).abs() <= half_w + 1.5
-                        && ty <= cam_y + half_h - 1.5 * ret_grow
-                        && ty >= cam_y - half_h + 1.2 * ret_grow
-                    {
-                        let (col, rscale, rot) = if in_range && !blocked {
-                            let pulse = 1.0 + 0.12 * (t * 16.0).sin();
-                            ([1.0, 0.90, 0.24], 1.35 * ret_grow * pulse, t * 2.5)
-                        } else if in_range && blocked {
-                            ([1.0, 0.30, 0.28], 1.45 * ret_grow, 0.0)
-                        } else {
-                            let approach = (vdist / y_look).clamp(0.0, 1.0);
-                            ([0.62, 0.96, 1.0], (1.12 + 0.52 * approach) * ret_grow, t * 0.8)
-                        };
-                        let m = Mat4::from_translation(w(tx, ty, 0.55))
-                            * Mat4::from_rotation_z(rot)
-                            * Mat4::from_scale(Vec3::splat(rscale));
-                        self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.95);
-                    }
+                let target_s = if in_range {
+                    Some(near_s)
+                } else if arc_s.is_some() {
+                    arc_s
+                } else {
+                    (near_dist <= look).then_some(near_s)
+                };
+                if let Some(target) = target_s.map(|s| rail.point_at(s))
+                    && (target.x - cam_x).abs() <= half_w + 1.5
+                    && target.y <= cam_y + half_h - 1.5 * ret_grow
+                    && target.y >= cam_y - half_h + 1.2 * ret_grow
+                {
+                    let (col, rscale, rot) = if in_range && !blocked {
+                        let pulse = 1.0 + 0.12 * (t * 16.0).sin();
+                        ([1.0, 0.90, 0.24], 1.35 * ret_grow * pulse, t * 2.5)
+                    } else if in_range && blocked {
+                        ([1.0, 0.30, 0.28], 1.45 * ret_grow, 0.0)
+                    } else {
+                        let approach = (near_dist / look).clamp(0.0, 1.0);
+                        ([0.62, 0.96, 1.0], (1.12 + 0.52 * approach) * ret_grow, t * 0.8)
+                    };
+                    let m = Mat4::from_translation(w(target.x, target.y, 0.55))
+                        * Mat4::from_rotation_z(rot)
+                        * Mat4::from_scale(Vec3::splat(rscale));
+                    self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.95);
                 }
             }
         }
@@ -2407,19 +2304,6 @@ impl AppState {
             self.renderer.draw_translucent(&self.ring_mesh, m, col, 1.0, alpha);
         }
 
-        // Underwater Breach Spin cue ring on y = 0.10 when rising into the breach window.
-        if running && motion == MotionState::Water && self.sim.in_breach_window() {
-            let t_exit = (-yeti.y / vel.y.max(1.0)).clamp(0.0, 0.35);
-            let bx = yeti.x + vel.x * t_exit;
-            let armed = self.sim.breach_flip_queued;
-            let pulse = 1.0 + 0.14 * (t * 16.0).sin();
-            let col = if armed { RAIL_LIP_GOLD } else { [0.36, 0.98, 1.0] };
-            let s = (if armed { 2.4 } else { 2.1 }) * ret_grow * pulse;
-            let m = Mat4::from_translation(w(bx, 0.10, 2.7)) * Mat4::from_scale(Vec3::new(s, s * 0.28, 1.0));
-            self.renderer
-                .draw_translucent(&self.ring_mesh, m, col, 1.0, if armed { 0.92 } else { 0.72 });
-        }
-
         // Yeti air halos: Spin & Stick timing ring (Cyan -> Gold + Reticle -> Danger),
         // Apex Zenith halo, Affix Stance reticle, and Lockout warning ring.
         if running && motion == MotionState::Air {
@@ -2472,14 +2356,6 @@ impl AppState {
                     1.0,
                     0.48 * (lock / 0.55).clamp(0.2, 1.0),
                 );
-            } else if self.sim.can_claim_apex() && self.sim.arc_tricks == 0 && self.sim.trick_poise <= 0.0 {
-                // Weightless Apex Zenith halo: soft pulsing gold-aqua ring inviting an Apex Spin!
-                let p = 0.5 + 0.5 * (t * 8.0).sin();
-                let s = (2.55 + 0.32 * p) * grow;
-                let col = lerp3([0.45, 0.96, 1.0], RAIL_LIP_GOLD, 0.55 + 0.35 * p);
-                let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.30)) * Mat4::from_scale(Vec3::splat(s));
-                self.renderer
-                    .draw_translucent(&self.ring_mesh, m, col, 1.0, 0.36 + 0.24 * p);
             } else if self.sim.trick_poise > 0.0 || self.flash > 0.05 {
                 let s = (2.3 + 0.5 * self.flash) * grow;
                 let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.3))
@@ -2528,46 +2404,28 @@ pub fn run() -> Result<(), String> {
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
     };
 
-    // Split-screen canvas taps: left half = Action::Trick, right half = Action::Affix.
-    {
+    // One button: a tap anywhere on the canvas or on the thumb pad.
+    let tap_targets: [(&str, web_sys::EventTarget); 2] = [
+        ("canvas", canvas.clone().into()),
+        (
+            "surf-pad",
+            document.get_element_by_id("surf-pad").ok_or("surf-pad missing")?.into(),
+        ),
+    ];
+    for (name, target) in tap_targets {
         let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
-        let canvas_ref = canvas.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
-            if ev.button() != 0 {
-                return;
+            ev.stop_propagation();
+            if ev.button() == 0 {
+                st.borrow_mut().tap(now_ms());
             }
-            let w = canvas_ref.client_width().max(1) as f32;
-            let action = if (ev.client_x() as f32) < w * 0.5 {
-                Action::Trick
-            } else {
-                Action::Affix
-            };
-            st.borrow_mut().tap(action, now_ms());
         });
-        canvas
+        target
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
+            .map_err(|e| format!("{name} pointerdown bind failed: {e:?}"))?;
         cb.forget();
-    }
-
-    for (id, action) in [("surf-bar-trick", Action::Trick), ("surf-bar-affix", Action::Affix)] {
-        if let Some(el) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let now_ms = now_ms.clone();
-            let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-                ev.prevent_default();
-                ev.stop_propagation();
-                if ev.button() != 0 {
-                    return;
-                }
-                st.borrow_mut().tap(action, now_ms());
-            });
-            el.add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
     }
 
     {

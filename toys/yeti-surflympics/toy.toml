@@ -1,8 +1,8 @@
 slug = "yeti-surflympics"
 crate = "yeti-surflympics"
 title = "Yeti Surflympics"
-tagline = "Two minutes of polar freestyle surfing: auto-carve rightward through the Arctic swell, time two-beat Spin & Stick tricks on the Left (360° / 720° / 1080° + Apex Zenith), and chain Star Rail grinds, Super Lip Launches, and Water Skim Crest Boosts on the Right. Build huge multipliers in the sky and dive cleanly to bank them before time runs out."
-badge = "WebGL2 • Spin & Stick • Star Rails"
+tagline = "Two minutes of one-button polar surfing: tap to lock onto Star Rails, ride kickers, runways, dive bombs and loop-de-loops, fire off the golden lip, and skim the waves to keep the combo alive. Dive back in to bank it before time runs out."
+badge = "WebGL2 • One Button • Loop-de-Loops"
 accent = "#35d6c8"
-controls_hint = "Left (A / ← / W / Z): Spin & Stick • Right (D / → / S / X): Star Rails & Skim • Space: Start • R Restart • M Mute"
+controls_hint = "Tap / Space: lock onto rails, launch, skim • R Restart • M Mute"
 order = 12
