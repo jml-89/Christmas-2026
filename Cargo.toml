@@ -9,7 +9,6 @@ members = [
     "toys/chimney-drop",
     "toys/penguin-curling",
     "toys/yeti-heist",
-    "toys/overloaded-sleigh",
     "toys/overloaded-sleigh-fable",
     "toys/elf-star-squad",
     "toys/silent-night",
@@ -70,6 +69,10 @@ opt-level = 2
 
 # Gift Chute runs whole rigid-body contraptions as ordinary tests; keep them quick.
 [profile.dev.package.gift-chute]
+opt-level = 2
+
+# Overloaded Sleigh's balance lab plays hundreds of whole runs with plan-following bots.
+[profile.dev.package.overloaded-sleigh-fable]
 opt-level = 2
 
 [profile.dev.package.elf-bowling-2]

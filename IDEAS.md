@@ -37,17 +37,14 @@ Small, tactile, festive WebGL2 toys built on the shared minimal-dependency Rust 
 - **Debug:** `?demo` lets an autopilot play (attract mode); `?demo=coast` never dives.
 - **Future ideas:** Daily seeded mountain, ghost of your best run, elf snowmobile patrols, unlockable sleds.
 
-### 5. Overloaded Sleigh (`toys/overloaded-sleigh`) — *Live (Vertical 1)*
-- **Interaction:** 1-tap drop from a swinging candy-cane workshop crane onto Santa's spring-suspended sleigh, with a live color-coded drop trajectory and landing halo (Dead Center, Counterbalance, Safe, Risky).
-- **Simulation:** Coupled sleigh runner spring-damper suspension, elastic tower cantilever sway, multi-joint center-of-mass + wind-torque stability across 7 festive cargo types (Wrapped Gift Boxes, Wide Ski Boxes, 3× heavy Grandma's Fruitcakes, Jolly Snowmen, Potted Spruce Trees, Gingerbread Cottages, and slick 2× Golden Snowglobes), telegraphed North Pole wind gusts, Clutch Save counterbalancing, Santa-hat bonks, and a slow-motion avalanche collapse with startled reindeer.
-- **Shifts:** Calm Shift → Blizzard Rush → Fruitcake Express across 5 altitude zones (Workshop Courtyard → Pine Canopy → Cloud Deck → Aurora Borealis → North Star Summit).
-
 ### 6. Overloaded Sleigh: Fable Edition (`toys/overloaded-sleigh-fable`) — *Live (Vertical 1)*
-An independent second take on the same backlog idea, kept alongside toy 5 for comparison.
+The surviving take on the overloaded-sleigh idea; the original non-Fable toy was retired in its favour.
 - **Interaction:** 1-tap drop from a candy-cane gantry crane sweeping back and forth above Santa's sleigh; a drop line previews the fall and turns green (it'll stay), gold (perfect centred stack), amber (clips an edge) or red (straight into the snow).
 - **Simulation:** The sleigh deck rocks on a sprung pivot driven by the true centre of mass of everything aboard — off-centre loads lean it, landing thumps set it swaying, and a tall pile behaves like an inverted pendulum until it runs away. Every gift is its own body resting in the tilting sleigh frame with Coulomb friction (ice blocks slither first); gifts can sit side by side, bridge gaps across neighbouring columns, topple when their gravity line leaves their support, and cascade into avalanches when a supporter goes. Gusts push on the pile and bend falling gifts.
 - **Gifts:** Presents, long toboggan boxes (great bridges), tall boxes, heavy fruitcakes, wobbly snowmen, slippery ice blocks and big toy crates.
-- **Modes:** Classic (calm, then gusty), Blizzard (gusts and ice from the first gift) and Heavy Haul (fruitcakes and crates on a faster crane). Three spills end the run; per-mode best scores. Press **A** for a cautious demo autopilot.
+- **Night's orders (second pass):** The yard moves first. Every run rolls and announces three commitments before the first gift leaves the hook — whether Santa's heavy sack is already aboard and on which side, whether gusts swap sides or all blow one way, and what pays tonight (Standard, Tall Order = height ×3, Bulk Order = +80 per gift and no height pay, Showpiece = perfect streaks ×2). The best loading plan follows from them: a centre tower on an empty sleigh, the same tower shifted upwind under a one-sided wind, low trimmed columns around a sack, a far-side tower when height pays and sack and wind lean together. `src/lab.rs` plays these plans with bots and a test fails if one plan wins everywhere (`cargo test -p overloaded-sleigh-fable --release -- --ignored --nocapture payoff_matrix` prints the full table).
+- **Grip timer:** After the first drop the hook only holds a gift for a sweep and a quarter (shorter as the crane speeds up), then lets go by itself — waiting out every gust is no longer free and no run can idle forever.
+- **Modes:** Classic (calm, then gusty), Blizzard (gusts and ice from the first gift) and Heavy Haul (fruitcakes and crates on a faster crane, gusts from the fourth gift). Three spills end the run; per-mode best scores. Press **A** for a cautious demo autopilot.
 - **Future ideas:** True rigid-body tumbling between neighbouring gifts, a bungee-strap power-up that pins a layer down, and elves that shove the pile back upright.
 
 ### 7. Elf Star Squad (`toys/elf-star-squad`) — *Live (Vertical 1)*

@@ -1,5 +1,8 @@
 pub mod sim;
 
+#[cfg(test)]
+mod lab;
+
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
