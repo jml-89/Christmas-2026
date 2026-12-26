@@ -1,13 +1,15 @@
-//! Yeti Surflympics V2: a two-minute freestyle heat on a polar sea with automatic
-//! underwater hydrofoil carving, unified two-beat split-screen Trick / Affix timing,
-//! procedural Star Rails, Water Skimming, and push-your-luck combo banking.
+//! Yeti Surflympics: a two-minute freestyle heat on a polar sea with automatic underwater
+//! hydrofoil carving, procedural Star Rails, Water Skimming, and push-your-luck combo banking.
 //!
-//! Both halves share the same **Read → Wait for Gold → Commit** language:
-//! - Left (`Action::Trick`): two-beat **Spin & Stick** in the air (tap to spin, watch the
-//!   ring turn gold at 360° / 720° / 1080°, tap to stick; Apex Zenith bonus + freshness),
-//!   timed **Breach Spin** on water exit, mid-rail **Star Pop**, and **Wave/Crest Spin**.
-//! - Right (`Action::Affix`): timed Star Rail snaps (**Star Lock**), **Super Lip Launch**,
-//!   **Water Skim** snaps, and **Crest Launch** (with anti-spam lockout).
+//! The shipped game is one button, [`Action::Affix`]: timed Star Rail snaps (**Star Lock**),
+//! **Super Lip Launch** off a rail's golden lip, **Water Skim** snaps, and **Crest Launch**
+//! (with anti-spam lockout). Star Rails come in very different shapes ([`RailKind`]): short
+//! near-vertical kickers, long flat runways, loop-the-loops, humps, swoops, and dive bombs
+//! that aim back at the sea.
+//!
+//! [`Action::Trick`] (two-beat **Spin & Stick**, **Breach Spin**, mid-rail **Star Pop**,
+//! **Wave/Crest Spin**) is still simulated and tested here, but it is switched off in the
+//! front end and no bot uses it.
 
 use std::f32::consts::{PI, TAU};
 
@@ -74,7 +76,7 @@ pub const AFFIX_LOCKOUT_WHIFF: f32 = 0.55;
 /// Extra lockout added when spamming affix during lockout.
 pub const AFFIX_LOCKOUT_SPAM_ADD: f32 = 0.30;
 pub const AFFIX_LOCKOUT_MAX: f32 = 0.90;
-/// Lockout after intentionally dropping off a rail early (`u < RAIL_EARLY_LAUNCH_U`).
+/// Lockout after intentionally dropping off a rail early (where it is not pointing upward).
 pub const AFFIX_LOCKOUT_EARLY_DROP: f32 = 0.35;
 
 /// Minimum time on a rail before Right input can launch or drop off.
@@ -84,10 +86,18 @@ pub const RAIL_POP_GRACE: f32 = 0.14;
 /// Mid-rail Star Crystal sweet spot (`u` centered around 0.50) for high-vertical Star Pop.
 pub const RAIL_STAR_POP_MIN_U: f32 = 0.38;
 pub const RAIL_STAR_POP_MAX_U: f32 = 0.62;
-/// Minimum rail progress for a clean early tangent Rail Launch (below this drops off cleanly).
-pub const RAIL_EARLY_LAUNCH_U: f32 = 0.48;
-/// Final fraction of rail length (`u >= 0.68`) that triggers Super Lip Launch.
-pub const RAIL_LIP_U: f32 = 0.68;
+/// Letting go before the golden lip flings the yeti wherever the rail points, as long as it
+/// points at least this far upward (sine of its angle); anywhere else it just drops off.
+pub const RAIL_FLING_MIN_RISE: f32 = 0.2;
+/// The last few metres of a rail cannot be caught: there is no time left to ride them.
+pub const RAIL_CATCH_END_MARGIN: f32 = 3.0;
+/// No rail dips closer to the sea than this.
+pub const RAIL_MIN_ALTITUDE: f32 = 3.0;
+/// Points and multiplier for riding all the way round a loop-the-loop.
+pub const RAIL_LOOP_POINTS: u32 = 250;
+pub const RAIL_LOOP_MULT: f32 = 0.35;
+/// How much of gravity a rail lets through: dives pick up speed, climbs shed a little.
+pub const RAIL_GRAVITY_SHARE: f32 = 0.35;
 
 /// Minimum time skimming before an input can pop off the wave.
 pub const SKIM_GRACE: f32 = 0.16;
@@ -96,6 +106,17 @@ pub const SKIM_CREST_START: f32 = 0.45;
 pub const SKIM_CREST_END: f32 = 0.95;
 /// Time-to-splash gate (seconds) for forgiving high-speed Water Skim capture.
 pub const SKIM_TIME_WINDOW: f32 = 0.28;
+
+/// Per altitude band: how much bigger rails get, where they start, and the gap between them.
+const BAND_SCALE: [f32; 5] = [1.0, 1.4, 1.9, 2.3, 2.8];
+const BAND_ALTITUDE: [(f32, f32); 5] = [(5.5, 9.2), (18.0, 33.0), (48.0, 74.0), (95.0, 130.0), (155.0, 188.0)];
+const BAND_SPACING: [(f32, f32); 5] = [
+    (30.0, 42.0),
+    (52.0, 72.0),
+    (75.0, 100.0),
+    (100.0, 135.0),
+    (120.0, 160.0),
+];
 
 /// Maximum unbanked combo multiplier.
 pub const MAX_COMBO_MULT: f32 = 8.0;
@@ -109,7 +130,7 @@ pub const LANDMARKS: [(f32, &str, u32); 4] = [
 ];
 
 /// Heat score needed for each medal: Bronze, Silver, Gold, Platinum.
-pub const MEDAL_SCORES: [u32; 4] = [8_000, 32_000, 105_000, 195_000];
+pub const MEDAL_SCORES: [u32; 4] = [8_000, 40_000, 130_000, 260_000];
 
 /// Default deterministic world seed.
 pub const DEFAULT_SEED: u64 = 2026_1225;
@@ -178,45 +199,299 @@ pub enum Entry {
     Flop,
 }
 
-/// A glowing scooped parabola Star Rail suspended in the polar sky.
-#[derive(Clone, Copy, Debug)]
+/// The shape family of a Star Rail; decides its length, loops, and exit angle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailKind {
+    /// Classic upward scoop with a mid-angle lip.
+    Scoop,
+    /// Short and steep: fires the yeti almost straight up.
+    Kicker,
+    /// Very long, nearly flat speed strip with a shallow lip.
+    Runway,
+    /// A full vertical loop-the-loop before the lip.
+    Loop,
+    /// Two loops back to back.
+    DoubleLoop,
+    /// Roller-coaster humps.
+    Wave,
+    /// Plunges downhill, then swoops back up into a steep lip.
+    Swoop,
+    /// Plunges downhill and spits the yeti at the sea (a Water Skim setup).
+    DiveBomb,
+}
+
+impl RailKind {
+    pub const ALL: [RailKind; 8] = [
+        RailKind::Scoop,
+        RailKind::Kicker,
+        RailKind::Runway,
+        RailKind::Loop,
+        RailKind::DoubleLoop,
+        RailKind::Wave,
+        RailKind::Swoop,
+        RailKind::DiveBomb,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RailKind::Scoop => "STAR RAIL",
+            RailKind::Kicker => "KICKER",
+            RailKind::Runway => "STAR RUNWAY",
+            RailKind::Loop => "LOOP RAIL",
+            RailKind::DoubleLoop => "DOUBLE LOOP",
+            RailKind::Wave => "WAVE RAIL",
+            RailKind::Swoop => "SWOOP RAIL",
+            RailKind::DiveBomb => "DIVE BOMB",
+        }
+    }
+}
+
+/// A glowing Star Rail suspended in the polar sky: an arbitrary curve (it may loop back over
+/// itself) stored as a polyline and ridden by arc length `s`.
+#[derive(Clone, Debug)]
 pub struct StarRail {
     pub id: u32,
-    pub x0: f32,
-    pub x1: f32,
-    pub y0: f32,
-    pub y1: f32,
-    /// Negative bow creates an upward-scooping launch parabola (`[-3.2, -1.0]`).
-    pub bow: f32,
     /// Altitude tier 0..=4 (Sea-Spray .. Santa's Golden Starway).
     pub tier: u8,
     pub ridden: bool,
+    pub kind: RailKind,
+    pts: Vec<Vec2>,
+    /// Arc length from the start to each point of `pts`.
+    cum: Vec<f32>,
+    lip_s: f32,
+    loop_marks: Vec<f32>,
+    loop_centres: Vec<Vec2>,
+    /// Bounding box corners.
+    pub min: Vec2,
+    pub max: Vec2,
 }
 
 impl StarRail {
+    fn from_points(
+        id: u32,
+        tier: u8,
+        kind: RailKind,
+        pts: Vec<Vec2>,
+        lip_index: usize,
+        loop_marks: Vec<f32>,
+        loop_centres: Vec<Vec2>,
+    ) -> Self {
+        debug_assert!(pts.len() >= 2);
+        let mut cum = Vec::with_capacity(pts.len());
+        let (mut total, mut min, mut max) = (0.0, pts[0], pts[0]);
+        cum.push(0.0);
+        for pair in pts.windows(2) {
+            total += (pair[1] - pair[0]).length();
+            cum.push(total);
+            min = min.min(pair[1]);
+            max = max.max(pair[1]);
+        }
+        let lip_s = cum[lip_index.min(pts.len() - 2)];
+        Self {
+            id,
+            tier,
+            ridden: false,
+            kind,
+            pts,
+            cum,
+            lip_s,
+            loop_marks,
+            loop_centres,
+            min,
+            max,
+        }
+    }
+
+    /// The classic scooped parabola from `(x0, y0)` to `(x1, y1)`; a negative `bow` sags the
+    /// middle so the far end turns up into a launch lip.
+    pub fn scoop(id: u32, tier: u8, x0: f32, y0: f32, x1: f32, y1: f32, bow: f32) -> Self {
+        const SEGS: usize = 25;
+        let pts = (0..=SEGS)
+            .map(|i| {
+                let u = i as f32 / SEGS as f32;
+                Vec2::new(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u + 4.0 * bow * u * (1.0 - u))
+            })
+            .collect();
+        // Point 17 of 25 is u = 0.68.
+        Self::from_points(id, tier, RailKind::Scoop, pts, 17, Vec::new(), Vec::new())
+    }
+
+    /// Total ridable length along the curve, metres.
     pub fn len(&self) -> f32 {
-        (self.x1 - self.x0).max(0.1)
+        self.cum[self.cum.len() - 1]
     }
 
-    pub fn u_at(&self, x: f32) -> f32 {
-        ((x - self.x0) / self.len()).clamp(0.0, 1.0)
+    /// The polyline, for drawing.
+    pub fn points(&self) -> &[Vec2] {
+        &self.pts
     }
 
-    pub fn y_at(&self, x: f32) -> f32 {
-        let u = self.u_at(x);
-        self.y0 + (self.y1 - self.y0) * u + 4.0 * self.bow * u * (1.0 - u)
+    /// Arc length at each of [`Self::points`].
+    pub fn point_lengths(&self) -> &[f32] {
+        &self.cum
     }
 
-    /// dy/dx along the parabola at world x.
-    pub fn slope_at(&self, x: f32) -> f32 {
-        let u = self.u_at(x);
-        let dy_du = (self.y1 - self.y0) + 4.0 * self.bow * (1.0 - 2.0 * u);
-        dy_du / self.len()
+    pub fn start(&self) -> Vec2 {
+        self.pts[0]
     }
 
-    /// Tangent angle at the upturned lip (`u = 1.0`).
+    pub fn end(&self) -> Vec2 {
+        self.pts[self.pts.len() - 1]
+    }
+
+    /// Arc length where the golden Super Lip zone begins.
+    pub fn lip_s(&self) -> f32 {
+        self.lip_s
+    }
+
+    /// Arc lengths at which each loop-the-loop is completed.
+    pub fn loop_marks(&self) -> &[f32] {
+        &self.loop_marks
+    }
+
+    /// The centre of each loop-the-loop.
+    pub fn loop_centres(&self) -> &[Vec2] {
+        &self.loop_centres
+    }
+
+    /// Index of the segment containing arc length `s`, and how far along it (0..=1).
+    fn locate(&self, s: f32) -> (usize, f32) {
+        let s = s.clamp(0.0, self.len());
+        let i = self.cum.partition_point(|&c| c <= s).clamp(1, self.pts.len() - 1) - 1;
+        let seg = (self.cum[i + 1] - self.cum[i]).max(1e-6);
+        (i, ((s - self.cum[i]) / seg).clamp(0.0, 1.0))
+    }
+
+    pub fn point_at(&self, s: f32) -> Vec2 {
+        let (i, f) = self.locate(s);
+        self.pts[i].lerp(self.pts[i + 1], f)
+    }
+
+    /// Direction of travel at arc length `s`, radians (a full circle: loops go upside down).
+    pub fn angle_at(&self, s: f32) -> f32 {
+        let (i, _) = self.locate(s);
+        let d = self.pts[i + 1] - self.pts[i];
+        d.y.atan2(d.x)
+    }
+
+    /// Direction of travel off the end of the lip.
     pub fn end_angle(&self) -> f32 {
-        self.slope_at(self.x1).atan()
+        self.angle_at(self.len())
+    }
+
+    /// Closest point of the rail to `p`, as `(arc length, distance)`, looking no further along
+    /// than `max_s`.
+    pub fn nearest(&self, p: Vec2, max_s: f32) -> (f32, f32) {
+        let mut best = (0.0, f32::INFINITY);
+        for i in 0..self.pts.len() - 1 {
+            if self.cum[i] > max_s {
+                break;
+            }
+            let (a, b) = (self.pts[i], self.pts[i + 1]);
+            let ab = b - a;
+            let f = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let s = (self.cum[i] + f * (self.cum[i + 1] - self.cum[i])).min(max_s);
+            let d = self.point_at(s).distance(p);
+            if d < best.1 {
+                best = (s, d);
+            }
+        }
+        best
+    }
+
+    /// Where a yeti at `p` would lock on, if the rail is within `tol`: `(arc length, distance)`.
+    /// The last few metres of the lip cannot be caught.
+    pub fn capture_at(&self, p: Vec2, tol: f32) -> Option<(f32, f32)> {
+        if p.x < self.min.x - tol || p.x > self.max.x + tol || p.y < self.min.y - tol || p.y > self.max.y + tol {
+            return None;
+        }
+        let hit = self.nearest(p, (self.len() - RAIL_CATCH_END_MARGIN).max(0.0));
+        (hit.1 <= tol).then_some(hit)
+    }
+}
+
+/// Lays a rail down piece by piece: straights, constant-curvature bends, and full loops.
+struct RailPath {
+    pts: Vec<Vec2>,
+    heading: f32,
+    len: f32,
+    lip_index: usize,
+    loop_marks: Vec<f32>,
+    loop_centres: Vec<Vec2>,
+}
+
+impl RailPath {
+    fn new(start: Vec2, heading: f32) -> Self {
+        Self {
+            pts: vec![start],
+            heading,
+            len: 0.0,
+            lip_index: 0,
+            loop_marks: Vec::new(),
+            loop_centres: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, heading: f32, dist: f32) {
+        let last = self.pts[self.pts.len() - 1];
+        self.pts.push(last + Vec2::from_angle(heading) * dist);
+        self.len += dist;
+    }
+
+    fn line(&mut self, len: f32) -> &mut Self {
+        let n = (len / 6.0).ceil().max(1.0) as usize;
+        for _ in 0..n {
+            self.push(self.heading, len / n as f32);
+        }
+        self
+    }
+
+    /// Bend smoothly from the current heading to `heading` over `len` metres.
+    fn bend(&mut self, heading: f32, len: f32) -> &mut Self {
+        let turn = heading - self.heading;
+        let n = (turn.abs() / 0.14).ceil().max((len / 6.0).ceil()).max(1.0) as usize;
+        for i in 0..n {
+            let mid = self.heading + turn * (i as f32 + 0.5) / n as f32;
+            self.push(mid, len / n as f32);
+        }
+        self.heading = heading;
+        self
+    }
+
+    /// One full counter-clockwise loop-the-loop, ending where it began.
+    fn loop_the_loop(&mut self, radius: f32) -> &mut Self {
+        let heading = self.heading;
+        let bottom = self.pts[self.pts.len() - 1];
+        self.loop_centres
+            .push(bottom + Vec2::from_angle(heading + PI * 0.5) * radius);
+        self.bend(heading + TAU, TAU * radius);
+        self.heading = heading;
+        self.loop_marks.push(self.len);
+        self
+    }
+
+    /// Everything laid after this is the golden Super Lip zone.
+    fn lip(&mut self) -> &mut Self {
+        self.lip_index = self.pts.len() - 1;
+        self
+    }
+
+    fn finish(&mut self, id: u32, tier: u8, kind: RailKind) -> StarRail {
+        // Keep every rail clear of the sea.
+        let lowest = self.pts.iter().fold(f32::INFINITY, |m, p| m.min(p.y));
+        let lift = (RAIL_MIN_ALTITUDE - lowest).max(0.0);
+        let lifted = |p: &Vec2| Vec2::new(p.x, p.y + lift);
+        let pts = self.pts.iter().map(lifted).collect();
+        let loop_centres = self.loop_centres.iter().map(lifted).collect();
+        StarRail::from_points(
+            id,
+            tier,
+            kind,
+            pts,
+            self.lip_index,
+            std::mem::take(&mut self.loop_marks),
+            loop_centres,
+        )
     }
 }
 
@@ -283,6 +558,7 @@ pub enum SurfEvent {
     RailSnap {
         pos: Vec2,
         tier: u8,
+        kind: RailKind,
         tight: bool,
         points: u32,
     },
@@ -299,6 +575,12 @@ pub enum SurfEvent {
     },
     RailDrop {
         pos: Vec2,
+    },
+    /// Rode all the way round a loop-the-loop (`count` loops so far on this rail).
+    RailLoop {
+        pos: Vec2,
+        count: u32,
+        points: u32,
     },
     RailClank {
         pos: Vec2,
@@ -405,6 +687,10 @@ pub struct SurfSim {
     // Rail & Skim timers.
     pub rail_time: f32,
     pub rail_speed: f32,
+    /// Arc length travelled along the current rail, metres.
+    pub rail_s: f32,
+    /// Loops completed on the current rail.
+    pub rail_loops: u32,
     pub skim_time: f32,
 
     // Procedural Star Rails.
@@ -427,6 +713,7 @@ pub struct SurfSim {
     pub crest_launches: u32,
     pub rail_pops: u32,
     pub star_pops: u32,
+    pub total_loops: u32,
     pub best_streak: u32,
     pub max_apex: f32,
     pub top_speed: f32,
@@ -488,6 +775,8 @@ impl SurfSim {
             wobble: 0.0,
             rail_time: 0.0,
             rail_speed: 0.0,
+            rail_s: 0.0,
+            rail_loops: 0,
             skim_time: 0.0,
             rails: Vec::with_capacity(64),
             band_cursor: [0.0; 5],
@@ -506,6 +795,7 @@ impl SurfSim {
             crest_launches: 0,
             rail_pops: 0,
             star_pops: 0,
+            total_loops: 0,
             best_streak: 0,
             max_apex: 0.0,
             top_speed: 0.0,
@@ -524,16 +814,7 @@ impl SurfSim {
         // Guaranteed Jump 1 reachable Band 0 Sea-Spray rail!
         // Jump 1 breaches around x≈11-12 m and arcs to apex ~6.0 m at x≈18-20 m.
         let id = self.alloc_rail_id();
-        self.rails.push(StarRail {
-            id,
-            x0: 14.0,
-            x1: 36.0,
-            y0: 5.5,
-            y1: 11.2,
-            bow: -1.6,
-            tier: 0,
-            ridden: false,
-        });
+        self.rails.push(StarRail::scoop(id, 0, 14.0, 5.5, 36.0, 11.2, -1.6));
         self.band_cursor = [68.0, 56.0, 95.0, 140.0, 190.0];
         self.stream_rails();
     }
@@ -544,92 +825,141 @@ impl SurfSim {
         id
     }
 
+    fn roll_rail_kind(&mut self) -> RailKind {
+        const WEIGHTS: [(RailKind, f32); 8] = [
+            (RailKind::Scoop, 0.22),
+            (RailKind::Loop, 0.20),
+            (RailKind::Kicker, 0.14),
+            (RailKind::Runway, 0.12),
+            (RailKind::Wave, 0.10),
+            (RailKind::DoubleLoop, 0.09),
+            (RailKind::Swoop, 0.08),
+            (RailKind::DiveBomb, 0.05),
+        ];
+        let mut roll = self.rng.next_f32();
+        for (kind, weight) in WEIGHTS {
+            if roll < weight {
+                return kind;
+            }
+            roll -= weight;
+        }
+        RailKind::Scoop
+    }
+
+    /// Lay one rail of `kind` for altitude `band`, starting at `(x0, y0)`.
+    fn build_rail(&mut self, band: usize, kind: RailKind, x0: f32, y0: f32) -> StarRail {
+        // Rails grow with altitude: `unit` is the length of a plain scoop in this band.
+        let scale = BAND_SCALE[band.min(4)];
+        let unit = 21.0 * scale;
+        let id = self.alloc_rail_id();
+        let rng = &mut self.rng;
+        let mut path;
+        match kind {
+            RailKind::Scoop | RailKind::Kicker => {
+                let (len, from, to) = if kind == RailKind::Scoop {
+                    (
+                        unit * rng.range_f32(0.8, 1.35),
+                        rng.range_f32(-0.25, 0.05),
+                        rng.range_f32(0.5, 1.05),
+                    )
+                } else {
+                    (
+                        unit * rng.range_f32(0.4, 0.6),
+                        rng.range_f32(0.0, 0.25),
+                        rng.range_f32(1.15, 1.42),
+                    )
+                };
+                path = RailPath::new(Vec2::new(x0, y0), from);
+                path.bend(from + (to - from) * 0.68, len * 0.68)
+                    .lip()
+                    .bend(to, len * 0.32);
+            }
+            RailKind::Runway => {
+                path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.06, 0.08));
+                path.line(unit * rng.range_f32(1.8, 3.0))
+                    .lip()
+                    .bend(rng.range_f32(0.15, 0.45), unit * 0.45);
+            }
+            RailKind::Loop => {
+                let radius = 3.3 * scale.powf(0.8) * rng.range_f32(0.85, 1.3);
+                path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.1, 0.12));
+                path.line(unit * 0.3)
+                    .loop_the_loop(radius)
+                    .line(unit * 0.2)
+                    .lip()
+                    .bend(rng.range_f32(0.45, 1.25), unit * rng.range_f32(0.35, 0.5));
+            }
+            RailKind::DoubleLoop => {
+                let radius = 3.3 * scale.powf(0.8) * rng.range_f32(0.9, 1.25);
+                let second = radius * rng.range_f32(0.65, 0.9);
+                path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.05, 0.1));
+                path.line(unit * 0.25)
+                    .loop_the_loop(radius)
+                    .line(radius + second + unit * 0.15)
+                    .loop_the_loop(second)
+                    .line(unit * 0.15)
+                    .lip()
+                    .bend(rng.range_f32(0.6, 1.2), unit * 0.4);
+            }
+            RailKind::Wave => {
+                let pitch = rng.range_f32(0.35, 0.55);
+                let hump = unit * rng.range_f32(0.4, 0.55);
+                path = RailPath::new(Vec2::new(x0, y0), pitch);
+                path.bend(-pitch, hump)
+                    .bend(pitch, hump)
+                    .bend(-pitch * 0.8, hump)
+                    .lip()
+                    .bend(rng.range_f32(0.6, 1.05), hump);
+            }
+            RailKind::Swoop => {
+                path = RailPath::new(Vec2::new(x0, y0 + unit * 0.6), 0.05);
+                path.bend(-0.8, unit * 0.4)
+                    .line(unit * rng.range_f32(0.3, 0.6))
+                    .lip()
+                    .bend(rng.range_f32(0.8, 1.3), unit * rng.range_f32(0.6, 0.8));
+            }
+            RailKind::DiveBomb => {
+                path = RailPath::new(Vec2::new(x0, y0 + unit * 0.5), 0.15);
+                path.bend(-0.6, unit * 0.45)
+                    .line(unit * rng.range_f32(0.1, 0.3))
+                    .lip()
+                    .bend(rng.range_f32(-0.55, -0.25), unit * 0.4);
+            }
+        }
+        path.finish(id, band as u8, kind)
+    }
+
     fn stream_rails(&mut self) {
         let active_id = match self.motion {
             MotionState::Rail { rail_id } => Some(rail_id),
             _ => None,
         };
         let prune_x = self.pos.x - 40.0;
-        self.rails.retain(|r| r.x1 >= prune_x || active_id == Some(r.id));
+        self.rails.retain(|r| r.max.x >= prune_x || active_id == Some(r.id));
 
         let horizon = self.pos.x + 340.0;
         for band in 0..5usize {
             while self.band_cursor[band] < horizon {
                 let x0 = self.band_cursor[band];
-                let (len, spacing, y0, rise_frac, bow) = match band {
-                    0 => (
-                        self.rng.range_f32(18.0, 25.0),
-                        self.rng.range_f32(30.0, 42.0),
-                        self.rng.range_f32(5.5, 9.2),
-                        self.rng.range_f32(0.22, 0.34),
-                        -self.rng.range_f32(1.2, 2.0),
-                    ),
-                    1 => (
-                        self.rng.range_f32(26.0, 36.0),
-                        self.rng.range_f32(52.0, 72.0),
-                        self.rng.range_f32(18.0, 33.0),
-                        self.rng.range_f32(0.24, 0.36),
-                        -self.rng.range_f32(1.6, 2.6),
-                    ),
-                    2 => (
-                        self.rng.range_f32(36.0, 50.0),
-                        self.rng.range_f32(75.0, 100.0),
-                        self.rng.range_f32(48.0, 74.0),
-                        self.rng.range_f32(0.24, 0.38),
-                        -self.rng.range_f32(2.0, 3.0),
-                    ),
-                    3 => (
-                        self.rng.range_f32(44.0, 62.0),
-                        self.rng.range_f32(100.0, 135.0),
-                        self.rng.range_f32(95.0, 130.0),
-                        self.rng.range_f32(0.25, 0.40),
-                        -self.rng.range_f32(2.2, 3.2),
-                    ),
-                    _ => (
-                        self.rng.range_f32(55.0, 75.0),
-                        self.rng.range_f32(120.0, 160.0),
-                        self.rng.range_f32(155.0, 188.0),
-                        self.rng.range_f32(0.24, 0.38),
-                        -self.rng.range_f32(2.4, 3.2),
-                    ),
-                };
-                let x1 = x0 + len;
-                let y1 = y0 + len * rise_frac;
-                let id = self.alloc_rail_id();
-                self.rails.push(StarRail {
-                    id,
-                    x0,
-                    x1,
-                    y0,
-                    y1,
-                    bow,
-                    tier: band as u8,
-                    ridden: false,
-                });
+                let (y_lo, y_hi) = BAND_ALTITUDE[band];
+                let (gap_lo, gap_hi) = BAND_SPACING[band];
+                let y0 = self.rng.range_f32(y_lo, y_hi);
+                let spacing = self.rng.range_f32(gap_lo, gap_hi);
+                let kind = self.roll_rail_kind();
+                let rail = self.build_rail(band, kind, x0, y0);
+                let (end, mut far_x) = (rail.end(), rail.max.x);
+                let climbs = rail.end_angle() > 0.4;
+                self.rails.push(rail);
 
                 // Band 2 Aurora Ribbon: occasional 2-rail ascending cascade!
-                if band == 2 && self.rng.next_f32() < 0.38 {
+                if band == 2 && climbs && self.rng.next_f32() < 0.38 {
                     let gap = self.rng.range_f32(18.0, 30.0);
-                    let len2 = self.rng.range_f32(34.0, 46.0);
-                    let c_x0 = x1 + gap;
-                    let c_y0 = (y1 + self.rng.range_f32(12.0, 20.0)).min(92.0);
-                    let c_y1 = c_y0 + len2 * self.rng.range_f32(0.26, 0.38);
-                    let c_bow = -self.rng.range_f32(2.0, 2.9);
-                    let cid = self.alloc_rail_id();
-                    self.rails.push(StarRail {
-                        id: cid,
-                        x0: c_x0,
-                        x1: c_x0 + len2,
-                        y0: c_y0,
-                        y1: c_y1,
-                        bow: c_bow,
-                        tier: 2,
-                        ridden: false,
-                    });
-                    self.band_cursor[band] = c_x0 + len2 + spacing;
-                } else {
-                    self.band_cursor[band] = x1 + spacing;
+                    let rise = self.rng.range_f32(12.0, 20.0);
+                    let next = self.build_rail(band, RailKind::Scoop, end.x + gap, (end.y + rise).min(92.0));
+                    far_x = far_x.max(next.max.x);
+                    self.rails.push(next);
                 }
+                self.band_cursor[band] = far_x + spacing;
             }
         }
     }
@@ -691,7 +1021,7 @@ impl SurfSim {
     }
 
     pub fn rail_progress(&self) -> f32 {
-        self.current_rail().map(|r| r.u_at(self.pos.x)).unwrap_or(0.0)
+        self.current_rail().map(|r| self.rail_s / r.len()).unwrap_or(0.0)
     }
 
     /// Current unbanked pot value (`combo_pts * combo_mult`).
@@ -782,9 +1112,9 @@ impl SurfSim {
         (RAIL_STAR_POP_MIN_U..=RAIL_STAR_POP_MAX_U).contains(&u)
     }
 
-    /// True when on a Star Rail in the golden final-32% Super Lip Launch zone.
+    /// True when on a Star Rail in its golden Super Lip Launch zone.
     pub fn in_rail_lip_zone(&self) -> bool {
-        self.on_rail() && self.rail_time >= RAIL_GRACE && self.rail_progress() >= RAIL_LIP_U
+        self.rail_time >= RAIL_GRACE && self.current_rail().is_some_and(|r| self.rail_s >= r.lip_s())
     }
 
     /// True when skimming inside the golden Crest Sweet Spot.
@@ -814,25 +1144,30 @@ impl SurfSim {
         2.8 + 0.04 * self.speed()
     }
 
-    /// Finds the closest un-ridden Star Rail currently inside capture bounds (ignoring lockout/flip).
-    pub fn rail_in_capture_range(&self) -> Option<&StarRail> {
+    /// Finds the closest un-ridden Star Rail currently inside capture bounds (ignoring
+    /// lockout/flip), and the arc length along it where the yeti would lock on.
+    pub fn rail_catch(&self) -> Option<(&StarRail, f32)> {
         if self.motion != MotionState::Air {
             return None;
         }
         let tol = self.rail_capture_tol();
-        let mut best: Option<(&StarRail, f32)> = None;
+        let mut best: Option<(&StarRail, f32, f32)> = None;
         for rail in &self.rails {
             if rail.ridden {
                 continue;
             }
-            if self.pos.x >= rail.x0 - 1.5 && self.pos.x <= rail.x1 - 3.0 {
-                let dist = (self.pos.y - rail.y_at(self.pos.x)).abs();
-                if dist <= tol && best.map(|(_, d)| dist < d).unwrap_or(true) {
-                    best = Some((rail, dist));
-                }
+            if let Some((s, dist)) = rail.capture_at(self.pos, tol)
+                && best.map(|(_, _, d)| dist < d).unwrap_or(true)
+            {
+                best = Some((rail, s, dist));
             }
         }
-        best.map(|(r, _)| r)
+        best.map(|(r, s, _)| (r, s))
+    }
+
+    /// The closest un-ridden Star Rail currently inside capture bounds (ignoring lockout/flip).
+    pub fn rail_in_capture_range(&self) -> Option<&StarRail> {
+        self.rail_catch().map(|(r, _)| r)
     }
 
     /// Returns the Star Rail that tapping `Action::Affix` right now would immediately snap onto.
@@ -1116,29 +1451,21 @@ impl SurfSim {
                 if self.rail_time < RAIL_GRACE {
                     return TapOutcome::Ignored;
                 }
-                let Some(rail) = self.rail_by_id(rail_id).copied() else {
+                let Some(rail) = self.rail_by_id(rail_id) else {
                     self.motion = MotionState::Air;
                     return TapOutcome::Ignored;
                 };
-                let u = rail.u_at(self.pos.x);
-                if u >= RAIL_LIP_U {
-                    // SUPER LIP LAUNCH!
-                    let launch_angle = rail.end_angle().clamp(0.75, 1.15);
-                    let new_speed = (self.rail_speed + 4.5).min(MAX_SPEED);
-                    let mut v = Vec2::from_angle(launch_angle) * new_speed;
-                    if self.pos.y > 155.0 && v.y > 25.0 {
-                        v.y = 25.0;
-                        v.x = (new_speed * new_speed - v.y * v.y).max(100.0).sqrt();
-                    }
-                    self.vel = v;
-                    self.heading = self.vel.y.atan2(self.vel.x);
-                    self.motion = MotionState::Air;
-                    self.flipping = false;
-                    self.flip_angle = 0.0;
-                    self.spin_time = 0.0;
-                    self.spin_saw_apex = false;
-                    self.affix_window = 0.0;
-                    self.affix_elapsed = 0.0;
+                let in_lip = self.rail_s >= rail.lip_s();
+                let (end_angle, here_angle) = (rail.end_angle(), rail.angle_at(self.rail_s));
+                self.flipping = false;
+                self.flip_angle = 0.0;
+                self.spin_time = 0.0;
+                self.spin_saw_apex = false;
+                self.affix_window = 0.0;
+                self.affix_elapsed = 0.0;
+                if in_lip {
+                    // SUPER LIP LAUNCH: fired off the end of the lip, wherever this rail aims it.
+                    self.leave_rail(end_angle, 4.5);
                     self.combo_pts += 300.0;
                     self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
                     self.line_style += 1.6;
@@ -1149,25 +1476,10 @@ impl SurfSim {
                         speed: self.vel.length(),
                         points: 300,
                     });
-                    TapOutcome::Accepted
-                } else if u >= RAIL_EARLY_LAUNCH_U {
-                    // CLEAN EARLY TANGENT RAIL LAUNCH (no downward slam, no lockout!).
-                    let launch_angle = rail.slope_at(self.pos.x).atan().clamp(0.42, 1.12);
-                    let new_speed = (self.rail_speed + 1.5).min(MAX_SPEED);
-                    let mut v = Vec2::from_angle(launch_angle) * new_speed;
-                    if self.pos.y > 155.0 && v.y > 25.0 {
-                        v.y = 25.0;
-                        v.x = (new_speed * new_speed - v.y * v.y).max(100.0).sqrt();
-                    }
-                    self.vel = v;
-                    self.heading = self.vel.y.atan2(self.vel.x);
-                    self.motion = MotionState::Air;
-                    self.flipping = false;
-                    self.flip_angle = 0.0;
-                    self.spin_time = 0.0;
-                    self.spin_saw_apex = false;
-                    self.affix_window = 0.0;
-                    self.affix_elapsed = 0.0;
+                } else if here_angle.sin() >= RAIL_FLING_MIN_RISE {
+                    // EARLY RAIL LAUNCH: let go and fly wherever the rail points right now
+                    // (straight up off the side of a loop, if you time it).
+                    self.leave_rail(here_angle, 1.5);
                     self.combo_pts += 80.0;
                     self.events.push(SurfEvent::RailLaunch {
                         pos: self.pos,
@@ -1175,16 +1487,15 @@ impl SurfSim {
                         speed: self.vel.length(),
                         points: 80,
                     });
-                    TapOutcome::Accepted
                 } else {
-                    // INTENTIONAL EARLY DROP-OFF (u < 0.48): gentle release with brief cooldown.
-                    self.vel = Vec2::new(self.vel.x, self.vel.y.min(0.0));
+                    // INTENTIONAL EARLY DROP-OFF (rail level or heading down): gentle release, brief cooldown.
+                    self.vel = Vec2::new(self.vel.x.max(4.0), self.vel.y.min(0.0));
                     self.heading = self.vel.y.atan2(self.vel.x);
                     self.motion = MotionState::Air;
                     self.affix_lockout = AFFIX_LOCKOUT_EARLY_DROP;
                     self.events.push(SurfEvent::RailDrop { pos: self.pos });
-                    TapOutcome::Accepted
                 }
+                TapOutcome::Accepted
             }
             MotionState::Skim => {
                 if self.skim_time < SKIM_GRACE {
@@ -1194,6 +1505,21 @@ impl SurfSim {
                 TapOutcome::Accepted
             }
         }
+    }
+
+    /// Fly off the current rail along `angle` with `boost` m/s on top of the grind speed.
+    /// The yeti always keeps drifting rightward, even when a loop points it backwards.
+    fn leave_rail(&mut self, angle: f32, boost: f32) {
+        let speed = (self.rail_speed + boost).min(MAX_SPEED);
+        let mut v = Vec2::from_angle(angle) * speed;
+        v.x = v.x.abs().max(4.0);
+        if self.pos.y > 155.0 && v.y > 25.0 {
+            v.y = 25.0;
+            v.x = (speed * speed - v.y * v.y).max(100.0).sqrt();
+        }
+        self.vel = v;
+        self.heading = v.y.atan2(v.x);
+        self.motion = MotionState::Air;
     }
 
     fn launch_from_skim(&mut self, with_flip: bool) {
@@ -1277,23 +1603,24 @@ impl SurfSim {
 
         // 1. Star Rail Snap (disabled in Final phase so the heat finishes cleanly on water contact).
         if self.phase != Phase::Final
-            && let Some(rail) = self.rail_in_capture_range().copied()
+            && let Some((rail, rail_s)) = self.rail_catch()
         {
-            let rail_id = rail.id;
+            let (rail_id, tier, kind) = (rail.id, rail.tier, rail.kind);
+            let (rail_pos, rail_angle) = (rail.point_at(rail_s), rail.angle_at(rail_s));
+            let loops_behind = rail.loop_marks().iter().filter(|&&m| m <= rail_s).count() as u32;
             if let Some(r) = self.rails.iter_mut().find(|r| r.id == rail_id) {
                 r.ridden = true;
             }
-            let rail_x = self.pos.x.clamp(rail.x0, (rail.x1 - 2.5).max(rail.x0));
-            let rail_y = rail.y_at(rail_x);
             let tight = self.affix_elapsed <= STAR_LOCK_WINDOW;
             let boost = if tight { 4.5 } else { 2.0 };
             let pts = if tight { 280u32 } else { 150u32 };
             let new_speed = (speed.max(CRUISE + 4.0) + boost).min(MAX_SPEED);
-            let slope = rail.slope_at(rail_x);
 
             self.motion = MotionState::Rail { rail_id };
-            self.pos = Vec2::new(rail_x, rail_y);
-            self.heading = slope.atan();
+            self.pos = rail_pos;
+            self.heading = rail_angle;
+            self.rail_s = rail_s;
+            self.rail_loops = loops_behind;
             self.rail_speed = new_speed;
             self.vel = Vec2::from_angle(self.heading) * new_speed;
             self.rail_time = 0.0;
@@ -1322,7 +1649,8 @@ impl SurfSim {
 
             self.events.push(SurfEvent::RailSnap {
                 pos: self.pos,
-                tier: rail.tier,
+                tier,
+                kind,
                 tight,
                 points: pts,
             });
@@ -1579,33 +1907,47 @@ impl SurfSim {
     }
 
     fn step_rail(&mut self, dt: f32, rail_id: u32) {
-        let Some(rail) = self.rail_by_id(rail_id).copied() else {
+        let Some(rail) = self.rail_by_id(rail_id) else {
             self.motion = MotionState::Air;
             return;
         };
+        let (len, tier, end_angle) = (rail.len(), rail.tier as f32, rail.end_angle());
+
+        // Accelerating starlight grind: faster down the dives, a touch slower up the climbs.
+        let accel = 4.0 + 1.2 * tier - RAIL_GRAVITY_SHARE * GRAVITY * rail.angle_at(self.rail_s).sin();
+        let speed = Self::apply_soft_speed_cap(self.rail_speed + accel * dt, dt).max(CRUISE + 2.0);
+        let s = self.rail_s + speed * dt;
+        let loops_done = rail.loop_marks().iter().filter(|&&m| m <= s).count() as u32;
+        let (pos, angle) = (rail.point_at(s), rail.angle_at(s));
+
         self.rail_time += dt;
+        self.rail_speed = speed;
+        self.rail_s = s.min(len);
+        self.pos = pos;
+        self.heading = angle;
+        self.vel = Vec2::from_angle(angle) * speed;
+        self.arc_apex = self.arc_apex.max(pos.y);
+        self.line_apex = self.line_apex.max(pos.y);
+        self.max_apex = self.max_apex.max(pos.y);
+        self.combo_pts += (140.0 + 40.0 * tier) * dt;
+        self.check_landmarks();
 
-        // Accelerating starlight grind along the parabolic rail!
-        let accel = 4.0 + 1.2 * rail.tier as f32;
-        self.rail_speed = Self::apply_soft_speed_cap(self.rail_speed + accel * dt, dt);
+        while self.rail_loops < loops_done {
+            self.rail_loops += 1;
+            self.total_loops += 1;
+            self.combo_pts += RAIL_LOOP_POINTS as f32;
+            self.combo_mult = (self.combo_mult + RAIL_LOOP_MULT).min(MAX_COMBO_MULT);
+            self.line_style += 1.5;
+            self.events.push(SurfEvent::RailLoop {
+                pos,
+                count: self.rail_loops,
+                points: RAIL_LOOP_POINTS,
+            });
+        }
 
-        let slope = rail.slope_at(self.pos.x);
-        let cos_a = 1.0 / (1.0 + slope * slope).sqrt();
-        self.pos.x += self.rail_speed * cos_a * dt;
-
-        if self.pos.x >= rail.x1 {
-            self.pos.x = rail.x1;
-            self.pos.y = rail.y1;
-            let launch_angle = rail.end_angle().clamp(0.65, 1.12);
-            let new_speed = (self.rail_speed + 2.0).min(MAX_SPEED);
-            let mut v = Vec2::from_angle(launch_angle) * new_speed;
-            if self.pos.y > 155.0 && v.y > 25.0 {
-                v.y = 25.0;
-                v.x = (new_speed * new_speed - v.y * v.y).max(100.0).sqrt();
-            }
-            self.vel = v;
-            self.heading = self.vel.y.atan2(self.vel.x);
-            self.motion = MotionState::Air;
+        if s >= len {
+            // Rode it to the very end: a plain launch off the lip.
+            self.leave_rail(end_angle, 2.0);
             self.combo_pts += 120.0;
             self.events.push(SurfEvent::RailLaunch {
                 pos: self.pos,
@@ -1613,18 +1955,7 @@ impl SurfSim {
                 speed: self.vel.length(),
                 points: 120,
             });
-            return;
         }
-
-        self.pos.y = rail.y_at(self.pos.x);
-        let new_slope = rail.slope_at(self.pos.x);
-        self.heading = new_slope.atan();
-        self.vel = Vec2::from_angle(self.heading) * self.rail_speed;
-        self.arc_apex = self.arc_apex.max(self.pos.y);
-        self.line_apex = self.line_apex.max(self.pos.y);
-        self.max_apex = self.max_apex.max(self.pos.y);
-        self.combo_pts += (140.0 + 40.0 * rail.tier as f32) * dt;
-        self.check_landmarks();
     }
 
     fn step_skim(&mut self, dt: f32) {
@@ -1865,6 +2196,143 @@ mod tests {
             }
         }
         panic!("never returned to water");
+    }
+
+    /// One rail of `kind` in altitude `band`, alone in the sky, with the yeti parked on its start.
+    fn on_fresh_rail(kind: RailKind, band: usize) -> SurfSim {
+        let mut sim = started();
+        sim.rails.clear();
+        let rail = sim.build_rail(band, kind, 100.0, 40.0);
+        sim.motion = MotionState::Air;
+        sim.pos = rail.start();
+        sim.vel = Vec2::new(24.0, 0.0);
+        sim.heading = 0.0;
+        sim.rails.push(rail);
+        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert!(sim.on_rail(), "{kind:?} could not be caught at its start");
+        sim.drain_events();
+        sim
+    }
+
+    #[test]
+    fn every_rail_kind_is_a_smooth_ridable_curve_clear_of_the_sea() {
+        for seed in 0..40u64 {
+            let mut sim = SurfSim::with_seed(seed);
+            for (band, &(floor, _)) in BAND_ALTITUDE.iter().enumerate() {
+                for kind in RailKind::ALL {
+                    let rail = sim.build_rail(band, kind, 50.0, floor);
+                    let what = format!("{kind:?} band {band} seed {seed}");
+                    assert!(rail.min.y >= RAIL_MIN_ALTITUDE - 1e-3, "{what} dips to {}", rail.min.y);
+                    assert!(rail.lip_s() > 0.0 && rail.lip_s() < rail.len(), "{what} has no lip");
+                    let loops = match kind {
+                        RailKind::Loop => 1,
+                        RailKind::DoubleLoop => 2,
+                        _ => 0,
+                    };
+                    assert_eq!(rail.loop_marks().len(), loops, "{what}");
+                    assert!(rail.loop_marks().iter().all(|&m| m < rail.lip_s()), "{what}");
+                    // No kinks: neighbouring segments never turn sharply.
+                    for trio in rail.points().windows(3) {
+                        let turn = (trio[1] - trio[0]).angle_to(trio[2] - trio[1]).abs();
+                        assert!(turn < 0.3, "{what} kinks by {turn}");
+                    }
+                    // Riding by arc length matches the polyline end to end.
+                    assert!(rail.point_at(0.0).distance(rail.start()) < 1e-3);
+                    assert!(rail.point_at(rail.len()).distance(rail.end()) < 1e-3);
+                    let (s, d) = rail.nearest(rail.point_at(rail.len() * 0.4), rail.len());
+                    assert!(d < 1e-2 && s <= rail.len(), "{what} nearest() missed its own point");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rails_vary_radically_in_length_and_exit_angle() {
+        let mut sim = SurfSim::new();
+        // Surf far enough to stream a good sample of sky.
+        sim.pos.x = 4_000.0;
+        sim.stream_rails();
+        let band_one: Vec<&StarRail> = sim.rails.iter().filter(|r| r.tier == 1).collect();
+        assert!(band_one.len() >= 20);
+        let lens: Vec<f32> = band_one.iter().map(|r| r.len()).collect();
+        let exits: Vec<f32> = band_one.iter().map(|r| r.end_angle()).collect();
+        let (short, long) = lens.iter().fold((f32::MAX, 0.0_f32), |(a, b), &l| (a.min(l), b.max(l)));
+        let (low, high) = exits
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), &e| (a.min(e), b.max(e)));
+        assert!(long > short * 5.0, "one band's rails only span {short:.0}..{long:.0} m");
+        assert!(low < -0.2, "no rail aims back at the sea (lowest exit {low:.2})");
+        assert!(high > 1.2, "no rail fires near-vertical (steepest exit {high:.2})");
+        for kind in RailKind::ALL {
+            assert!(sim.rails.iter().any(|r| r.kind == kind), "{kind:?} never spawned");
+        }
+    }
+
+    #[test]
+    fn riding_a_double_loop_goes_upside_down_twice_and_pays_for_each() {
+        let mut sim = on_fresh_rail(RailKind::DoubleLoop, 1);
+        let mult_before = sim.combo_mult;
+        let mut upside_down = 0;
+        let mut was_inverted = false;
+        let mut loops = Vec::new();
+        while sim.on_rail() {
+            sim.step(DT);
+            let inverted = sim.on_rail() && sim.heading.cos() < -0.9;
+            if inverted && !was_inverted {
+                upside_down += 1;
+            }
+            was_inverted = inverted;
+            loops.extend(sim.drain_events().into_iter().filter_map(|e| match e {
+                SurfEvent::RailLoop { count, points, .. } => Some((count, points)),
+                _ => None,
+            }));
+        }
+        assert_eq!(upside_down, 2);
+        assert_eq!(loops, vec![(1, RAIL_LOOP_POINTS), (2, RAIL_LOOP_POINTS)]);
+        assert_eq!(sim.total_loops, 2);
+        assert!((sim.combo_mult - mult_before - 2.0 * RAIL_LOOP_MULT).abs() < 1e-4);
+        assert!(sim.in_air() && sim.vel.x > 0.0, "the lip must throw the yeti onward");
+    }
+
+    #[test]
+    fn rail_exits_follow_the_rail() {
+        // A kicker fires almost straight up off its Super Lip.
+        let mut kicker = on_fresh_rail(RailKind::Kicker, 1);
+        while !kicker.in_rail_lip_zone() {
+            kicker.step(DT);
+        }
+        assert_eq!(kicker.tap(Action::Affix), TapOutcome::Accepted);
+        assert!(kicker.vel.y > kicker.vel.x * 2.0, "kicker launched at {:?}", kicker.vel);
+
+        // A dive bomb picks up speed downhill and spits the yeti at the sea.
+        let mut bomb = on_fresh_rail(RailKind::DiveBomb, 1);
+        let entry_speed = bomb.rail_speed;
+        while bomb.on_rail() {
+            bomb.step(DT);
+        }
+        assert!(
+            bomb.vel.y < 0.0 && bomb.vel.x > 0.0,
+            "dive bomb launched at {:?}",
+            bomb.vel
+        );
+        assert!(bomb.speed() > entry_speed + 4.0);
+
+        // Letting go on the rising side of a loop flings the yeti skyward, still drifting right.
+        let mut looper = on_fresh_rail(RailKind::Loop, 1);
+        while looper.heading.sin() < 0.9 {
+            looper.step(DT);
+            assert!(
+                looper.on_rail() && !looper.in_rail_lip_zone(),
+                "never found the loop's rising side"
+            );
+        }
+        assert_eq!(looper.tap(Action::Affix), TapOutcome::Accepted);
+        assert!(
+            looper.in_air() && looper.vel.y > 15.0 && looper.vel.x >= 4.0,
+            "{:?}",
+            looper.vel
+        );
+        assert_eq!(looper.total_loops, 0, "bailing out early must not pay for the loop");
     }
 
     #[test]
@@ -2130,16 +2598,15 @@ mod tests {
         );
 
         // Snapping onto a Star Rail refreshes freshness and Apex availability!
-        sim.rails.push(StarRail {
-            id: 7777,
-            x0: sim.pos.x - 1.0,
-            x1: sim.pos.x + 25.0,
-            y0: sim.pos.y,
-            y1: sim.pos.y + 6.0,
-            bow: -1.8,
-            tier: 2,
-            ridden: false,
-        });
+        sim.rails.push(StarRail::scoop(
+            7777,
+            2,
+            sim.pos.x - 1.0,
+            sim.pos.y,
+            sim.pos.x + 25.0,
+            sim.pos.y + 6.0,
+            -1.8,
+        ));
         assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
         assert!(sim.on_rail());
         assert_eq!(sim.arc_tricks, 0, "Star Rail must refresh arc_tricks");
@@ -2192,7 +2659,7 @@ mod tests {
             }
         )));
 
-        // Test clean early tangent Rail Launch (0.48 <= u < RAIL_LIP_U): no slam, no lockout.
+        // Test clean early tangent Rail Launch (rail pointing upward, before the lip): no slam, no lockout.
         let mut sim3 = started();
         run_until_air(&mut sim3);
         while sim3.can_snap_rail_now().is_none() {
@@ -2200,10 +2667,10 @@ mod tests {
         }
         sim3.tap(Action::Affix);
         assert!(sim3.on_rail());
-        while sim3.rail_time < RAIL_GRACE || sim3.rail_progress() < RAIL_EARLY_LAUNCH_U {
+        while sim3.rail_time < RAIL_GRACE || sim3.heading.sin() < RAIL_FLING_MIN_RISE {
             sim3.step(DT);
         }
-        assert!(sim3.rail_progress() < RAIL_LIP_U);
+        assert!(!sim3.in_rail_lip_zone());
         let spd3 = sim3.rail_speed;
         assert_eq!(sim3.tap(Action::Affix), TapOutcome::Accepted);
         assert!(sim3.in_air());
@@ -2576,18 +3043,9 @@ mod tests {
         sim.heading = sim.vel.y.atan2(sim.vel.x);
         sim.wobble = 0.0;
         sim.rails.clear();
-        // Place a rail just ahead of capture range (`x0 - 1.5 = 41.5`, yeti starts at `40.0`).
+        // Place a rail just ahead of capture range (it starts at `45.0`, the yeti at `40.0`).
         // At vx = 20 m/s, yeti enters capture range ~0.075 s into the flip (< AFFIX_WINDOW = 0.20 s).
-        sim.rails.push(StarRail {
-            id: 9001,
-            x0: 43.0,
-            x1: 63.0,
-            y0: 20.0,
-            y1: 26.0,
-            bow: -2.0,
-            tier: 1,
-            ridden: false,
-        });
+        sim.rails.push(StarRail::scoop(9001, 1, 45.0, 20.0, 65.0, 26.0, -2.0));
 
         // Start a flip and advance ~0.05 s so the yeti is mid-flip blocked, still short of rail range.
         assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
