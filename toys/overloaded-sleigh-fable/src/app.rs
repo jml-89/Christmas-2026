@@ -92,6 +92,8 @@ struct AppState {
     sim: SleighSim,
     best_scores: [Option<u32>; 3],
     new_best: bool,
+    runs: u64,
+    briefing: bool,
     timestep: FixedTimestep,
     last_tap_ms: f64,
     last_time_ms: Option<f64>,
@@ -138,7 +140,7 @@ impl AppState {
         }
 
         let renderer = Renderer::from_canvas(&canvas)?;
-        let sim = SleighSim::new(Mode::Classic);
+        let sim = SleighSim::with_rolled_orders(Mode::Classic, run_seed(0));
 
         let mut gift_meshes = Vec::with_capacity(GiftKind::ALL.len());
         for kind in GiftKind::ALL {
@@ -168,7 +170,7 @@ impl AppState {
 
         let best_scores = Mode::ALL.map(|m| load_best(&window, m));
 
-        let state = Self {
+        let mut state = Self {
             world_mesh: renderer.upload_mesh(&scene::build_world())?,
             sky_mesh: renderer.upload_mesh(&scene::build_sky())?,
             sleigh_mesh: renderer.upload_mesh(&scene::build_sleigh())?,
@@ -189,6 +191,8 @@ impl AppState {
             sim,
             best_scores,
             new_best: false,
+            runs: 0,
+            briefing: false,
             timestep: FixedTimestep::new(1.0 / 120.0),
             last_tap_ms: -1000.0,
             last_time_ms: None,
@@ -204,20 +208,37 @@ impl AppState {
             last_popups_html: String::new(),
         };
         state.sync_mode_button();
+        state.show_briefing();
         Ok(state)
     }
 
     fn select_mode(&mut self, mode: Mode) {
-        self.sim = SleighSim::new(mode);
+        self.runs += 1;
+        self.sim = SleighSim::with_rolled_orders(mode, run_seed(self.runs));
         self.cam_shake = 0.0;
         self.new_best = false;
         self.sparks.clear();
         self.popups.clear();
         self.timestep.reset();
-        if let Some(el) = &self.hud.results {
-            el.set_inner_html("");
-        }
         self.sync_mode_button();
+        self.show_briefing();
+    }
+
+    /// The night's orders stay on screen until the first gift leaves the hook.
+    fn show_briefing(&mut self) {
+        self.briefing = true;
+        let Some(el) = &self.hud.results else { return };
+        let o = self.sim.orders;
+        el.set_inner_html(&format!(
+            "<div class=\"result-card\"><div class=\"result-new\">TONIGHT'S ORDERS</div>\
+             <div>{}</div><div>{}</div>\
+             <div class=\"result-score\">{}</div><div>{}</div>\
+             <div>Plan your pile, then tap — the hook waits for your first drop.</div></div>",
+            o.sack_line(),
+            o.wind_line(),
+            o.bounty.name(),
+            o.bounty.blurb(),
+        ));
     }
 
     fn cycle_mode(&mut self) {
@@ -337,7 +358,25 @@ impl AppState {
     fn handle_events(&mut self, now_ms: f64) {
         for ev in self.sim.drain_events() {
             match ev {
-                SleighEvent::Dropped => self.audio.play_gift_drop(),
+                SleighEvent::Dropped => {
+                    self.audio.play_gift_drop();
+                    if self.briefing {
+                        self.briefing = false;
+                        if let Some(el) = &self.hud.results {
+                            el.set_inner_html("");
+                        }
+                    }
+                }
+                SleighEvent::Slipped => {
+                    if let Some((_, pos)) = self.sim.gifts.last().map(|g| (g.id, g.pos)) {
+                        self.push_popup(
+                            Vec3::new(pos.x, pos.y, 0.6),
+                            "Slipped!".to_string(),
+                            "score-pop tone-miss",
+                            0.9,
+                        );
+                    }
+                }
                 SleighEvent::Landed {
                     pos,
                     speed,
@@ -516,9 +555,9 @@ impl AppState {
             .map(|b| b.to_string())
             .unwrap_or_else(|| "—".to_string());
         let pins_text = format!(
-            "Gifts: {} • Height: {:.1} m • Score: {} (Best: {best_str})",
+            "{} • Gifts: {} • Score: {} (Best: {best_str})",
+            self.sim.orders.summary(),
             self.sim.landed,
-            self.sim.stack_height(),
             self.sim.score,
         );
         if pins_text != self.last_hud_pins {
@@ -543,8 +582,15 @@ impl AppState {
                 let spills = "●".repeat(self.sim.lives_left() as usize)
                     + &"○".repeat(self.sim.lost.min(self.sim.lives) as usize);
                 // Compact stats live here too: the top bar subtitle is hidden on phones.
+                let grip = match self.sim.grip_fraction() {
+                    Some(f) => {
+                        let n = (f * 5.0).ceil() as usize;
+                        format!("Grip {}{} • ", "▮".repeat(n), "▯".repeat(5 - n))
+                    }
+                    None => String::new(),
+                };
                 format!(
-                    "{wind_str} • Spills {spills} • {:.1} m • {} pts • Next: {}",
+                    "{grip}{wind_str} • Spills {spills} • {:.1} m • {} pts • Next: {}",
                     self.sim.stack_height(),
                     self.sim.score,
                     self.sim.next_kind.spec().name,
@@ -738,7 +784,9 @@ impl AppState {
             0.12,
         );
         if let Some((kind, pos)) = self.sim.held_pos() {
-            let sway = -self.sim.crane_vx() * 0.02;
+            // The gift starts to wriggle loose as the hook's grip runs out.
+            let slip = self.sim.grip_fraction().map_or(0.0, |f| (1.0 - f * 4.0).max(0.0));
+            let sway = -self.sim.crane_vx() * 0.02 + (t * 38.0).sin() * 0.16 * slip;
             let m = Mat4::from_translation(Vec3::new(pos.x, pos.y, 0.0))
                 * Mat4::from_rotation_z(sway);
             self.renderer
@@ -817,6 +865,10 @@ impl AppState {
 
         view_proj
     }
+}
+
+fn run_seed(runs: u64) -> u64 {
+    (js_sys::Date::now() as u64) ^ runs.wrapping_mul(0x9E37_79B9) ^ 0x51E1_6400
 }
 
 fn load_best(window: &Window, mode: Mode) -> Option<u32> {

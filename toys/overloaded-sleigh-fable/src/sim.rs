@@ -21,6 +21,7 @@ const SUPPORT_TOL: f32 = 0.05;
 const MIN_OVERLAP: f32 = 0.02;
 const LAND_WINDOW: f32 = 0.4;
 const SNOW_Y: f32 = 0.12;
+const SACK_MASS: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GiftKind {
@@ -31,6 +32,8 @@ pub enum GiftKind {
     Snowman,
     IceBlock,
     Crate,
+    /// Santa's own sack: never comes off the crane, but some nights it is already aboard.
+    Sack,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,7 +49,7 @@ pub struct GiftSpec {
 }
 
 impl GiftKind {
-    pub const ALL: [GiftKind; 7] = [
+    pub const ALL: [GiftKind; 8] = [
         GiftKind::Present,
         GiftKind::LongBox,
         GiftKind::TallBox,
@@ -54,6 +57,7 @@ impl GiftKind {
         GiftKind::Snowman,
         GiftKind::IceBlock,
         GiftKind::Crate,
+        GiftKind::Sack,
     ];
 
     pub fn spec(self) -> GiftSpec {
@@ -74,6 +78,7 @@ impl GiftKind {
             GiftKind::Snowman => s("Snowman", 0.95, 1.35, 1.3, 0.3, 0.8, 180),
             GiftKind::IceBlock => s("Ice Block", 1.0, 0.8, 1.6, 0.16, 0.4, 200),
             GiftKind::Crate => s("Toy Crate", 1.6, 1.3, 2.6, 0.55, 0.7, 140),
+            GiftKind::Sack => s("Santa's Sack", 1.3, 1.0, SACK_MASS, 0.9, 0.3, 0),
         }
     }
 }
@@ -121,13 +126,131 @@ impl Mode {
     }
 
     /// Selection weights in `GiftKind::ALL` order.
-    fn weights(self, landed: u32) -> [f32; 7] {
+    fn weights(self, landed: u32) -> [f32; 8] {
         let late = if landed >= 6 { 1.0 } else { 0.0 };
         match self {
-            Mode::Classic => [4.0, 2.5, 1.5, 1.0 * late, 1.2 * late, 0.8 * late, 1.5],
-            Mode::Blizzard => [3.0, 2.5, 1.5, 1.0, 1.2, 2.4, 1.2],
-            Mode::HeavyHaul => [1.5, 2.0, 1.0, 3.0, 0.6, 0.4 * late, 3.0],
+            Mode::Classic => [4.0, 2.5, 1.5, 1.0 * late, 1.2 * late, 0.8 * late, 1.5, 0.0],
+            Mode::Blizzard => [3.0, 2.5, 1.5, 1.0, 1.2, 2.4, 1.2, 0.0],
+            Mode::HeavyHaul => [1.5, 2.0, 1.0, 3.0, 0.6, 0.4 * late, 3.0, 0.0],
         }
+    }
+}
+
+/// What the customer is paying for tonight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bounty {
+    /// The original rates.
+    Standard,
+    /// Height pays triple.
+    TallOrder,
+    /// A flat bonus per gift aboard; height pays nothing.
+    BulkOrder,
+    /// Perfect-stack streaks pay double.
+    Showpiece,
+}
+
+impl Bounty {
+    pub const ALL: [Bounty; 4] = [
+        Bounty::Standard,
+        Bounty::TallOrder,
+        Bounty::BulkOrder,
+        Bounty::Showpiece,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Bounty::Standard => "Standard rates",
+            Bounty::TallOrder => "Tall Order",
+            Bounty::BulkOrder => "Bulk Order",
+            Bounty::Showpiece => "Showpiece",
+        }
+    }
+
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Bounty::Standard => "usual rates",
+            Bounty::TallOrder => "height pays triple",
+            Bounty::BulkOrder => "+80 per gift, height pays nothing",
+            Bounty::Showpiece => "perfect streaks pay double",
+        }
+    }
+
+    /// (flat bonus per gift, points per metre of perch height, points per combo step)
+    fn rates(self) -> (u32, u32, u32) {
+        match self {
+            Bounty::Standard => (0, 20, 50),
+            Bounty::TallOrder => (0, 60, 50),
+            Bounty::BulkOrder => (80, 0, 50),
+            Bounty::Showpiece => (0, 20, 100),
+        }
+    }
+}
+
+/// The night's orders: the yard's opening move. Everything here is fixed and announced before
+/// the first gift leaves the hook, so the player can pick a loading plan to answer it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orders {
+    /// Deck position of Santa's pre-loaded sack, if it is aboard.
+    pub sack_x: Option<f32>,
+    /// Gust direction: `0.0` alternates, `+1.0` always blows right, `-1.0` always left.
+    pub prevailing: f32,
+    pub bounty: Bounty,
+}
+
+impl Orders {
+    /// An empty sleigh on an ordinary night.
+    pub const PLAIN: Orders = Orders {
+        sack_x: None,
+        prevailing: 0.0,
+        bounty: Bounty::Standard,
+    };
+
+    /// Draw a night's orders. Each part is independent, so the answers have to be combined:
+    /// a sack and a wind that lean the same way call for a different pile than ones that cancel.
+    pub fn roll(rng: &mut Rng) -> Orders {
+        let sack_x = (rng.range_f32(0.0, 1.0) < 0.55).then(|| {
+            let side = if rng.range_f32(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 };
+            side * rng.range_f32(1.2, 1.75)
+        });
+        let w = rng.range_f32(0.0, 3.0);
+        let prevailing = if w < 1.0 { 0.0 } else if w < 2.0 { 1.0 } else { -1.0 };
+        let bounty = Bounty::ALL[(rng.range_f32(0.0, 4.0) as usize).min(3)];
+        Orders { sack_x, prevailing, bounty }
+    }
+
+    pub fn sack_line(&self) -> &'static str {
+        match self.sack_x {
+            None => "The sleigh is empty",
+            Some(x) if x < 0.0 => "Santa's sack is aboard on the left",
+            Some(_) => "Santa's sack is aboard on the right",
+        }
+    }
+
+    pub fn wind_line(&self) -> &'static str {
+        if self.prevailing > 0.0 {
+            "Every gust blows to the right →"
+        } else if self.prevailing < 0.0 {
+            "Every gust blows to the left ←"
+        } else {
+            "Gusts swap sides each time"
+        }
+    }
+
+    /// One-line summary for the HUD.
+    pub fn summary(&self) -> String {
+        let sack = match self.sack_x {
+            None => "Empty sleigh",
+            Some(x) if x < 0.0 => "Sack ◀",
+            Some(_) => "Sack ▶",
+        };
+        let wind = if self.prevailing > 0.0 {
+            "Gusts →"
+        } else if self.prevailing < 0.0 {
+            "Gusts ←"
+        } else {
+            "Gusts ⇄"
+        };
+        format!("{sack} • {wind} • {}", self.bounty.name())
     }
 }
 
@@ -187,6 +310,8 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SleighEvent {
     Dropped,
+    /// The hook's grip ran out and it let go by itself.
+    Slipped,
     Landed {
         pos: Vec2,
         speed: f32,
@@ -217,6 +342,8 @@ pub enum PreviewOutcome {
 pub struct DropPreview {
     pub points: Vec<Vec2>,
     pub outcome: PreviewOutcome,
+    /// Sleigh-frame centre x and base height of the landing spot, when it would stay.
+    pub landing: Option<(f32, f32)>,
 }
 
 enum Landing {
@@ -228,8 +355,11 @@ enum Landing {
 #[derive(Clone, Debug)]
 pub struct SleighSim {
     pub mode: Mode,
+    pub orders: Orders,
     pub phase: Phase,
     pub elapsed: f32,
+    /// Seconds before the hook lets go on its own (the first gift waits for the player).
+    pub grip: f32,
     pub tilt: f32,
     pub tilt_vel: f32,
     pub gifts: Vec<Gift>,
@@ -269,10 +399,23 @@ impl SleighSim {
     }
 
     pub fn with_seed(mode: Mode, seed: u64) -> Self {
+        Self::with_orders(mode, seed, Orders::PLAIN)
+    }
+
+    /// A fresh run whose orders are drawn from `seed`.
+    pub fn with_rolled_orders(mode: Mode, seed: u64) -> Self {
+        let mut rng = Rng::new(seed ^ 0x0BDE_25);
+        let orders = Orders::roll(&mut rng);
+        Self::with_orders(mode, seed, orders)
+    }
+
+    pub fn with_orders(mode: Mode, seed: u64, orders: Orders) -> Self {
         let mut sim = Self {
             mode,
+            orders,
             phase: Phase::Playing,
             elapsed: 0.0,
+            grip: f32::INFINITY,
             tilt: 0.0,
             tilt_vel: 0.0,
             gifts: Vec::new(),
@@ -295,7 +438,40 @@ impl SleighSim {
         };
         sim.held = Some(GiftKind::Present);
         sim.next_kind = sim.roll_kind();
+        if let Some(x) = orders.sack_x {
+            let spec = GiftKind::Sack.spec();
+            sim.gifts.push(Gift {
+                id: sim.next_id,
+                kind: GiftKind::Sack,
+                state: GiftState::Resting,
+                pos: PIVOT + Vec2::new(x, spec.h * 0.5),
+                vel: Vec2::ZERO,
+                angle: 0.0,
+                spin: 0.0,
+                lx: x,
+                ly: 0.0,
+                lvx: 0.0,
+                settle: 0.0,
+                fresh: false,
+                no_land: 0.0,
+            });
+            sim.next_id += 1;
+            // Start with the suspension already settled under the sack.
+            sim.tilt = SACK_MASS * G * x / (SPRING_K - SACK_MASS * G * spec.h * 0.5);
+        }
         sim
+    }
+
+    /// How long the hook holds a fresh gift before it slips: a sweep and a quarter, so every
+    /// spot comes round at least twice, and it shrinks as the crane speeds up.
+    pub fn grip_time(&self) -> f32 {
+        1.25 * std::f32::consts::TAU / self.crane_omega()
+    }
+
+    /// Remaining grip as a fraction (1 = fresh), or `None` when nothing is on a timer.
+    pub fn grip_fraction(&self) -> Option<f32> {
+        (self.held.is_some() && self.grip.is_finite())
+            .then(|| (self.grip / self.grip_time()).clamp(0.0, 1.0))
     }
 
     pub fn drain_events(&mut self) -> Vec<SleighEvent> {
@@ -400,7 +576,13 @@ impl SleighSim {
     fn gust_cycle(&self) -> (f32, f32) {
         const PERIOD: f32 = 10.0;
         let cycle = (self.elapsed / PERIOD).floor();
-        let dir = if (cycle as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+        let dir = if self.orders.prevailing != 0.0 {
+            self.orders.prevailing.signum()
+        } else if (cycle as i64).rem_euclid(2) == 0 {
+            1.0
+        } else {
+            -1.0
+        };
         (self.elapsed - cycle * PERIOD, dir)
     }
 
@@ -541,23 +723,27 @@ impl SleighSim {
             if i % 4 == 3 {
                 points.push(g.pos);
             }
-            if g.pos.y - g.spec().h * 0.5 <= SNOW_Y {
+            if g.pos.y - g.spec().w.min(g.spec().h) * 0.5 <= SNOW_Y {
                 points.push(g.pos);
-                return Some(DropPreview { points, outcome: PreviewOutcome::Miss });
+                return Some(DropPreview { points, outcome: PreviewOutcome::Miss, landing: None });
             }
             match self.landing_test(&g) {
                 Landing::None => {}
-                Landing::Rest { perfect, .. } => {
+                Landing::Rest { lx, ly, perfect, .. } => {
                     points.push(g.pos);
-                    return Some(DropPreview { points, outcome: PreviewOutcome::Rest(perfect) });
+                    return Some(DropPreview {
+                        points,
+                        outcome: PreviewOutcome::Rest(perfect),
+                        landing: Some((lx, ly)),
+                    });
                 }
                 Landing::Clip { .. } => {
                     points.push(g.pos);
-                    return Some(DropPreview { points, outcome: PreviewOutcome::Clip });
+                    return Some(DropPreview { points, outcome: PreviewOutcome::Clip, landing: None });
                 }
             }
         }
-        Some(DropPreview { points, outcome: PreviewOutcome::Miss })
+        Some(DropPreview { points, outcome: PreviewOutcome::Miss, landing: None })
     }
 
     fn integrate_fall(g: &mut Gift, wind: f32, dt: f32) {
@@ -574,9 +760,11 @@ impl SleighSim {
         if self.tilt_vel.abs() >= 0.03 || self.gifts.iter().any(|g| g.state == GiftState::Falling) {
             return false;
         }
+        // With the grip nearly gone, anywhere that holds will do.
+        let hurried = self.grip < 1.0;
         self.predict_drop().is_some_and(|p| {
             matches!(p.outcome, PreviewOutcome::Rest(_))
-                && p.points.last().is_some_and(|end| end.x.abs() < 1.5)
+                && (hurried || p.points.last().is_some_and(|end| end.x.abs() < 1.5))
         })
     }
 
@@ -596,6 +784,13 @@ impl SleighSim {
                 if self.reload <= 0.0 {
                     self.held = Some(self.next_kind);
                     self.next_kind = self.roll_kind();
+                    self.grip = self.grip_time();
+                }
+            } else {
+                self.grip -= dt;
+                if self.grip <= 0.0 {
+                    self.drop_gift();
+                    self.events.push(SleighEvent::Slipped);
                 }
             }
         }
@@ -823,7 +1018,9 @@ impl SleighSim {
                         self.landed += 1;
                         self.combo = if perfect { self.combo + 1 } else { 0 };
                         self.best_combo = self.best_combo.max(self.combo);
-                        let points = spec.value + 20 * ly.floor() as u32 + 50 * self.combo;
+                        let (flat, per_m, per_combo) = self.orders.bounty.rates();
+                        let points =
+                            spec.value + flat + per_m * ly.floor() as u32 + per_combo * self.combo;
                         self.score += points;
                         self.events.push(SleighEvent::Landed {
                             pos,

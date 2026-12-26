@@ -333,6 +333,19 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
             );
             mb.add_box(Vec3::new(0.0, 0.0, d * 0.5 + 0.03), Vec3::new(0.5, 0.3, 0.02), RED);
         }
+        GiftKind::Sack => {
+            let cloth = [0.62, 0.14, 0.16];
+            squashed_sphere(
+                &mut mb,
+                Vec3::new(0.0, -h * 0.08, 0.0),
+                Vec3::new(w * 0.5, h * 0.42, d * 0.5),
+                cloth,
+            );
+            mb.add_box(Vec3::new(0.0, -h * 0.5 + 0.09, 0.0), Vec3::new(w * 0.8, 0.18, d * 0.8), cloth);
+            mb.add_cylinder(Vec3::new(0.0, h * 0.36, 0.0), 0.16, 0.24, 0.2, 8, [0.74, 0.2, 0.2]);
+            mb.add_cylinder(Vec3::new(0.0, h * 0.30, 0.0), 0.19, 0.19, 0.07, 8, GOLD);
+            mb.add_box(Vec3::new(0.0, -h * 0.1, d * 0.5 - 0.02), Vec3::new(0.34, 0.3, 0.06), WHITE);
+        }
     }
     mb.build()
 }
