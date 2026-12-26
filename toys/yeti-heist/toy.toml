@@ -1,8 +1,8 @@
 slug = "yeti-heist"
 crate = "yeti-heist"
 title = "The Great Yeti Heist"
-tagline = "A light-fingered yeti has swiped Santa's sack and the alarm has shaken the mountain loose. Hold to dive down the slopes, let go to soar off the hills, stash your loot in yeti caves — and stay ahead of the avalanche."
-badge = "WebGL2 • One-Button Downhill Getaway"
+tagline = "A light-fingered yeti has swiped Santa's sack and the alarm has shaken the mountain loose. Tuck down the slopes and pop off the hills, then dive or glide to pick your landing, stash your loot in yeti caves — and stay ahead of the avalanche."
+badge = "WebGL2 • Tuck, Pop, Dive & Glide Getaway"
 accent = "#7ee0c3"
-controls_hint = "HOLD (Space / Click / Touch): Dive • RELEASE: Soar • R Restart"
+controls_hint = "Left side / ↓ / Space: Tuck on snow, Dive in air • Right side / ↑: Pop on snow, Glide in air • R Restart"
 order = 5

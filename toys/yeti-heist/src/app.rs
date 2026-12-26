@@ -11,9 +11,18 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::scene;
-use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, Phase};
+use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, Phase, Stance};
 use crate::world::GIFT_STYLES;
 
+/// Camera momentum: how much of each change in the sled's velocity is thrown into the
+/// camera's swing, and the spring (rad/s, damping ratio) that hauls it back.
+const CAM_INERTIA_X: f32 = 1.4;
+const CAM_INERTIA_Y: f32 = 0.5;
+const CAM_SPRING: f32 = 4.0;
+const CAM_DAMPING: f32 = 0.7;
+/// Fraction of the flight-path pitch the camera banks by, and its limit in radians.
+const CAM_ROLL: f32 = 0.14;
+const CAM_ROLL_MAX: f32 = 0.075;
 const BEST_KEY: &str = "yeti-heist-getaway-best";
 const BEST_STASH_KEY: &str = "yeti-heist-getaway-best-stash";
 const RUNS_KEY: &str = "yeti-heist-getaway-runs";
@@ -157,6 +166,20 @@ struct AppState {
     fov_kick: f32,
     cam_frac: f32,
     cam_ahead: f32,
+    /// The camera rides behind the yeti on a spring: this is how far momentum has swung it
+    /// off its framing, and how fast it is still swinging.
+    /// Smoothed framing offset from the yeti to the camera's aim point.
+    cam_off: Vec2,
+    cam_swing: Vec2,
+    cam_swing_v: Vec2,
+    cam_roll: f32,
+    cam_prev_vel: Vec2,
+    /// Held keys per input, one bit per key, plus what the pointers are holding.
+    keys_tuck: u8,
+    keys_lift: u8,
+    ptr_tuck: bool,
+    ptr_lift: bool,
+    input_down: bool,
     origin: Vec3,
     sled_angle: f32,
     tumble_spin: f32,
@@ -354,6 +377,16 @@ impl AppState {
             fov_kick: 0.0,
             cam_frac: 0.36,
             cam_ahead: 20.0,
+            cam_off: Vec2::new(6.0, 3.0),
+            cam_swing: Vec2::ZERO,
+            cam_swing_v: Vec2::ZERO,
+            cam_roll: 0.0,
+            cam_prev_vel: Vec2::ZERO,
+            keys_tuck: 0,
+            keys_lift: 0,
+            ptr_tuck: false,
+            ptr_lift: false,
+            input_down: false,
             origin: Vec3::ZERO,
             sled_angle: 0.0,
             tumble_spin: 0.0,
@@ -397,6 +430,11 @@ impl AppState {
         self.fov_kick = 0.0;
         self.cam_frac = 0.36;
         self.cam_ahead = 20.0;
+        self.cam_off = Vec2::new(6.0, 3.0);
+        self.cam_swing = Vec2::ZERO;
+        self.cam_swing_v = Vec2::ZERO;
+        self.cam_roll = 0.0;
+        self.cam_prev_vel = Vec2::ZERO;
         self.sled_angle = 0.0;
         self.tumble_spin = 0.0;
         self.wobble = 0.0;
@@ -424,39 +462,90 @@ impl AppState {
         }
     }
 
-    fn handle_primary_down(&mut self, now_ms: f64) {
-        self.audio.unlock();
-        if self.sim.phase == Phase::Buried {
-            if now_ms - self.over_at_ms < RETRY_DELAY_MS {
-                return;
+    /// Push the held inputs into the sim. Any fresh press also wakes the audio and, once
+    /// the results have had their moment, starts the next run.
+    fn apply_input(&mut self, now_ms: f64) {
+        let tuck = self.keys_tuck != 0 || self.ptr_tuck;
+        let lift = self.keys_lift != 0 || self.ptr_lift;
+        let down = tuck || lift;
+        let pressed = down && !self.input_down;
+        self.input_down = down;
+        if pressed {
+            self.audio.unlock();
+            if self.sim.phase == Phase::Buried {
+                if now_ms - self.over_at_ms < RETRY_DELAY_MS {
+                    return;
+                }
+                // Instant retry: the same press that dismisses the results starts the next run.
+                self.restart();
             }
-            // Instant retry: the same press that dismisses the results starts the next run.
-            self.restart();
         }
-        self.sim.set_hold(true);
+        if !self.demo {
+            self.sim.set_input(tuck, lift);
+        }
     }
 
-    fn handle_primary_up(&mut self) {
-        self.sim.set_hold(false);
+    fn set_pointers(&mut self, tuck: bool, lift: bool, now_ms: f64) {
+        self.ptr_tuck = tuck;
+        self.ptr_lift = lift;
+        self.apply_input(now_ms);
+    }
+
+    fn release_all(&mut self) {
+        self.keys_tuck = 0;
+        self.keys_lift = 0;
+        self.set_pointers(false, false, 0.0);
+    }
+
+    /// Which input a key drives, and its bit: `(is_lift, bit)`.
+    fn key_binding(key: &str) -> Option<(bool, u8)> {
+        Some(match key {
+            " " => (false, 1),
+            "Enter" => (false, 2),
+            "ArrowDown" => (false, 4),
+            "s" | "S" => (false, 8),
+            "ArrowLeft" => (false, 16),
+            "a" | "A" => (false, 32),
+            "ArrowUp" => (true, 1),
+            "w" | "W" => (true, 2),
+            "ArrowRight" => (true, 4),
+            "d" | "D" => (true, 8),
+            "Shift" => (true, 16),
+            _ => return None,
+        })
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        match ev.key().as_str() {
-            " " | "Enter" | "ArrowDown" | "ArrowUp" => {
+        let key = ev.key();
+        if let Some((lift, bit)) = Self::key_binding(&key) {
+            if key != "Shift" {
                 ev.prevent_default();
-                if !ev.repeat() {
-                    self.handle_primary_down(now_ms);
-                }
             }
+            if !ev.repeat() {
+                if lift {
+                    self.keys_lift |= bit;
+                } else {
+                    self.keys_tuck |= bit;
+                }
+                self.apply_input(now_ms);
+            }
+            return;
+        }
+        match key.as_str() {
             "r" | "R" if !ev.repeat() => self.restart(),
             "m" | "M" if !ev.repeat() => self.toggle_mute(),
             _ => {}
         }
     }
 
-    fn on_key_up(&mut self, ev: &KeyboardEvent) {
-        if matches!(ev.key().as_str(), " " | "Enter" | "ArrowDown" | "ArrowUp") {
-            self.handle_primary_up();
+    fn on_key_up(&mut self, ev: &KeyboardEvent, now_ms: f64) {
+        if let Some((lift, bit)) = Self::key_binding(&ev.key()) {
+            if lift {
+                self.keys_lift &= !bit;
+            } else {
+                self.keys_tuck &= !bit;
+            }
+            self.apply_input(now_ms);
         }
     }
 
@@ -581,6 +670,22 @@ impl AppState {
                         3.5,
                         Vec3::new(speed * 0.3, 2.0, 0.0),
                         9.0,
+                    );
+                }
+                HeistEvent::Popped { pos, speed, power } => {
+                    self.audio.play_bumper_boing(0.35 + 0.5 * power);
+                    self.audio.play_boost_whoosh();
+                    self.wobble_v += 5.0 * power;
+                    // The camera's spring takes the kick: the yeti jumps up the frame.
+                    self.cam_swing_v.y -= 3.0 * power;
+                    self.fov_kick = (self.fov_kick + 0.3 * power).min(1.0);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y + 0.2, 0.0),
+                        6 + (8.0 * power) as usize,
+                        &SNOW_PUFF,
+                        4.5,
+                        Vec3::new(speed * 0.25, 3.0, 0.0),
+                        10.0,
                     );
                 }
                 HeistEvent::Landed {
@@ -826,19 +931,32 @@ impl AppState {
         if !learning && !struggling {
             return "";
         }
+        let stance = sim.stance();
         if sim.grounded {
             let slope = sim.world.slope(sim.pos.x);
             if slope < -0.08 && !sim.hold {
-                "HOLD<small>dive down the slope</small>"
+                "TUCK ↓<small>hold to dive down the slope</small>"
             } else if slope > 0.08 && sim.hold {
-                "LET GO<small>soar off the hill</small>"
+                "LET GO<small>or the nose digs in</small>"
+            } else if slope > 0.12 && sim.pop_charge() >= 1.0 && sim.speed() > 16.0 {
+                "POP ↑<small>spring off the hill</small>"
             } else {
                 ""
             }
         } else {
             match sim.dive_forecast().map(|f| f.kind) {
-                Some(Landing::Slick) if !sim.hold => "HOLD<small>marker on green snow — dive!</small>",
-                Some(Landing::Wipeout) if sim.hold => "LET GO<small>red marker — don't dive!</small>",
+                Some(Landing::Slick) if stance != Stance::Dive => {
+                    "DIVE ↓<small>marker on green snow — dive!</small>"
+                }
+                Some(Landing::Wipeout) if stance == Stance::Dive => {
+                    "LET GO<small>red marker — don't dive!</small>"
+                }
+                _ if stance == Stance::Neutral
+                    && matches!(sim.float_forecast(), Some(f) if f.kind == Landing::Bump)
+                    && !matches!(sim.glide_forecast(), Some(f) if f.kind == Landing::Bump) =>
+                {
+                    "GLIDE ↑<small>hold to carry over the hill</small>"
+                }
                 _ => "",
             }
         }
@@ -856,8 +974,8 @@ impl AppState {
             match self.sim.phase {
                 Phase::Ready => self.sim.set_hold(true),
                 Phase::Playing => {
-                    let hold = !self.demo_coast && self.sim.autopilot_hold();
-                    self.sim.set_hold(hold);
+                    let c = if self.demo_coast { Default::default() } else { self.sim.autopilot() };
+                    self.sim.set_input(c.tuck, c.lift);
                 }
                 Phase::Buried => {
                     if now_ms - self.over_at_ms > 2500.0 {
@@ -890,15 +1008,18 @@ impl AppState {
         self.cheer = (self.cheer - raw_dt).max(0.0);
         self.collect_timer = (self.collect_timer - raw_dt).max(0.0);
 
-        // Tuck when diving, stretch out when floating.
+        // Tuck when diving, stretch out when floating, spread right out in a glide.
+        let stance = sim.stance();
         let wobble_target = if !playing {
             0.0
-        } else if sim.hold {
-            -0.2
-        } else if !sim.grounded {
-            0.14
+        } else if sim.grounded {
+            if sim.hold { -0.2 } else { 0.0 }
         } else {
-            0.0
+            match stance {
+                Stance::Dive => -0.2,
+                Stance::Neutral => 0.14,
+                Stance::Glide => 0.3,
+            }
         };
         let mut left = raw_dt;
         while left > 1e-5 {
@@ -940,6 +1061,7 @@ impl AppState {
 
         let (pos, hold, grounded, mult_now, phase_now) =
             (sim.pos, sim.hold, sim.grounded, sim.mult(), sim.phase);
+        let gliding = playing && !grounded && stance == Stance::Glide;
         let lead = sim.lead();
         let ava_x = sim.avalanche_x;
         let ava_y = sim.world.height(ava_x);
@@ -956,6 +1078,15 @@ impl AppState {
                 let pal = [col, SNOW_PUFF[0]];
                 self.spawn_sparks(at, 1, &pal, 1.6, Vec3::new(speed * 0.15, 1.2, 0.0), 8.0);
             }
+        } else if gliding && self.spray_timer <= 0.0 {
+            // Air streaming off the flared-out yeti.
+            self.spray_timer = 0.035;
+            let at = Vec3::new(
+                pos.x - fwd.x * 0.6,
+                pos.y + self.fx_rng.range_f32(0.6, 2.2),
+                self.fx_rng.range_f32(-0.9, 0.9),
+            );
+            self.spawn_sparks(at, 1, &[[0.75, 0.95, 1.0]], 0.8, Vec3::new(-speed * 0.2, 0.2, 0.0), 1.0);
         } else if playing && !grounded && self.spray_timer <= 0.0 && mult_now >= 3 {
             self.spray_timer = 0.03;
             let col = MULT_COLORS[(mult_now as usize - 1).min(MULT_COLORS.len() - 1)];
@@ -1152,8 +1283,10 @@ impl AppState {
         if coach != self.last_coach {
             if let Some(el) = &self.hud.coach {
                 el.set_inner_html(coach);
-                el.set_class_name(if coach.starts_with("HOLD") {
+                el.set_class_name(if coach.starts_with("TUCK") || coach.starts_with("DIVE") {
                     "heist-coach is-hold"
+                } else if coach.starts_with("POP") || coach.starts_with("GLIDE") {
+                    "heist-coach is-lift"
                 } else if coach.is_empty() {
                     "heist-coach"
                 } else {
@@ -1167,10 +1300,11 @@ impl AppState {
         let status = match sim.phase {
             Phase::Ready => {
                 if self.canvas.client_width() < self.canvas.client_height() {
-                    "HOLD to grab the sack and go! (turn your phone sideways to see further)"
+                    "LEFT thumb: tuck & dive • RIGHT thumb: pop & glide — press to go! (sideways sees further)"
                         .to_string()
                 } else {
-                    "HOLD (Space / Click / Touch) to grab the sack and go!".to_string()
+                    "↓ / Space / left side: TUCK & DIVE • ↑ / right side: POP & GLIDE — press to go!"
+                        .to_string()
                 }
             }
             Phase::Playing => String::new(),
@@ -1315,7 +1449,7 @@ impl AppState {
         // Frame by look-ahead: the yeti sits near the left edge with a fixed stretch of slope
         // visible in front of it, whatever the screen shape. Phones in portrait pull way back.
         let portrait = aspect < 1.0;
-        let fov = (if portrait { 62.0 } else { 52.0 } + 6.0 * self.cam_zoom + 4.0 * self.fov_kick)
+        let fov = (if portrait { 62.0 } else { 52.0 } + 8.0 * self.cam_zoom + 4.0 * self.fov_kick)
             .to_radians();
         let glance = match phase {
             Phase::Playing => ((30.0 - lead) / 20.0).clamp(0.0, 1.0),
@@ -1325,7 +1459,9 @@ impl AppState {
             Phase::Ready => (0.36, 20.0),
             Phase::Buried => (0.5, 14.0),
             Phase::Playing => {
-                let base = if portrait { 0.16 } else { 0.3 };
+                // The faster the sled, the further back in the frame it rides.
+                let pace = ((vel.length() - 18.0) / 28.0).clamp(0.0, 1.0);
+                let base = if portrait { 0.16 } else { 0.3 } - 0.05 * pace;
                 (
                     base + (0.5 - base) * glance * 0.85,
                     if portrait { 19.0 } else { 30.0 }
@@ -1339,21 +1475,61 @@ impl AppState {
         let half_h = half_w / aspect;
         let dist = half_h / (fov * 0.5).tan();
 
-        let desired_x = yeti.x + half_w * (1.0 - 2.0 * self.cam_frac);
-        let desired_y = match phase {
-            Phase::Ready => yeti.y + 3.4,
+        // Framing is kept relative to the yeti, so the view ahead never shrinks with speed.
+        let frame_x = half_w * (1.0 - 2.0 * self.cam_frac);
+        let frame_y = match phase {
+            Phase::Ready => 3.4,
             Phase::Playing => {
                 let look = self.sim.world.height(yeti.x + self.cam_ahead * 0.6);
                 // Portrait has height to spare: sit the slope in the lower third and leave the
                 // sky for big air.
-                yeti.y * 0.6 + look * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 }
+                (look - yeti.y) * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 }
             }
-            Phase::Buried => yeti.y + 3.5,
+            Phase::Buried => 3.5,
         };
         let kx = (1.0 - (-5.0 * raw_dt).exp()).clamp(0.0, 1.0);
         let ky = (1.0 - (-7.0 * raw_dt).exp()).clamp(0.0, 1.0);
-        self.cam_x += (desired_x - self.cam_x) * kx;
-        self.cam_y += (desired_y - self.cam_y) * ky;
+        self.cam_off.x += (frame_x - self.cam_off.x) * kx;
+        self.cam_off.y += (frame_y - self.cam_off.y) * ky;
+
+        // Momentum: the camera is a weight towed behind the yeti on a spring. Every change in
+        // the sled's velocity swings it the other way — it hangs back when a dive bites or a
+        // slick kicks, sails on past when a wipeout stops the sled dead, and dips with the
+        // thump of a landing — then it settles back onto its framing.
+        let dv = if phase == Phase::Ready { Vec2::ZERO } else { vel - self.cam_prev_vel };
+        self.cam_prev_vel = vel;
+        self.cam_swing_v -= dv * Vec2::new(CAM_INERTIA_X, CAM_INERTIA_Y);
+        let mut left = raw_dt;
+        while left > 1e-5 {
+            let h = left.min(1.0 / 120.0);
+            let pull = -self.cam_swing * (CAM_SPRING * CAM_SPRING)
+                - self.cam_swing_v * (2.0 * CAM_DAMPING * CAM_SPRING);
+            self.cam_swing_v += pull * h;
+            self.cam_swing += self.cam_swing_v * h;
+            left -= h;
+        }
+        // The spring has stops, so the yeti can never be swung out of the frame.
+        let stop = Vec2::new(half_w * 0.24, half_h * 0.3);
+        for axis in 0..2 {
+            if self.cam_swing[axis].abs() > stop[axis] {
+                self.cam_swing[axis] = self.cam_swing[axis].clamp(-stop[axis], stop[axis]);
+                self.cam_swing_v[axis] = 0.0;
+            }
+        }
+        // And it banks with the flight path: the horizon tips to exaggerate every plunge
+        // and climb.
+        let roll_target = match phase {
+            Phase::Playing => {
+                let pitch = vel.y.atan2(vel.x.max(1.0));
+                (-pitch * CAM_ROLL).clamp(-CAM_ROLL_MAX, CAM_ROLL_MAX)
+                    * (vel.length() / 24.0).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        };
+        self.cam_roll += (roll_target - self.cam_roll) * (1.0 - (-3.5 * raw_dt).exp());
+
+        self.cam_x = yeti.x + self.cam_off.x + self.cam_swing.x;
+        self.cam_y = yeti.y + self.cam_off.y + self.cam_swing.y;
         // Never let the yeti leave the frame vertically.
         self.cam_y = self
             .cam_y
@@ -1382,7 +1558,8 @@ impl AppState {
         // it is told a nearer eye point so the racing line stays crisp.
         let lit_cam = cam_target + (cam_pos - cam_target).normalize_or_zero() * dist.min(30.0);
         let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, 320.0);
-        let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
+        let cam_up = Vec3::new(-self.cam_roll.sin(), self.cam_roll.cos(), 0.0);
+        let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, cam_up);
         let view_proj = proj * view;
 
         self.sync_chunks(cam_x - half_w - 34.0, cam_x + half_w + 30.0);
@@ -1577,7 +1754,13 @@ impl AppState {
                 * Mat4::from_scale(Vec3::splat(SLED_SCALE));
             self.renderer.draw_mesh(&self.sled_mesh, sled_m, white, 0.5, 0.25);
 
-            let lean = if self.sim.hold { -0.32 } else if !self.sim.grounded { 0.16 } else { 0.0 };
+            let lean = match (self.sim.grounded, self.sim.stance()) {
+                (true, _) if self.sim.hold => -0.32,
+                (true, _) => 0.0,
+                (false, Stance::Dive) => -0.32,
+                (false, Stance::Neutral) => 0.16,
+                (false, Stance::Glide) => 0.30,
+            };
             let seat = base + up * (0.2 * SLED_SCALE + 0.80 * YETI_SCALE * tall);
             let yeti_m = Mat4::from_translation(w(seat.x, seat.y, 0.0))
                 * Mat4::from_rotation_z(angle + lean)
@@ -1714,7 +1897,24 @@ impl AppState {
 
         // Float warning: if letting the sled drift would bump a hill, a small amber marker
         // shows where — dive short of it or accept the knock.
-        if !self.sim.hold && self.sim.air_time > 0.1 {
+        // Glide reach: a pale chevron where a full glide would set down. Between it and the
+        // dive marker is the stretch of slope the yeti can still choose from.
+        if self.sim.air_time > 0.1 && self.sim.stance() != Stance::Dive {
+            if let Some(f) = self.sim.glide_forecast() {
+                let edge = cam_x + half_w * 0.9;
+                if f.time > 0.12 && f.pos.x < edge {
+                    let size = (half_w / 22.0).max(1.0) * 0.6;
+                    let slope = self.sim.world.slope(f.pos.x);
+                    let col = if f.kind == Landing::Bump { [1.0, 0.72, 0.25] } else { [0.55, 0.9, 1.0] };
+                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                        * Mat4::from_rotation_z(slope.atan())
+                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                    self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.7);
+                }
+            }
+        }
+
+        if self.sim.stance() == Stance::Neutral && self.sim.air_time > 0.1 {
             if let Some(f) = self.sim.float_forecast() {
                 let edge = cam_x + half_w * 0.9;
                 if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
@@ -1762,22 +1962,46 @@ pub fn run() -> Result<(), String> {
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
     let perf = window.performance();
-    let active_pointer: Rc<std::cell::Cell<Option<i32>>> = Rc::new(std::cell::Cell::new(None));
+    // Touches pick their input by which half of the canvas they land on (left: tuck / dive,
+    // right: pop / glide); the mouse by its button (left / right).
+    let touches: Rc<RefCell<Vec<(i32, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    let mouse_buttons: Rc<std::cell::Cell<u16>> = Rc::new(std::cell::Cell::new(0));
     let now_ms = {
         let perf = perf.clone();
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
     };
+    let push_pointers = {
+        let st = Rc::clone(&state);
+        let touches = Rc::clone(&touches);
+        let mouse = Rc::clone(&mouse_buttons);
+        let now_ms = now_ms.clone();
+        move || {
+            let (mut tuck, mut lift) = (mouse.get() & 1 != 0, mouse.get() & 2 != 0);
+            for &(_, is_lift) in touches.borrow().iter() {
+                tuck |= !is_lift;
+                lift |= is_lift;
+            }
+            st.borrow_mut().set_pointers(tuck, lift, now_ms());
+        }
+    };
 
     {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let active = Rc::clone(&active_pointer);
+        let touches = Rc::clone(&touches);
+        let mouse = Rc::clone(&mouse_buttons);
+        let push = push_pointers.clone();
+        let canvas_el = canvas.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
-            if ev.button() == 0 {
-                active.set(Some(ev.pointer_id()));
-                st.borrow_mut().handle_primary_down(now_ms());
+            if ev.pointer_type() == "mouse" {
+                mouse.set(ev.buttons());
+            } else {
+                let id = ev.pointer_id();
+                let is_lift = ev.offset_x() * 2 > canvas_el.client_width();
+                let mut held = touches.borrow_mut();
+                held.retain(|&(other, _)| other != id);
+                held.push((id, is_lift));
             }
+            push();
         });
         canvas
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
@@ -1786,14 +2010,36 @@ pub fn run() -> Result<(), String> {
     }
 
     {
-        let st = Rc::clone(&state);
-        let active = Rc::clone(&active_pointer);
+        // A second mouse button going down or up mid-hold arrives as a move, not a down/up.
+        let mouse = Rc::clone(&mouse_buttons);
+        let push = push_pointers.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            // Only the finger (or button) that is holding the dive can release it.
-            if active.get() == Some(ev.pointer_id()) {
-                active.set(None);
-                st.borrow_mut().handle_primary_up();
+            if ev.pointer_type() == "mouse" && mouse.get() != 0 && ev.buttons() != mouse.get() {
+                mouse.set(ev.buttons());
+                push();
             }
+        });
+        window
+            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
+        cb.forget();
+    }
+
+    {
+        let touches = Rc::clone(&touches);
+        let mouse = Rc::clone(&mouse_buttons);
+        let push = push_pointers.clone();
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            if ev.pointer_type() == "mouse" {
+                if mouse.get() == 0 {
+                    return;
+                }
+                mouse.set(ev.buttons());
+            } else {
+                let id = ev.pointer_id();
+                touches.borrow_mut().retain(|&(other, _)| other != id);
+            }
+            push();
         });
         window
             .add_event_listener_with_callback("pointerup", cb.as_ref().unchecked_ref())
@@ -1828,8 +2074,9 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
+        let now_ms = now_ms.clone();
         let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_up(&ev);
+            st.borrow_mut().on_key_up(&ev, now_ms());
         });
         window
             .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
@@ -1839,8 +2086,12 @@ pub fn run() -> Result<(), String> {
 
     {
         let st = Rc::clone(&state);
+        let touches = Rc::clone(&touches);
+        let mouse = Rc::clone(&mouse_buttons);
         let cb = Closure::<dyn FnMut()>::new(move || {
-            st.borrow_mut().handle_primary_up();
+            touches.borrow_mut().clear();
+            mouse.set(0);
+            st.borrow_mut().release_all();
         });
         window
             .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())

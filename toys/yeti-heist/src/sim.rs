@@ -1,9 +1,15 @@
 //! Pure-Rust downhill getaway simulation. The yeti has swiped a sack of presents from the
 //! summit workshop and is sledding for home with an avalanche on its heels.
 //!
-//! One input: HOLD to dive (heavy), RELEASE to float (light). Dive down the slopes to build
-//! speed, let go up the far side to soar, and dive back onto the next downslope for a "slick"
-//! landing. Loot only counts once it is banked at a stash cave; slamming into an uphill face
+//! Two inputs, and the yeti is always in one of two worlds:
+//!
+//! * **On the snow** — hold TUCK to go heavy and pump the downslopes; press POP to spring off
+//!   the snow (a lip thrown at speed goes a long way).
+//! * **In the air** — hold DIVE (the tuck input) to drop like a stone, hold GLIDE (the pop
+//!   input) to flare out and carry further at the cost of speed, or neither to float.
+//!
+//! Dive back onto a downslope for a "slick" landing; between the dive and the glide the
+//! player picks where the sled comes down. Loot only counts once it is banked at a stash cave; slamming into an uphill face
 //! spills it, and whatever is still in the sack when the avalanche wins is lost.
 
 use glam::Vec2;
@@ -14,6 +20,22 @@ use crate::world::{Stash, World};
 pub const GRAVITY: f32 = 20.0;
 /// Gravity while diving (button held), in the air and on the snow.
 pub const DIVE_GRAVITY: f32 = 54.0;
+/// Gravity at full glide (flared out at speed). The lift fades as the sled slows.
+pub const GLIDE_GRAVITY: f32 = 9.0;
+/// Forward speed at which a glide has all of its lift.
+const GLIDE_FULL_SPEED: f32 = 18.0;
+/// Extra air drag while flared: hang time is bought with speed.
+const GLIDE_DRAG: f32 = 0.0060;
+/// A pop throws the sled straight up at this speed, plus `POP_PER_SPEED` of its pace.
+pub const POP_BASE: f32 = 4.5;
+pub const POP_PER_SPEED: f32 = 0.11;
+/// Seconds on the snow before the legs are fully loaded again; an early pop is a weak one.
+pub const POP_CHARGE_TIME: f32 = 0.35;
+const POP_MIN_CHARGE: f32 = 0.35;
+/// The autopilot pops where floating this long and then diving lands slick.
+const AUTOPILOT_POP_FLOAT: f32 = 0.35;
+/// A glide sets the sled down gently: the least speed a flared bump keeps.
+const GLIDE_KEEP: f32 = 0.94;
 /// The yeti always paddles back up to at least this speed on the snow.
 pub const MIN_SPEED: f32 = 9.0;
 /// The scramble floor rises with the avalanche so a stall is a scare, not an instant death.
@@ -102,11 +124,31 @@ pub enum Landing {
     Wipeout,
 }
 
+/// What the yeti's body is doing, from the two inputs. On the snow only `Dive` (the tuck)
+/// changes the physics; in the air all three fly differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stance {
+    Neutral,
+    /// Tucked and heavy.
+    Dive,
+    /// Flared out, riding the air.
+    Glide,
+}
+
+/// What the autopilot wants pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Controls {
+    pub tuck: bool,
+    pub lift: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HeistEvent {
     Started,
     /// Left the snow on a real jump.
     Launched { pos: Vec2, speed: f32 },
+    /// Sprang off the snow. `power` is 0..=1: how loaded the legs were.
+    Popped { pos: Vec2, speed: f32, power: f32 },
     Landed {
         pos: Vec2,
         kind: Landing,
@@ -150,7 +192,15 @@ pub struct HeistSim {
     pub pos: Vec2,
     pub vel: Vec2,
     pub grounded: bool,
+    /// The tuck / dive input.
     pub hold: bool,
+    /// The pop / glide input.
+    pub lift: bool,
+    /// With both inputs down, the one pressed last wins in the air.
+    lift_latest: bool,
+    /// Seconds on the snow since the last touchdown: loads the pop.
+    pub ground_time: f32,
+    pub pops: u32,
     pub air_time: f32,
     /// Consecutive slick landings without a flop or wipeout.
     pub streak: u32,
@@ -187,7 +237,8 @@ fn tangent(slope: f32) -> Vec2 {
 }
 
 /// Classify a touchdown. Returns the landing kind and the sled's speed along the snow after it.
-pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (Landing, f32) {
+pub fn classify_landing(vel: Vec2, slope: f32, stance: Stance, air_time: f32) -> (Landing, f32) {
+    let diving = stance == Stance::Dive;
     let t = tangent(slope);
     let n = Vec2::new(-t.y, t.x);
     let along = vel.dot(t);
@@ -207,8 +258,10 @@ pub fn classify_landing(vel: Vec2, slope: f32, diving: bool, air_time: f32) -> (
         if diving {
             (Landing::Thud, along * THUD_KEEP)
         } else {
-            // A float is forgiving: bumping a hill never costs more than a sixth of the speed.
-            (Landing::Bump, along.max(speed * BUMP_KEEP))
+            // A float is forgiving: bumping a hill never costs more than a sixth of the speed,
+            // and a flared-out glide sets down softer still.
+            let keep = if stance == Stance::Glide { GLIDE_KEEP } else { BUMP_KEEP };
+            (Landing::Bump, along.max(speed * keep))
         }
     } else {
         (Landing::Soft, along)
@@ -229,6 +282,10 @@ impl HeistSim {
             vel: Vec2::ZERO,
             grounded: true,
             hold: false,
+            lift: false,
+            lift_latest: false,
+            ground_time: POP_CHARGE_TIME,
+            pops: 0,
             air_time: 0.0,
             streak: 0,
             mult_level: 0,
@@ -291,51 +348,161 @@ impl HeistSim {
         (self.pos.y - self.world.height(self.pos.x)).max(0.0)
     }
 
-    /// Press (true) or release (false) the one button. The first press starts the getaway.
+    /// Tuck / dive input only, leaving the pop / glide input up.
     pub fn set_hold(&mut self, hold: bool) {
+        self.set_input(hold, false);
+    }
+
+    /// Feed both inputs. `tuck` is held: heavy on the snow, a dive in the air. `lift` pops off
+    /// the snow on the press and glides while held in the air. The first press of either
+    /// starts the getaway.
+    pub fn set_input(&mut self, tuck: bool, lift: bool) {
         match self.phase {
             Phase::Ready => {
-                if hold {
+                if tuck || lift {
                     self.phase = Phase::Playing;
-                    self.hold = true;
+                    self.hold = tuck;
+                    self.lift = lift;
+                    self.lift_latest = lift && !tuck;
                     self.vel = tangent(self.world.slope(self.pos.x)) * 7.0;
                     self.events.push(HeistEvent::Started);
                 }
             }
-            Phase::Playing => self.hold = hold,
-            Phase::Buried => self.hold = false,
+            Phase::Playing => {
+                let lift_pressed = lift && !self.lift;
+                if lift_pressed {
+                    self.lift_latest = true;
+                } else if tuck && !self.hold {
+                    self.lift_latest = false;
+                }
+                self.hold = tuck;
+                self.lift = lift;
+                if lift_pressed {
+                    self.pop();
+                }
+            }
+            Phase::Buried => {
+                self.hold = false;
+                self.lift = false;
+            }
         }
+    }
+
+    pub fn stance(&self) -> Stance {
+        match (self.hold, self.lift) {
+            (true, true) if self.lift_latest => Stance::Glide,
+            (true, _) => Stance::Dive,
+            (false, true) => Stance::Glide,
+            (false, false) => Stance::Neutral,
+        }
+    }
+
+    /// How loaded the legs are for a pop right now, 0..=1.
+    pub fn pop_charge(&self) -> f32 {
+        if !self.grounded || self.tumble > 0.0 {
+            return 0.0;
+        }
+        (self.ground_time / POP_CHARGE_TIME).clamp(POP_MIN_CHARGE, 1.0)
+    }
+
+    /// Spring off the snow. Does nothing in the air or mid-tumble.
+    fn pop(&mut self) {
+        let power = self.pop_charge();
+        if power <= 0.0 {
+            return;
+        }
+        let s = self.speed();
+        self.vel = self.popped_velocity(power);
+        self.grounded = false;
+        self.air_time = 0.0;
+        self.ground_time = 0.0;
+        self.dig_time = 0.0;
+        self.pops += 1;
+        self.events.push(HeistEvent::Popped {
+            pos: self.pos,
+            speed: s,
+            power,
+        });
+    }
+
+    /// One airborne integration step of `vel` in the given stance.
+    fn air_step(vel: &mut Vec2, stance: Stance, h: f32) {
+        let (g, drag) = match stance {
+            Stance::Dive => (DIVE_GRAVITY, AIR_DRAG),
+            Stance::Neutral => (GRAVITY, AIR_DRAG),
+            Stance::Glide => {
+                let lift = (vel.x / GLIDE_FULL_SPEED).clamp(0.0, 1.0);
+                (GRAVITY - (GRAVITY - GLIDE_GRAVITY) * lift, AIR_DRAG + GLIDE_DRAG * lift)
+            }
+        };
+        vel.y -= g * h;
+        *vel -= *vel * (vel.length() * drag * h);
     }
 
     /// If airborne: where a dive held from this instant would come down, and how.
     pub fn dive_forecast(&self) -> Option<DiveForecast> {
-        self.dive_forecast_after(0.0)
+        self.forecast_after(Stance::Dive, 0.0)
     }
 
     /// Like [`Self::dive_forecast`], for a dive that starts after floating `float_time` more
     /// seconds — what a player reading the marker's approach is anticipating.
     pub fn dive_forecast_after(&self, float_time: f32) -> Option<DiveForecast> {
+        self.forecast_after(Stance::Dive, float_time)
+    }
+
+    /// If airborne: where the sled comes down if both inputs stay up, and how.
+    pub fn float_forecast(&self) -> Option<DiveForecast> {
+        self.forecast_after(Stance::Neutral, 0.0)
+    }
+
+    /// If airborne: where a glide held from this instant would come down — the far end of
+    /// the stretch of slope the yeti can still reach.
+    pub fn glide_forecast(&self) -> Option<DiveForecast> {
+        self.forecast_after(Stance::Glide, 0.0)
+    }
+
+    /// Where the sled lands if it floats for `float_time` and then holds `stance`.
+    pub fn forecast_after(&self, stance: Stance, float_time: f32) -> Option<DiveForecast> {
         if self.grounded || self.phase != Phase::Playing {
             return None;
         }
+        self.forecast_from(self.pos, self.vel, self.air_time, stance, float_time)
+    }
+
+    /// On the snow: where a pop thrown right now, floated for `float_time` and then dived,
+    /// would come down.
+    pub fn pop_forecast(&self, float_time: f32) -> Option<DiveForecast> {
+        let power = self.pop_charge();
+        if self.phase != Phase::Playing || power <= 0.0 {
+            return None;
+        }
+        self.forecast_from(self.pos, self.popped_velocity(power), 0.0, Stance::Dive, float_time)
+    }
+
+    fn popped_velocity(&self, power: f32) -> Vec2 {
+        let t = tangent(self.world.slope(self.pos.x));
+        let s = self.vel.dot(t).max(0.0);
+        t * s + Vec2::Y * ((POP_BASE + POP_PER_SPEED * s) * power)
+    }
+
+    fn forecast_from(
+        &self,
+        mut pos: Vec2,
+        mut vel: Vec2,
+        air_time: f32,
+        stance: Stance,
+        float_time: f32,
+    ) -> Option<DiveForecast> {
         let h = 1.0 / 240.0;
-        let mut pos = self.pos;
-        let mut vel = self.vel;
         let mut t = 0.0;
-        while t < 4.0 {
-            let diving = t >= float_time;
-            vel.y -= if diving { DIVE_GRAVITY } else { GRAVITY } * h;
-            vel -= vel * (vel.length() * AIR_DRAG * h);
+        while t < 6.0 {
+            let now = if t >= float_time { stance } else { Stance::Neutral };
+            Self::air_step(&mut vel, now, h);
             pos += vel * h;
             t += h;
             let ground = self.world.height(pos.x);
             if pos.y <= ground {
-                let (kind, _) = classify_landing(
-                    vel,
-                    self.world.slope(pos.x),
-                    diving,
-                    self.air_time + t,
-                );
+                let (kind, _) = classify_landing(vel, self.world.slope(pos.x), now, air_time + t);
                 return Some(DiveForecast {
                     pos: Vec2::new(pos.x, ground),
                     kind,
@@ -346,19 +513,37 @@ impl HeistSim {
         None
     }
 
-    /// What a competent player would be doing with the button right now: dive on the way
-    /// down, and in the air dive only when the landing marker promises a slick. Drives the
-    /// `?demo` attract mode and the bots in the tests.
-    /// If airborne: where the sled comes down if the button stays up, and how.
-    pub fn float_forecast(&self) -> Option<DiveForecast> {
-        self.dive_forecast_after(f32::INFINITY)
-    }
-
+    /// The one-input line: tuck on the way down, and in the air dive only when the landing
+    /// marker promises a slick. Never pops or glides.
     pub fn autopilot_hold(&self) -> bool {
         if self.grounded {
             self.world.slope(self.pos.x) < -0.03
         } else {
             matches!(self.dive_forecast(), Some(f) if f.kind == Landing::Slick)
+        }
+    }
+
+    /// What a competent player would be doing with both inputs right now. Drives the `?demo`
+    /// attract mode and the bots in the tests: tuck down the faces, pop wherever a pop can be
+    /// dived into a slick, dive onto green snow, and glide over a hill a float would bump.
+    pub fn autopilot(&self) -> Controls {
+        let slick = |f: Option<DiveForecast>| matches!(f, Some(f) if f.kind == Landing::Slick);
+        if self.grounded {
+            let pop = self.pop_charge() >= 1.0
+                && self.speed() > 14.0
+                && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT));
+            Controls {
+                tuck: self.world.slope(self.pos.x) < -0.03,
+                lift: pop,
+            }
+        } else if slick(self.dive_forecast()) {
+            Controls { tuck: true, lift: false }
+        } else {
+            let bumps = |f: Option<DiveForecast>| matches!(f, Some(f) if f.kind == Landing::Bump);
+            Controls {
+                tuck: false,
+                lift: bumps(self.float_forecast()) && !bumps(self.glide_forecast()),
+            }
         }
     }
 
@@ -389,6 +574,7 @@ impl HeistSim {
                 if self.avalanche_x >= self.pos.x - 0.5 {
                     self.phase = Phase::Buried;
                     self.hold = false;
+                    self.lift = false;
                     let lost = self.sack_points;
                     self.events.push(HeistEvent::Buried {
                         pos: self.pos,
@@ -414,6 +600,7 @@ impl HeistSim {
     fn substep(&mut self, h: f32) {
         let g = if self.hold { DIVE_GRAVITY } else { GRAVITY };
         if self.grounded {
+            self.ground_time += h;
             let slope = self.world.slope(self.pos.x);
             let t = tangent(slope);
             let mut s = self.vel.dot(t).max(0.0);
@@ -459,9 +646,8 @@ impl HeistSim {
             }
         } else {
             self.air_time += h;
-            self.vel.y -= g * h;
-            let speed = self.vel.length();
-            self.vel -= self.vel * (speed * AIR_DRAG * h);
+            let stance = self.stance();
+            Self::air_step(&mut self.vel, stance, h);
             self.pos += self.vel * h;
             let ground = self.world.height(self.pos.x);
             if self.pos.y <= ground {
@@ -473,11 +659,12 @@ impl HeistSim {
 
     fn land(&mut self) {
         let slope = self.world.slope(self.pos.x);
-        let (kind, after) = classify_landing(self.vel, slope, self.hold, self.air_time);
+        let (kind, after) = classify_landing(self.vel, slope, self.stance(), self.air_time);
         let air_time = self.air_time;
         let skim = air_time < MIN_AIR_TIME;
         self.grounded = true;
         self.air_time = 0.0;
+        self.ground_time = 0.0;
         let s = after.clamp(0.0, MAX_SPEED);
         self.vel = tangent(slope) * s;
 
@@ -813,30 +1000,30 @@ mod tests {
     fn landing_classes_follow_the_rules() {
         // Dive aligned onto a downslope: slick, all speed kept plus a kick.
         let v = Vec2::new(22.0, -16.0);
-        let (kind, s) = classify_landing(v, -0.5, true, 1.0);
+        let (kind, s) = classify_landing(v, -0.5, Stance::Dive, 1.0);
         assert_eq!(kind, Landing::Slick);
         assert!(s > v.length());
         // Same touchdown without diving is merely soft/thud and only keeps the tangent part.
-        let (kind, s) = classify_landing(v, -0.5, false, 1.0);
+        let (kind, s) = classify_landing(v, -0.5, Stance::Neutral, 1.0);
         assert_ne!(kind, Landing::Slick);
         assert!(s < v.length());
         // Diving into an uphill face: wipeout. Floating into it is only a thud.
-        let (kind, s) = classify_landing(v, 0.45, true, 1.0);
+        let (kind, s) = classify_landing(v, 0.45, Stance::Dive, 1.0);
         assert_eq!(kind, Landing::Wipeout);
         assert!(s < 12.0);
-        assert_eq!(classify_landing(v, 0.45, false, 1.0).0, Landing::Bump);
+        assert_eq!(classify_landing(v, 0.45, Stance::Neutral, 1.0).0, Landing::Bump);
         // A float into a hill is forgiving: at least 84% of the speed survives.
-        let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, false, 1.0);
+        let (kind, s) = classify_landing(Vec2::new(24.0, -14.0), 0.6, Stance::Neutral, 1.0);
         assert_eq!(kind, Landing::Bump);
         assert!(s >= Vec2::new(24.0, -14.0).length() * BUMP_KEEP - 1e-3);
         // A quick hop onto a downslope is no slick.
-        assert_ne!(classify_landing(v, -0.5, true, 0.3).0, Landing::Slick);
+        assert_ne!(classify_landing(v, -0.5, Stance::Dive, 0.3).0, Landing::Slick);
         // Belly-flop on the flat: thud, most of the horizontal speed survives.
-        let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, true, 1.0);
+        let (kind, s) = classify_landing(Vec2::new(20.0, -18.0), 0.0, Stance::Dive, 1.0);
         assert_eq!(kind, Landing::Thud);
         assert!((s - 20.0 * THUD_KEEP).abs() < 1e-3);
         // Tiny skims never count against you.
-        let (kind, _) = classify_landing(Vec2::new(20.0, -18.0), 0.4, true, 0.1);
+        let (kind, _) = classify_landing(Vec2::new(20.0, -18.0), 0.4, Stance::Dive, 0.1);
         assert_eq!(kind, Landing::Soft);
     }
 
@@ -982,6 +1169,192 @@ mod tests {
         assert!(reader.banked > low.banked * 3.0);
     }
 
+    /// Plays both inputs off [`HeistSim::autopilot`], each with a reaction delay.
+    fn run_two_handed(seed: u64, delay: f32, max_secs: f32) -> HeistSim {
+        let mut sim = HeistSim::new(seed);
+        let mut rng = Rng::new(seed * 104_729 + 7);
+        let mut held = Controls { tuck: true, lift: false };
+        let mut pending: Option<(Controls, f32)> = None;
+        sim.set_input(true, false);
+        for _ in 0..(max_secs / DT) as usize {
+            let want = sim.autopilot();
+            if want != held {
+                match pending {
+                    Some((w, _)) if w == want => {}
+                    _ => pending = Some((want, delay * rng.range_f32(0.7, 1.4))),
+                }
+            } else {
+                pending = None;
+            }
+            if let Some((w, t)) = pending {
+                if t <= 0.0 {
+                    held = w;
+                    pending = None;
+                } else {
+                    pending = Some((w, t - DT));
+                }
+            }
+            sim.set_input(held.tuck, held.lift);
+            sim.step(DT);
+            sim.drain_events();
+            if sim.phase == Phase::Buried {
+                break;
+            }
+        }
+        sim
+    }
+
+    /// A sim cruising along flat-ish snow at `speed`, ready to pop.
+    fn cruising(seed: u64, speed: f32) -> HeistSim {
+        let mut sim = HeistSim::new(seed);
+        sim.set_input(true, false);
+        sim.set_input(false, false);
+        sim.avalanche_x = sim.pos.x - MAX_LEAD;
+        sim.vel = tangent(sim.world.slope(sim.pos.x)) * speed;
+        sim.drain_events();
+        sim
+    }
+
+    #[test]
+    fn either_input_starts_the_getaway_without_popping() {
+        let mut sim = HeistSim::new(1);
+        sim.set_input(false, true);
+        assert_eq!(sim.phase, Phase::Playing);
+        assert!(sim.grounded, "the starting press is not a pop");
+        assert_eq!(sim.drain_events(), vec![HeistEvent::Started]);
+    }
+
+    #[test]
+    fn pop_springs_off_the_snow_only_on_the_press_and_faster_goes_higher() {
+        let air = |speed: f32| {
+            let mut sim = cruising(2, speed);
+            sim.set_input(false, true);
+            assert!(!sim.grounded, "pop must leave the snow");
+            assert!(matches!(
+                sim.drain_events().as_slice(),
+                [HeistEvent::Popped { power, .. }] if *power == 1.0
+            ));
+            // Let go at once so this is a pure pop, not a glide.
+            sim.set_input(false, false);
+            let mut peak: f32 = 0.0;
+            while !sim.grounded {
+                sim.step(DT);
+                peak = peak.max(sim.altitude());
+            }
+            peak
+        };
+        let (slow, fast) = (air(12.0), air(34.0));
+        assert!(slow > 0.5, "even a slow pop clears the snow: {slow}");
+        assert!(fast > slow * 1.5, "speed makes the pop: {fast} vs {slow}");
+
+        // Holding the input down is one pop, not a pogo stick.
+        let mut sim = cruising(2, 20.0);
+        sim.set_input(false, true);
+        for _ in 0..(6.0 / DT) as usize {
+            sim.set_input(false, true);
+            sim.step(DT);
+        }
+        assert_eq!(sim.pops, 1);
+        // And in the air the press is a glide, never a double jump.
+        let mut sim = cruising(2, 20.0);
+        sim.set_input(false, true);
+        sim.set_input(false, false);
+        sim.step(DT);
+        let vy = sim.vel.y;
+        sim.set_input(false, true);
+        assert!(sim.vel.y <= vy);
+        assert_eq!(sim.pops, 1);
+    }
+
+    #[test]
+    fn a_pop_straight_after_landing_is_weak() {
+        let mut sim = cruising(2, 24.0);
+        sim.ground_time = 0.0;
+        sim.set_input(false, true);
+        assert!(matches!(
+            sim.drain_events().as_slice(),
+            [HeistEvent::Popped { power, .. }] if *power < 0.5
+        ));
+    }
+
+    #[test]
+    fn in_the_air_dive_lands_short_glide_lands_long_and_glide_costs_speed() {
+        let fly = |tuck: bool, lift: bool| {
+            let mut sim = HeistSim::new(5);
+            sim.set_input(true, false);
+            sim.set_input(false, false);
+            sim.avalanche_x = -1000.0;
+            sim.grounded = false;
+            sim.pos = Vec2::new(40.0, sim.world.height(40.0) + 14.0);
+            sim.vel = Vec2::new(26.0, 6.0);
+            let predicted = match (tuck, lift) {
+                (true, _) => sim.dive_forecast(),
+                (_, true) => sim.glide_forecast(),
+                _ => sim.float_forecast(),
+            }
+            .expect("airborne");
+            sim.set_input(tuck, lift);
+            let mut speed = sim.speed();
+            while !sim.grounded {
+                speed = sim.speed();
+                sim.step(DT);
+            }
+            assert!((sim.pos.x - predicted.pos.x).abs() < 1.0, "forecast drifted");
+            (sim.pos.x, speed)
+        };
+        let (dive, _) = fly(true, false);
+        let (float, float_v) = fly(false, false);
+        let (glide, glide_v) = fly(false, true);
+        assert!(dive + 6.0 < float, "dive {dive} float {float}");
+        assert!(float + 6.0 < glide, "float {float} glide {glide}");
+        assert!(glide_v < float_v - 2.0, "hang time is paid for in speed: {glide_v} vs {float_v}");
+    }
+
+    #[test]
+    fn with_both_inputs_down_the_latest_press_wins() {
+        let mut sim = cruising(3, 20.0);
+        sim.set_input(true, false);
+        // Tuck held, pop pressed on top: springs up and flares.
+        sim.set_input(true, true);
+        assert!(!sim.grounded);
+        assert_eq!(sim.stance(), Stance::Glide);
+        // Let the pop go with the tuck still down: straight into the dive.
+        sim.set_input(true, false);
+        assert_eq!(sim.stance(), Stance::Dive);
+        // Glide held, dive pressed on top: the dive wins.
+        sim.set_input(false, true);
+        assert_eq!(sim.stance(), Stance::Glide);
+        sim.set_input(true, true);
+        assert_eq!(sim.stance(), Stance::Dive);
+    }
+
+    #[test]
+    fn glide_sets_down_softer_than_a_float_and_never_scores_or_wipes_out() {
+        let v = Vec2::new(24.0, -14.0);
+        let (kind, glide) = classify_landing(v, 0.6, Stance::Glide, 1.0);
+        let (_, float) = classify_landing(v, 0.6, Stance::Neutral, 1.0);
+        assert_eq!(kind, Landing::Bump);
+        assert!(glide > float);
+        assert_ne!(classify_landing(Vec2::new(22.0, -16.0), -0.5, Stance::Glide, 1.0).0, Landing::Slick);
+    }
+
+    #[test]
+    fn two_handed_play_goes_at_least_as_far_as_one_handed() {
+        let seeds = 1..=16u64;
+        let n = seeds.clone().count() as f32;
+        let (mut stashes, mut banked, mut pops) = (0.0, 0.0, 0.0);
+        for seed in seeds.clone() {
+            let sim = run_two_handed(seed, 0.16, 600.0);
+            stashes += sim.stashes_reached as f32 / n;
+            banked += sim.banked as f32 / n;
+            pops += sim.pops as f32 / n;
+        }
+        let one = stats(Bot::Marker(0.16), seeds, 600.0);
+        assert!(pops >= 1.0, "the autopilot should be popping: {pops}");
+        assert!(stashes >= one.stashes * 0.85, "{stashes} vs {}", one.stashes);
+        assert!(banked >= one.banked * 0.85, "{banked} vs {}", one.banked);
+    }
+
     #[test]
     #[ignore = "tuning aid: cargo test -p yeti-heist tuning_table -- --ignored --nocapture"]
     fn tuning_table() {
@@ -1016,6 +1389,18 @@ mod tests {
                 s.slicks,
                 s.best_streak,
             );
+        }
+        for delay in [0.25, 0.16, 0.03] {
+            let (mut st, mut bk, mut pops, mut v, mut slicks) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for seed in 1..=24u64 {
+                let sim = run_two_handed(seed, delay, 900.0);
+                st += sim.stashes_reached as f32 / 24.0;
+                bk += sim.banked as f32 / 24.0;
+                pops += sim.pops as f32 / 24.0;
+                slicks += sim.slicks as f32 / 24.0;
+                v += sim.distance / sim.elapsed.max(0.1) / 24.0;
+            }
+            println!("TwoHanded({delay}) stashes={st:.2} banked={bk:.0} avg_v={v:.1} pops={pops:.1} slicks={slicks:.1}");
         }
         // Chase feel: how the lead is spread, and whether one wipeout is survivable.
         for bot in [Bot::Human(0.12), Bot::Marker(0.16), Bot::Marker(0.03)] {
