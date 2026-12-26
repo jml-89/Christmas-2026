@@ -570,7 +570,7 @@ fn build_lane_world(
                 DecorStyle::Workshop => {
                     add_pine_tree(&mut mb, Vec3::new(px, py, pz), 1.0 + (idx % 2) as f32 * 0.28);
                     let gx = cx + side * (PIT_HALF_WIDTH + 0.55);
-                    let gift_col = if (idx + (side > 0.0) as usize) % 2 == 0 {
+                    let gift_col = if (idx + (side > 0.0) as usize).is_multiple_of(2) {
                         CANDY_RED
                     } else {
                         GOLD

@@ -1276,57 +1276,57 @@ impl SurfSim {
         }
 
         // 1. Star Rail Snap (disabled in Final phase so the heat finishes cleanly on water contact).
-        if self.phase != Phase::Final {
-            if let Some(rail) = self.rail_in_capture_range().copied() {
-                let rail_id = rail.id;
-                if let Some(r) = self.rails.iter_mut().find(|r| r.id == rail_id) {
-                    r.ridden = true;
-                }
-                let rail_x = self.pos.x.clamp(rail.x0, (rail.x1 - 2.5).max(rail.x0));
-                let rail_y = rail.y_at(rail_x);
-                let tight = self.affix_elapsed <= STAR_LOCK_WINDOW;
-                let boost = if tight { 4.5 } else { 2.0 };
-                let pts = if tight { 280u32 } else { 150u32 };
-                let new_speed = (speed.max(CRUISE + 4.0) + boost).min(MAX_SPEED);
-                let slope = rail.slope_at(rail_x);
-
-                self.motion = MotionState::Rail { rail_id };
-                self.pos = Vec2::new(rail_x, rail_y);
-                self.heading = slope.atan();
-                self.rail_speed = new_speed;
-                self.vel = Vec2::from_angle(self.heading) * new_speed;
-                self.rail_time = 0.0;
-                self.flipping = false;
-                self.flip_angle = 0.0;
-                self.spin_time = 0.0;
-                self.spin_saw_apex = false;
-                self.trick_poise = 0.0;
-                self.trick_lockout = 0.0;
-                self.arc_tricks = 0;
-                self.arc_apex_used = false;
-                self.affix_window = 0.0;
-                self.affix_elapsed = 0.0;
-                self.wobble = 0.0;
-
-                self.combo_pts += pts as f32;
-                self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
-                self.line_style += if tight { 3.2 } else { 2.0 };
-                self.consecutive_skims = 0;
-                self.jump_rails += 1;
-                self.total_rails += 1;
-                self.arc_apex = self.arc_apex.max(self.pos.y);
-                self.line_apex = self.line_apex.max(self.pos.y);
-                self.max_apex = self.max_apex.max(self.pos.y);
-                self.check_landmarks();
-
-                self.events.push(SurfEvent::RailSnap {
-                    pos: self.pos,
-                    tier: rail.tier,
-                    tight,
-                    points: pts,
-                });
-                return false;
+        if self.phase != Phase::Final
+            && let Some(rail) = self.rail_in_capture_range().copied()
+        {
+            let rail_id = rail.id;
+            if let Some(r) = self.rails.iter_mut().find(|r| r.id == rail_id) {
+                r.ridden = true;
             }
+            let rail_x = self.pos.x.clamp(rail.x0, (rail.x1 - 2.5).max(rail.x0));
+            let rail_y = rail.y_at(rail_x);
+            let tight = self.affix_elapsed <= STAR_LOCK_WINDOW;
+            let boost = if tight { 4.5 } else { 2.0 };
+            let pts = if tight { 280u32 } else { 150u32 };
+            let new_speed = (speed.max(CRUISE + 4.0) + boost).min(MAX_SPEED);
+            let slope = rail.slope_at(rail_x);
+
+            self.motion = MotionState::Rail { rail_id };
+            self.pos = Vec2::new(rail_x, rail_y);
+            self.heading = slope.atan();
+            self.rail_speed = new_speed;
+            self.vel = Vec2::from_angle(self.heading) * new_speed;
+            self.rail_time = 0.0;
+            self.flipping = false;
+            self.flip_angle = 0.0;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
+            self.trick_poise = 0.0;
+            self.trick_lockout = 0.0;
+            self.arc_tricks = 0;
+            self.arc_apex_used = false;
+            self.affix_window = 0.0;
+            self.affix_elapsed = 0.0;
+            self.wobble = 0.0;
+
+            self.combo_pts += pts as f32;
+            self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+            self.line_style += if tight { 3.2 } else { 2.0 };
+            self.consecutive_skims = 0;
+            self.jump_rails += 1;
+            self.total_rails += 1;
+            self.arc_apex = self.arc_apex.max(self.pos.y);
+            self.line_apex = self.line_apex.max(self.pos.y);
+            self.max_apex = self.max_apex.max(self.pos.y);
+            self.check_landmarks();
+
+            self.events.push(SurfEvent::RailSnap {
+                pos: self.pos,
+                tier: rail.tier,
+                tight,
+                points: pts,
+            });
+            return false;
         }
 
         // 2. Water Skim Snap (disabled in Final phase so the heat always terminates cleanly).

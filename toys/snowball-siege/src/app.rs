@@ -976,16 +976,14 @@ impl AppState {
         let blocks = &self.sim.blocks;
         let mut out = vec![false; blocks.len()];
         for b in blocks {
-            if let Some((a, _)) = b.hung_from {
-                if let Some(anchor) = blocks.get(a) {
-                    if anchor.pinned
-                        && !anchor.is_static()
-                        && anchor.half.x <= 0.16
-                        && anchor.half.y > anchor.half.x * 1.5
-                    {
-                        out[a] = true;
-                    }
-                }
+            if let Some((a, _)) = b.hung_from
+                && let Some(anchor) = blocks.get(a)
+                && anchor.pinned
+                && !anchor.is_static()
+                && anchor.half.x <= 0.16
+                && anchor.half.y > anchor.half.x * 1.5
+            {
+                out[a] = true;
             }
         }
         out
@@ -1205,11 +1203,11 @@ impl AppState {
             return;
         }
         if let Some(idx) = act.strip_prefix("fort:") {
-            if self.card == Card::Forts {
-                if let Some(fort) = idx.parse::<usize>().ok().and_then(FortId::from_index) {
-                    self.audio.play_meter_lock(1);
-                    self.select_fort(fort, true);
-                }
+            if self.card == Card::Forts
+                && let Some(fort) = idx.parse::<usize>().ok().and_then(FortId::from_index)
+            {
+                self.audio.play_meter_lock(1);
+                self.select_fort(fort, true);
             }
             return;
         }
@@ -1266,11 +1264,9 @@ impl AppState {
                     self.reset_fort();
                 }
             }
-            "next" | "finish" => {
-                if self.card == Card::Results && !self.card_locked() {
-                    self.audio.play_meter_lock(1);
-                    self.advance_after_win();
-                }
+            "next" | "finish" if self.card == Card::Results && !self.card_locked() => {
+                self.audio.play_meter_lock(1);
+                self.advance_after_win();
             }
             _ => {}
         }
@@ -2050,13 +2046,13 @@ impl AppState {
         } else {
             self.aim_path.clear();
             self.aim_marker = None;
-            if self.sim.phase == SiegePhase::InFlight {
-                if let (Some(d), Some(p)) = (
+            if self.sim.phase == SiegePhase::InFlight
+                && let (Some(d), Some(p)) = (
                     self.sim.predict_dive_landing(),
                     self.sim.projectiles.iter().find(|p| p.can_use_ability()),
-                ) {
-                    self.dive_marker = Some((p.pos, d.point));
-                }
+                )
+            {
+                self.dive_marker = Some((p.pos, d.point));
             }
         }
     }
@@ -2082,19 +2078,16 @@ impl AppState {
                 }
             }
             SiegePhase::InFlight => {
-                if let Some(proj) = self.sim.primary_projectile() {
-                    if proj.active
-                        && !proj.impacted
-                        && proj.pos.x > self.sim.fort_min_x - 8.5
-                        && proj.pos.x < self.sim.fort_max_x + 2.0
-                    {
-                        if let Some(elf_id) =
-                            self.chatter
-                                .trigger_panic(&chatter_info, proj.ammo, proj.is_fragment, proj.pos.x)
-                        {
-                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
-                        }
-                    }
+                if let Some(proj) = self.sim.primary_projectile()
+                    && proj.active
+                    && !proj.impacted
+                    && proj.pos.x > self.sim.fort_min_x - 8.5
+                    && proj.pos.x < self.sim.fort_max_x + 2.0
+                    && let Some(elf_id) =
+                        self.chatter
+                            .trigger_panic(&chatter_info, proj.ammo, proj.is_fragment, proj.pos.x)
+                {
+                    self.audio.play_elf_panic(voice_pitch_for(elf_id));
                 }
             }
             _ => {}
@@ -2328,10 +2321,10 @@ impl AppState {
                     self.spawn_sparks(pos, 6, &[[1.0, 0.96, 0.90], [1.0, 0.52, 0.42]], 0.7);
                 }
                 SiegeEvent::ElfWobbled { elf_id, .. } => {
-                    if let Some(elf) = self.sim.elves.get(elf_id) {
-                        if self.chatter.trigger_wobble_shout(elf_id, elf.name) {
-                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
-                        }
+                    if let Some(elf) = self.sim.elves.get(elf_id)
+                        && self.chatter.trigger_wobble_shout(elf_id, elf.name)
+                    {
+                        self.audio.play_elf_panic(voice_pitch_for(elf_id));
                     }
                 }
                 SiegeEvent::ElfKnocked { elf_id, pos, .. } => {
@@ -2855,16 +2848,15 @@ impl AppState {
             (_, false) => "siege-cards is-open is-modal",
         };
         self.ui.cards.set_class(cards_cls);
-        if self.card == Card::Results {
-            if let Some(el) = self
+        if self.card == Card::Results
+            && let Some(el) = self
                 .window
                 .document()
                 .and_then(|d| d.get_element_by_id("siege-result-score"))
-            {
-                let text = hud::fmt_num(self.result_count.shown());
-                if el.text_content().as_deref() != Some(text.as_str()) {
-                    el.set_text_content(Some(&text));
-                }
+        {
+            let text = hud::fmt_num(self.result_count.shown());
+            if el.text_content().as_deref() != Some(text.as_str()) {
+                el.set_text_content(Some(&text));
             }
         }
     }
@@ -4050,10 +4042,10 @@ pub fn run() -> Result<(), String> {
                 }
                 if wants_down {
                     // Only the primary button / first finger presses HUD controls.
-                    if let Some(pe) = ev.dyn_ref::<PointerEvent>() {
-                        if !pe.is_primary() || pe.button() != 0 {
-                            return;
-                        }
+                    if let Some(pe) = ev.dyn_ref::<PointerEvent>()
+                        && (!pe.is_primary() || pe.button() != 0)
+                    {
+                        return;
                     }
                 }
                 let Some(act) = hit.get_attribute("data-act") else {

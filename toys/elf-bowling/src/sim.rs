@@ -399,10 +399,9 @@ impl BowlingSim {
                 &self.moguls,
                 &mut self.on_ramp_idx,
                 &mut self.ski_launched,
-            ) {
-                if emit_audio {
-                    self.events.push(ev);
-                }
+            ) && emit_audio
+            {
+                self.events.push(ev);
             }
             if emit_audio {
                 self.resolve_ball_hazards();
@@ -881,15 +880,15 @@ impl BowlingSim {
                         HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
                             let _ = collide_ball_with_bumper(&mut ball, hx, h.z, h.radius, 0.0, 0.88, 4.8);
                         }
-                        HazardKind::TurboBoost if !boost_used[i] => {
-                            if (ball.pos.x - hx).abs() < h.radius + BALL_RADIUS * 0.5
+                        HazardKind::TurboBoost
+                            if !boost_used[i]
+                                && (ball.pos.x - hx).abs() < h.radius + BALL_RADIUS * 0.5
                                 && (ball.pos.z - h.z).abs() < h.half_len_z
-                                && ball.grounded
-                            {
-                                boost_used[i] = true;
-                                let dir = Vec3::new(ball.vel.x, 0.0, ball.vel.z).normalize_or_zero();
-                                ball.vel += dir * 3.8;
-                            }
+                                && ball.grounded =>
+                        {
+                            boost_used[i] = true;
+                            let dir = Vec3::new(ball.vel.x, 0.0, ball.vel.z).normalize_or_zero();
+                            ball.vel += dir * 3.8;
                         }
                         _ => {}
                     }
@@ -1037,25 +1036,28 @@ fn step_ball_physics(
         } else if let Some(prev_idx) = *on_ramp {
             *on_ramp = None;
             ball.grounded = false;
-            if let Some(ramp) = ramps.get(prev_idx) {
-                if ball.pos.z <= ramp.z_end + 0.08 && ball.vel.z < -1.0 {
-                    let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
-                    ball.vel.y = ball.vel.y.max(launch_vy);
-                    emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
-                }
+            if let Some(ramp) = ramps.get(prev_idx)
+                && ball.pos.z <= ramp.z_end + 0.08
+                && ball.vel.z < -1.0
+            {
+                let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
+                ball.vel.y = ball.vel.y.max(launch_vy);
+                emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
             }
         }
 
         // Detect crossing the Ski Jump takeoff lip into the open-air chasm!
-        if let Some(lip_z) = layout.ski_jump_lip_z() {
-            if !*ski_launched && prev_z >= lip_z && ball.pos.z < lip_z {
-                *ski_launched = true;
-                ball.grounded = false;
-                let lip_slope = (-layout.base_dy_dz(lip_z + 0.02)).max(0.25);
-                let launch_vy = ((-ball.vel.z) * lip_slope).max(1.8);
-                ball.vel.y = ball.vel.y.max(launch_vy);
-                emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
-            }
+        if let Some(lip_z) = layout.ski_jump_lip_z()
+            && !*ski_launched
+            && prev_z >= lip_z
+            && ball.pos.z < lip_z
+        {
+            *ski_launched = true;
+            ball.grounded = false;
+            let lip_slope = (-layout.base_dy_dz(lip_z + 0.02)).max(0.25);
+            let launch_vy = ((-ball.vel.z) * lip_slope).max(1.8);
+            ball.vel.y = ball.vel.y.max(launch_vy);
+            emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
         }
 
         let mut on_yonder = past_deck;

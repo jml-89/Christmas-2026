@@ -900,10 +900,12 @@ mod tests {
                 last_leg = sim.stashes_reached;
                 leg_start = sim.pos.x;
             }
-            if wipe_leg == Some(sim.stashes_reached) && sim.wipeouts == 0 && sim.pos.x > leg_start + 60.0 {
-                if matches!(sim.dive_forecast(), Some(f) if f.kind == Landing::Wipeout) {
-                    press = true;
-                }
+            if wipe_leg == Some(sim.stashes_reached)
+                && sim.wipeouts == 0
+                && sim.pos.x > leg_start + 60.0
+                && matches!(sim.dive_forecast(), Some(f) if f.kind == Landing::Wipeout)
+            {
+                press = true;
             }
             sim.set_hold(press);
             sim.step(DT);

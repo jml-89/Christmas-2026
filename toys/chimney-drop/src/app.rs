@@ -498,10 +498,10 @@ impl AppState {
         if now_ms < self.input_lock_until_ms || !self.sim.can_drop() || self.sim.live_gifts() > 0 {
             return;
         }
-        if let PreviewOutcome::Chimney(i) = self.sim.predict_drop().outcome {
-            if !self.sim.lit[i] {
-                let _ = self.sim.drop_gift();
-            }
+        if let PreviewOutcome::Chimney(i) = self.sim.predict_drop().outcome
+            && !self.sim.lit[i]
+        {
+            let _ = self.sim.drop_gift();
         }
     }
 
@@ -633,10 +633,10 @@ impl AppState {
                         26
                     };
                     self.spawn_sparks(p, count, &CONFETTI, 5.5, 4.2, 9.0);
-                    if let Some(age) = self.lit_age.get_mut(house) {
-                        if !repeat {
-                            *age = 0.0;
-                        }
+                    if let Some(age) = self.lit_age.get_mut(house)
+                        && !repeat
+                    {
+                        *age = 0.0;
                     }
                     if at_depot {
                         // The night's PerkGained event announces what the drop chose.
@@ -977,12 +977,12 @@ impl AppState {
 
         // The night swapped in a new street or the depot: rebuild the scenery around it.
         // (Checked before the night's own events so their toasts land on the new street.)
-        if let Some(serial) = self.night.as_ref().map(|n| n.serial) {
-            if serial != self.night_serial {
-                self.night_serial = serial;
-                self.rebuild_course_meshes();
-                self.enter_street();
-            }
+        if let Some(serial) = self.night.as_ref().map(|n| n.serial)
+            && serial != self.night_serial
+        {
+            self.night_serial = serial;
+            self.rebuild_course_meshes();
+            self.enter_street();
         }
         self.handle_night_events(now_ms);
 

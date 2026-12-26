@@ -266,7 +266,7 @@ impl Scoreboard {
         self.frames()
             .into_iter()
             .filter_map(|f| f.cumulative)
-            .last()
+            .next_back()
             .unwrap_or(0)
     }
 

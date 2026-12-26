@@ -376,11 +376,11 @@ mod tests {
                 releases += 1;
                 assert_eq!(rel, shot);
             }
-            if let Some(p) = ceremony.pose() {
-                if let Some((sp, ang)) = p.held_stone {
-                    last_pre_stone = sp;
-                    last_pre_angle = ang;
-                }
+            if let Some(p) = ceremony.pose()
+                && let Some((sp, ang)) = p.held_stone
+            {
+                last_pre_stone = sp;
+                last_pre_angle = ang;
             }
         }
         assert_eq!(pushes, 1, "push-off fires exactly once");

@@ -595,10 +595,10 @@ impl Sim {
 
     pub fn set_goal(&mut self, goal: Goal) {
         // A walk target that only drifted a little is the same errand.
-        if let (Goal::Walk(a), Goal::Walk(b)) = (self.goal, goal) {
-            if a.distance(b) < 0.6 {
-                return;
-            }
+        if let (Goal::Walk(a), Goal::Walk(b)) = (self.goal, goal)
+            && a.distance(b) < 0.6
+        {
+            return;
         }
         let goal = match goal {
             Goal::Walk(p) => Goal::Walk(self.world.clamp_walk(p)),
@@ -1345,11 +1345,11 @@ impl Sim {
         let Some(next) = next else {
             return false;
         };
-        if let Move::Take(item) = next {
-            if !self.player.room(item) {
-                self.pick_up(item);
-                return false;
-            }
+        if let Move::Take(item) = next
+            && !self.player.room(item)
+        {
+            self.pick_up(item);
+            return false;
         }
 
         self.player.action = Some(Action::Hand);

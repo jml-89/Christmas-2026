@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --package xtask --"
+# The checks CI enforces (see .github/workflows/ci.yml). The toys' front ends only compile for
+# wasm32, so they need their own clippy pass.
+lint = "clippy --workspace --all-targets --locked -- -D warnings"
+lint-wasm = "clippy --workspace --exclude xtask --lib --target wasm32-unknown-unknown --locked -- -D warnings"

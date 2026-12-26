@@ -624,10 +624,10 @@ impl DropSim {
         let mut touching_ground = false;
         let mut hits: Vec<(f32, SurfaceKind, Option<usize>)> = Vec::new();
         for c in &self.colliders {
-            if let Some((n, depth)) = c.contact(g.pos) {
-                if let Some(speed) = resolve_contact(g, n, depth, c.kind) {
-                    hits.push((speed, c.kind, c.house));
-                }
+            if let Some((n, depth)) = c.contact(g.pos)
+                && let Some(speed) = resolve_contact(g, n, depth, c.kind)
+            {
+                hits.push((speed, c.kind, c.house));
             }
         }
         if g.pos.y < GIFT_RADIUS {
@@ -1103,13 +1103,15 @@ pub(crate) mod tests {
         let (mut drops, mut kept) = (0, 0);
         let mut promised: Option<usize> = None;
         for _ in 0..(seconds / DT) as usize {
-            if promised.is_none() && sim.can_drop() && sim.live_gifts() == 0 {
-                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
-                    if !sim.lit[i] && sim.drop_gift() {
-                        drops += 1;
-                        promised = Some(i);
-                    }
-                }
+            if promised.is_none()
+                && sim.can_drop()
+                && sim.live_gifts() == 0
+                && let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome
+                && !sim.lit[i]
+                && sim.drop_gift()
+            {
+                drops += 1;
+                promised = Some(i);
             }
             sim.step(DT);
             if let Some(i) = promised {

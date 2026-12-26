@@ -91,19 +91,19 @@ pub fn build_chunk(world: &World, cx: i32, cz: i32) -> MeshData {
                 mb.push_triangle(a, b, c, color);
             }
 
-            if let Some(node) = world.node_at(tile) {
-                if node.kind == NodeKind::Pine {
-                    let pos = tile.center();
-                    let base = world.point(pos);
-                    // A soft blue pool of shade grounds each tree.
-                    add_shade_disc(&mut mb, world, pos, 0.62);
-                    if node.amount > 0 {
-                        let size = 0.85 + 0.45 * tile_hash(world.seed, tile, 3);
-                        let turn = tile_hash(world.seed, tile, 4) * TAU;
-                        add_pine(&mut mb, base, size, turn);
-                    } else {
-                        add_stump(&mut mb, base);
-                    }
+            if let Some(node) = world.node_at(tile)
+                && node.kind == NodeKind::Pine
+            {
+                let pos = tile.center();
+                let base = world.point(pos);
+                // A soft blue pool of shade grounds each tree.
+                add_shade_disc(&mut mb, world, pos, 0.62);
+                if node.amount > 0 {
+                    let size = 0.85 + 0.45 * tile_hash(world.seed, tile, 3);
+                    let turn = tile_hash(world.seed, tile, 4) * TAU;
+                    add_pine(&mut mb, base, size, turn);
+                } else {
+                    add_stump(&mut mb, base);
                 }
             }
         }

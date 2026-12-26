@@ -210,7 +210,7 @@ pub fn street_spec(night_seed: u64, stop: u32, perks: &Perks) -> (CourseId, Cour
     let mut spec = id.spec();
     spec.name = STREET_NAMES[stop as usize % STREET_NAMES.len()];
     spec.seed = mix(night_seed, stop as u64 + 1);
-    spec.houses = (5 + (stop as usize + 1) / 2).min(9);
+    spec.houses = (5 + (stop as usize).div_ceil(2)).min(9);
     spec.spare_gifts = perks.street_spares();
     spec.sleigh_speed = (spec.sleigh_speed * (1.0 + 0.08 * ramp)).min(12.0) * perks.pace();
     // Scaled, not added: a still street stays still, as its description promises.
@@ -1036,15 +1036,17 @@ mod tests {
                 claimed = vec![false; sim.course.houses.len()];
             }
             // Polling the bombsight every other step is plenty for a bot.
-            if tick % 2 == 0 && pending.is_none() && sim.can_drop() {
-                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
-                    if !sim.lit[i] && !claimed[i] {
-                        claimed[i] = true;
-                        let speed = sim.sleigh_vx.abs().max(1.0);
-                        let half_window = sim.course.houses[i].flue_half() / speed;
-                        pending = Some((half_window + err * (2.0 * nerves.next_f32() - 1.0)).max(0.0));
-                    }
-                }
+            if tick.is_multiple_of(2)
+                && pending.is_none()
+                && sim.can_drop()
+                && let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome
+                && !sim.lit[i]
+                && !claimed[i]
+            {
+                claimed[i] = true;
+                let speed = sim.sleigh_vx.abs().max(1.0);
+                let half_window = sim.course.houses[i].flue_half() / speed;
+                pending = Some((half_window + err * (2.0 * nerves.next_f32() - 1.0)).max(0.0));
             }
             if let Some(t) = pending.as_mut() {
                 *t -= DT;

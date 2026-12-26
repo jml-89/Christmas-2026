@@ -2167,8 +2167,7 @@ impl SiegeSim {
         let mut wake_list: Vec<(f32, f32, f32)> = Vec::new();
 
         // 1. Collect ground contact points (up to 2 corners per resting/colliding block)
-        for i in 0..n {
-            let b = &self.blocks[i];
+        for (i, b) in self.blocks.iter().enumerate() {
             if b.destroyed || !b.awake {
                 continue;
             }
@@ -2385,8 +2384,7 @@ impl SiegeSim {
 
         // 4. Direct positional projection (prevents heavy blocks sinking into lower blocks)
         for _ in 0..POSITION_ITERATIONS {
-            for i in 0..n {
-                let b = &mut self.blocks[i];
+            for b in &mut self.blocks {
                 if b.destroyed || !b.awake {
                     continue;
                 }

@@ -115,11 +115,12 @@ impl Bot {
             .as_ref()
             .and_then(|p| p.get(self.step))
             .map_or(0, |s| s.kind.cost().1);
-        if let Some((tile, ore, _, _)) = bench {
-            if sim.player.ore > next_ore_cost && ore < BENCH_ORE_CAP {
-                sim.set_goal(Goal::Use(tile));
-                return;
-            }
+        if let Some((tile, ore, _, _)) = bench
+            && sim.player.ore > next_ore_cost
+            && ore < BENCH_ORE_CAP
+        {
+            sim.set_goal(Goal::Use(tile));
+            return;
         }
 
         // 4. Build the next thing.

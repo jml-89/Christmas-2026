@@ -313,7 +313,7 @@ fn ornament_kegs_detonate_in_delayed_chain_reaction_with_a_chain_bonus() {
 
 #[test]
 fn kegs_are_tamed_smaller_radius_than_the_bomb_and_far_kegs_do_not_chain() {
-    assert!(KEG_BLAST.radius < BOMB_BLAST.radius && KEG_BLAST.radius <= 2.6);
+    const { assert!(KEG_BLAST.radius < BOMB_BLAST.radius && KEG_BLAST.radius <= 2.6) };
     let mut sim = empty_sim(11);
     let k0 = add_block(&mut sim, 0.0, 0.0, 0.68, 0.78, BlockMaterial::OrnamentKeg);
     let k1 = add_block(&mut sim, 3.6, 0.0, 0.68, 0.78, BlockMaterial::OrnamentKeg);
@@ -2224,7 +2224,7 @@ fn elf_condition_reports_health_helmet_and_stance_and_hits_emit_hurt_events_with
     assert!((amount - 10.0).abs() < 1e-4);
     assert!((frac - (SCOUT_HP - 10.0) / SCOUT_HP).abs() < 1e-4);
     assert!((sim.elves[scout].hp_frac() - frac).abs() < 1e-6);
-    assert_eq!(sim.score - before, crate::scoring::hurt_points(10.0));
+    assert_eq!(sim.score - before, hurt_points(10.0));
     assert!(
         ev.iter()
             .any(|e| matches!(e, SiegeEvent::ScorePopup { tag: "OUCH!", pts, .. } if *pts > 0))
@@ -2236,7 +2236,7 @@ fn elf_condition_reports_health_helmet_and_stance_and_hits_emit_hurt_events_with
     let ev = sim.drain_events();
     assert!(ev.iter().any(|e| matches!(e, SiegeEvent::HelmetPopped { .. })));
     assert!(!ev.iter().any(|e| matches!(e, SiegeEvent::ElfHurt { .. })));
-    assert_eq!(sim.score - before, crate::scoring::HELMET_POP_POINTS);
+    assert_eq!(sim.score - before, HELMET_POP_POINTS);
     assert_eq!(sim.elves[cap].condition().helmet, Some(false));
     assert_eq!(sim.elves[cap].condition().hp_frac, 1.0);
 

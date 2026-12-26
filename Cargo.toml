@@ -21,6 +21,23 @@ members = [
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+# Renderers and HUD builders take a scene's worth of parameters; wrapping them in ad-hoc structs or
+# type aliases would not make them clearer.
+too_many_arguments = "allow"
+# Seeds are written to be recognised (`2026_777`, ASCII tags in hex), not to be read as quantities.
+inconsistent_digit_grouping = "allow"
+unusual_byte_groupings = "allow"
+type_complexity = "allow"
 
 [workspace.dependencies]
 glam = { version = "0.34", features = ["bytemuck"] }
@@ -63,25 +80,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
-# Snowball Siege's balance harness runs hundreds of full rigid-body shots as ordinary tests;
-# optimise just that crate (and the maths it leans on) in dev/test builds so they stay fast.
-[profile.dev.package.snowball-siege]
+# The toys' tests play whole games with bots and rigid-body physics, hundreds of times over, so
+# unoptimised test builds cost minutes. Optimise them (overflow checks and debug assertions stay
+# on) and keep just enough debug info for backtraces.
+[profile.test]
 opt-level = 2
-
-# Gift Chute runs whole rigid-body contraptions as ordinary tests; keep them quick.
-[profile.dev.package.gift-chute]
-opt-level = 2
-
-# Overloaded Sleigh's balance lab plays hundreds of whole runs with plan-following bots.
-[profile.dev.package.overloaded-sleigh-fable]
-opt-level = 2
-
-[profile.dev.package.elf-bowling-2]
-opt-level = 2
-
-# Twelve Nights plays whole nights with a bot as ordinary tests.
-[profile.dev.package.twelve-nights]
-opt-level = 2
-
-[profile.dev.package.glam]
-opt-level = 2
+debug = "line-tables-only"

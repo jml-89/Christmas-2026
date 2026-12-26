@@ -219,7 +219,7 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
             let (lap, step) = ((wave - 11) / 5, (wave - 11) % 5);
             // (The lap-squared term is what finally ends the parade: every lap climbs a
             // little more steeply than the one before.)
-            let tier = |base: u32, climb_x2: u32| (base + (lap * climb_x2 + 1) / 2 + lap * lap / 3).min(80) as u8;
+            let tier = |base: u32, climb_x2: u32| (base + (lap * climb_x2).div_ceil(2) + lap * lap / 3).min(80) as u8;
             match step {
                 0 => build(tier(13, 6), &[Pip, Pip, Shield, Bomber, Brute, Slinger, Slinger]),
                 1 => build(tier(13, 4), &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),

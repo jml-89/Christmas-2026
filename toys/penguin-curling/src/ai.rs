@@ -104,7 +104,7 @@ impl Planner {
 
     fn candidate(&mut self) -> Shot {
         let i = self.tried;
-        let handle = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let handle = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
         // Open with two honest centre-line draws so there is always a sane fallback.
         if i < 2 {
             return Shot {

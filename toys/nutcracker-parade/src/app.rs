@@ -1504,20 +1504,20 @@ impl AppState {
                 if let Some((pos, kind)) = self.viz_pos(target) {
                     let side = self.viz.iter().find(|v| v.id == target).map(|v| v.side);
                     // Launch a glowing synergy arc from the trickster to the recipient!
-                    if let Some(src_id) = self.last_trick_unit.filter(|&s| s != target) {
-                        if let Some((spos, skind)) = self.viz_pos(src_id) {
-                            let beam_col = if side == Some(Side::Toys) {
-                                [1.4, 1.15, 0.38]
-                            } else {
-                                [1.4, 0.42, 0.34]
-                            };
-                            self.spawn_beam(
-                                spos + Vec3::Y * (unit_height(skind) * 0.65),
-                                pos + Vec3::Y * (unit_height(kind) * 0.65),
-                                beam_col,
-                                0.30 * dur_mul,
-                            );
-                        }
+                    if let Some(src_id) = self.last_trick_unit.filter(|&s| s != target)
+                        && let Some((spos, skind)) = self.viz_pos(src_id)
+                    {
+                        let beam_col = if side == Some(Side::Toys) {
+                            [1.4, 1.15, 0.38]
+                        } else {
+                            [1.4, 0.42, 0.34]
+                        };
+                        self.spawn_beam(
+                            spos + Vec3::Y * (unit_height(skind) * 0.65),
+                            pos + Vec3::Y * (unit_height(kind) * 0.65),
+                            beam_col,
+                            0.30 * dur_mul,
+                        );
                     }
                     let text = match (atk, hp) {
                         (a, 0) => format!("+{a} ⚔"),
@@ -1731,15 +1731,15 @@ impl AppState {
         self.ghosts.retain(|g| g.age < 0.7);
 
         // Winners throw confetti.
-        if let Phase::Aftermath { won: true, .. } = self.run.phase {
-            if self.fx_rng.next_f32() < raw_dt * 6.0 {
-                let p = Vec3::new(
-                    self.fx_rng.range_f32(-5.0, 0.5),
-                    self.fx_rng.range_f32(1.8, 3.3),
-                    self.fx_rng.range_f32(-1.0, 1.0),
-                );
-                self.spawn_sparks(p, 8, &CONFETTI, 3.2, 1.3, 4.8);
-            }
+        if let Phase::Aftermath { won: true, .. } = self.run.phase
+            && self.fx_rng.next_f32() < raw_dt * 6.0
+        {
+            let p = Vec3::new(
+                self.fx_rng.range_f32(-5.0, 0.5),
+                self.fx_rng.range_f32(1.8, 3.3),
+                self.fx_rng.range_f32(-1.0, 1.0),
+            );
+            self.spawn_sparks(p, 8, &CONFETTI, 3.2, 1.3, 4.8);
         }
 
         self.sync_hud();

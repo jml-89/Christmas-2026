@@ -663,7 +663,7 @@ impl StageId {
                     half_len_z: 0.18,
                     move_amp: 0.24,
                     move_speed: -2.35,
-                    move_phase: 3.14,
+                    move_phase: std::f32::consts::PI,
                 },
             ],
         }

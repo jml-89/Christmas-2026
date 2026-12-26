@@ -344,7 +344,7 @@ pub fn build_world(course: &Course) -> MeshData {
         let jitter = ((i * 37 % 11) as f32) / 11.0;
         let z = -5.0 - jitter * 7.0;
         add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), 1.3 + jitter * 0.9);
-        if i % 3 == 0 {
+        if i.is_multiple_of(3) {
             mb.add_cylinder(
                 Vec3::new(x + 2.0, 0.0, -9.0 - jitter * 4.0),
                 5.5,

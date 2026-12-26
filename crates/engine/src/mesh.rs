@@ -247,7 +247,7 @@ impl MeshBuilder {
 
     /// Merge another mesh with an affine transform, recomputing flat normals.
     pub fn add_mesh(&mut self, mesh: &MeshData, transform: Mat4) {
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let a = transform.transform_point3(Vec3::from_array(tri[0].pos));
             let b = transform.transform_point3(Vec3::from_array(tri[1].pos));
             let c = transform.transform_point3(Vec3::from_array(tri[2].pos));
@@ -267,7 +267,7 @@ mod tests {
         let mesh = mb.build();
 
         assert_eq!(mesh.vertex_count(), 36);
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let n = Vec3::from_array(tri[0].normal);
             assert!((n.length() - 1.0).abs() < 1e-4, "normal not unit: {n:?}");
             let centroid =
@@ -286,7 +286,7 @@ mod tests {
         let mesh = mb.build();
         assert_eq!(mesh.vertex_count(), 80 * 3);
 
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let n = Vec3::from_array(tri[0].normal);
             let centroid =
                 (Vec3::from_array(tri[0].pos) + Vec3::from_array(tri[1].pos) + Vec3::from_array(tri[2].pos)) / 3.0;

@@ -1475,10 +1475,10 @@ impl AppState {
             budget -= 1;
             self.dirty[i] = false;
             let (cx, cz) = (i as i32 % CHUNKS_PER_SIDE, i as i32 / CHUNKS_PER_SIDE);
-            if let Ok(mesh) = self.renderer.upload_mesh(&scene::build_chunk(&self.sim.world, cx, cz)) {
-                if let Some(old) = self.chunks[i].replace(mesh) {
-                    self.renderer.delete_mesh(old);
-                }
+            if let Ok(mesh) = self.renderer.upload_mesh(&scene::build_chunk(&self.sim.world, cx, cz))
+                && let Some(old) = self.chunks[i].replace(mesh)
+            {
+                self.renderer.delete_mesh(old);
             }
         }
 
@@ -1747,10 +1747,10 @@ impl AppState {
             }
             _ => None,
         };
-        if let Some((Kind::Brazier, tile)) = ghost {
-            if let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS) {
-                ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
-            }
+        if let Some((Kind::Brazier, tile)) = ghost
+            && let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS)
+        {
+            ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
         }
         for (key, col, alpha) in ring_draws {
             if let Some((mesh, _)) = self.rings.get(&key) {
@@ -1796,12 +1796,13 @@ impl AppState {
                     * Mat4::from_scale(Vec3::splat(0.8));
                 self.renderer.draw_overlay(&self.meshes.arrow, am, tint, 1.0);
             }
-        } else if self.tool == Tool::Remove && !self.demo {
-            if let Some(tile) = self.hover_tile() {
-                let m = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.25);
-                self.renderer
-                    .draw_overlay(&self.meshes.tile_outline, m, [1.6, 0.4, 0.4], 1.0);
-            }
+        } else if self.tool == Tool::Remove
+            && !self.demo
+            && let Some(tile) = self.hover_tile()
+        {
+            let m = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.25);
+            self.renderer
+                .draw_overlay(&self.meshes.tile_outline, m, [1.6, 0.4, 0.4], 1.0);
         }
 
         // --- what the hands would use

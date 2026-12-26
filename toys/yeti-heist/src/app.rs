@@ -225,7 +225,7 @@ fn fmt_n(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -249,16 +249,16 @@ impl AppState {
         if let Some(body) = document.body() {
             body.set_class_name("toy-page toy-heist-hud");
             for (id, class) in [("heist-hud", "heist-hud"), ("heist-coach", "heist-coach")] {
-                if document.get_element_by_id(id).is_none() {
-                    if let Ok(el) = document.create_element("div") {
-                        el.set_id(id);
-                        el.set_class_name(class);
-                        let _ = el.set_attribute("aria-hidden", "true");
-                        if id == "heist-hud" {
-                            el.set_inner_html(HUD_HTML);
-                        }
-                        let _ = body.append_child(&el);
+                if document.get_element_by_id(id).is_none()
+                    && let Ok(el) = document.create_element("div")
+                {
+                    el.set_id(id);
+                    el.set_class_name(class);
+                    let _ = el.set_attribute("aria-hidden", "true");
+                    if id == "heist-hud" {
+                        el.set_inner_html(HUD_HTML);
                     }
+                    let _ = body.append_child(&el);
                 }
             }
         }
@@ -1820,66 +1820,69 @@ impl AppState {
         // Landing marker: where a dive from this instant comes down, and what it would be.
         // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
         // of the view.
-        if let Some(f) = forecast {
-            if self.sim.air_time > 0.1 && f.time > 0.08 {
-                let col = match f.kind {
-                    Landing::Slick => [0.30, 1.0, 0.50],
-                    Landing::Wipeout => [1.0, 0.25, 0.22],
-                    Landing::Thud => [1.0, 0.62, 0.20],
-                    _ => [0.92, 0.95, 1.0],
-                };
-                let pulse = 1.0 + 0.12 * (t * 10.0).sin();
-                let edge = cam_x + half_w * 0.9;
-                let size = (half_w / 22.0).max(1.0);
-                let m = if f.pos.x > edge {
-                    let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
-                    Mat4::from_translation(w(edge, y, 0.6))
-                        * Mat4::from_rotation_x(FRAC_PI_2)
-                        * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
-                } else {
-                    let slope = self.sim.world.slope(f.pos.x);
-                    Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
-                };
-                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
-            }
+        if let Some(f) = forecast
+            && self.sim.air_time > 0.1
+            && f.time > 0.08
+        {
+            let col = match f.kind {
+                Landing::Slick => [0.30, 1.0, 0.50],
+                Landing::Wipeout => [1.0, 0.25, 0.22],
+                Landing::Thud => [1.0, 0.62, 0.20],
+                _ => [0.92, 0.95, 1.0],
+            };
+            let pulse = 1.0 + 0.12 * (t * 10.0).sin();
+            let edge = cam_x + half_w * 0.9;
+            let size = (half_w / 22.0).max(1.0);
+            let m = if f.pos.x > edge {
+                let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
+                Mat4::from_translation(w(edge, y, 0.6))
+                    * Mat4::from_rotation_x(FRAC_PI_2)
+                    * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
+            } else {
+                let slope = self.sim.world.slope(f.pos.x);
+                Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
+            };
+            self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
         }
 
         // Float warning: if letting the sled drift would bump a hill, a small amber marker
         // shows where — dive short of it or accept the knock.
         // Glide reach: a pale chevron where a full glide would set down. Between it and the
         // dive marker is the stretch of slope the yeti can still choose from.
-        if self.sim.air_time > 0.1 && self.sim.stance() != Stance::Dive {
-            if let Some(f) = self.sim.glide_forecast() {
-                let edge = cam_x + half_w * 0.9;
-                if f.time > 0.12 && f.pos.x < edge {
-                    let size = (half_w / 22.0).max(1.0) * 0.6;
-                    let slope = self.sim.world.slope(f.pos.x);
-                    let col = if f.kind == Landing::Bump {
-                        [1.0, 0.72, 0.25]
-                    } else {
-                        [0.55, 0.9, 1.0]
-                    };
-                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
-                    self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.7);
-                }
+        if self.sim.air_time > 0.1
+            && self.sim.stance() != Stance::Dive
+            && let Some(f) = self.sim.glide_forecast()
+        {
+            let edge = cam_x + half_w * 0.9;
+            if f.time > 0.12 && f.pos.x < edge {
+                let size = (half_w / 22.0).max(1.0) * 0.6;
+                let slope = self.sim.world.slope(f.pos.x);
+                let col = if f.kind == Landing::Bump {
+                    [1.0, 0.72, 0.25]
+                } else {
+                    [0.55, 0.9, 1.0]
+                };
+                let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.7);
             }
         }
 
-        if self.sim.stance() == Stance::Neutral && self.sim.air_time > 0.1 {
-            if let Some(f) = self.sim.float_forecast() {
-                let edge = cam_x + half_w * 0.9;
-                if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
-                    let size = (half_w / 22.0).max(1.0) * 0.6;
-                    let slope = self.sim.world.slope(f.pos.x);
-                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
-                    self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
-                }
+        if self.sim.stance() == Stance::Neutral
+            && self.sim.air_time > 0.1
+            && let Some(f) = self.sim.float_forecast()
+        {
+            let edge = cam_x + half_w * 0.9;
+            if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
+                let size = (half_w / 22.0).max(1.0) * 0.6;
+                let slope = self.sim.world.slope(f.pos.x);
+                let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
             }
         }
 

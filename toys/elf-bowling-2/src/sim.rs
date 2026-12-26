@@ -599,10 +599,11 @@ impl Bowling2Sim {
         let mut golden_indices = Vec::new();
         if golden_target > 0 {
             for (i, s) in specs.iter().enumerate() {
-                if s.kind != ElfKind::Kingpin && golden_indices.len() < golden_target {
-                    if i % 3 == 1 || specs.len() <= 5 {
-                        golden_indices.push(i);
-                    }
+                if s.kind != ElfKind::Kingpin
+                    && golden_indices.len() < golden_target
+                    && (i % 3 == 1 || specs.len() <= 5)
+                {
+                    golden_indices.push(i);
                 }
             }
             if golden_indices.is_empty() && !specs.is_empty() {
@@ -1788,14 +1789,15 @@ fn step_ball_physics(
     if let Some(prev_idx) = ball.on_ramp_idx {
         let exited = ramp_hit.is_none_or(|(idx, _, _)| idx != prev_idx);
         if exited {
-            if let Some(ramp) = ramps.get(prev_idx) {
-                if ball.pos.z < ramp.z_end + 0.08 && ball.vel.z < -2.2 {
-                    let slope_up = 2.0 * ramp.height / ramp.length();
-                    let launch_vy = ((-ball.vel.z) * slope_up * 0.78).clamp(0.8, 3.8);
-                    ball.vel.y = ball.vel.y.max(launch_vy);
-                    ball.grounded = false;
-                    event = Some(SimEvent::RampLaunch { pos: ball.pos });
-                }
+            if let Some(ramp) = ramps.get(prev_idx)
+                && ball.pos.z < ramp.z_end + 0.08
+                && ball.vel.z < -2.2
+            {
+                let slope_up = 2.0 * ramp.height / ramp.length();
+                let launch_vy = ((-ball.vel.z) * slope_up * 0.78).clamp(0.8, 3.8);
+                ball.vel.y = ball.vel.y.max(launch_vy);
+                ball.grounded = false;
+                event = Some(SimEvent::RampLaunch { pos: ball.pos });
             }
             ball.on_ramp_idx = None;
         }
@@ -2243,15 +2245,13 @@ mod tests {
         let mut all_events = Vec::new();
         let mut triggered = false;
         for _ in 0..900 {
-            if !triggered {
-                if let Some(tz) = trigger_at_z {
-                    if let Some(b) = sim.primary_ball() {
-                        if b.pos.z <= tz {
-                            sim.trigger_power();
-                            triggered = true;
-                        }
-                    }
-                }
+            if !triggered
+                && let Some(tz) = trigger_at_z
+                && let Some(b) = sim.primary_ball()
+                && b.pos.z <= tz
+            {
+                sim.trigger_power();
+                triggered = true;
             }
             sim.step(1.0 / 120.0);
             all_events.extend(sim.drain_events());

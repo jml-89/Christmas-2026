@@ -504,10 +504,12 @@ impl AppState {
                 self.chatter.maybe_idle_quip(&standing_ids);
             }
             Phase::Rolling => {
-                if !self.sim.ball.in_gutter && self.sim.ball.pos.z < panic_z && self.sim.impacts == 0 {
-                    if let Some(elf_id) = self.chatter.trigger_panic(&standing_ids) {
-                        self.audio.play_elf_panic(profile_for(elf_id).voice_pitch);
-                    }
+                if !self.sim.ball.in_gutter
+                    && self.sim.ball.pos.z < panic_z
+                    && self.sim.impacts == 0
+                    && let Some(elf_id) = self.chatter.trigger_panic(&standing_ids)
+                {
+                    self.audio.play_elf_panic(profile_for(elf_id).voice_pitch);
                 }
             }
             Phase::Result => {}

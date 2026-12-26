@@ -134,7 +134,7 @@ fn main() {
             (*count, *missed, 16 - ok, *time, parts)
         })
         .collect();
-    scored.sort_by(|a, b| (a.1, a.2, a.0).cmp(&(b.1, b.2, b.0)));
+    scored.sort_by_key(|a| (a.1, a.2, a.0));
     for (count, missed, fragile, time, parts) in scored.iter().take(8) {
         println!(
             "  {count} parts, {missed} bells missed, sturdy {}/16, {time:.1}s: \"{}\"",

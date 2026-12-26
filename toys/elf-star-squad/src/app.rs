@@ -507,12 +507,12 @@ impl AppState {
         let sim = &mut self.sim;
         let demo = self.demo;
         self.timestep.advance(raw_dt, |dt| {
-            if let Some(sloppy) = demo {
-                if sim.recruit_ready() {
-                    let dx = sim.predict_drop().dx.abs();
-                    if dx < if sloppy { 0.42 } else { 0.06 } {
-                        sim.drop_elf();
-                    }
+            if let Some(sloppy) = demo
+                && sim.recruit_ready()
+            {
+                let dx = sim.predict_drop().dx.abs();
+                if dx < if sloppy { 0.42 } else { 0.06 } {
+                    sim.drop_elf();
                 }
             }
             sim.step(dt);

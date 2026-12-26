@@ -203,54 +203,51 @@ impl AppState {
 
         // Compact top-bar camera view button (toggles Hack View <-> House View during aiming).
         let mut cam_btn = get_el("btn-cam-view");
-        if cam_btn.is_none() {
-            if let Some(fs_btn) = get_el("btn-fullscreen") {
-                if let Some(parent) = fs_btn.parent_element() {
-                    if let Ok(btn) = document.create_element("button") {
-                        let _ = btn.set_attribute("id", "btn-cam-view");
-                        let _ = btn.set_attribute("class", "pill-btn pill-icon");
-                        let _ = btn.set_attribute("type", "button");
-                        let _ = btn.set_attribute("aria-label", "Toggle House View");
-                        let _ = btn.set_attribute("aria-pressed", "false");
-                        let _ = btn.set_attribute("title", "Peek at House / Back to Hack (V or right-click)");
-                        btn.set_inner_html(
-                            "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" \
+        if cam_btn.is_none()
+            && let Some(fs_btn) = get_el("btn-fullscreen")
+            && let Some(parent) = fs_btn.parent_element()
+            && let Ok(btn) = document.create_element("button")
+        {
+            let _ = btn.set_attribute("id", "btn-cam-view");
+            let _ = btn.set_attribute("class", "pill-btn pill-icon");
+            let _ = btn.set_attribute("type", "button");
+            let _ = btn.set_attribute("aria-label", "Toggle House View");
+            let _ = btn.set_attribute("aria-pressed", "false");
+            let _ = btn.set_attribute("title", "Peek at House / Back to Hack (V or right-click)");
+            btn.set_inner_html(
+                "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" \
                              stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
                              aria-hidden=\"true\">\
                              <path d=\"M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5Z\"/>\
                              <circle cx=\"10\" cy=\"10\" r=\"2.4\"/></svg>",
-                        );
-                        if let Ok(html_btn) = btn.dyn_into::<HtmlElement>() {
-                            html_btn.set_hidden(true);
-                            let _ = parent.insert_before(&html_btn, Some(&fs_btn));
-                            cam_btn = Some(html_btn);
-                        }
-                    }
-                }
+            );
+            if let Ok(html_btn) = btn.dyn_into::<HtmlElement>() {
+                html_btn.set_hidden(true);
+                let _ = parent.insert_before(&html_btn, Some(&fs_btn));
+                cam_btn = Some(html_btn);
             }
         }
 
         // Compact curl direction pills sat cleanly above the slim bottom banner.
         let mut curl_pads = get_el("curl-pads");
-        if curl_pads.is_none() {
-            if let Some(parent) = get_el("hud-status").and_then(|s| s.parent_element()) {
-                if let Ok(row) = document.create_element("div") {
-                    let _ = row.set_attribute("id", "curl-pads");
-                    let _ = row.set_attribute("class", "curl-pads");
-                    let _ = row.set_attribute("role", "group");
-                    let _ = row.set_attribute("aria-label", "Curl direction");
-                    row.set_inner_html(&format!(
-                        "<button id=\"curl-left\" class=\"curl-pad\" type=\"button\" \
+        if curl_pads.is_none()
+            && let Some(parent) = get_el("hud-status").and_then(|s| s.parent_element())
+            && let Ok(row) = document.create_element("div")
+        {
+            let _ = row.set_attribute("id", "curl-pads");
+            let _ = row.set_attribute("class", "curl-pads");
+            let _ = row.set_attribute("role", "group");
+            let _ = row.set_attribute("aria-label", "Curl direction");
+            row.set_inner_html(&format!(
+                "<button id=\"curl-left\" class=\"curl-pad\" type=\"button\" \
                          title=\"Curl left (Left arrow)\">{}<span>CURL LEFT</span></button>\
                          <button id=\"curl-right\" class=\"curl-pad\" type=\"button\" \
                          title=\"Curl right (Right arrow)\"><span>CURL RIGHT</span>{}</button>",
-                        curl_icon(true),
-                        curl_icon(false),
-                    ));
-                    let _ = parent.insert_before(&row, parent.first_child().as_ref());
-                    curl_pads = row.dyn_into::<HtmlElement>().ok();
-                }
-            }
+                curl_icon(true),
+                curl_icon(false),
+            ));
+            let _ = parent.insert_before(&row, parent.first_child().as_ref());
+            curl_pads = row.dyn_into::<HtmlElement>().ok();
         }
 
         let rim = create_overlay_div(&document, "curling-rim", "curling-rim", false);
@@ -750,13 +747,14 @@ impl AppState {
             self.planner = Some(Planner::new(&self.sim, skill, self.plan_seed));
         }
         self.think_t += dt;
-        if let Some(planner) = &mut self.planner {
-            if planner.work(3) && self.think_t > 0.85 {
-                let shot = planner.decide();
-                self.planner = None;
-                self.think_t = 0.0;
-                self.start_delivery(self.sim.current, shot, false);
-            }
+        if let Some(planner) = &mut self.planner
+            && planner.work(3)
+            && self.think_t > 0.85
+        {
+            let shot = planner.decide();
+            self.planner = None;
+            self.think_t = 0.0;
+            self.start_delivery(self.sim.current, shot, false);
         }
     }
 
@@ -1375,13 +1373,13 @@ impl AppState {
             self.last_handoff_open = handoff_open;
         }
         if handoff_open {
-            if let Some(html) = self.handoff_html(now_ms) {
-                if html != self.last_handoff_html {
-                    if let Some(el) = &self.hud.handoff {
-                        el.set_inner_html(&html);
-                    }
-                    self.last_handoff_html = html;
+            if let Some(html) = self.handoff_html(now_ms)
+                && html != self.last_handoff_html
+            {
+                if let Some(el) = &self.hud.handoff {
+                    el.set_inner_html(&html);
                 }
+                self.last_handoff_html = html;
             }
         } else if !self.last_handoff_html.is_empty() {
             if let Some(el) = &self.hud.handoff {
@@ -1653,16 +1651,16 @@ impl AppState {
         }
 
         // Low, over-the-shoulder curling ceremony camera while lunging out of the hack.
-        if let Some(pose) = self.ceremony.pose() {
-            if pose.pre_release {
-                let p = pose.release_progress;
-                let side = -pose.shot.handle.signum() * 0.68 * (1.0 - 0.35 * p);
-                let land_pos = Vec3::new(side, 2.15 + 0.28 * p, 5.65 - 1.10 * p);
-                let land_tgt = Vec3::new(pose.shot.aim * 3.6, 0.22, -2.5 - 2.0 * p);
-                let port_pos = Vec3::new(side * 0.55, 3.10 + 0.32 * p, 6.90 - 1.15 * p);
-                let port_tgt = Vec3::new(pose.shot.aim * 2.4, 0.22, -2.5 - 2.0 * p);
-                return (land_pos.lerp(port_pos, portrait), land_tgt.lerp(port_tgt, portrait));
-            }
+        if let Some(pose) = self.ceremony.pose()
+            && pose.pre_release
+        {
+            let p = pose.release_progress;
+            let side = -pose.shot.handle.signum() * 0.68 * (1.0 - 0.35 * p);
+            let land_pos = Vec3::new(side, 2.15 + 0.28 * p, 5.65 - 1.10 * p);
+            let land_tgt = Vec3::new(pose.shot.aim * 3.6, 0.22, -2.5 - 2.0 * p);
+            let port_pos = Vec3::new(side * 0.55, 3.10 + 0.32 * p, 6.90 - 1.15 * p);
+            let port_tgt = Vec3::new(pose.shot.aim * 2.4, 0.22, -2.5 - 2.0 * p);
+            return (land_pos.lerp(port_pos, portrait), land_tgt.lerp(port_tgt, portrait));
         }
 
         match self.sim.phase {

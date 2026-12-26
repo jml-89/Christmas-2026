@@ -293,7 +293,7 @@ fn honest_shot(sim: &SiegeSim, mem: &BotMemory, rng: &mut Rng) -> BotShot {
         let living: Vec<Vec2> = sim.elves.iter().filter(|e| !e.knocked).map(|e| e.pos).collect();
         let ammo = random_ammo(sim, rng);
         // Splitters get tapped about half the time, somewhere in the back half of the flight.
-        let tap = if ammo == AmmoKind::Splitter && rng.next_f32() < 0.5 {
+        let tap = if ammo == Splitter && rng.next_f32() < 0.5 {
             TapRule::AtFraction(rng.range_f32(0.55, 0.9))
         } else {
             TapRule::Never
@@ -653,9 +653,7 @@ fn gimmick_sprung(before: &SiegeSim, sim: &SiegeSim, plan: Plan, out: &ShotOutco
         // Hit the spire high: its top drum comes down and the fall takes out two or more.
         FortId::FrostingTower => marked_gone(&|b0, b1| b1.destroyed || b1.pos.distance(b0.pos) > 1.5) && out.kos >= 2,
         // An Icicle opens the plug and reaches the cave.
-        FortId::MarshmallowBastion => {
-            plan.ammo == AmmoKind::Icicle && marked_gone(&|_, b1| b1.destroyed) && out.kos >= 1
-        }
+        FortId::MarshmallowBastion => plan.ammo == Icicle && marked_gone(&|_, b1| b1.destroyed) && out.kos >= 1,
         // A weight comes down on its captain.
         FortId::CandyCitadel => {
             marked_gone(&|b0, b1| b0.pinned && !b1.pinned && b1.pos.y < b0.pos.y - 1.0) && out.kos >= 1
@@ -663,7 +661,7 @@ fn gimmick_sprung(before: &SiegeSim, sim: &SiegeSim, plan: Plan, out: &ShotOutco
         // The chock goes, the keg sleds and chains with the yard keg.
         FortId::GlacialFortress => marked_gone(&|_, b1| b1.destroyed) && out.kegs >= 2,
         // A dived Icicle breaches a bunker lid.
-        FortId::KrampusKeep => plan.ammo == AmmoKind::Icicle && out.ability_used && marked_gone(&|_, b1| b1.destroyed),
+        FortId::KrampusKeep => plan.ammo == Icicle && out.ability_used && marked_gone(&|_, b1| b1.destroyed),
     }
 }
 
@@ -880,7 +878,7 @@ fn dive_windows() -> Vec<(f32, f32, f32)> {
             let cmd = LaunchCommand {
                 angle_rad: angle_deg.to_radians(),
                 power,
-                ammo: AmmoKind::Icicle,
+                ammo: Icicle,
             };
             let flight = base.predict_flight(cmd).flight_time;
             let step = 0.025;
@@ -892,7 +890,7 @@ fn dive_windows() -> Vec<(f32, f32, f32)> {
                 let p = Plan {
                     angle_deg,
                     power,
-                    ammo: AmmoKind::Icicle,
+                    ammo: Icicle,
                     tap_at: Some(tap_time / flight),
                 };
                 if gimmick_sprung(&base, &sim, p, &out) {
@@ -911,7 +909,7 @@ fn dive_windows() -> Vec<(f32, f32, f32)> {
 #[test]
 fn fast_guard_glacial_sled_works_over_a_wide_band_of_aims() {
     // Playtest #8: the chock gimmick was never achieved in six targeted shots.
-    for (ammo, min_band) in [(AmmoKind::Splitter, 6), (AmmoKind::Snowball, 4)] {
+    for (ammo, min_band) in [(Splitter, 6), (Snowball, 4)] {
         let bands = sled_bands(ammo);
         for (angle, band) in &bands {
             assert!(
@@ -936,7 +934,7 @@ fn fast_guard_krampus_dive_breaches_the_bunker_over_a_band_of_tap_timings() {
         );
     }
     // The dive really is (near) vertical.
-    let Ability::Dive { angle_rad, .. } = AmmoKind::Icicle.spec().ability else {
+    let Ability::Dive { angle_rad, .. } = Icicle.spec().ability else {
         panic!("the Icicle dives");
     };
     assert!(angle_rad.to_degrees() > 85.0);
@@ -949,10 +947,10 @@ fn fast_guard_other_gimmicks_work_when_hit() {
     // Fort 3: an Icicle opens the plug and reaches the cave garrison.
     // Fort 4: hitting a weight (or its rope) drops it on its captain.
     for (fort, ammo, min_openers) in [
-        (FortId::GingerbreadGate, AmmoKind::Snowball, 12),
-        (FortId::FrostingTower, AmmoKind::Snowball, 6),
-        (FortId::MarshmallowBastion, AmmoKind::Icicle, 12),
-        (FortId::CandyCitadel, AmmoKind::Snowball, 12),
+        (FortId::GingerbreadGate, Snowball, 12),
+        (FortId::FrostingTower, Snowball, 6),
+        (FortId::MarshmallowBastion, Icicle, 12),
+        (FortId::CandyCitadel, Snowball, 12),
     ] {
         let base = fresh(fort);
         assert!(base.ammo_count(ammo) > 0, "{fort:?} issues {ammo:?}");
@@ -982,7 +980,7 @@ fn fast_guard_untapped_splitter_and_boost_earn_their_keep() {
     // (a) An untapped Splitter bursts on impact; on the forts that issue Splitters it now does
     //     at least as much as a plain snowball per on-target shot.
     let aims = grid(5.0, 0.06);
-    for def in FORTS.iter().filter(|d| d.loadout.count(AmmoKind::Splitter) > 0) {
+    for def in FORTS.iter().filter(|d| d.loadout.count(Splitter) > 0) {
         let base = fresh(def.id);
         let mean = |ammo: AmmoKind| {
             let (mut kos, mut n) = (0u32, 0u32);
@@ -1006,7 +1004,7 @@ fn fast_guard_untapped_splitter_and_boost_earn_their_keep() {
             }
             kos as f32 / n.max(1) as f32
         };
-        let (split, snow) = (mean(AmmoKind::Splitter), mean(AmmoKind::Snowball));
+        let (split, snow) = (mean(Splitter), mean(Snowball));
         assert!(
             split >= snow * 0.9,
             "{}: untapped Splitter {split:.2} KOs/on-target shot vs Snowball {snow:.2}",
@@ -1028,7 +1026,7 @@ fn fast_guard_untapped_splitter_and_boost_earn_their_keep() {
             let p = Plan {
                 angle_deg,
                 power,
-                ammo: AmmoKind::Snowball,
+                ammo: Snowball,
                 tap_at,
             };
             play_shot(&mut sim, p).unwrap();
@@ -1084,7 +1082,7 @@ fn full_balance_sweep() {
     }
 
     println!("\ngimmick achievability:");
-    for ammo in [AmmoKind::Splitter, AmmoKind::Snowball] {
+    for ammo in [Splitter, Snowball] {
         println!(
             "  fort 5 sled, {ammo:?}: widest power band per angle (deg, % of bar): {:?}",
             sled_bands(ammo)

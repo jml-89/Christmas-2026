@@ -224,7 +224,7 @@ fn fmt_n(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -263,13 +263,13 @@ impl AppState {
                 ("surf-jump", "surf-jump", ""),
                 ("surf-bars", "surf-bars", BARS_HTML),
             ] {
-                if document.get_element_by_id(id).is_none() {
-                    if let Ok(el) = document.create_element("div") {
-                        el.set_id(id);
-                        el.set_class_name(class);
-                        el.set_inner_html(html);
-                        let _ = body.append_child(&el);
-                    }
+                if document.get_element_by_id(id).is_none()
+                    && let Ok(el) = document.create_element("div")
+                {
+                    el.set_id(id);
+                    el.set_class_name(class);
+                    el.set_inner_html(html);
+                    let _ = body.append_child(&el);
                 }
             }
         }
@@ -443,11 +443,9 @@ impl AppState {
         self.audio.unlock();
         match self.sim.phase {
             Phase::Ready => self.sim.start(),
-            Phase::Done => {
-                if now_ms - self.over_at_ms >= RETRY_DELAY_MS {
-                    self.restart();
-                    self.sim.start();
-                }
+            Phase::Done if now_ms - self.over_at_ms >= RETRY_DELAY_MS => {
+                self.restart();
+                self.sim.start();
             }
             _ => {}
         }
@@ -1288,10 +1286,8 @@ impl AppState {
         {
             let (sim, bot, demo) = (&mut self.sim, &mut self.bot, self.demo);
             self.timestep.advance(raw_dt, |dt| {
-                if demo {
-                    if let Some(action) = bot.decide(dt, sim) {
-                        sim.tap(action);
-                    }
+                if demo && let Some(action) = bot.decide(dt, sim) {
+                    sim.tap(action);
                 }
                 sim.step(dt);
             });

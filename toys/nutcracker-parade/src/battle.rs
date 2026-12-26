@@ -540,15 +540,14 @@ impl Battle {
                     || (unit.is_toy(ToyKind::Doll) && unit.spare > 0)
                     || unit.is_mouse(MouseKind::Bomber);
                 // Every mouse that falls, however it fell, cheers a Nutcracker at the front.
-                if side == Side::Mice {
-                    if let Some(front) = self
+                if side == Side::Mice
+                    && let Some(front) = self
                         .toys
                         .first()
                         .filter(|u| u.hp > 0 && u.is_toy(ToyKind::Nutcracker))
                         .map(|u| u.id)
-                    {
-                        self.trigger(front, Trig::Knockout);
-                    }
+                {
+                    self.trigger(front, Trig::Knockout);
                 }
                 let opens = unit.is_toy(ToyKind::Doll) && unit.spare > 0;
                 if parting {
@@ -621,15 +620,15 @@ impl Battle {
             slot,
             name,
         });
-        if unit.side() == Side::Toys && !unit.is_toy(ToyKind::Soldier) {
-            if let Some(behind) = self
+        if unit.side() == Side::Toys
+            && !unit.is_toy(ToyKind::Soldier)
+            && let Some(behind) = self
                 .toys
                 .get(slot + 1)
                 .filter(|u| u.hp > 0 && u.is_toy(ToyKind::Soldier))
                 .map(|u| u.id)
-            {
-                self.trigger(behind, Trig::AheadAttacked);
-            }
+        {
+            self.trigger(behind, Trig::AheadAttacked);
         }
     }
 
@@ -754,11 +753,9 @@ impl Battle {
                     self.summon(Side::Mice, idx + 1, id, pip);
                 }
             }
-            (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) => {
-                if self.find(new).is_some() {
-                    self.call(&unit, idx);
-                    self.buff(new, 2 * p, 2 * p, id);
-                }
+            (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) if self.find(new).is_some() => {
+                self.call(&unit, idx);
+                self.buff(new, 2 * p, 2 * p, id);
             }
             _ => {}
         }
@@ -1305,11 +1302,7 @@ mod tests {
         );
         through_clash(&mut b);
         drain_tricks(&mut b);
-        assert_eq!(
-            b.toys[0].hp,
-            4 - 2 - 2 + 1,
-            "bitten, banged, then cheered by the knockout"
-        );
+        assert_eq!(b.toys[0].hp, 1, "bitten, banged, then cheered by the knockout");
         assert_eq!(b.toys[1].hp, 3 - 2);
         assert_eq!(b.toys[2].hp, 3);
     }

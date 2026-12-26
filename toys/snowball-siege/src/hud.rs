@@ -296,11 +296,7 @@ pub fn elf_heads_html(heads: &[ElfHead]) -> String {
     let mut out = String::new();
     for h in heads {
         let mut cls = String::from("siege-elf");
-        let captain = match h.kind {
-            ElfKind::ArmoredCaptain => true,
-            #[allow(unreachable_patterns)]
-            _ => false,
-        };
+        let captain = matches!(h.kind, ElfKind::ArmoredCaptain);
         let mut label = String::from(if captain { "Captain" } else { "Scout" });
         if captain {
             cls.push_str(" is-captain");
@@ -883,20 +879,19 @@ impl PopupBoard {
 
     /// A score (or, with `pts == 0`, an ability call-out) happened at `pos`.
     pub fn add(&mut self, pos: Vec2, pts: u32, tag: &'static str) {
-        if pts > 0 {
-            if let Some(p) = self
+        if pts > 0
+            && let Some(p) = self
                 .pops
                 .iter_mut()
                 .find(|p| p.pts > 0 && p.since_bump < POPUP_MERGE_WINDOW)
-            {
-                p.pts = p.pts.saturating_add(pts);
-                p.hits += 1;
-                if tag_rank(tag) >= tag_rank(p.tag) {
-                    p.tag = tag;
-                }
-                p.since_bump = 0.0;
-                return;
+        {
+            p.pts = p.pts.saturating_add(pts);
+            p.hits += 1;
+            if tag_rank(tag) >= tag_rank(p.tag) {
+                p.tag = tag;
             }
+            p.since_bump = 0.0;
+            return;
         }
         let slot = self.free_slot();
         self.pops.push(Popup {

@@ -76,6 +76,12 @@ fn survey(n: u64, drafter: Drafter) -> Summary {
     }
 }
 
+/// The careful player's 80 parades, which several checks lean on: played once and shared.
+fn planner_survey() -> &'static Summary {
+    static SURVEY: std::sync::OnceLock<Summary> = std::sync::OnceLock::new();
+    SURVEY.get_or_init(|| survey(80, Drafter::Planner))
+}
+
 #[test]
 #[ignore]
 fn balance_report() {
@@ -113,7 +119,7 @@ fn balance_report() {
 fn thinking_it_through_beats_rules_of_thumb_beats_luck() {
     let random = survey(80, Drafter::Random);
     let casual = survey(80, Drafter::Casual);
-    let planner = survey(80, Drafter::Planner);
+    let planner = planner_survey();
     assert!(random.crown_rate < 0.05, "random tapping crowned {}", random.crown_rate);
     assert!(
         casual.mean_cleared > random.mean_cleared + 1.5,
@@ -147,7 +153,7 @@ fn thinking_it_through_beats_rules_of_thumb_beats_luck() {
 
 #[test]
 fn order_and_trinkets_both_matter() {
-    let planner = survey(80, Drafter::Planner);
+    let planner = planner_survey();
     let bare = survey(80, Drafter::NoTrinkets);
     let unsorted = survey(80, Drafter::NoReorder);
     assert!(
@@ -166,7 +172,7 @@ fn order_and_trinkets_both_matter() {
 
 #[test]
 fn the_parade_ramps_up_and_always_ends() {
-    let s = survey(80, Drafter::Planner);
+    let s = planner_survey();
     let early: u32 = s.losses_by_wave[1..=4].iter().sum();
     assert!(early <= 8, "the first waves should be gentle: {:?}", s.losses_by_wave);
     // The endless parade goes on past the King's first return, and does end.
@@ -176,10 +182,18 @@ fn the_parade_ramps_up_and_always_ends() {
 
 #[test]
 fn no_toy_is_mandatory_and_none_is_a_trap() {
-    let base = survey(60, Drafter::Planner).crown_rate;
-    for kind in ToyKind::ALL {
-        let without = survey(60, Drafter::Without(kind)).crown_rate;
-        let loves = survey(60, Drafter::Loves(kind)).crown_rate;
+    // Two dozen independent surveys: by far the heaviest check here, so spread it over the cores.
+    let drafters: Vec<Drafter> = std::iter::once(Drafter::Planner)
+        .chain(
+            ToyKind::ALL
+                .into_iter()
+                .flat_map(|kind| [Drafter::Without(kind), Drafter::Loves(kind)]),
+        )
+        .collect();
+    let rates = crown_rates_in_parallel(60, &drafters);
+    let base = rates[0];
+    for (kind, pair) in ToyKind::ALL.into_iter().zip(rates[1..].as_chunks::<2>().0) {
+        let [without, loves] = *pair;
         assert!(
             without >= base - 0.3,
             "the parade cannot do without {kind:?}: {without} vs {base}"
@@ -189,6 +203,31 @@ fn no_toy_is_mandatory_and_none_is_a_trap() {
             "always grabbing {kind:?} sinks the run: {loves} vs {base}"
         );
     }
+}
+
+/// The crown rate of each drafter over `n` seeds, surveyed on as many threads as there are cores.
+fn crown_rates_in_parallel(n: u64, drafters: &[Drafter]) -> Vec<f32> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
+    let rates = Mutex::new(vec![0.0; drafters.len()]);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(drafters.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&drafter) = drafters.get(i) else { break };
+                    let rate = survey(n, drafter).crown_rate;
+                    rates.lock().unwrap()[i] = rate;
+                }
+            });
+        }
+    });
+    rates.into_inner().unwrap()
 }
 
 /// A line of the size a player would have by `wave`: random toys, grown more than sprawled,

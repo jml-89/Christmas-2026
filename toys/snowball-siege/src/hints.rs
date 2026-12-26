@@ -242,12 +242,12 @@ impl HintDirector {
         if self.active.is_none() && !c.modal_open {
             // Reaction hints (release, ability) ignore the cooldown: they are only useful now.
             let urgent = c.dragging || c.phase == SiegePhase::InFlight;
-            if self.cooldown <= 0.0 || urgent {
-                if let Some(id) = self.next_candidate(c) {
-                    let n = &mut self.shows[(id.bit() as usize).min(31)];
-                    *n = n.saturating_add(1);
-                    self.active = Some(ActiveHint { id, age: 0.0 });
-                }
+            if (self.cooldown <= 0.0 || urgent)
+                && let Some(id) = self.next_candidate(c)
+            {
+                let n = &mut self.shows[(id.bit() as usize).min(31)];
+                *n = n.saturating_add(1);
+                self.active = Some(ActiveHint { id, age: 0.0 });
             }
         }
         before != (self.active.map(|a| a.id), self.seen)
@@ -462,11 +462,11 @@ mod tests {
         let mut shown = Vec::new();
         for _ in 0..4000 {
             d.update(&c, 0.05);
-            if let Some(id) = d.active() {
-                if shown.last() != Some(&id) {
-                    assert!(!shown.contains(&id), "{id:?} shown twice");
-                    shown.push(id);
-                }
+            if let Some(id) = d.active()
+                && shown.last() != Some(&id)
+            {
+                assert!(!shown.contains(&id), "{id:?} shown twice");
+                shown.push(id);
             }
         }
         assert!(shown.contains(&HintId::DragToAim));

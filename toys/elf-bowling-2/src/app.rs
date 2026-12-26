@@ -618,11 +618,11 @@ impl AppState {
                             BallKind::Avalanche => self.sim.layout.head_pin_z + 1.1,
                             BallKind::StarPinball => self.sim.layout.head_pin_z + 3.4,
                         };
-                        if let Some(b) = self.sim.primary_ball() {
-                            if b.pos.z <= trigger_z {
-                                self.handle_primary_tap(now_ms);
-                                self.demo_timer = 0.5;
-                            }
+                        if let Some(b) = self.sim.primary_ball()
+                            && b.pos.z <= trigger_z
+                        {
+                            self.handle_primary_tap(now_ms);
+                            self.demo_timer = 0.5;
                         }
                     }
                 }
@@ -694,10 +694,8 @@ impl AppState {
                 .balls
                 .iter()
                 .any(|b| !b.in_gutter && !b.fell_out && b.pos.z < head_z + 3.6 && b.pos.z > head_z - 0.8);
-            if approaching {
-                if let Some((eid, ekind)) = self.chatter.trigger_panic(&standing) {
-                    self.audio.play_elf_panic(profile_for(eid, ekind).voice_pitch);
-                }
+            if approaching && let Some((eid, ekind)) = self.chatter.trigger_panic(&standing) {
+                self.audio.play_elf_panic(profile_for(eid, ekind).voice_pitch);
             }
         }
 
@@ -897,7 +895,7 @@ impl AppState {
                 ttl,
                 max_ttl: ttl,
                 gravity: 9.2,
-                spin_phase: self.fx_rng.range_f32(0.0, 6.28),
+                spin_phase: self.fx_rng.range_f32(0.0, std::f32::consts::TAU),
             });
         }
         if self.fx.len() > 260 {
@@ -952,7 +950,7 @@ impl AppState {
                         ttl: 0.34,
                         max_ttl: 0.34,
                         gravity: 2.2,
-                        spin_phase: self.fx_rng.range_f32(0.0, 6.28),
+                        spin_phase: self.fx_rng.range_f32(0.0, std::f32::consts::TAU),
                     });
                 }
             }
@@ -1449,47 +1447,48 @@ impl AppState {
         let show_end = matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver);
         if let Some(end) = &self.hud.end_overlay {
             end.set_hidden(!show_end);
-            if show_end && !self.last_end_visible {
-                if let Some(body) = &self.hud.end_body {
-                    let heading = if self.run.phase == RunPhase::Victory {
-                        "🏆 NORTH POLE CHAMPION!"
-                    } else if self.run.mode == GameMode::Championship {
-                        "❄️ CHAMPIONSHIP FAILED!"
-                    } else {
-                        "❄️ ENDLESS RUN COMPLETE!"
-                    };
-                    let strikes = self.run.history.iter().filter(|h| h.is_strike).count();
-                    let best_text = self
-                        .best_score
-                        .map(|b| b.to_string())
-                        .unwrap_or_else(|| "—".to_string());
-                    let perks_html = if self.run.perks.total_perks() == 0 {
-                        "<span class=\"eb2-perk-chip\">Pure Vanilla</span>".to_string()
-                    } else {
-                        self.run
-                            .perks
-                            .summary_badges()
-                            .into_iter()
-                            .map(|(p, c)| {
-                                if c > 1 {
-                                    format!("<span class=\"eb2-perk-chip\">{} x{}</span>", p.name(), c)
-                                } else {
-                                    format!("<span class=\"eb2-perk-chip\">{}</span>", p.name())
-                                }
-                            })
-                            .collect::<String>()
-                    };
-                    body.set_inner_html(&format!(
-                        r#"<h2 class="eb2-end-title">{heading}</h2>
+            if show_end
+                && !self.last_end_visible
+                && let Some(body) = &self.hud.end_body
+            {
+                let heading = if self.run.phase == RunPhase::Victory {
+                    "🏆 NORTH POLE CHAMPION!"
+                } else if self.run.mode == GameMode::Championship {
+                    "❄️ CHAMPIONSHIP FAILED!"
+                } else {
+                    "❄️ ENDLESS RUN COMPLETE!"
+                };
+                let strikes = self.run.history.iter().filter(|h| h.is_strike).count();
+                let best_text = self
+                    .best_score
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "—".to_string());
+                let perks_html = if self.run.perks.total_perks() == 0 {
+                    "<span class=\"eb2-perk-chip\">Pure Vanilla</span>".to_string()
+                } else {
+                    self.run
+                        .perks
+                        .summary_badges()
+                        .into_iter()
+                        .map(|(p, c)| {
+                            if c > 1 {
+                                format!("<span class=\"eb2-perk-chip\">{} x{}</span>", p.name(), c)
+                            } else {
+                                format!("<span class=\"eb2-perk-chip\">{}</span>", p.name())
+                            }
+                        })
+                        .collect::<String>()
+                };
+                body.set_inner_html(&format!(
+                    r#"<h2 class="eb2-end-title">{heading}</h2>
                         <div class="eb2-end-score">{score} PTS</div>
                         <div class="eb2-end-meta">Best: {best} &bull; Rounds: {rounds} &bull; Strikes: {strikes}</div>
                         <div class="eb2-end-perks">{perks}</div>"#,
-                        score = self.run.score,
-                        best = best_text,
-                        rounds = self.run.history.len(),
-                        perks = perks_html,
-                    ));
-                }
+                    score = self.run.score,
+                    best = best_text,
+                    rounds = self.run.history.len(),
+                    perks = perks_html,
+                ));
             }
         }
         self.last_end_visible = show_end;
@@ -1771,107 +1770,107 @@ fn build_hud_refs(document: &Document) -> HudRefs {
     // Inject compact 4-ball rack pill into .toy-bottom-hud above #hud-meter
     let mut ball_rack: Option<HtmlElement> = None;
     let mut ball_btns: [Option<HtmlElement>; 4] = [None, None, None, None];
-    if let Some(bottom) = document.query_selector(".toy-bottom-hud").ok().flatten() {
-        if let Ok(rack_el) = document.create_element("div") {
-            rack_el.set_id("eb2-ball-rack");
-            rack_el.set_class_name("eb2-ball-rack");
-            for (i, kind) in BallKind::ALL.into_iter().enumerate() {
-                if let Ok(btn) = document.create_element("button") {
-                    btn.set_id(&format!("eb2-ball-{i}"));
-                    btn.set_class_name("eb2-ball-btn");
-                    let _ = btn.set_attribute("type", "button");
-                    let _ = btn.set_attribute("style", &format!("--ball-accent:{};", kind.accent_css()));
-                    btn.set_inner_html(&format!(
-                        "<span class=\"eb2-ball-key\">{}</span><span class=\"eb2-ball-name\">{}</span>",
-                        i + 1,
-                        kind.short_label()
-                    ));
-                    let _ = rack_el.append_child(&btn);
-                    ball_btns[i] = btn.dyn_into::<HtmlElement>().ok();
-                }
+    if let Some(bottom) = document.query_selector(".toy-bottom-hud").ok().flatten()
+        && let Ok(rack_el) = document.create_element("div")
+    {
+        rack_el.set_id("eb2-ball-rack");
+        rack_el.set_class_name("eb2-ball-rack");
+        for (i, kind) in BallKind::ALL.into_iter().enumerate() {
+            if let Ok(btn) = document.create_element("button") {
+                btn.set_id(&format!("eb2-ball-{i}"));
+                btn.set_class_name("eb2-ball-btn");
+                let _ = btn.set_attribute("type", "button");
+                let _ = btn.set_attribute("style", &format!("--ball-accent:{};", kind.accent_css()));
+                btn.set_inner_html(&format!(
+                    "<span class=\"eb2-ball-key\">{}</span><span class=\"eb2-ball-name\">{}</span>",
+                    i + 1,
+                    kind.short_label()
+                ));
+                let _ = rack_el.append_child(&btn);
+                ball_btns[i] = btn.dyn_into::<HtmlElement>().ok();
             }
-            let meter_node = document.get_element_by_id("hud-meter");
-            let _ = bottom.insert_before(&rack_el, meter_node.as_ref().map(|e| e.as_ref()));
-            ball_rack = rack_el.dyn_into::<HtmlElement>().ok();
         }
+        let meter_node = document.get_element_by_id("hud-meter");
+        let _ = bottom.insert_before(&rack_el, meter_node.as_ref().map(|e| e.as_ref()));
+        ball_rack = rack_el.dyn_into::<HtmlElement>().ok();
     }
 
     // Inject Pro Shop Overlay
     let mut shop_overlay: Option<HtmlElement> = None;
     let mut shop_title: Option<HtmlElement> = None;
     let mut shop_cards: [Option<HtmlElement>; 3] = [None, None, None];
-    if let Some(body) = document.body() {
-        if let Ok(wrap) = document.create_element("div") {
-            wrap.set_id("eb2-shop");
-            wrap.set_class_name("eb2-modal");
-            let _ = wrap.set_attribute("hidden", "");
-            if let Ok(panel) = document.create_element("div") {
-                panel.set_class_name("eb2-modal-panel");
-                if let Ok(h2) = document.create_element("h2") {
-                    h2.set_id("eb2-shop-title");
-                    h2.set_class_name("eb2-modal-title");
-                    h2.set_text_content(Some("Workshop Pro Shop"));
-                    let _ = panel.append_child(&h2);
-                    shop_title = h2.dyn_into::<HtmlElement>().ok();
-                }
-                if let Ok(grid) = document.create_element("div") {
-                    grid.set_class_name("eb2-shop-grid");
-                    for i in 0..3 {
-                        if let Ok(card) = document.create_element("button") {
-                            card.set_id(&format!("eb2-shop-card-{i}"));
-                            card.set_class_name("eb2-shop-card");
-                            let _ = card.set_attribute("type", "button");
-                            let _ = grid.append_child(&card);
-                            shop_cards[i] = card.dyn_into::<HtmlElement>().ok();
-                        }
-                    }
-                    let _ = panel.append_child(&grid);
-                }
-                let _ = wrap.append_child(&panel);
+    if let Some(body) = document.body()
+        && let Ok(wrap) = document.create_element("div")
+    {
+        wrap.set_id("eb2-shop");
+        wrap.set_class_name("eb2-modal");
+        let _ = wrap.set_attribute("hidden", "");
+        if let Ok(panel) = document.create_element("div") {
+            panel.set_class_name("eb2-modal-panel");
+            if let Ok(h2) = document.create_element("h2") {
+                h2.set_id("eb2-shop-title");
+                h2.set_class_name("eb2-modal-title");
+                h2.set_text_content(Some("Workshop Pro Shop"));
+                let _ = panel.append_child(&h2);
+                shop_title = h2.dyn_into::<HtmlElement>().ok();
             }
-            let _ = body.append_child(&wrap);
-            shop_overlay = wrap.dyn_into::<HtmlElement>().ok();
+            if let Ok(grid) = document.create_element("div") {
+                grid.set_class_name("eb2-shop-grid");
+                for (i, slot) in shop_cards.iter_mut().enumerate() {
+                    if let Ok(card) = document.create_element("button") {
+                        card.set_id(&format!("eb2-shop-card-{i}"));
+                        card.set_class_name("eb2-shop-card");
+                        let _ = card.set_attribute("type", "button");
+                        let _ = grid.append_child(&card);
+                        *slot = card.dyn_into::<HtmlElement>().ok();
+                    }
+                }
+                let _ = panel.append_child(&grid);
+            }
+            let _ = wrap.append_child(&panel);
         }
+        let _ = body.append_child(&wrap);
+        shop_overlay = wrap.dyn_into::<HtmlElement>().ok();
     }
 
     // Inject Victory / GameOver Overlay
     let mut end_overlay: Option<HtmlElement> = None;
     let mut end_body: Option<HtmlElement> = None;
-    if let Some(body) = document.body() {
-        if let Ok(wrap) = document.create_element("div") {
-            wrap.set_id("eb2-end");
-            wrap.set_class_name("eb2-modal");
-            let _ = wrap.set_attribute("hidden", "");
-            if let Ok(panel) = document.create_element("div") {
-                panel.set_class_name("eb2-modal-panel eb2-end-panel");
-                if let Ok(inner) = document.create_element("div") {
-                    inner.set_id("eb2-end-body");
-                    let _ = panel.append_child(&inner);
-                    end_body = inner.dyn_into::<HtmlElement>().ok();
-                }
-                if let Ok(actions) = document.create_element("div") {
-                    actions.set_class_name("eb2-end-actions");
-                    if let Ok(b1) = document.create_element("button") {
-                        b1.set_id("eb2-play-again");
-                        b1.set_class_name("pill-btn pill-primary");
-                        let _ = b1.set_attribute("type", "button");
-                        b1.set_text_content(Some("Play Again"));
-                        let _ = actions.append_child(&b1);
-                    }
-                    if let Ok(b2) = document.create_element("button") {
-                        b2.set_id("eb2-try-endless");
-                        b2.set_class_name("pill-btn");
-                        let _ = b2.set_attribute("type", "button");
-                        b2.set_text_content(Some("Endless Chaos"));
-                        let _ = actions.append_child(&b2);
-                    }
-                    let _ = panel.append_child(&actions);
-                }
-                let _ = wrap.append_child(&panel);
+    if let Some(body) = document.body()
+        && let Ok(wrap) = document.create_element("div")
+    {
+        wrap.set_id("eb2-end");
+        wrap.set_class_name("eb2-modal");
+        let _ = wrap.set_attribute("hidden", "");
+        if let Ok(panel) = document.create_element("div") {
+            panel.set_class_name("eb2-modal-panel eb2-end-panel");
+            if let Ok(inner) = document.create_element("div") {
+                inner.set_id("eb2-end-body");
+                let _ = panel.append_child(&inner);
+                end_body = inner.dyn_into::<HtmlElement>().ok();
             }
-            let _ = body.append_child(&wrap);
-            end_overlay = wrap.dyn_into::<HtmlElement>().ok();
+            if let Ok(actions) = document.create_element("div") {
+                actions.set_class_name("eb2-end-actions");
+                if let Ok(b1) = document.create_element("button") {
+                    b1.set_id("eb2-play-again");
+                    b1.set_class_name("pill-btn pill-primary");
+                    let _ = b1.set_attribute("type", "button");
+                    b1.set_text_content(Some("Play Again"));
+                    let _ = actions.append_child(&b1);
+                }
+                if let Ok(b2) = document.create_element("button") {
+                    b2.set_id("eb2-try-endless");
+                    b2.set_class_name("pill-btn");
+                    let _ = b2.set_attribute("type", "button");
+                    b2.set_text_content(Some("Endless Chaos"));
+                    let _ = actions.append_child(&b2);
+                }
+                let _ = panel.append_child(&actions);
+            }
+            let _ = wrap.append_child(&panel);
         }
+        let _ = body.append_child(&wrap);
+        end_overlay = wrap.dyn_into::<HtmlElement>().ok();
     }
 
     HudRefs {

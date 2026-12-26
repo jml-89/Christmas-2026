@@ -263,7 +263,7 @@ impl Renderer {
             self.gl
                 .buffer_data_u8_slice(glow::ARRAY_BUFFER, cast_slice(&data.vertices), glow::STATIC_DRAW);
 
-            let stride = std::mem::size_of::<crate::mesh::Vertex>() as i32;
+            let stride = size_of::<crate::mesh::Vertex>() as i32;
             self.gl.enable_vertex_attrib_array(0);
             self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
             self.gl.enable_vertex_attrib_array(1);

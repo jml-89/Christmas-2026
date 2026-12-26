@@ -1,0 +1,6 @@
+# One toolchain for everyone and for CI, so rustfmt and clippy agree everywhere.
+# Bump deliberately, fixing any new lints in the same change.
+[toolchain]
+channel = "1.100"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

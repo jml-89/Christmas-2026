@@ -17,6 +17,7 @@ pub enum TapResult {
 /// 4-tap arcade timing controller inherited from Elf Bowling 1, now tightened with
 /// stage-scaled meter speed and a wider power range so every tap matters on SMB sky-courses:
 /// 1) Position (lane X) -> 2) Direction (aim angle) -> 3) Spin (hook) -> 4) Power (launch!).
+///
 /// Once launched, a 5th tap triggers the active ball's Mid-Roll Super Power in `Bowling2Sim`.
 #[derive(Clone, Debug)]
 pub struct FourTapMeter {

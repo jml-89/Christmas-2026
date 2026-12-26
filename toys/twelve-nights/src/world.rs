@@ -541,10 +541,11 @@ impl World {
         let mut n = 0;
         for dz in -HARVEST_REACH..=HARVEST_REACH {
             for dx in -HARVEST_REACH..=HARVEST_REACH {
-                if let Some(node) = self.node_at(tile.offset(dx, dz)) {
-                    if node.kind == kind && (kind == NodeKind::Pine || node.amount > 0) {
-                        n += 1;
-                    }
+                if let Some(node) = self.node_at(tile.offset(dx, dz))
+                    && node.kind == kind
+                    && (kind == NodeKind::Pine || node.amount > 0)
+                {
+                    n += 1;
                 }
             }
         }

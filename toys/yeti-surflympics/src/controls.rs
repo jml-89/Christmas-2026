@@ -152,10 +152,12 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
                 return Some(Action::Affix);
             }
             // On Band 4 Santa's Starway, throw a flashy mid-rail Star Pop at the u=0.50 crystal.
-            if let Some(r) = sim.current_rail() {
-                if r.tier == 4 && sim.in_rail_star_pop_zone() && sim.rail_progress() >= 0.48 {
-                    return Some(Action::Trick);
-                }
+            if let Some(r) = sim.current_rail()
+                && r.tier == 4
+                && sim.in_rail_star_pop_zone()
+                && sim.rail_progress() >= 0.48
+            {
+                return Some(Action::Trick);
             }
             None
         }

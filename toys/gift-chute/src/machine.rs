@@ -680,14 +680,15 @@ impl Machine {
             }
             if t.approach > BAUBLE_BREAK_SPEED && tags & TAG_SOFT == 0 {
                 for id in [t.a, t.b] {
-                    if let Role::Cargo(c) = self.actors[id].role {
-                        if self.cargo_kinds[c] == CargoKind::Bauble && self.world.bodies[id].alive {
-                            self.world.bodies[id].alive = false;
-                            self.events.push(Event::Shatter {
-                                pos: self.world.bodies[id].pos,
-                            });
-                            self.outcome = Some(Outcome::Broken);
-                        }
+                    if let Role::Cargo(c) = self.actors[id].role
+                        && self.cargo_kinds[c] == CargoKind::Bauble
+                        && self.world.bodies[id].alive
+                    {
+                        self.world.bodies[id].alive = false;
+                        self.events.push(Event::Shatter {
+                            pos: self.world.bodies[id].pos,
+                        });
+                        self.outcome = Some(Outcome::Broken);
                     }
                 }
             }

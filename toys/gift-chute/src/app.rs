@@ -388,10 +388,12 @@ impl AppState {
         self.run = None;
         self.held = None;
         // A part still in hand over the tray goes back where it came from.
-        if let Some(drag) = self.drag.take() {
-            if drag.from_tray && (!drag.moved || drag.over_tray) && drag.idx < self.placed.len() {
-                self.placed.remove(drag.idx);
-            }
+        if let Some(drag) = self.drag.take()
+            && drag.from_tray
+            && (!drag.moved || drag.over_tray)
+            && drag.idx < self.placed.len()
+        {
+            self.placed.remove(drag.idx);
         }
         self.selected = None;
         self.audio.set_roll_rumble(0.0, false);
@@ -754,12 +756,13 @@ impl AppState {
         if self.drag.as_ref().is_none_or(|d| d.pointer_id != ev.pointer_id()) {
             return;
         }
-        if let Some(drag) = self.drag.take() {
-            if drag.from_tray && drag.idx < self.placed.len() {
-                self.placed.remove(drag.idx);
-                self.selected = None;
-                self.rebuild();
-            }
+        if let Some(drag) = self.drag.take()
+            && drag.from_tray
+            && drag.idx < self.placed.len()
+        {
+            self.placed.remove(drag.idx);
+            self.selected = None;
+            self.rebuild();
         }
     }
 
@@ -1073,21 +1076,22 @@ impl AppState {
                 self.finish_run(outcome, now_ms);
             }
         }
-        if let Some((id, action, due)) = self.held {
-            if self.phase == Phase::Build && self.time >= due {
-                self.held = Some((id, action, self.time + HOLD_REPEAT));
-                self.act(action);
-            }
+        if let Some((id, action, due)) = self.held
+            && self.phase == Phase::Build
+            && self.time >= due
+        {
+            self.held = Some((id, action, self.time + HOLD_REPEAT));
+            self.act(action);
         }
-        if let Phase::Won { .. } = self.phase {
-            if self.fx_rng.next_f32() < dt * 3.0 {
-                let p = Vec3::new(
-                    self.fx_rng.range_f32(0.5, BOARD_W - 0.5),
-                    self.fx_rng.range_f32(0.4, 1.0) * BOARD_H,
-                    DEPTH,
-                );
-                self.spawn_sparks(p, 14, &CONFETTI, 3.6, 1.2);
-            }
+        if let Phase::Won { .. } = self.phase
+            && self.fx_rng.next_f32() < dt * 3.0
+        {
+            let p = Vec3::new(
+                self.fx_rng.range_f32(0.5, BOARD_W - 0.5),
+                self.fx_rng.range_f32(0.4, 1.0) * BOARD_H,
+                DEPTH,
+            );
+            self.spawn_sparks(p, 14, &CONFETTI, 3.6, 1.2);
         }
 
         self.button_press = (self.button_press - dt * 4.0).max(0.0);

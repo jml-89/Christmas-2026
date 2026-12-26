@@ -47,15 +47,15 @@ impl SynthAudio {
 
     /// Lazily create & resume the Web Audio context on first user gesture.
     pub fn unlock(&mut self) {
-        if self.ctx.is_none() {
-            if let Ok(ctx) = AudioContext::new() {
-                self.noise_buf = create_noise_buffer(&ctx);
-                if let Some((gain, filter)) = create_roll_loop(&ctx, self.noise_buf.as_ref()) {
-                    self.roll_gain = Some(gain);
-                    self.roll_filter = Some(filter);
-                }
-                self.ctx = Some(ctx);
+        if self.ctx.is_none()
+            && let Ok(ctx) = AudioContext::new()
+        {
+            self.noise_buf = create_noise_buffer(&ctx);
+            if let Some((gain, filter)) = create_roll_loop(&ctx, self.noise_buf.as_ref()) {
+                self.roll_gain = Some(gain);
+                self.roll_filter = Some(filter);
             }
+            self.ctx = Some(ctx);
         }
         if let Some(ctx) = &self.ctx {
             let _ = ctx.resume();
@@ -377,7 +377,7 @@ impl SynthAudio {
         let Some(ctx) = &self.ctx else { return };
         let Some(buf) = &self.noise_buf else { return };
         let now = ctx.current_time();
-        let freq = if stroke % 2 == 0 { 3400.0 } else { 2500.0 };
+        let freq = if stroke.is_multiple_of(2) { 3400.0 } else { 2500.0 };
         play_noise_burst(ctx, buf, freq, 1.6, now, 0.09, 0.09);
     }
 
@@ -552,10 +552,8 @@ impl SynthAudio {
         let base = if alt { 168.0 } else { 150.0 };
         let amp = if scurry { 0.085 } else { 0.045 };
         play_tone(ctx, OscillatorType::Sine, base, base * 0.6, now, 0.06, amp);
-        if scurry {
-            if let Some(buf) = &self.noise_buf {
-                play_noise_burst(ctx, buf, 420.0, 1.2, now, 0.05, 0.04);
-            }
+        if scurry && let Some(buf) = &self.noise_buf {
+            play_noise_burst(ctx, buf, 420.0, 1.2, now, 0.05, 0.04);
         }
     }
 

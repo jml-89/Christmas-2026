@@ -1721,7 +1721,7 @@ fn add_curved_striped_rails(mb: &mut MeshBuilder, layout: &LaneLayout, col_a: [f
             let bot1 = by1 - 0.14;
             let top0 = by0 + 0.20;
             let top1 = by1 + 0.20;
-            let col = if stripe_idx % 2 == 0 { col_a } else { col_b };
+            let col = if stripe_idx.is_multiple_of(2) { col_a } else { col_b };
             stripe_idx += 1;
 
             for side in [-1.0_f32, 1.0_f32] {

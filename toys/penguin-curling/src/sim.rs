@@ -569,10 +569,10 @@ impl CurlingSim {
                 self.bodies[i].omega += vt * 0.5 * wi;
                 self.bodies[j].omega += vt * 0.5 * wj;
 
-                if let Some(id) = self.delivered {
-                    if self.bodies[i].id == id || self.bodies[j].id == id {
-                        self.delivered_touched = true;
-                    }
+                if let Some(id) = self.delivered
+                    && (self.bodies[i].id == id || self.bodies[j].id == id)
+                {
+                    self.delivered_touched = true;
                 }
                 let pos = self.bodies[i].pos + normal * self.bodies[i].radius;
                 let snowman = self.bodies[i].kind == BodyKind::Snowman || self.bodies[j].kind == BodyKind::Snowman;
@@ -625,16 +625,16 @@ impl CurlingSim {
                 self.take_out(i, OutReason::Hogged);
             }
         }
-        if let Some(b) = self.delivered_body() {
-            if let Some(team) = b.team() {
-                let ev = CurlEvent::Stopped {
-                    id: b.id,
-                    team,
-                    pos: b.pos,
-                    tee_distance: b.tee_distance(),
-                };
-                self.emit(ev);
-            }
+        if let Some(b) = self.delivered_body()
+            && let Some(team) = b.team()
+        {
+            let ev = CurlEvent::Stopped {
+                id: b.id,
+                team,
+                pos: b.pos,
+                tee_distance: b.tee_distance(),
+            };
+            self.emit(ev);
         }
         self.sweep_level = 0.0;
         self.settle_t = 0.0;
