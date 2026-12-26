@@ -3898,6 +3898,11 @@ body {
   box-shadow: 0 0 22px rgba(159, 245, 196, 0.7);
 }
 
+.heist-coach.is-lift {
+  background: #a5e4ff;
+  box-shadow: 0 0 22px rgba(165, 228, 255, 0.7);
+}
+
 .heist-coach.is-release {
   background: #ffe27a;
   box-shadow: 0 0 22px rgba(255, 226, 122, 0.7);
