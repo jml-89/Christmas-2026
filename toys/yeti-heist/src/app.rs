@@ -11,13 +11,13 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::scene;
-use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, Phase, Stance};
+use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, MAX_SPEED, Phase, Stance};
 use crate::world::GIFT_STYLES;
 
 /// Camera momentum: how much of each change in the sled's velocity is thrown into the
 /// camera's swing, and the spring (rad/s, damping ratio) that hauls it back.
-const CAM_INERTIA_X: f32 = 1.4;
-const CAM_INERTIA_Y: f32 = 0.5;
+const CAM_INERTIA_X: f32 = 1.8;
+const CAM_INERTIA_Y: f32 = 0.6;
 const CAM_SPRING: f32 = 4.0;
 const CAM_DAMPING: f32 = 0.7;
 /// Fraction of the flight-path pitch the camera banks by, and its limit in radians.
@@ -40,6 +40,36 @@ const HUD_HTML: &str = r#"
 <div id="heist-danger" class="heist-track heist-danger"><i id="heist-danger-fill"></i><span id="heist-danger-label">Avalanche</span></div>
 <div class="heist-track heist-leg"><i id="heist-leg-fill"></i><span id="heist-leg-label">Stash cave</span></div>
 "#;
+
+/// The two tap zones, drawn as pads in the bottom corners: pop / glide under the left thumb,
+/// tuck / dive under the right. Each pad names what its side does right now (the label swaps
+/// between snow and air), lights while held and pulses when the coach wants it pressed.
+const PADS_HTML: &str = r#"
+<div class="heist-half heist-half-lift"></div>
+<div class="heist-half heist-half-tuck"></div>
+<div class="heist-pad heist-pad-lift">
+  <i id="heist-pad-charge"></i>
+  <svg viewBox="0 0 24 24"><path d="M12 20V5M5 12l7-7 7 7"/></svg>
+  <b><span class="on-snow">POP</span><span class="in-air">GLIDE</span></b>
+  <small><span class="on-snow">tap: spring off the snow</span><span class="in-air">hold: hang and carry</span></small>
+  <kbd>&larr; &uarr;</kbd>
+</div>
+<div class="heist-pad heist-pad-tuck">
+  <svg viewBox="0 0 24 24"><path d="M12 4v15M5 12l7 7 7-7"/></svg>
+  <b><span class="on-snow">TUCK</span><span class="in-air">DIVE</span></b>
+  <small><span class="on-snow">hold: heavy and fast</span><span class="in-air">hold: drop right now</span></small>
+  <kbd>&rarr; &darr; Space</kbd>
+</div>
+"#;
+
+/// Which pad the coach is pointing at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cue {
+    None,
+    Tuck,
+    Lift,
+    Release,
+}
 
 struct SnowParticle {
     pos: Vec3,
@@ -99,6 +129,8 @@ struct HudRefs {
     leg_fill: Option<HtmlElement>,
     leg_label: Option<HtmlElement>,
     coach: Option<HtmlElement>,
+    pads: Option<HtmlElement>,
+    pad_charge: Option<HtmlElement>,
 }
 
 const CONFETTI: [[f32; 3]; 5] = [
@@ -208,6 +240,10 @@ struct AppState {
     last_mult: u32,
     last_leg_label: String,
     last_coach: &'static str,
+    last_pads: String,
+    last_charge: i32,
+    /// Smoothed 0..=1 sense of pace: widens the lens and streaks the snow.
+    rush: f32,
     last_danger_close: bool,
     last_danger_label: String,
 }
@@ -248,15 +284,21 @@ impl AppState {
 
         if let Some(body) = document.body() {
             body.set_class_name("toy-page toy-heist-hud");
-            for (id, class) in [("heist-hud", "heist-hud"), ("heist-coach", "heist-coach")] {
+            for (id, class) in [
+                ("heist-pads", "heist-pads is-ready"),
+                ("heist-hud", "heist-hud"),
+                ("heist-coach", "heist-coach"),
+            ] {
                 if document.get_element_by_id(id).is_none()
                     && let Ok(el) = document.create_element("div")
                 {
                     el.set_id(id);
                     el.set_class_name(class);
                     let _ = el.set_attribute("aria-hidden", "true");
-                    if id == "heist-hud" {
-                        el.set_inner_html(HUD_HTML);
+                    match id {
+                        "heist-hud" => el.set_inner_html(HUD_HTML),
+                        "heist-pads" => el.set_inner_html(PADS_HTML),
+                        _ => {}
                     }
                     let _ = body.append_child(&el);
                 }
@@ -287,6 +329,8 @@ impl AppState {
             leg_fill: get_el("heist-leg-fill"),
             leg_label: get_el("heist-leg-label"),
             coach: get_el("heist-coach"),
+            pads: get_el("heist-pads"),
+            pad_charge: get_el("heist-pad-charge"),
         };
         if let Some(results) = &hud.results {
             let _ = results.set_attribute("aria-label", "Heist results");
@@ -405,6 +449,9 @@ impl AppState {
             last_mult: 0,
             last_leg_label: String::new(),
             last_coach: "",
+            last_pads: String::new(),
+            last_charge: -1,
+            rush: 0.0,
             last_danger_close: false,
             last_danger_label: String::new(),
         })
@@ -427,6 +474,7 @@ impl AppState {
         self.cam_swing_v = Vec2::ZERO;
         self.cam_roll = 0.0;
         self.cam_prev_vel = Vec2::ZERO;
+        self.rush = 0.0;
         self.sled_angle = 0.0;
         self.tumble_spin = 0.0;
         self.wobble = 0.0;
@@ -489,19 +537,20 @@ impl AppState {
         self.set_pointers(false, false, 0.0);
     }
 
-    /// Which input a key drives, and its bit: `(is_lift, bit)`.
+    /// Which input a key drives, and its bit: `(is_lift, bit)`. Left and right match the
+    /// touch sides: left pops, right tucks.
     fn key_binding(key: &str) -> Option<(bool, u8)> {
         Some(match key {
             " " => (false, 1),
             "Enter" => (false, 2),
             "ArrowDown" => (false, 4),
             "s" | "S" => (false, 8),
-            "ArrowLeft" => (false, 16),
-            "a" | "A" => (false, 32),
+            "ArrowRight" => (false, 16),
+            "d" | "D" => (false, 32),
             "ArrowUp" => (true, 1),
             "w" | "W" => (true, 2),
-            "ArrowRight" => (true, 4),
-            "d" | "D" => (true, 8),
+            "ArrowLeft" => (true, 4),
+            "a" | "A" => (true, 8),
             "Shift" => (true, 16),
             _ => return None,
         })
@@ -898,41 +947,45 @@ impl AppState {
         ));
     }
 
-    fn coach_prompt(&self) -> &'static str {
+    fn coach_prompt(&self) -> (&'static str, Cue) {
         let sim = &self.sim;
         if sim.phase != Phase::Playing {
-            return "";
+            return ("", Cue::None);
         }
         // Coach beginners, and anyone who is wiping out more than landing slick.
         let struggling = sim.wipeouts >= 2 && sim.wipeouts > sim.slicks;
         let learning =
             (self.runs_played <= 3 && sim.stashes_reached < 2) || (sim.stashes_reached == 0 && sim.slicks < 3);
         if !learning && !struggling {
-            return "";
+            return ("", Cue::None);
         }
         let stance = sim.stance();
         if sim.grounded {
             let slope = sim.world.slope(sim.pos.x);
             if slope < -0.08 && !sim.hold {
-                "TUCK ↓<small>hold to dive down the slope</small>"
+                ("TUCK →<small>hold to dive down the slope</small>", Cue::Tuck)
             } else if slope > 0.08 && sim.hold {
-                "LET GO<small>or the nose digs in</small>"
+                ("LET GO<small>or the nose digs in</small>", Cue::Release)
             } else if slope > 0.12 && sim.pop_charge() >= 1.0 && sim.speed() > 16.0 {
-                "POP ↑<small>spring off the hill</small>"
+                ("← POP<small>spring off the hill</small>", Cue::Lift)
             } else {
-                ""
+                ("", Cue::None)
             }
         } else {
             match sim.dive_forecast().map(|f| f.kind) {
-                Some(Landing::Slick) if stance != Stance::Dive => "DIVE ↓<small>marker on green snow — dive!</small>",
-                Some(Landing::Wipeout) if stance == Stance::Dive => "LET GO<small>red marker — don't dive!</small>",
+                Some(Landing::Slick) if stance != Stance::Dive => {
+                    ("DIVE →<small>marker on green snow — dive!</small>", Cue::Tuck)
+                }
+                Some(Landing::Wipeout) if stance == Stance::Dive => {
+                    ("LET GO<small>red marker — don't dive!</small>", Cue::Release)
+                }
                 _ if stance == Stance::Neutral
                     && matches!(sim.float_forecast(), Some(f) if f.kind == Landing::Bump)
                     && !matches!(sim.glide_forecast(), Some(f) if f.kind == Landing::Bump) =>
                 {
-                    "GLIDE ↑<small>hold to carry over the hill</small>"
+                    ("← GLIDE<small>hold to carry over the hill</small>", Cue::Lift)
                 }
-                _ => "",
+                _ => ("", Cue::None),
             }
         }
     }
@@ -1095,7 +1148,7 @@ impl AppState {
         }
         if playing {
             self.audio
-                .set_roll_rumble((danger * 0.85 + speed / 46.0 * 0.25).clamp(0.05, 1.0), true);
+                .set_roll_rumble((danger * 0.85 + speed / MAX_SPEED * 0.25).clamp(0.05, 1.0), true);
             self.cam_shake = self.cam_shake.max(danger * danger * 0.13);
         }
 
@@ -1255,31 +1308,63 @@ impl AppState {
             self.last_leg_label = leg_label;
         }
 
-        let coach = self.coach_prompt();
+        let (coach, cue) = self.coach_prompt();
         if coach != self.last_coach {
             if let Some(el) = &self.hud.coach {
                 el.set_inner_html(coach);
-                el.set_class_name(if coach.starts_with("TUCK") || coach.starts_with("DIVE") {
-                    "heist-coach is-hold"
-                } else if coach.starts_with("POP") || coach.starts_with("GLIDE") {
-                    "heist-coach is-lift"
-                } else if coach.is_empty() {
-                    "heist-coach"
-                } else {
-                    "heist-coach is-release"
+                el.set_class_name(match cue {
+                    Cue::Tuck => "heist-coach is-hold",
+                    Cue::Lift => "heist-coach is-lift",
+                    Cue::Release => "heist-coach is-release",
+                    Cue::None => "heist-coach",
                 });
             }
             self.last_coach = coach;
         }
 
+        // The pads: what each side does right now, which are held, and which the coach wants.
+        let mut pads = String::from("heist-pads");
+        let mut flag = |on: bool, class: &str| {
+            if on {
+                pads.push(' ');
+                pads.push_str(class);
+            }
+        };
+        flag(sim.phase == Phase::Ready, "is-ready");
+        flag(sim.phase == Phase::Buried, "is-over");
+        flag(sim.phase == Phase::Playing && !sim.grounded, "in-air");
+        flag(sim.hold, "tuck-down");
+        flag(sim.lift, "lift-down");
+        flag(cue == Cue::Tuck, "cue-tuck");
+        flag(cue == Cue::Lift, "cue-lift");
+        flag(cue == Cue::Release, "warn-tuck");
+        if pads != self.last_pads {
+            if let Some(el) = &self.hud.pads {
+                el.set_class_name(&pads);
+            }
+            self.last_pads = pads;
+        }
+        // The pop pad fills as the legs load; in the air it is the glide and always ready.
+        let charge = if sim.phase == Phase::Playing && sim.grounded {
+            (sim.pop_charge() * 10.0).round() as i32
+        } else {
+            10
+        };
+        if charge != self.last_charge {
+            if let Some(el) = &self.hud.pad_charge {
+                let _ = el.set_attribute("style", &format!("transform:scaleY({:.1})", charge as f32 * 0.1));
+            }
+            self.last_charge = charge;
+        }
+
         // The coach and the HUD carry the run; the banner only speaks between runs.
         let status = match sim.phase {
             Phase::Ready => {
+                // The pads name the two sides; the banner only has to say go.
                 if self.canvas.client_width() < self.canvas.client_height() {
-                    "LEFT thumb: tuck & dive • RIGHT thumb: pop & glide — press to go! (sideways sees further)"
-                        .to_string()
+                    "Press either side to go! (sideways sees further)".to_string()
                 } else {
-                    "↓ / Space / left side: TUCK & DIVE • ↑ / right side: POP & GLIDE — press to go!".to_string()
+                    "Press either side to go!".to_string()
                 }
             }
             Phase::Playing => String::new(),
@@ -1414,17 +1499,25 @@ impl AppState {
         let slow_k = (1.0 - (-2.4 * raw_dt).exp()).clamp(0.0, 1.0);
         let zoom_target = match phase {
             Phase::Playing => {
-                (((vel.length() - 12.0) / 34.0).max(0.0) * 0.55 + (altitude / 20.0) * 0.6).clamp(0.0, 1.0)
+                (((vel.length() - 12.0) / (MAX_SPEED - 12.0)).max(0.0) * 0.55 + (altitude / 20.0) * 0.6).clamp(0.0, 1.0)
             }
             Phase::Ready => 0.0,
             Phase::Buried => 0.1,
         };
         self.cam_zoom += (zoom_target - self.cam_zoom) * slow_k;
+        // Rush: pace beyond a brisk cruise. It widens the lens while the framing holds (so the
+        // camera closes in and the slope whips past) and smears the snowfall into streaks.
+        let rush_target = match phase {
+            Phase::Playing => ((vel.length() - 24.0) / (MAX_SPEED - 24.0)).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        self.rush += (rush_target - self.rush) * (1.0 - (-3.0 * raw_dt).exp());
 
         // Frame by look-ahead: the yeti sits near the left edge with a fixed stretch of slope
         // visible in front of it, whatever the screen shape. Phones in portrait pull way back.
         let portrait = aspect < 1.0;
-        let fov = (if portrait { 62.0 } else { 52.0 } + 8.0 * self.cam_zoom + 4.0 * self.fov_kick).to_radians();
+        let fov = (if portrait { 62.0 } else { 52.0 } + 8.0 * self.cam_zoom + 12.0 * self.rush + 5.0 * self.fov_kick)
+            .to_radians();
         let glance = match phase {
             Phase::Playing => ((30.0 - lead) / 20.0).clamp(0.0, 1.0),
             _ => 0.0,
@@ -1434,7 +1527,7 @@ impl AppState {
             Phase::Buried => (0.5, 14.0),
             Phase::Playing => {
                 // The faster the sled, the further back in the frame it rides.
-                let pace = ((vel.length() - 18.0) / 28.0).clamp(0.0, 1.0);
+                let pace = ((vel.length() - 18.0) / (MAX_SPEED - 18.0)).clamp(0.0, 1.0);
                 let base = if portrait { 0.16 } else { 0.3 } - 0.05 * pace;
                 (
                     base + (0.5 - base) * glance * 0.85,
@@ -1776,10 +1869,13 @@ impl AppState {
             self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.85);
         }
 
+        // At pace the flakes smear into streaks along the sled's line of flight.
+        let streak = Mat4::from_rotation_z(vel.y.atan2(vel.x.max(1.0)))
+            * Mat4::from_scale(Vec3::new(1.0 + 18.0 * self.rush * self.rush, 1.0, 1.0));
         for flake in &self.snow {
             self.renderer.draw_mesh(
                 &self.snow_mesh,
-                Mat4::from_translation(flake.pos - origin),
+                Mat4::from_translation(flake.pos - origin) * streak,
                 [0.96, 0.98, 1.0],
                 0.0,
                 0.85,
@@ -1918,10 +2014,23 @@ pub fn run() -> Result<(), String> {
 
     let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
     let perf = window.performance();
-    // Touches pick their input by which half of the canvas they land on (left: tuck / dive,
-    // right: pop / glide); the mouse by its button (left / right).
+    // Pointers pick their input by which half of the canvas they land on, matching the pads
+    // (left: pop / glide, right: tuck / dive). The mouse's second button is always the pop, so
+    // one hand on the mouse can still do both.
     let touches: Rc<RefCell<Vec<(i32, bool)>>> = Rc::new(RefCell::new(Vec::new()));
-    let mouse_buttons: Rc<std::cell::Cell<u16>> = Rc::new(std::cell::Cell::new(0));
+    // What the mouse holds: the side its main button went down on (`Some(is_lift)`), and
+    // whether its second button is down.
+    let mouse_held: Rc<std::cell::Cell<(Option<bool>, bool)>> = Rc::new(std::cell::Cell::new((None, false)));
+    // Fold the buttons now down into what the mouse holds. `side` is where the pointer is,
+    // when the event can tell.
+    let mouse_state = |held: (Option<bool>, bool), buttons: u16, side: Option<bool>| {
+        let main = if buttons & 1 != 0 {
+            held.0.or(side).or(Some(false))
+        } else {
+            None
+        };
+        (main, buttons & 2 != 0)
+    };
     let now_ms = {
         let perf = perf.clone();
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
@@ -1929,10 +2038,11 @@ pub fn run() -> Result<(), String> {
     let push_pointers = {
         let st = Rc::clone(&state);
         let touches = Rc::clone(&touches);
-        let mouse = Rc::clone(&mouse_buttons);
+        let mouse = Rc::clone(&mouse_held);
         let now_ms = now_ms.clone();
         move || {
-            let (mut tuck, mut lift) = (mouse.get() & 1 != 0, mouse.get() & 2 != 0);
+            let (main, second) = mouse.get();
+            let (mut tuck, mut lift) = (main == Some(false), main == Some(true) || second);
             for &(_, is_lift) in touches.borrow().iter() {
                 tuck |= !is_lift;
                 lift |= is_lift;
@@ -1943,16 +2053,16 @@ pub fn run() -> Result<(), String> {
 
     {
         let touches = Rc::clone(&touches);
-        let mouse = Rc::clone(&mouse_buttons);
+        let mouse = Rc::clone(&mouse_held);
         let push = push_pointers.clone();
         let canvas_el = canvas.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
+            let is_lift = ev.offset_x() * 2 < canvas_el.client_width();
             if ev.pointer_type() == "mouse" {
-                mouse.set(ev.buttons());
+                mouse.set(mouse_state(mouse.get(), ev.buttons(), Some(is_lift)));
             } else {
                 let id = ev.pointer_id();
-                let is_lift = ev.offset_x() * 2 > canvas_el.client_width();
                 let mut held = touches.borrow_mut();
                 held.retain(|&(other, _)| other != id);
                 held.push((id, is_lift));
@@ -1967,12 +2077,16 @@ pub fn run() -> Result<(), String> {
 
     {
         // A second mouse button going down or up mid-hold arrives as a move, not a down/up.
-        let mouse = Rc::clone(&mouse_buttons);
+        let mouse = Rc::clone(&mouse_held);
         let push = push_pointers.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if ev.pointer_type() == "mouse" && mouse.get() != 0 && ev.buttons() != mouse.get() {
-                mouse.set(ev.buttons());
-                push();
+            let held = mouse.get();
+            if ev.pointer_type() == "mouse" && held != (None, false) {
+                let next = mouse_state(held, ev.buttons(), None);
+                if next != held {
+                    mouse.set(next);
+                    push();
+                }
             }
         });
         window
@@ -1983,14 +2097,14 @@ pub fn run() -> Result<(), String> {
 
     {
         let touches = Rc::clone(&touches);
-        let mouse = Rc::clone(&mouse_buttons);
+        let mouse = Rc::clone(&mouse_held);
         let push = push_pointers.clone();
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             if ev.pointer_type() == "mouse" {
-                if mouse.get() == 0 {
+                if mouse.get() == (None, false) {
                     return;
                 }
-                mouse.set(ev.buttons());
+                mouse.set(mouse_state(mouse.get(), ev.buttons(), None));
             } else {
                 let id = ev.pointer_id();
                 touches.borrow_mut().retain(|&(other, _)| other != id);
@@ -2043,10 +2157,10 @@ pub fn run() -> Result<(), String> {
     {
         let st = Rc::clone(&state);
         let touches = Rc::clone(&touches);
-        let mouse = Rc::clone(&mouse_buttons);
+        let mouse = Rc::clone(&mouse_held);
         let cb = Closure::<dyn FnMut()>::new(move || {
             touches.borrow_mut().clear();
-            mouse.set(0);
+            mouse.set((None, false));
             st.borrow_mut().release_all();
         });
         window
