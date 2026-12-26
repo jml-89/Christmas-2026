@@ -1,8 +1,8 @@
 slug = "yeti-surflympics"
 crate = "yeti-surflympics"
 title = "Yeti Surflympics"
-tagline = "Two minutes of freestyle on a polar sea: duck-dive the board, carve back up, breach, throw flips and come down nose-first. Every clean entry makes the next jump bigger — past the clouds, the northern lights and the Moon. Nothing to hold down: it is all taps, with three tap-bar control schemes to try."
-badge = "WebGL2 • Tap-Bar Freestyle • 3 Control Schemes"
+tagline = "Two minutes of polar freestyle surfing: auto-carve rightward through the Arctic swell, throw quantized 360° flips on the Left, and time Star Rail grinds, Super Lip Launches, and Water Skim Crest Boosts on the Right. Build huge multipliers in the sky and dive cleanly to bank them before time runs out."
+badge = "WebGL2 • Star Rails & Wave Skim"
 accent = "#35d6c8"
-controls_hint = "Tap the bars (or ← → / A D / Space) • C or 1-3: switch controls • R Restart • M Mute"
+controls_hint = "Left (A / ← / W / Z): Flip & Pop • Right (D / → / S / X): Star Rails & Skim • Space: Start • R Restart • M Mute"
 order = 12

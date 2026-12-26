@@ -394,17 +394,66 @@ pub fn build_spark() -> MeshData {
     mb.build()
 }
 
-/// Chevron in the XY plane pointing along +X, for the carve target.
-pub fn build_chevron() -> MeshData {
+/// Unit-length (`x in [0, 1]`) faceted Star Rail beam segment, tinted per altitude tier
+/// and pulsed gold along the final-32% Super Lip launch zone.
+pub fn build_rail_segment() -> MeshData {
     let mut mb = MeshBuilder::new();
-    for s in [-1.0_f32, 1.0] {
-        let m = Mat4::from_rotation_z(s * 0.7) * Mat4::from_translation(Vec3::new(-0.3, 0.0, 0.0));
-        mb.add_box_transformed(m, Vec3::new(0.7, 0.16, 0.1), [1.0, 1.0, 1.0]);
+    // Main prismatic rail core.
+    mb.add_box(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.04, 0.24, 0.32), [0.92, 0.96, 1.0]);
+    // Bright gleaming top grind edge.
+    mb.add_box(Vec3::new(0.5, 0.14, 0.0), Vec3::new(1.06, 0.09, 0.22), [1.0, 1.0, 1.0]);
+    // Faceted ice-crystal underside keel for silhouette depth.
+    mb.add_box(Vec3::new(0.5, -0.15, 0.0), Vec3::new(1.00, 0.10, 0.16), [0.76, 0.86, 1.0]);
+    mb.build()
+}
+
+/// Faceted 3D star crystal for Star Rail anchor posts, mid-nodes, and the golden lip beacon.
+pub fn build_star_crystal() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::ZERO, 0.34, 0, [1.0, 1.0, 1.0]);
+    // Vertical + horizontal + diagonal star spikes.
+    for rot in [
+        Mat4::IDENTITY,
+        Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4),
+        Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4),
+    ] {
+        mb.add_cylinder_transformed(rot, 0.14, 0.0, 0.78, 4, [1.0, 0.98, 0.92]);
+        mb.add_cylinder_transformed(
+            rot * Mat4::from_rotation_z(std::f32::consts::PI),
+            0.14,
+            0.0,
+            0.78,
+            4,
+            [0.92, 0.96, 1.0],
+        );
     }
     mb.build()
 }
 
-/// Thin ring in the XY plane, unit radius, for splash ripples and the flip halo.
+/// Crisp 4-corner targeting reticle in the XY plane (unit radius) for Star Rail lock-on
+/// and Water Skim surface targeting.
+pub fn build_reticle() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let r = 1.0_f32;
+    let arm = 0.42_f32;
+    let thick = 0.16_f32;
+    for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        mb.add_box(
+            Vec3::new(sx * (r - arm * 0.5), sy * r, 0.0),
+            Vec3::new(arm, thick, 0.08),
+            [1.0, 1.0, 1.0],
+        );
+        mb.add_box(
+            Vec3::new(sx * r, sy * (r - arm * 0.5), 0.0),
+            Vec3::new(thick, arm, 0.08),
+            [1.0, 1.0, 1.0],
+        );
+    }
+    mb.build()
+}
+
+/// Thin ring in the XY plane, unit radius, for splash ripples, skim rings, and air halos.
 pub fn build_ring() -> MeshData {
     let mut mb = MeshBuilder::new();
     let n = 20;
