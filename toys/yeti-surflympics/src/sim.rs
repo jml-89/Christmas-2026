@@ -1,11 +1,13 @@
 //! Yeti Surflympics V2: a two-minute freestyle heat on a polar sea with automatic
-//! underwater hydrofoil carving, quantized split-screen Trick / Affix inputs,
+//! underwater hydrofoil carving, unified two-beat split-screen Trick / Affix timing,
 //! procedural Star Rails, Water Skimming, and push-your-luck combo banking.
 //!
-//! Left input (`Action::Trick`): quantized 360° flips, Rail Pop Flips, Wave Pop Flips,
-//! and Breach Flips.
-//! Right input (`Action::Affix`): timed Star Rail snaps, Super Lip Launches, Water Skim
-//! snaps, and Crest Launches (with anti-spam lockout).
+//! Both halves share the same **Read → Wait for Gold → Commit** language:
+//! - Left (`Action::Trick`): two-beat **Spin & Stick** in the air (tap to spin, watch the
+//!   ring turn gold at 360° / 720° / 1080°, tap to stick; Apex Zenith bonus + freshness),
+//!   timed **Breach Spin** on water exit, mid-rail **Star Pop**, and **Wave/Crest Spin**.
+//! - Right (`Action::Affix`): timed Star Rail snaps (**Star Lock**), **Super Lip Launch**,
+//!   **Water Skim** snaps, and **Crest Launch** (with anti-spam lockout).
 
 use std::f32::consts::{PI, TAU};
 
@@ -29,10 +31,30 @@ pub const EXIT_ANGLE_CLEAN: f32 = 1.04;
 /// Automatic breach angle after a sloppy/flop dive (~53°).
 pub const EXIT_ANGLE_SLOPPY: f32 = 0.92;
 
-/// Seconds one quantized 360° flip takes.
-pub const FLIP_TIME: f32 = 0.50;
+/// Seconds one 360° revolution takes during Spin & Stick.
+pub const FLIP_TIME: f32 = 0.72;
 pub const AIR_SPIN: f32 = TAU / FLIP_TIME;
-/// How fast the board settles its nose onto the flight path when not flipping.
+/// Maximum rotations in a single Spin & Stick maneuver (1 = 360°, 2 = 720°, 3 = 1080°).
+pub const MAX_TRICK_SPINS: u32 = 3;
+/// Gold Stick window opens this fraction of a revolution before each full turn (0.76, 1.76, 2.76).
+pub const STICK_EARLY_TOL: f32 = 0.24;
+/// Gold Stick window closes this fraction of a revolution after each full turn (1.22, 2.22, 3.22).
+pub const STICK_LATE_TOL: f32 = 0.22;
+/// Perfect Stick core around each upright full turn (±0.10 turns ≈ 144 ms).
+pub const STICK_PERFECT_TOL: f32 = 0.10;
+/// Brief stomp-pose poise cooldown after sticking a trick cleanly.
+pub const TRICK_POISE_TIME: f32 = 0.28;
+/// Lockout penalty after an off-gold trick fumble or early underwater breach whiff.
+pub const TRICK_LOCKOUT_FUMBLE: f32 = 0.55;
+/// Lockout penalty after over-spinning past 1080° without sticking.
+pub const TRICK_LOCKOUT_OVERSPIN: f32 = 0.70;
+/// Extra lockout added when mashing trick during lockout.
+pub const TRICK_LOCKOUT_SPAM_ADD: f32 = 0.30;
+pub const TRICK_LOCKOUT_MAX: f32 = 0.90;
+/// Post-splash underwater grace before early Left taps trigger a breach whiff.
+pub const WATER_TRICK_GRACE: f32 = 0.18;
+
+/// How fast the board settles its nose onto the flight path when not spinning.
 pub const SETTLE: f32 = 7.5;
 pub const HEAT_SECONDS: f32 = 120.0;
 
@@ -40,8 +62,6 @@ pub const HEAT_SECONDS: f32 = 120.0;
 pub const CLEAN_ERR: f32 = 0.38;
 /// Beyond this: belly flop.
 pub const FLOP_ERR: f32 = 0.95;
-/// Fair landing forgiveness when a flip is practically done at water contact.
-pub const FLIP_FINISH_FORGIVE: f32 = 0.16;
 /// Hops shorter than this are not judged.
 pub const MIN_JUDGED_AIR: f32 = 0.35;
 
@@ -59,8 +79,11 @@ pub const AFFIX_LOCKOUT_EARLY_DROP: f32 = 0.35;
 
 /// Minimum time on a rail before Right input can launch or drop off.
 pub const RAIL_GRACE: f32 = 0.22;
-/// Minimum time on a rail before Left input can Rail Pop Flip (prevents frame-1 accidental pops).
+/// Minimum time on a rail before Left input can Rail Pop (prevents frame-1 accidental pops).
 pub const RAIL_POP_GRACE: f32 = 0.14;
+/// Mid-rail Star Crystal sweet spot (`u` centered around 0.50) for high-vertical Star Pop.
+pub const RAIL_STAR_POP_MIN_U: f32 = 0.38;
+pub const RAIL_STAR_POP_MAX_U: f32 = 0.62;
 /// Minimum rail progress for a clean early tangent Rail Launch (below this drops off cleanly).
 pub const RAIL_EARLY_LAUNCH_U: f32 = 0.48;
 /// Final fraction of rail length (`u >= 0.68`) that triggers Super Lip Launch.
@@ -113,7 +136,7 @@ pub fn medal_for(score: u32) -> Medal {
 /// Binary split-screen player actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Left side: 360° flip / Rail Pop Flip / Wave Pop Flip / Breach Flip.
+    /// Left side: two-beat Spin & Stick / Star Rail Pop / Wave Spin / Breach Spin.
     Trick,
     /// Right side: Star Rail snap / Super Lip Launch / Water Skim snap / Crest Launch.
     Affix,
@@ -122,11 +145,11 @@ pub enum Action {
 /// Immediate feedback category from [`SurfSim::tap`] so audio/UI stay silent on no-op taps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapOutcome {
-    /// Tap was a no-op (e.g., underwater Right, grace window, already queued flip).
+    /// Tap was a no-op (e.g., underwater Right, grace window, bounce debounce, poise hold).
     Ignored,
     /// Tap meaningfully registered an action.
     Accepted,
-    /// Tap hit lockout, spam stumble, or mid-flip rail clank.
+    /// Tap hit lockout, trick fumble, early breach whiff, or mid-flip rail clank.
     Blocked,
 }
 
@@ -233,8 +256,29 @@ pub enum SurfEvent {
     BreachFlip {
         pos: Vec2,
     },
-    Flip {
-        count: u32,
+    TrickStart {
+        pos: Vec2,
+        apex: bool,
+    },
+    TrickStick {
+        pos: Vec2,
+        spins: u32,
+        perfect: bool,
+        apex: bool,
+        stale: bool,
+        points: u32,
+    },
+    TrickFumble {
+        pos: Vec2,
+    },
+    TrickOverspin {
+        pos: Vec2,
+    },
+    TrickWhiff {
+        pos: Vec2,
+    },
+    TrickLockout {
+        pos: Vec2,
     },
     RailSnap {
         pos: Vec2,
@@ -244,6 +288,7 @@ pub enum SurfEvent {
     },
     RailPopFlip {
         pos: Vec2,
+        star_pop: bool,
         points: u32,
     },
     RailLaunch {
@@ -317,27 +362,44 @@ pub struct SurfSim {
     pub consecutive_skims: u32,
     pub last_entry_clean: bool,
 
-    // Active jump / flip / affix state.
+    // Active jump / Spin & Stick / freshness state.
     pub air_time: f32,
+    pub water_time: f32,
     /// Peak altitude of the current airborne arc (reset on skim to enforce the >= 3.5 m guard).
     pub arc_apex: f32,
     /// Peak altitude across the entire unbanked line (reported in JumpReport & splash score).
     pub line_apex: f32,
+    /// Total stuck 360° revolutions across the current unbanked line (1 per 360°, 2 per 720°, 3 per 1080°).
     pub jump_flips: u32,
+    /// Distinct stuck trick maneuvers across the current unbanked line.
+    pub jump_tricks: u32,
     pub jump_rails: u32,
     pub jump_skims: u32,
+    /// Tricks stuck on the current uninterrupted air arc (resets on water, Star Rail, or Water Skim).
+    pub arc_tricks: u32,
+    /// True once the Apex Zenith bonus has been claimed on the current air arc.
+    pub arc_apex_used: bool,
     pub flipping: bool,
-    /// Progress of the current 360° backflip in `[0, TAU)`.
+    /// Continuous spin angle during active Spin & Stick (`[0, (MAX_TRICK_SPINS + STICK_LATE_TOL) * TAU]`).
     pub flip_angle: f32,
-    /// At most one buffered flip queued during the final portion of an active flip.
-    pub queued_flip: bool,
+    /// Elapsed seconds in the current Spin & Stick maneuver (for hardware debounce).
+    pub spin_time: f32,
+    /// True if the active spin started inside or swept through the Apex Zenith window.
+    pub spin_saw_apex: bool,
+    /// Brief celebration poise after sticking a trick before starting the next spin.
+    pub trick_poise: f32,
+    /// Anti-mash / fumble lockout for Left (`Action::Trick`), mirroring `affix_lockout`.
+    pub trick_lockout: f32,
     pub breach_flip_queued: bool,
+    /// Accumulated craft/precision credit and mistakes on the current line for the Style judge.
+    pub line_style: f32,
+    pub line_fumbles: u32,
 
     // Affix capture & anti-spam lockout state.
     pub affix_window: f32,
     pub affix_elapsed: f32,
     pub affix_lockout: f32,
-    /// Pitch wobble from whiff / air-brake stumble, decays toward 0.
+    /// Pitch wobble from whiff / fumble / air-brake stumble, decays toward 0.
     pub wobble: f32,
 
     // Rail & Skim timers.
@@ -356,11 +418,15 @@ pub struct SurfSim {
     pub clean_entries: u32,
     pub flops: u32,
     pub total_flips: u32,
+    pub total_tricks: u32,
+    pub perfect_sticks: u32,
+    pub apex_tricks: u32,
     pub total_rails: u32,
     pub total_skims: u32,
     pub super_lips: u32,
     pub crest_launches: u32,
     pub rail_pops: u32,
+    pub star_pops: u32,
     pub best_streak: u32,
     pub max_apex: f32,
     pub top_speed: f32,
@@ -398,15 +464,24 @@ impl SurfSim {
             consecutive_skims: 0,
             last_entry_clean: true,
             air_time: 0.0,
+            water_time: 0.0,
             arc_apex: 0.0,
             line_apex: 0.0,
             jump_flips: 0,
+            jump_tricks: 0,
             jump_rails: 0,
             jump_skims: 0,
+            arc_tricks: 0,
+            arc_apex_used: false,
             flipping: false,
             flip_angle: 0.0,
-            queued_flip: false,
+            spin_time: 0.0,
+            spin_saw_apex: false,
+            trick_poise: 0.0,
+            trick_lockout: 0.0,
             breach_flip_queued: false,
+            line_style: 0.0,
+            line_fumbles: 0,
             affix_window: 0.0,
             affix_elapsed: 0.0,
             affix_lockout: 0.0,
@@ -422,11 +497,15 @@ impl SurfSim {
             clean_entries: 0,
             flops: 0,
             total_flips: 0,
+            total_tricks: 0,
+            perfect_sticks: 0,
+            apex_tricks: 0,
             total_rails: 0,
             total_skims: 0,
             super_lips: 0,
             crest_launches: 0,
             rail_pops: 0,
+            star_pops: 0,
             best_streak: 0,
             max_apex: 0.0,
             top_speed: 0.0,
@@ -563,6 +642,9 @@ impl SurfSim {
         }
         self.phase = Phase::Heat;
         self.motion = MotionState::Water;
+        self.water_time = 0.0;
+        self.trick_lockout = 0.0;
+        self.trick_poise = 0.0;
         self.heading = -1.14;
         self.vel = Vec2::from_angle(self.heading) * CRUISE;
         self.pos = Vec2::new(0.0, -0.05);
@@ -637,14 +719,70 @@ impl SurfSim {
         wrap_pi(self.vel.y.atan2(self.vel.x) - self.heading).abs()
     }
 
-    /// True when mid-flip and too misaligned to snap onto a Star Rail or Skim.
+    /// True when mid-spin and too misaligned to snap onto a Star Rail or Skim.
     pub fn is_mid_flip_blocked(&self) -> bool {
         self.flipping && self.align_err() > 0.38
     }
 
-    /// True in the final upward breach window under water where Left queues a Breach Flip.
+    /// Revolutions completed in the current Spin & Stick maneuver (`0.0..=3.22`).
+    pub fn spin_turns(&self) -> f32 {
+        self.flip_angle / TAU
+    }
+
+    /// Which full-rotation tier (`1` = 360°, `2` = 720°, `3` = 1080°) the active spin is targeting.
+    pub fn next_spin_target(&self) -> u32 {
+        let turns = self.spin_turns();
+        if turns <= 1.0 + STICK_LATE_TOL {
+            1
+        } else if turns <= 2.0 + STICK_LATE_TOL {
+            2
+        } else {
+            MAX_TRICK_SPINS
+        }
+    }
+
+    /// Returns `Some((spins, perfect))` when an active Spin & Stick is inside its Gold Stick window.
+    pub fn trick_stick_zone(&self) -> Option<(u32, bool)> {
+        if self.motion != MotionState::Air || !self.flipping {
+            return None;
+        }
+        let turns = self.spin_turns();
+        for k in 1..=MAX_TRICK_SPINS {
+            let kf = k as f32;
+            if turns >= kf - STICK_EARLY_TOL && turns <= kf + STICK_LATE_TOL {
+                let perfect = (turns - kf).abs() <= STICK_PERFECT_TOL;
+                return Some((k, perfect));
+            }
+        }
+        None
+    }
+
+    /// True near the weightless zenith of an airborne arc where tricks earn an Apex bonus.
+    pub fn in_apex_window(&self) -> bool {
+        if self.motion != MotionState::Air || self.pos.y < 4.5 {
+            return false;
+        }
+        let vy_tol = 4.8 + 0.02 * self.pos.y.min(180.0);
+        self.vel.y.abs() <= vy_tol
+    }
+
+    /// True when the Apex Zenith glow is active and unclaimed on this air arc.
+    pub fn can_claim_apex(&self) -> bool {
+        self.in_apex_window() && !self.arc_apex_used
+    }
+
+    /// True in the final upward breach window under water where Left queues a Breach Spin.
     pub fn in_breach_window(&self) -> bool {
-        self.motion == MotionState::Water && self.pos.y > -1.8 && self.vel.y > 0.0
+        self.motion == MotionState::Water && self.pos.y > -2.0 && self.vel.y > 0.0
+    }
+
+    /// True when on a Star Rail in the mid-rail Star Crystal sweet spot (`0.38..=0.62`).
+    pub fn in_rail_star_pop_zone(&self) -> bool {
+        if !self.on_rail() || self.rail_time < RAIL_POP_GRACE {
+            return false;
+        }
+        let u = self.rail_progress();
+        (RAIL_STAR_POP_MIN_U..=RAIL_STAR_POP_MAX_U).contains(&u)
     }
 
     /// True when on a Star Rail in the golden final-32% Super Lip Launch zone.
@@ -743,34 +881,154 @@ impl SurfSim {
     fn handle_trick_tap(&mut self) -> TapOutcome {
         match self.motion {
             MotionState::Water => {
-                if self.in_breach_window() && !self.breach_flip_queued {
-                    self.breach_flip_queued = true;
-                    TapOutcome::Accepted
+                if self.water_time < WATER_TRICK_GRACE {
+                    // Brief post-splash grace so a late stick tap at water contact doesn't double-punish.
+                    return TapOutcome::Ignored;
+                }
+                if self.trick_lockout > 0.0 {
+                    self.trick_lockout =
+                        (self.trick_lockout + TRICK_LOCKOUT_SPAM_ADD).min(TRICK_LOCKOUT_MAX);
+                    self.events.push(SurfEvent::TrickLockout { pos: self.pos });
+                    return TapOutcome::Blocked;
+                }
+                if self.in_breach_window() {
+                    if self.breach_flip_queued {
+                        TapOutcome::Ignored
+                    } else {
+                        self.breach_flip_queued = true;
+                        TapOutcome::Accepted
+                    }
                 } else {
-                    TapOutcome::Ignored
+                    // Tapping early deep underwater whiffs instead of silently absorbing mash.
+                    self.trick_lockout = TRICK_LOCKOUT_FUMBLE;
+                    self.events.push(SurfEvent::TrickWhiff { pos: self.pos });
+                    TapOutcome::Blocked
                 }
             }
             MotionState::Air => {
-                if !self.flipping {
+                if self.flipping {
+                    if self.spin_time <= 0.04 {
+                        // Brief hardware/touch double-bounce debounce.
+                        return TapOutcome::Ignored;
+                    }
+                    if let Some((spins, perfect)) = self.trick_stick_zone() {
+                        // BEAT 2: STICK THE SPIN ON GOLD!
+                        let apex = !self.arc_apex_used
+                            && (self.spin_saw_apex || self.in_apex_window());
+                        if apex {
+                            self.arc_apex_used = true;
+                        }
+                        self.flipping = false;
+                        self.flip_angle = 0.0;
+                        self.spin_time = 0.0;
+                        self.spin_saw_apex = false;
+                        self.trick_poise = TRICK_POISE_TIME;
+                        self.heading = self.vel.y.atan2(self.vel.x);
+                        self.wobble = 0.0;
+
+                        let (base_pts, base_mult, base_style) = match spins {
+                            1 => (110.0_f32, 0.10_f32, 2.5_f32),
+                            2 => (240.0, 0.25, 4.5),
+                            _ => (520.0, 0.55, 6.5),
+                        };
+                        let (fresh_pts, fresh_mult, stale) = match self.arc_tricks {
+                            0 => (1.00_f32, 1.00_f32, false),
+                            1 => (0.55, 0.30, false),
+                            _ => (0.20, 0.00, true),
+                        };
+                        let perf_scale = if perfect { 1.20 } else { 1.0 };
+                        let apex_scale = if apex { 1.35 } else { 1.0 };
+                        let pts = (base_pts * perf_scale * apex_scale * fresh_pts).round() as u32;
+                        let mut mult_add = base_mult * fresh_mult;
+                        if perfect && !stale {
+                            mult_add += 0.05 * fresh_mult;
+                        }
+                        if apex && !stale {
+                            mult_add += 0.15 * fresh_mult;
+                        }
+
+                        self.combo_pts += pts as f32;
+                        self.combo_mult = (self.combo_mult + mult_add).min(MAX_COMBO_MULT);
+                        self.jump_flips += spins;
+                        self.jump_tricks += 1;
+                        self.total_flips += spins;
+                        self.total_tricks += 1;
+                        if perfect {
+                            self.perfect_sticks += 1;
+                        }
+                        if apex {
+                            self.apex_tricks += 1;
+                        }
+                        self.arc_tricks += 1;
+
+                        let mut style_add = base_style * fresh_pts;
+                        if perfect {
+                            style_add += 1.2;
+                        }
+                        if apex {
+                            style_add += 1.5;
+                        }
+                        self.line_style += style_add;
+
+                        self.events.push(SurfEvent::TrickStick {
+                            pos: self.pos,
+                            spins,
+                            perfect,
+                            apex,
+                            stale,
+                            points: pts,
+                        });
+                        TapOutcome::Accepted
+                    } else {
+                        // Tapping off-gold aborts the spin into a fumble + Trick lockout!
+                        self.flipping = false;
+                        self.flip_angle = 0.0;
+                        self.spin_time = 0.0;
+                        self.spin_saw_apex = false;
+                        self.trick_lockout = TRICK_LOCKOUT_FUMBLE;
+                        self.vel *= 0.96;
+                        self.wobble = (self.wobble - 0.44).clamp(-0.78, 0.78);
+                        self.line_fumbles += 1;
+                        self.events.push(SurfEvent::TrickFumble { pos: self.pos });
+                        TapOutcome::Blocked
+                    }
+                } else if self.trick_lockout > 0.0 {
+                    // Anti-mash Trick lockout stumble (mirrors AffixLockout).
+                    self.trick_lockout =
+                        (self.trick_lockout + TRICK_LOCKOUT_SPAM_ADD).min(TRICK_LOCKOUT_MAX);
+                    self.vel *= 0.95;
+                    self.wobble = (self.wobble - 0.45).clamp(-0.78, 0.78);
+                    self.line_fumbles += 1;
+                    self.events.push(SurfEvent::TrickLockout { pos: self.pos });
+                    TapOutcome::Blocked
+                } else if self.trick_poise > 0.0 {
+                    // Brief stomp-pose poise hold after a clean stick.
+                    TapOutcome::Ignored
+                } else {
+                    // BEAT 1: INITIATE SPIN & STICK!
                     self.flipping = true;
                     self.flip_angle = 0.0;
-                    self.queued_flip = false;
+                    self.spin_time = 0.0;
+                    self.spin_saw_apex = self.can_claim_apex();
+                    self.events.push(SurfEvent::TrickStart {
+                        pos: self.pos,
+                        apex: self.spin_saw_apex,
+                    });
                     TapOutcome::Accepted
-                } else if !self.queued_flip && self.flip_angle >= TAU * 0.55 {
-                    // Accept at most 1 buffered flip in the final 45% of an active flip.
-                    self.queued_flip = true;
-                    TapOutcome::Accepted
-                } else {
-                    TapOutcome::Ignored
                 }
             }
             MotionState::Rail { .. } => {
                 if self.rail_time < RAIL_POP_GRACE {
                     return TapOutcome::Ignored;
                 }
-                // RAIL POP FLIP!
-                let new_vx = (self.vel.x * 1.02).max(10.0);
-                let mut new_vy = (self.vel.y + 9.5).max(14.5);
+                let star_pop = self.in_rail_star_pop_zone();
+                // STAR POP (mid-rail star crystal) vs tactical RAIL POP: vertical lift into Spin & Stick!
+                let new_vx = (self.vel.x * if star_pop { 1.02 } else { 1.01 }).max(10.0);
+                let mut new_vy = if star_pop {
+                    (self.vel.y + 11.5).max(16.5)
+                } else {
+                    (self.vel.y + 8.0).max(13.5)
+                };
                 if self.pos.y > 155.0 {
                     new_vy = new_vy.min(25.0);
                 }
@@ -782,15 +1040,29 @@ impl SurfSim {
                 self.motion = MotionState::Air;
                 self.flipping = true;
                 self.flip_angle = 0.0;
-                self.queued_flip = false;
+                self.spin_time = 0.0;
+                self.spin_saw_apex = false;
+                self.trick_poise = 0.0;
+                self.trick_lockout = 0.0;
+                self.arc_tricks = 0;
+                self.arc_apex_used = false;
                 self.affix_window = 0.0;
                 self.affix_elapsed = 0.0;
-                self.combo_pts += 220.0;
-                self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+
+                let (pts, mult_add, style_add) = if star_pop {
+                    self.star_pops += 1;
+                    (300u32, 0.60_f32, 2.2_f32)
+                } else {
+                    (120u32, 0.25_f32, 1.0_f32)
+                };
+                self.combo_pts += pts as f32;
+                self.combo_mult = (self.combo_mult + mult_add).min(MAX_COMBO_MULT);
+                self.line_style += style_add;
                 self.rail_pops += 1;
                 self.events.push(SurfEvent::RailPopFlip {
                     pos: self.pos,
-                    points: 220,
+                    star_pop,
+                    points: pts,
                 });
                 TapOutcome::Accepted
             }
@@ -821,6 +1093,7 @@ impl SurfSim {
                         (self.affix_lockout + AFFIX_LOCKOUT_SPAM_ADD).min(AFFIX_LOCKOUT_MAX);
                     self.vel *= 0.94;
                     self.wobble = (self.wobble - 0.50).clamp(-0.78, 0.78);
+                    self.line_fumbles += 1;
                     self.events.push(SurfEvent::AffixLockout { pos: self.pos });
                     return TapOutcome::Blocked;
                 }
@@ -835,6 +1108,7 @@ impl SurfSim {
                     self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
                     self.vel *= 0.94;
                     self.wobble = (self.wobble - 0.50).clamp(-0.78, 0.78);
+                    self.line_fumbles += 1;
                     self.events.push(SurfEvent::AffixLockout { pos: self.pos });
                     return TapOutcome::Blocked;
                 }
@@ -868,11 +1142,14 @@ impl SurfSim {
                     self.heading = self.vel.y.atan2(self.vel.x);
                     self.motion = MotionState::Air;
                     self.flipping = false;
-                    self.queued_flip = false;
+                    self.flip_angle = 0.0;
+                    self.spin_time = 0.0;
+                    self.spin_saw_apex = false;
                     self.affix_window = 0.0;
                     self.affix_elapsed = 0.0;
                     self.combo_pts += 300.0;
                     self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+                    self.line_style += 1.6;
                     self.super_lips += 1;
                     self.events.push(SurfEvent::RailLaunch {
                         pos: self.pos,
@@ -894,7 +1171,9 @@ impl SurfSim {
                     self.heading = self.vel.y.atan2(self.vel.x);
                     self.motion = MotionState::Air;
                     self.flipping = false;
-                    self.queued_flip = false;
+                    self.flip_angle = 0.0;
+                    self.spin_time = 0.0;
+                    self.spin_saw_apex = false;
                     self.affix_window = 0.0;
                     self.affix_elapsed = 0.0;
                     self.combo_pts += 80.0;
@@ -928,12 +1207,20 @@ impl SurfSim {
     fn launch_from_skim(&mut self, with_flip: bool) {
         let crest = self.in_skim_crest_zone();
         let spd = self.vel.length();
-        let (boost, pts, angle) = if crest {
+        // Distinct roles: Right = maximum-speed Crest Launch into high rails;
+        // Left = moderate-boost Crest/Wave Spin straight into Spin & Stick!
+        let (boost, pts, angle) = if crest && !with_flip {
             self.combo_mult = (self.combo_mult + 1.0).min(MAX_COMBO_MULT);
             self.crest_launches += 1;
-            (8.0, 350u32, 1.08)
+            self.line_style += 2.2;
+            (8.5, 350u32, 1.08)
+        } else if crest && with_flip {
+            self.combo_mult = (self.combo_mult + 0.75).min(MAX_COMBO_MULT);
+            self.crest_launches += 1;
+            self.line_style += 1.8;
+            (4.5, 280u32, 0.94)
         } else if with_flip {
-            (2.0, 120u32, 0.96)
+            (1.5, 90u32, 0.92)
         } else {
             (2.0, 60u32, 0.98)
         };
@@ -947,17 +1234,23 @@ impl SurfSim {
         self.motion = MotionState::Air;
         self.arc_apex = 0.12;
         self.air_time = 0.0;
+        self.arc_tricks = 0;
+        self.arc_apex_used = false;
+        self.trick_poise = 0.0;
+        self.trick_lockout = 0.0;
         self.affix_window = 0.0;
         self.affix_elapsed = 0.0;
         self.combo_pts += pts as f32;
         if with_flip {
             self.flipping = true;
             self.flip_angle = 0.0;
-            self.queued_flip = false;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
         } else {
             self.flipping = false;
             self.flip_angle = 0.0;
-            self.queued_flip = false;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
         }
         self.events.push(SurfEvent::SkimLaunch {
             pos: self.pos,
@@ -975,7 +1268,7 @@ impl SurfSim {
         }
         let speed = self.speed();
 
-        // Check mid-flip block first: tapping near a Star Rail while mid-flip clanks!
+        // Check mid-flip block first: tapping near a Star Rail while mid-spin clanks!
         if self.is_mid_flip_blocked() {
             if self.phase != Phase::Final && self.rail_in_capture_range().is_some() {
                 self.affix_window = 0.0;
@@ -983,6 +1276,7 @@ impl SurfSim {
                 self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
                 self.vel *= 0.94;
                 self.wobble = (self.wobble + 0.30).clamp(-0.78, 0.78);
+                self.line_fumbles += 1;
                 self.events.push(SurfEvent::RailClank { pos: self.pos });
                 return true;
             }
@@ -1012,13 +1306,19 @@ impl SurfSim {
                 self.rail_time = 0.0;
                 self.flipping = false;
                 self.flip_angle = 0.0;
-                self.queued_flip = false;
+                self.spin_time = 0.0;
+                self.spin_saw_apex = false;
+                self.trick_poise = 0.0;
+                self.trick_lockout = 0.0;
+                self.arc_tricks = 0;
+                self.arc_apex_used = false;
                 self.affix_window = 0.0;
                 self.affix_elapsed = 0.0;
                 self.wobble = 0.0;
 
                 self.combo_pts += pts as f32;
                 self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+                self.line_style += if tight { 3.2 } else { 2.0 };
                 self.consecutive_skims = 0;
                 self.jump_rails += 1;
                 self.total_rails += 1;
@@ -1054,7 +1354,12 @@ impl SurfSim {
             self.skim_time = 0.0;
             self.flipping = false;
             self.flip_angle = 0.0;
-            self.queued_flip = false;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
+            self.trick_poise = 0.0;
+            self.trick_lockout = 0.0;
+            self.arc_tricks = 0;
+            self.arc_apex_used = false;
             self.affix_window = 0.0;
             self.affix_elapsed = 0.0;
             self.wobble = 0.0;
@@ -1064,6 +1369,7 @@ impl SurfSim {
             if self.consecutive_skims <= 2 {
                 self.combo_pts += 100.0;
                 self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+                self.line_style += 1.2;
             }
             self.events.push(SurfEvent::SkimStart {
                 pos: self.pos,
@@ -1094,6 +1400,12 @@ impl SurfSim {
 
         if self.affix_lockout > 0.0 {
             self.affix_lockout = (self.affix_lockout - dt).max(0.0);
+        }
+        if self.trick_lockout > 0.0 {
+            self.trick_lockout = (self.trick_lockout - dt).max(0.0);
+        }
+        if self.trick_poise > 0.0 {
+            self.trick_poise = (self.trick_poise - dt).max(0.0);
         }
         self.wobble *= (-7.0 * dt).exp();
 
@@ -1133,6 +1445,7 @@ impl SurfSim {
     }
 
     fn step_water(&mut self, dt: f32) {
+        self.water_time += dt;
         let mut speed = self.vel.length();
         if speed < CRUISE {
             speed = (speed + WATER_THRUST * dt).min(CRUISE);
@@ -1161,11 +1474,18 @@ impl SurfSim {
             self.arc_apex = self.pos.y;
             self.line_apex = self.pos.y;
             self.jump_flips = 0;
+            self.jump_tricks = 0;
             self.jump_rails = 0;
             self.jump_skims = 0;
+            self.arc_tricks = 0;
+            self.arc_apex_used = false;
+            self.line_style = 0.0;
+            self.line_fumbles = 0;
             self.flipping = false;
             self.flip_angle = 0.0;
-            self.queued_flip = false;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
+            self.trick_poise = 0.0;
             self.affix_window = 0.0;
             self.affix_elapsed = 0.0;
             self.wobble = 0.0;
@@ -1177,7 +1497,11 @@ impl SurfSim {
                 self.breach_flip_queued = false;
                 self.flipping = true;
                 self.flip_angle = 0.0;
-                self.combo_pts += 120.0;
+                self.spin_time = 0.0;
+                self.spin_saw_apex = false;
+                self.combo_pts += 90.0;
+                self.combo_mult = (self.combo_mult + 0.10).min(MAX_COMBO_MULT);
+                self.line_style += 1.4;
                 self.events.push(SurfEvent::BreachFlip { pos: self.pos });
             }
         } else if self.pos.y > 0.0 {
@@ -1213,25 +1537,27 @@ impl SurfSim {
 
         let path = self.vel.y.atan2(self.vel.x);
         if self.flipping {
+            self.spin_time += dt;
             self.omega = AIR_SPIN;
             self.flip_angle += AIR_SPIN * dt;
-            if self.flip_angle >= TAU {
-                self.jump_flips += 1;
-                self.total_flips += 1;
-                let pts = 95 + 15 * self.jump_flips.min(6);
-                self.combo_pts += pts as f32;
-                self.events.push(SurfEvent::Flip {
-                    count: self.jump_flips,
-                });
-                if self.queued_flip {
-                    self.queued_flip = false;
-                    self.flip_angle -= TAU;
-                } else {
-                    self.flipping = false;
-                    self.flip_angle = 0.0;
-                }
+            if self.can_claim_apex() {
+                self.spin_saw_apex = true;
             }
-            self.heading = path + self.flip_angle + self.wobble;
+            if self.spin_turns() > MAX_TRICK_SPINS as f32 + STICK_LATE_TOL {
+                // Over-spun past 1080° without sticking: dizzy tumble + lockout!
+                self.flipping = false;
+                self.flip_angle = 0.0;
+                self.spin_time = 0.0;
+                self.spin_saw_apex = false;
+                self.trick_lockout = TRICK_LOCKOUT_OVERSPIN;
+                self.vel *= 0.94;
+                self.wobble = (self.wobble + 0.55).clamp(-0.78, 0.78);
+                self.line_fumbles += 1;
+                self.heading = path + self.wobble;
+                self.events.push(SurfEvent::TrickOverspin { pos: self.pos });
+            } else {
+                self.heading = path + self.flip_angle + self.wobble;
+            }
         } else {
             let target = path + self.wobble;
             let diff = wrap_pi(target - self.heading);
@@ -1254,6 +1580,7 @@ impl SurfSim {
                 self.affix_elapsed = 0.0;
                 self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
                 self.wobble = (self.wobble + 0.25).clamp(-0.78, 0.78);
+                self.line_fumbles += 1;
                 self.events.push(SurfEvent::AffixWhiff { pos: self.pos });
             }
         }
@@ -1330,12 +1657,20 @@ impl SurfSim {
             self.combo_mult = 1.0;
             self.consecutive_skims = 0;
             self.jump_skims = 0;
+            self.jump_tricks = 0;
+            self.arc_tricks = 0;
+            self.arc_apex_used = false;
+            self.line_style = 0.0;
+            self.line_fumbles = 0;
+            self.trick_poise = 0.0;
+            self.trick_lockout = 0.0;
             self.streak = 0;
             self.flops += 1;
             self.last_entry_clean = false;
 
             let new_speed = (spd * 0.55).max(CRUISE * 0.80);
             self.motion = MotionState::Water;
+            self.water_time = 0.0;
             self.pos.y = -0.05;
             self.heading = -0.95;
             self.vel = Vec2::from_angle(self.heading) * new_speed;
@@ -1351,18 +1686,26 @@ impl SurfSim {
 
     fn splash(&mut self) {
         self.motion = MotionState::Water;
+        self.water_time = 0.0;
         self.pos.y = -0.05;
         self.affix_window = 0.0;
         self.affix_elapsed = 0.0;
         self.breach_flip_queued = false;
+        self.trick_poise = 0.0;
+        self.trick_lockout = 0.0;
+        self.arc_tricks = 0;
+        self.arc_apex_used = false;
 
         let speed = self.vel.length();
         let path = self.vel.y.atan2(self.vel.x);
 
         if self.air_time < MIN_JUDGED_AIR && self.combo_pts <= 0.0 {
             self.flipping = false;
-            self.queued_flip = false;
             self.flip_angle = 0.0;
+            self.spin_time = 0.0;
+            self.spin_saw_apex = false;
+            self.line_style = 0.0;
+            self.line_fumbles = 0;
             self.heading = path.clamp(-1.20, -0.82);
             self.vel = Vec2::from_angle(self.heading) * speed.max(CRUISE);
             self.events.push(SurfEvent::Hop {
@@ -1375,25 +1718,11 @@ impl SurfSim {
             return;
         }
 
-        // Fair landing forgiveness: if a flip is within FLIP_FINISH_FORGIVE of full 360°, finish it cleanly!
-        if self.flipping && self.flip_angle >= TAU - FLIP_FINISH_FORGIVE {
-            self.flipping = false;
-            self.queued_flip = false;
-            self.flip_angle = 0.0;
-            self.heading = path + self.wobble;
-            self.jump_flips += 1;
-            self.total_flips += 1;
-            let pts = 95 + 15 * self.jump_flips.min(6);
-            self.combo_pts += pts as f32;
-            self.events.push(SurfEvent::Flip {
-                count: self.jump_flips,
-            });
-        }
-
         let err = wrap_pi(path - self.heading).abs();
         let still_spinning = std::mem::take(&mut self.flipping);
-        self.queued_flip = false;
         self.flip_angle = 0.0;
+        self.spin_time = 0.0;
+        self.spin_saw_apex = false;
         self.wobble = 0.0;
 
         let entry = if !still_spinning && err < CLEAN_ERR {
@@ -1409,6 +1738,7 @@ impl SurfSim {
         let pot_pts = self.combo_pts;
         let pot_mult = self.combo_mult;
         let flips = self.jump_flips;
+        let tricks = self.jump_tricks;
         let rails = self.jump_rails;
         let skims = self.jump_skims;
         let zero_trick_dive = flips == 0 && rails == 0 && skims == 0;
@@ -1452,11 +1782,27 @@ impl SurfSim {
             }
         };
 
+        // Style judge rewards craft, precision, variety, and poise — never flip-spamming.
+        let variety_bonus = if tricks > 0 && (rails > 0 || skims > 0) {
+            1.8
+        } else {
+            0.0
+        };
+        let style_score = if tricks == 0 && rails == 0 && skims == 0 {
+            if self.air_time < 1.2 { 5.0 } else { 2.5 }
+        } else {
+            (1.6 + self.line_style + variety_bonus - 1.5 * self.line_fumbles as f32)
+                .clamp(0.0, 10.0)
+        };
+
         // Reset unbanked combo on water dive; carry Clean Bank Streak momentum floor into next line.
         self.combo_pts = 0.0;
         self.combo_mult = 1.0 + 0.25 * self.streak.min(4) as f32;
         self.consecutive_skims = 0;
         self.jump_skims = 0;
+        self.jump_tricks = 0;
+        self.line_style = 0.0;
+        self.line_fumbles = 0;
 
         // Smoothly duck heading into guaranteed dive band [-1.20, -0.82] rad.
         let min_duck = if self.last_entry_clean { -1.10 } else { -0.92 };
@@ -1469,14 +1815,9 @@ impl SurfSim {
         self.max_apex = self.max_apex.max(self.line_apex);
         self.best_bank = self.best_bank.max(banked);
 
-        let possible = (((self.air_time - 0.35) / FLIP_TIME).floor()).max(1.0);
         let judges = [
             (1.5 + 2.1 * (1.0 + self.line_apex / 3.0).ln()).clamp(0.0, 10.0),
-            if flips == 0 && rails == 0 && self.air_time < 1.2 {
-                5.0
-            } else {
-                (10.0 * (flips as f32 + rails as f32 * 1.5) / possible).clamp(0.0, 10.0)
-            },
+            style_score,
             match entry {
                 Entry::Clean => 10.0 - 3.5 * err / CLEAN_ERR,
                 Entry::Sloppy => {
@@ -1609,26 +1950,208 @@ mod tests {
     }
 
     #[test]
-    fn quantized_flip_allows_at_most_one_active_and_one_buffered() {
+    fn spin_and_stick_gold_tiers_fumble_and_overspin() {
+        // 1. Clean 360° Spin & Stick with hardware bounce debounce and clean entry.
         let mut sim = started();
         run_until_air(&mut sim);
-        // Mash Trick 10 times right after launch.
-        for _ in 0..10 {
-            sim.tap(Action::Trick);
-        }
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
         assert!(sim.flipping);
-        assert!(!sim.queued_flip, "early mash must not queue extra flips");
-        // Advance into final 40% of active flip.
-        while sim.flip_angle < TAU * 0.65 {
+        // Immediate hardware double-bounce within <= 0.04 s is ignored without fumbling.
+        sim.step(0.02);
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Ignored);
+        assert!(sim.flipping);
+        // Wait until Gold Stick window (~1.0 turn) and stick it!
+        while sim.trick_stick_zone().is_none() {
             sim.step(DT);
         }
-        for _ in 0..5 {
-            sim.tap(Action::Trick);
-        }
-        assert!(sim.queued_flip, "single buffer accepted in final 40%");
+        sim.drain_events();
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert!(!sim.flipping);
+        assert!(sim.trick_poise > 0.0);
+        let evs = sim.drain_events();
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, SurfEvent::TrickStick { spins: 1, stale: false, .. })),
+            "expected clean 360° TrickStick event"
+        );
         let r = run_until_water(&mut sim);
-        assert_eq!(r.flips, 2, "only 1 active + 1 buffered flip should run");
+        assert_eq!(r.flips, 1);
         assert_eq!(r.entry, Entry::Clean, "err {}", r.err);
+
+        // 2. Early off-gold mash triggers TrickFumble + lockout, and follow-up mash extends lockout.
+        let mut sim_mash = started();
+        run_until_air(&mut sim_mash);
+        sim_mash.pos = Vec2::new(0.0, 50.0);
+        sim_mash.vel = Vec2::new(18.0, 14.0);
+        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Accepted);
+        for _ in 0..(0.14 / DT) as usize {
+            sim_mash.step(DT);
+        }
+        assert!(sim_mash.trick_stick_zone().is_none());
+        sim_mash.drain_events();
+        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Blocked);
+        assert!(!sim_mash.flipping);
+        assert!(sim_mash.trick_lockout > 0.4);
+        assert!(
+            sim_mash
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::TrickFumble { .. }))
+        );
+        let lock_before = sim_mash.trick_lockout;
+        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Blocked);
+        assert!(sim_mash.trick_lockout > lock_before);
+        assert!(
+            sim_mash
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::TrickLockout { .. }))
+        );
+
+        // 3. Holding nerve to 720° (2 turns) & 1080° (3 turns), and over-spinning past 3.22 turns.
+        let mut sim_720 = started();
+        sim_720.motion = MotionState::Air;
+        sim_720.pos = Vec2::new(0.0, 90.0);
+        sim_720.vel = Vec2::new(22.0, 20.0);
+        sim_720.heading = sim_720.vel.y.atan2(sim_720.vel.x);
+        sim_720.tap(Action::Trick);
+        while !matches!(sim_720.trick_stick_zone(), Some((2, true))) {
+            sim_720.step(DT);
+        }
+        sim_720.drain_events();
+        assert_eq!(sim_720.tap(Action::Trick), TapOutcome::Accepted);
+        assert!(sim_720.drain_events().iter().any(|e| matches!(
+            e,
+            SurfEvent::TrickStick {
+                spins: 2,
+                perfect: true,
+                ..
+            }
+        )));
+        assert_eq!(sim_720.jump_flips, 2);
+
+        let mut sim_over = started();
+        sim_over.motion = MotionState::Air;
+        sim_over.pos = Vec2::new(0.0, 120.0);
+        sim_over.vel = Vec2::new(20.0, 30.0);
+        sim_over.heading = sim_over.vel.y.atan2(sim_over.vel.x);
+        sim_over.tap(Action::Trick);
+        sim_over.drain_events();
+        for _ in 0..(3.0 / DT) as usize {
+            sim_over.step(DT);
+            if !sim_over.flipping {
+                break;
+            }
+        }
+        assert!(!sim_over.flipping);
+        assert!(sim_over.trick_lockout > 0.5);
+        assert!(
+            sim_over
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::TrickOverspin { .. }))
+        );
+    }
+
+    #[test]
+    fn apex_bonus_and_freshness_decay_reset_on_rail() {
+        let mut sim = started();
+        sim.motion = MotionState::Air;
+        sim.pos = Vec2::new(0.0, 140.0);
+        sim.vel = Vec2::new(20.0, 2.0); // Inside Apex Zenith window!
+        sim.heading = sim.vel.y.atan2(sim.vel.x);
+        sim.rails.clear();
+        assert!(sim.can_claim_apex());
+
+        // Trick 1 (Fresh + Apex): full payout + Apex bonus.
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        while !matches!(sim.trick_stick_zone(), Some((1, true))) {
+            sim.step(DT);
+        }
+        sim.drain_events();
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        let pts_1 = sim
+            .drain_events()
+            .into_iter()
+            .find_map(|e| match e {
+                SurfEvent::TrickStick {
+                    points,
+                    apex: true,
+                    stale: false,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("expected fresh Apex TrickStick");
+        assert!(sim.arc_apex_used);
+        assert_eq!(sim.arc_tricks, 1);
+
+        // Wait out poise, do Trick 2 (repeat: diminished, no apex).
+        while sim.trick_poise > 0.0 {
+            sim.step(DT);
+        }
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        while !matches!(sim.trick_stick_zone(), Some((1, true))) {
+            sim.step(DT);
+        }
+        sim.drain_events();
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        let pts_2 = sim
+            .drain_events()
+            .into_iter()
+            .find_map(|e| match e {
+                SurfEvent::TrickStick {
+                    points,
+                    apex: false,
+                    stale: false,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("expected diminished 2nd TrickStick");
+        assert!(pts_2 < pts_1, "2nd trick ({pts_2}) must pay less than fresh Apex ({pts_1})");
+
+        // Trick 3 on the same arc -> STALE (20%, zero mult gain).
+        while sim.trick_poise > 0.0 {
+            sim.step(DT);
+        }
+        let mult_before_stale = sim.combo_mult;
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        while !matches!(sim.trick_stick_zone(), Some((1, true))) {
+            sim.step(DT);
+        }
+        sim.drain_events();
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        let pts_3 = sim
+            .drain_events()
+            .into_iter()
+            .find_map(|e| match e {
+                SurfEvent::TrickStick {
+                    points,
+                    stale: true,
+                    ..
+                } => Some(points),
+                _ => None,
+            })
+            .expect("expected stale 3rd TrickStick");
+        assert!(pts_3 < pts_2, "3rd trick ({pts_3}) must be stale (< {pts_2})");
+        assert!((sim.combo_mult - mult_before_stale).abs() < 1e-5, "stale trick adds zero mult");
+
+        // Snapping onto a Star Rail refreshes freshness and Apex availability!
+        sim.rails.push(StarRail {
+            id: 7777,
+            x0: sim.pos.x - 1.0,
+            x1: sim.pos.x + 25.0,
+            y0: sim.pos.y,
+            y1: sim.pos.y + 6.0,
+            bow: -1.8,
+            tier: 2,
+            ridden: false,
+        });
+        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert!(sim.on_rail());
+        assert_eq!(sim.arc_tricks, 0, "Star Rail must refresh arc_tricks");
+        assert!(!sim.arc_apex_used, "Star Rail must refresh arc_apex_used");
     }
 
     #[test]
@@ -1650,7 +2173,7 @@ mod tests {
         assert!(sim.speed() >= spd_before + 4.0);
         assert_eq!(sim.super_lips, 1);
 
-        // Test Rail Pop Flip (after RAIL_POP_GRACE = 0.14 s).
+        // Test Mid-Rail Star Pop (inside 0.38..=0.62 Star Crystal zone).
         let mut sim2 = started();
         run_until_air(&mut sim2);
         while sim2.can_snap_rail_now().is_none() {
@@ -1658,14 +2181,24 @@ mod tests {
         }
         sim2.tap(Action::Affix);
         assert!(sim2.on_rail());
-        for _ in 0..24 {
+        while !sim2.in_rail_star_pop_zone() {
             sim2.step(DT);
         }
+        sim2.drain_events();
         sim2.tap(Action::Trick);
         assert!(sim2.in_air());
         assert!(sim2.flipping);
-        assert!(sim2.vel.y >= 14.0);
+        assert!(sim2.vel.y >= 16.0);
         assert_eq!(sim2.rail_pops, 1);
+        assert_eq!(sim2.star_pops, 1);
+        assert!(sim2.drain_events().iter().any(|e| matches!(
+            e,
+            SurfEvent::RailPopFlip {
+                star_pop: true,
+                points: 300,
+                ..
+            }
+        )));
 
         // Test clean early tangent Rail Launch (0.48 <= u < RAIL_LIP_U): no slam, no lockout.
         let mut sim3 = started();
@@ -1699,8 +2232,9 @@ mod tests {
         sim.tap(Action::Affix);
         assert!(sim.is_skimming());
         let mut sim_wipe = sim.clone();
+        let mut sim_left = sim.clone();
 
-        // Branch 1: Crest Launch.
+        // Branch 1: Right Crest Launch gives maximum rocket speed (+8.5 m/s) & level exit.
         while !sim.in_skim_crest_zone() {
             sim.step(DT);
         }
@@ -1708,9 +2242,23 @@ mod tests {
         let mult_before = sim.combo_mult;
         sim.tap(Action::Affix);
         assert!(sim.in_air());
-        assert!(sim.speed() >= spd + 7.5);
+        assert!(!sim.flipping);
+        assert!(sim.speed() >= spd + 8.0);
         assert!(sim.combo_mult >= (mult_before + 0.99).min(MAX_COMBO_MULT));
         assert_eq!(sim.crest_launches, 1);
+
+        // Branch 1b: Left Crest Spin gives moderate boost (+4.5 m/s) + enters Spin & Stick.
+        while !sim_left.in_skim_crest_zone() {
+            sim_left.step(DT);
+        }
+        let spd_l = sim_left.speed();
+        sim_left.tap(Action::Trick);
+        assert!(sim_left.in_air());
+        assert!(sim_left.flipping);
+        assert!(
+            sim_left.speed() < spd_l + 6.0 && sim_left.speed() >= spd_l + 4.0,
+            "Left Crest Spin should have distinct moderate boost vs Right Crest Launch"
+        );
 
         // Branch 2: Overhold into Edge-Catch Wipeout.
         for _ in 0..(2.0 / DT) as usize {
@@ -1754,23 +2302,33 @@ mod tests {
     #[test]
     fn breach_flip_fires_only_in_breach_window() {
         let mut sim = started();
-        // Deep underwater: ignored.
-        for _ in 0..25 {
+        // Deep underwater past WATER_TRICK_GRACE: early tap whiffs & locks out (no mash absorption!).
+        for _ in 0..30 {
             sim.step(DT);
         }
+        assert!(sim.water_time > WATER_TRICK_GRACE);
         assert!(!sim.in_breach_window());
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Ignored);
+        sim.drain_events();
+        assert_eq!(sim.tap(Action::Trick), TapOutcome::Blocked);
         assert!(!sim.breach_flip_queued);
-
-        while !sim.in_breach_window() {
-            sim.step(DT);
-        }
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
-        assert!(sim.breach_flip_queued);
-        run_until_air(&mut sim);
-        assert!(sim.flipping);
+        assert!(sim.trick_lockout > 0.4);
         assert!(
             sim.drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::TrickWhiff { .. }))
+        );
+
+        // Fresh dive with restraint: wait cleanly for breach window, then tap once.
+        let mut sim2 = started();
+        while !sim2.in_breach_window() {
+            sim2.step(DT);
+        }
+        assert_eq!(sim2.tap(Action::Trick), TapOutcome::Accepted);
+        assert!(sim2.breach_flip_queued);
+        run_until_air(&mut sim2);
+        assert!(sim2.flipping);
+        assert!(
+            sim2.drain_events()
                 .iter()
                 .any(|e| matches!(e, SurfEvent::BreachFlip { .. }))
         );

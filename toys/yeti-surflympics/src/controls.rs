@@ -1,16 +1,15 @@
 //! Player input helpers and the 9-bot adversarial test suite for Yeti Surflympics V2.
 //!
-//! V2 uses two quantized split-screen actions ([`Action::Trick`] on the left,
-//! [`Action::Affix`] on the right) with zero manual underwater steering.
+//! V2 uses two unified split-screen actions ([`Action::Trick`] on the left,
+//! [`Action::Affix`] on the right) sharing the same **Read → Wait for Gold → Commit**
+//! cadence, with zero manual underwater steering.
 //! [`DemoBot`] drives the live `?demo` attract mode using the exact same discrete taps
 //! available to a human player.
-
-use std::f32::consts::TAU;
 
 use engine::sim::Rng;
 
 use crate::sim::{
-    AIR_SPIN, Action, FLIP_TIME, GRAVITY, MotionState, Phase, SKIM_CREST_START, SurfSim,
+    Action, FLIP_TIME, GRAVITY, MAX_TRICK_SPINS, MotionState, Phase, SKIM_CREST_START, SurfSim,
 };
 
 /// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
@@ -76,8 +75,8 @@ fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
 fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
     match sim.motion {
         MotionState::Water => {
-            if sim.in_breach_window() && !sim.breach_flip_queued {
-                // Skip breach flip if a low Band 0 rail sits immediately ahead of the exit.
+            if sim.in_breach_window() && !sim.breach_flip_queued && sim.trick_lockout <= 0.0 {
+                // Skip breach spin if a low Band 0 rail sits immediately ahead of the exit.
                 let low_rail_ahead = sim.rails.iter().any(|r| {
                     !r.ridden
                         && r.tier == 0
@@ -98,9 +97,26 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             // - Without a skim yet, push toward max multiplier / a big pot before banking; if we
             //   descend to the sea while still building speed & multiplier, Water Skim naturally!
             let ready_to_bank = ((sim.consecutive_skims >= 1 && sim.unbanked_value() >= 15_000)
-                || (sim.unbanked_value() >= 34_000 && sim.combo_mult >= 7.0)
+                || (sim.unbanked_value() >= 36_000 && sim.combo_mult >= 7.0)
                 || (sim.unbanked_value() >= 22_000 && sim.streak < 2 && sim.combo_mult >= 6.0))
                 && sim.vel.y < -2.0;
+
+            let splash_t = sim.time_to_splash();
+
+            // 0. If currently in a Spin & Stick, read the Gold window: either push to 720°/1080°
+            //    when sky and rails are clear, or stick cleanly on Perfect!
+            if sim.flipping {
+                if let Some((spins, perfect)) = sim.trick_stick_zone() {
+                    let rail_soon = !ready_to_bank && rail_along_arc(sim, FLIP_TIME + 0.55);
+                    let can_push_higher = spins < MAX_TRICK_SPINS
+                        && splash_t > FLIP_TIME + 0.65
+                        && !rail_soon;
+                    if !can_push_higher && (perfect || sim.spin_turns() >= spins as f32 + 0.05) {
+                        return Some(Action::Trick);
+                    }
+                }
+                return None;
+            }
 
             // 1. Snap onto reachable Star Rails unless intentionally diving to bank.
             if !ready_to_bank && sim.can_snap_rail_now().is_some() {
@@ -108,35 +124,36 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             }
 
             // 2. If a Star Rail sits right along our upcoming arc, stay level to catch it.
-            if !ready_to_bank && rail_along_arc(sim, 0.55) {
+            if !ready_to_bank && rail_along_arc(sim, 0.70) {
                 return None;
             }
 
             // 3. Descending to the sea: push our luck with a high-speed Water Skim -> Crest Launch
-            //    when building speed/multiplier, or dive cleanly to SAFE BANK when the pot is hot.
+            //    when building speed/multiplier (or chasing a fresh skim boost before banking),
+            //    otherwise dive cleanly to SAFE BANK when the pot is hot.
             if sim.can_snap_skim_now() {
-                let want_skim = !ready_to_bank
-                    && sim.time_left > 10.0
-                    && sim.consecutive_skims < 2;
+                let want_skim = sim.time_left > 14.0
+                    && sim.consecutive_skims < 2
+                    && (!ready_to_bank
+                        || (sim.consecutive_skims == 0 && sim.combo_mult < 7.5));
                 if want_skim {
                     return Some(Action::Affix);
                 }
                 return None;
             }
 
-            // 4. Otherwise throw stylish quantized flips when plenty of airtime remains.
-            let splash_t = sim.time_to_splash();
-            let desired_cap = if sim.pos.y > 40.0 { 7 } else { 4 };
-            if sim.jump_flips < desired_cap {
-                if !sim.flipping {
-                    if splash_t > FLIP_TIME + 0.34 {
-                        return Some(Action::Trick);
-                    }
-                } else if !sim.queued_flip && sim.flip_angle >= TAU * 0.65 {
-                    let rem = (TAU - sim.flip_angle) / AIR_SPIN + FLIP_TIME;
-                    if splash_t > rem + 0.36 {
-                        return Some(Action::Trick);
-                    }
+            // 4. Discretion on Spin & Stick: one fresh, measured trick per arc (wait for Apex
+            //    zenith when climbing steeply; never spam stale tricks or start right before a rail).
+            if sim.arc_tricks == 0
+                && sim.trick_lockout <= 0.0
+                && sim.trick_poise <= 0.0
+                && splash_t > FLIP_TIME + 0.55
+            {
+                let rail_blocks_spin = !ready_to_bank && rail_along_arc(sim, FLIP_TIME + 0.50);
+                // On tall climbs, wait until approaching Apex so the spin sweeps through Zenith!
+                let near_apex_or_ready = sim.can_claim_apex() || sim.vel.y <= 11.0;
+                if !rail_blocks_spin && near_apex_or_ready {
+                    return Some(Action::Trick);
                 }
             }
             None
@@ -146,9 +163,9 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             if sim.in_rail_lip_zone() && sim.rail_progress() >= 0.72 {
                 return Some(Action::Affix);
             }
-            // On Band 4 Santa's Starway, throw a flashy Rail Pop Flip mid-rail before the lip.
+            // On Band 4 Santa's Starway, throw a flashy mid-rail Star Pop at the u=0.50 crystal.
             if let Some(r) = sim.current_rail() {
-                if r.tier == 4 && sim.rail_progress() >= 0.56 && sim.rail_progress() < 0.66 {
+                if r.tier == 4 && sim.in_rail_star_pop_zone() && sim.rail_progress() >= 0.48 {
                     return Some(Action::Trick);
                 }
             }
@@ -249,10 +266,22 @@ impl NoisyHumanBot {
         match sim.motion {
             MotionState::Water => None,
             MotionState::Air => {
+                // Visual cue 0: While spinning, watch for the Gold Stick ring -> react 150 ± 60 ms later!
+                if sim.flipping {
+                    if sim.trick_stick_zone().is_some() {
+                        self.schedule(Action::Trick);
+                    }
+                    return None;
+                }
+
                 let want_bank = sim.unbanked_value() >= 14_000 && sim.vel.y < -2.0;
 
                 // Visual cue 1: Star Rail reticle enters near-approach / lock-on sightline (no oracle!).
-                if !want_bank && sim.phase == Phase::Heat && sim.affix_lockout <= 0.0 && !sim.is_mid_flip_blocked() {
+                if !want_bank
+                    && sim.phase == Phase::Heat
+                    && sim.affix_lockout <= 0.0
+                    && !sim.is_mid_flip_blocked()
+                {
                     let lead_x = (sim.vel.x * 0.16).clamp(3.0, 12.0);
                     let tol = sim.rail_capture_tol() + 1.8;
                     let sees_rail = sim.rails.iter().any(|r| {
@@ -285,16 +314,20 @@ impl NoisyHumanBot {
                     }
                 }
 
-                // Visual cue 3: Safely throw flips when visibly high above the sea.
-                if !sim.flipping && sim.jump_flips < 3 && sim.pos.y > 4.0 && sim.vel.y > -4.0 {
-                    // Don't start a flip if an un-ridden rail is visibly right in front of us.
+                // Visual cue 3: Start one fresh Spin & Stick when visibly high & clear of rails.
+                if sim.arc_tricks == 0
+                    && sim.trick_lockout <= 0.0
+                    && sim.trick_poise <= 0.0
+                    && sim.pos.y > 4.0
+                    && sim.vel.y > -2.5
+                {
                     let rail_in_front = sim.rails.iter().any(|r| {
                         !r.ridden
                             && r.x0 <= sim.pos.x + 28.0
                             && r.x1 >= sim.pos.x - 1.0
                             && (r.y_at(sim.pos.x.clamp(r.x0, r.x1)) - sim.pos.y).abs() <= 9.0
                     });
-                    if !rail_in_front && sim.time_to_splash() > 1.25 {
+                    if !rail_in_front && sim.time_to_splash() > 1.45 {
                         self.schedule(Action::Trick);
                     }
                 }
@@ -381,38 +414,64 @@ pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
                 }
             }
             BotKind::CautiousSurfer => {
+                // Conservative single 360° Spin & Stick per jump with huge safety margin; no rails/skims.
                 spam_timer = (spam_timer - DT).max(0.0);
                 if spam_timer > 0.0 {
                     None
-                } else if sim.in_air() && !sim.flipping && sim.time_to_splash() > 1.35 {
-                    // Conservative flips with huge safety margin; dives cleanly every jump, no skims/rails.
-                    spam_timer = 0.18;
-                    Some(Action::Trick)
+                } else if sim.in_air() {
+                    if sim.flipping {
+                        if let Some((1, _)) = sim.trick_stick_zone() {
+                            spam_timer = 0.20;
+                            Some(Action::Trick)
+                        } else {
+                            None
+                        }
+                    } else if sim.arc_tricks == 0
+                        && sim.trick_lockout <= 0.0
+                        && sim.trick_poise <= 0.0
+                        && sim.time_to_splash() > FLIP_TIME + 0.65
+                    {
+                        spam_timer = 0.20;
+                        Some(Action::Trick)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
             }
             BotKind::FlipOnlySurfer => {
-                // Aggressive flip-only surfer: uses Breach Flips + chained air flips, zero rails/skims.
+                // Aggressive trick-only surfer: Breach Spin + 720°/1080° Apex Spin & Sticks, zero rails/skims.
                 spam_timer = (spam_timer - DT).max(0.0);
                 if spam_timer > 0.0 {
                     None
-                } else if sim.in_breach_window() && !sim.breach_flip_queued {
-                    spam_timer = 0.14;
+                } else if sim.in_breach_window()
+                    && !sim.breach_flip_queued
+                    && sim.trick_lockout <= 0.0
+                {
+                    spam_timer = 0.16;
                     Some(Action::Trick)
                 } else if sim.in_air() {
                     let splash_t = sim.time_to_splash();
-                    if !sim.flipping && splash_t > FLIP_TIME + 0.30 {
-                        spam_timer = 0.14;
-                        Some(Action::Trick)
-                    } else if sim.flipping && !sim.queued_flip && sim.flip_angle >= TAU * 0.62 {
-                        let rem = (TAU - sim.flip_angle) / AIR_SPIN + FLIP_TIME;
-                        if splash_t > rem + 0.32 {
-                            spam_timer = 0.14;
-                            Some(Action::Trick)
+                    if sim.flipping {
+                        if let Some((spins, perfect)) = sim.trick_stick_zone() {
+                            let can_push = spins < MAX_TRICK_SPINS && splash_t > FLIP_TIME + 0.60;
+                            if !can_push && (perfect || sim.spin_turns() >= spins as f32 + 0.05) {
+                                spam_timer = 0.16;
+                                Some(Action::Trick)
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
+                    } else if sim.arc_tricks == 0
+                        && sim.trick_lockout <= 0.0
+                        && sim.trick_poise <= 0.0
+                        && splash_t > FLIP_TIME + 0.45
+                    {
+                        spam_timer = 0.16;
+                        Some(Action::Trick)
                     } else {
                         None
                     }
@@ -504,9 +563,10 @@ mod tests {
             print_telemetry(t);
         }
 
-        // 1. Hands-off and spammers must NOT earn any medal.
+        // 1. Hands-off and spammers must NOT earn any medal, and LeftSpammer sticks zero tricks.
         assert_eq!(medal_for(hands_off.score), Medal::None, "HandsOff medaled: {}", hands_off.score);
         assert_eq!(medal_for(left_spam.score), Medal::None, "LeftSpammer medaled: {}", left_spam.score);
+        assert_eq!(left_spam.flips, 0, "LeftSpammer must fumble instead of sticking tricks: {}", left_spam.flips);
         assert_eq!(medal_for(right_spam.score), Medal::None, "RightSpammer medaled: {}", right_spam.score);
         assert_eq!(medal_for(both_spam.score), Medal::None, "BothSpammer medaled: {}", both_spam.score);
 
