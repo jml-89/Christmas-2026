@@ -1,623 +1,639 @@
-//! Tap-bar controls: three ways of steering the yeti without ever holding anything down.
+//! Player input helpers and the 9-bot adversarial test suite for Yeti Surflympics V2.
 //!
-//! Every scheme turns discrete taps on one or two on-screen bars into the [`Steer`] command
-//! the simulation wants each step. They sit at three points between "you do everything" and
-//! "the yeti does the driving":
-//!
-//! * [`Scheme::Flick`] — a tap is a nudge. Under water each tap swings the nose 45°; in the
-//!   air each tap orders exactly one flip.
-//! * [`Scheme::Latch`] — a tap is a switch. Tap a bar and the board keeps turning that way
-//!   until you tap it off. This is "holding" with the holding taken out.
-//! * [`Scheme::OneBar`] — one bar, one thumb. The yeti carves its own way back up; a tap is
-//!   one more flip for the next (or current) jump.
+//! V2 uses two quantized split-screen actions ([`Action::Trick`] on the left,
+//! [`Action::Affix`] on the right) with zero manual underwater steering.
+//! [`DemoBot`] drives the live `?demo` attract mode using the exact same discrete taps
+//! available to a human player.
 
-use std::f32::consts::{FRAC_PI_4, PI, TAU};
+use std::f32::consts::TAU;
 
-use crate::sim::{AIR_SPIN, FLIP_TIME, Phase, Steer, SurfSim, wrap_pi};
+use engine::sim::Rng;
 
-/// How far one Flick tap swings the nose under water.
-pub const NUDGE: f32 = FRAC_PI_4;
-/// Steepest line a Flick nudge will ask for, above or below the horizon.
-pub const STEEPEST: f32 = 1.45;
-/// Exit angle the OneBar yeti carves to on its own.
-pub const AUTO_EXIT: f32 = 1.26;
-/// Most flips that can be waiting at once.
-pub const MAX_QUEUE: f32 = 12.0;
+use crate::sim::{
+    AIR_SPIN, Action, FLIP_TIME, GRAVITY, MotionState, Phase, SKIM_CREST_START, SurfSim,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scheme {
-    Flick,
-    Latch,
-    OneBar,
-}
-
-impl Scheme {
-    pub const ALL: [Scheme; 3] = [Scheme::Flick, Scheme::Latch, Scheme::OneBar];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Scheme::Flick => "Flick",
-            Scheme::Latch => "Latch",
-            Scheme::OneBar => "One Bar",
-        }
-    }
-
-    pub fn blurb(self) -> &'static str {
-        match self {
-            Scheme::Flick => "Each tap is one nudge: 45° of turn under water, one flip in the air.",
-            Scheme::Latch => "Tap to start turning or spinning, tap again to stop.",
-            Scheme::OneBar => "The yeti steers itself. Every tap is one more flip.",
-        }
-    }
-
-    pub fn index(self) -> usize {
-        Scheme::ALL.iter().position(|s| *s == self).unwrap_or(0)
-    }
-
-    pub fn from_index(i: usize) -> Scheme {
-        Scheme::ALL[i % Scheme::ALL.len()]
-    }
-
-    pub fn next(self) -> Scheme {
-        Scheme::from_index(self.index() + 1)
-    }
-
-    pub fn bars(self) -> usize {
-        if self == Scheme::OneBar { 1 } else { 2 }
-    }
-}
-
-/// Which bar was tapped. `Back` turns counter-clockwise (nose up, backflip when heading
-/// right); `Front` turns clockwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bar {
-    Back,
-    Front,
-}
-
-impl Bar {
-    pub fn sign(self) -> f32 {
-        match self {
-            Bar::Back => 1.0,
-            Bar::Front => -1.0,
-        }
-    }
-}
-
+/// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
 #[derive(Clone, Debug)]
-pub struct Controller {
-    pub scheme: Scheme,
-    was_air: bool,
-    was_running: bool,
-    /// Flick: heading the yeti is carving toward under water.
-    water_target: f32,
-    /// Latch: -1, 0 or +1.
-    latch: i8,
-    /// Flick / OneBar: signed trick rotation ordered for this jump, radians.
-    flip_target: f32,
-    /// OneBar: flips tapped under water, waiting for the next launch.
-    pending: u32,
-    /// OneBar: the yeti has dived deep enough and is carving back up.
-    carving: bool,
-}
-
-impl Controller {
-    pub fn new(scheme: Scheme) -> Self {
-        Self {
-            scheme,
-            was_air: false,
-            was_running: false,
-            water_target: 0.0,
-            latch: 0,
-            flip_target: 0.0,
-            pending: 0,
-            carving: false,
-        }
-    }
-
-    pub fn set_scheme(&mut self, scheme: Scheme, sim: &SurfSim) {
-        self.scheme = scheme;
-        self.latch = 0;
-        self.pending = 0;
-        self.water_target = sim.heading;
-        // Whatever has been thrown so far stands; nothing more is owed.
-        self.flip_target = sim.spin_accum;
-        self.was_air = sim.in_air;
-    }
-
-    /// Catch up with the water/air changes the simulation has made since the last call.
-    fn sync(&mut self, sim: &SurfSim) {
-        let running = sim.running();
-        if running && !self.was_running {
-            self.water_target = sim.heading;
-            self.latch = 0;
-            self.flip_target = 0.0;
-            self.pending = 0;
-            self.was_air = sim.in_air;
-        }
-        self.was_running = running;
-        if sim.in_air != self.was_air {
-            self.was_air = sim.in_air;
-            self.latch = 0;
-            self.carving = false;
-            if sim.in_air {
-                self.flip_target = self.pending as f32 * TAU * sim.facing();
-                self.pending = 0;
-            } else {
-                self.water_target = sim.heading;
-                self.flip_target = 0.0;
-            }
-        }
-    }
-
-    pub fn tap(&mut self, bar: Bar, sim: &SurfSim) {
-        self.sync(sim);
-        if !sim.running() {
-            return;
-        }
-        match self.scheme {
-            Scheme::Flick => {
-                if sim.in_air {
-                    self.order_flip(bar.sign(), sim);
-                } else {
-                    // Nudges stop just short of straight up or down, so tapping "until it
-                    // stops" is a near-vertical line and never a U-turn.
-                    let facing = sim.facing();
-                    let rel = |a: f32| if facing > 0.0 { wrap_pi(a) } else { wrap_pi(PI - a) };
-                    let want = (rel(self.water_target) + bar.sign() * facing * NUDGE)
-                        .clamp(-STEEPEST, STEEPEST);
-                    let turn = (want - rel(sim.heading)) * facing;
-                    self.water_target = sim.heading + turn;
-                }
-            }
-            Scheme::Latch => {
-                let dir = bar.sign() as i8;
-                self.latch = if self.latch == dir { 0 } else { dir };
-            }
-            Scheme::OneBar => {
-                if sim.in_air {
-                    self.order_flip(sim.facing(), sim);
-                } else if (self.pending as f32) < MAX_QUEUE {
-                    self.pending += 1;
-                }
-            }
-        }
-    }
-
-    fn order_flip(&mut self, sign: f32, sim: &SurfSim) {
-        let next = self.flip_target + sign * TAU;
-        if (next - sim.spin_accum).abs() <= MAX_QUEUE * TAU {
-            self.flip_target = next;
-        }
-    }
-
-    pub fn steer(&mut self, sim: &SurfSim) -> Steer {
-        self.sync(sim);
-        match self.scheme {
-            Scheme::Latch => {
-                if self.latch == 0 {
-                    Steer::Hold
-                } else {
-                    Steer::Rate(self.latch as f32)
-                }
-            }
-            Scheme::Flick | Scheme::OneBar => {
-                if sim.in_air {
-                    let left = self.flip_target - sim.spin_accum;
-                    if left.abs() > 0.04 {
-                        Steer::Rate((left * 20.0 / AIR_SPIN).clamp(-1.0, 1.0))
-                    } else {
-                        Steer::Hold
-                    }
-                } else if self.scheme == Scheme::Flick {
-                    Steer::Heading(self.water_target)
-                } else {
-                    // Dive until there is room to carve all the way round, then come up.
-                    if -sim.pos.y >= sim.carve_depth(AUTO_EXIT) + 0.2 && sim.heading.sin() < 0.0 {
-                        self.carving = true;
-                    }
-                    if self.carving {
-                        Steer::Heading(AUTO_EXIT)
-                    } else {
-                        Steer::Heading(wrap_pi(sim.heading).clamp(-AUTO_EXIT, -0.9))
-                    }
-                }
-            }
-        }
-    }
-
-    /// -1 / 0 / +1: which way the latch is thrown.
-    pub fn latch(&self) -> i8 {
-        self.latch
-    }
-
-    /// Heading the yeti is being asked to carve to under water, if the scheme has one.
-    pub fn water_target(&self, sim: &SurfSim) -> Option<f32> {
-        if sim.in_air || !sim.running() {
-            return None;
-        }
-        match self.scheme {
-            Scheme::Flick => Some(self.water_target),
-            Scheme::OneBar => Some(AUTO_EXIT),
-            Scheme::Latch => None,
-        }
-    }
-
-    /// Flips ordered but not yet finished (signed: positive is a backflip).
-    pub fn queued_flips(&self, sim: &SurfSim) -> i32 {
-        if self.scheme == Scheme::Latch {
-            return 0;
-        }
-        if sim.in_air == self.was_air && sim.in_air {
-            ((self.flip_target - sim.spin_accum) / TAU).round() as i32
-        } else {
-            self.pending as i32
-        }
-    }
-
-    /// Seconds of spinning still owed before the board is free to settle.
-    pub fn spin_time_left(&self, sim: &SurfSim) -> f32 {
-        if !sim.in_air || self.scheme == Scheme::Latch {
-            return 0.0;
-        }
-        (self.flip_target - sim.spin_accum).abs() / TAU * FLIP_TIME
-    }
-}
-
-/// A scripted surfer that plays through the same taps a person has, one tap at a time. It
-/// drives the `?demo` attract mode and proves in the tests that every scheme can win medals.
-#[derive(Clone, Debug)]
-pub struct Bot {
+pub struct DemoBot {
     cooldown: f32,
-    /// Seconds it likes to leave between the last flip and the water.
-    pub margin: f32,
-    planned_jump: bool,
-    owed: u32,
 }
 
-impl Default for Bot {
+impl Default for DemoBot {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Bot {
-    /// Quickest the bot is allowed to tap, seconds.
-    pub const TAP_GAP: f32 = 0.11;
+impl DemoBot {
+    /// Minimum spacing between discrete taps, seconds.
+    pub const TAP_GAP: f32 = 0.16;
 
     pub fn new() -> Self {
+        Self { cooldown: 0.0 }
+    }
+
+    /// Inspect the live simulation and return at most one discrete [`Action`] tap this step.
+    pub fn decide(&mut self, dt: f32, sim: &SurfSim) -> Option<Action> {
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        if !sim.running() || self.cooldown > 0.0 {
+            return None;
+        }
+        let act = choose_skilled_action(sim);
+        if act.is_some() {
+            self.cooldown = Self::TAP_GAP;
+        }
+        act
+    }
+}
+
+/// Checks if the current ballistic arc passes near any un-ridden Star Rail within `horizon` s.
+fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
+    if sim.motion != MotionState::Air {
+        return false;
+    }
+    let tol = sim.rail_capture_tol() + 1.2;
+    let steps = (horizon / 0.04).ceil() as i32;
+    for i in 1..=steps {
+        let t = i as f32 * 0.04;
+        let px = sim.pos.x + sim.vel.x * t;
+        let py = sim.pos.y + sim.vel.y * t - 0.5 * GRAVITY * t * t;
+        if py <= 1.0 {
+            break;
+        }
+        for rail in &sim.rails {
+            if rail.ridden {
+                continue;
+            }
+            if px >= rail.x0 - 1.5 && px <= rail.x1 - 3.0 && (py - rail.y_at(px)).abs() <= tol {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
+    match sim.motion {
+        MotionState::Water => {
+            if sim.in_breach_window() && !sim.breach_flip_queued {
+                // Skip breach flip if a low Band 0 rail sits immediately ahead of the exit.
+                let low_rail_ahead = sim.rails.iter().any(|r| {
+                    !r.ridden
+                        && r.tier == 0
+                        && r.x0 <= sim.pos.x + 14.0
+                        && r.x1 >= sim.pos.x + 4.0
+                        && r.y0 <= 8.5
+                });
+                if !low_rail_ahead {
+                    return Some(Action::Trick);
+                }
+            }
+            None
+        }
+        MotionState::Air => {
+            // Strategic push-your-luck banking:
+            // - After a Water Skim chain (consecutive_skims >= 1) with a juicy pot, dive cleanly
+            //   to lock in the boosted score and build the Clean Bank Streak!
+            // - Without a skim yet, push toward max multiplier / a big pot before banking; if we
+            //   descend to the sea while still building speed & multiplier, Water Skim naturally!
+            let ready_to_bank = ((sim.consecutive_skims >= 1 && sim.unbanked_value() >= 15_000)
+                || (sim.unbanked_value() >= 34_000 && sim.combo_mult >= 7.0)
+                || (sim.unbanked_value() >= 22_000 && sim.streak < 2 && sim.combo_mult >= 6.0))
+                && sim.vel.y < -2.0;
+
+            // 1. Snap onto reachable Star Rails unless intentionally diving to bank.
+            if !ready_to_bank && sim.can_snap_rail_now().is_some() {
+                return Some(Action::Affix);
+            }
+
+            // 2. If a Star Rail sits right along our upcoming arc, stay level to catch it.
+            if !ready_to_bank && rail_along_arc(sim, 0.55) {
+                return None;
+            }
+
+            // 3. Descending to the sea: push our luck with a high-speed Water Skim -> Crest Launch
+            //    when building speed/multiplier, or dive cleanly to SAFE BANK when the pot is hot.
+            if sim.can_snap_skim_now() {
+                let want_skim = !ready_to_bank
+                    && sim.time_left > 10.0
+                    && sim.consecutive_skims < 2;
+                if want_skim {
+                    return Some(Action::Affix);
+                }
+                return None;
+            }
+
+            // 4. Otherwise throw stylish quantized flips when plenty of airtime remains.
+            let splash_t = sim.time_to_splash();
+            let desired_cap = if sim.pos.y > 40.0 { 7 } else { 4 };
+            if sim.jump_flips < desired_cap {
+                if !sim.flipping {
+                    if splash_t > FLIP_TIME + 0.34 {
+                        return Some(Action::Trick);
+                    }
+                } else if !sim.queued_flip && sim.flip_angle >= TAU * 0.65 {
+                    let rem = (TAU - sim.flip_angle) / AIR_SPIN + FLIP_TIME;
+                    if splash_t > rem + 0.36 {
+                        return Some(Action::Trick);
+                    }
+                }
+            }
+            None
+        }
+        MotionState::Rail { .. } => {
+            // Wait for the golden Super Lip zone (u >= 0.68) for a Super Lip Launch!
+            if sim.in_rail_lip_zone() && sim.rail_progress() >= 0.72 {
+                return Some(Action::Affix);
+            }
+            // On Band 4 Santa's Starway, throw a flashy Rail Pop Flip mid-rail before the lip.
+            if let Some(r) = sim.current_rail() {
+                if r.tier == 4 && sim.rail_progress() >= 0.56 && sim.rail_progress() < 0.66 {
+                    return Some(Action::Trick);
+                }
+            }
+            None
+        }
+        MotionState::Skim => {
+            // Hold into the golden Crest Sweet Spot, then launch cleanly into Star Rails!
+            if sim.skim_time >= SKIM_CREST_START + 0.06 {
+                return Some(Action::Affix);
+            }
+            None
+        }
+    }
+}
+
+/// Strategy identifier for the adversarial verification suite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotKind {
+    HandsOff,
+    LeftSpammer,
+    RightSpammer,
+    BothSpammer,
+    MicroSkimLooper,
+    CautiousSurfer,
+    FlipOnlySurfer,
+    NoisyHuman,
+    SkilledTrickRailSkim,
+}
+
+#[derive(Clone, Debug)]
+pub struct BotTelemetry {
+    pub kind: BotKind,
+    pub score: u32,
+    pub jumps: u32,
+    pub clean: u32,
+    pub flops: u32,
+    pub flips: u32,
+    pub rails: u32,
+    pub skims: u32,
+    pub super_lips: u32,
+    pub crest_launches: u32,
+    pub max_apex: f32,
+    pub top_speed: f32,
+    pub landmarks: usize,
+    pub taps: u32,
+    pub taps_per_sec: f32,
+}
+
+/// Realistic imperfect human player model: reacts strictly to instantaneous on-screen visual cues
+/// (no ballistic `rail_along_arc` oracle!) with 150 ms visual reaction latency + ±60 ms jitter.
+struct NoisyHumanBot {
+    rng: Rng,
+    pending: Option<(f32, Action)>,
+    cooldown: f32,
+}
+
+impl NoisyHumanBot {
+    fn new(seed: u64) -> Self {
         Self {
+            rng: Rng::new(seed ^ 0xA5A5_5A5A),
+            pending: None,
             cooldown: 0.0,
-            margin: 0.75,
-            planned_jump: false,
-            owed: 0,
         }
     }
 
-    fn tap(&mut self, bar: Bar, sim: &SurfSim, ctl: &mut Controller) {
-        ctl.tap(bar, sim);
-        self.cooldown = Self::TAP_GAP;
+    fn reaction_delay(&mut self) -> f32 {
+        (0.15 + self.rng.range_f32(-0.06, 0.06)).max(0.08)
     }
 
-    pub fn drive(&mut self, dt: f32, sim: &SurfSim, ctl: &mut Controller) {
-        self.cooldown -= dt;
-        if sim.phase == Phase::Ready || !sim.running() {
-            self.planned_jump = false;
-            self.owed = 0;
-            return;
+    fn schedule(&mut self, action: Action) {
+        if self.pending.is_none() && self.cooldown <= 0.0 {
+            let delay = self.reaction_delay();
+            self.pending = Some((delay, action));
         }
-        if !sim.in_air {
-            self.planned_jump = false;
-            self.owed = 0;
+    }
+
+    fn decide(&mut self, dt: f32, sim: &SurfSim) -> Option<Action> {
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        if !sim.running() {
+            self.pending = None;
+            return None;
+        }
+        if let Some((mut rem, act)) = self.pending {
+            rem -= dt;
+            if rem <= 0.0 {
+                self.pending = None;
+                self.cooldown = 0.22;
+                return Some(act);
+            } else {
+                self.pending = Some((rem, act));
+                return None;
+            }
         }
         if self.cooldown > 0.0 {
-            return;
+            return None;
         }
-        match ctl.scheme {
-            Scheme::Flick => {
-                if sim.in_air {
-                    self.fly_by_count(sim, ctl, Bar::Back);
-                } else if let Some(target) = ctl.water_target(sim) {
-                    let deep = -sim.pos.y >= sim.carve_depth(1.3) || sim.heading.sin() >= 0.0;
-                    if deep && wrap_pi(1.3 - target) > NUDGE * 0.5 {
-                        self.tap(Bar::Back, sim, ctl);
+
+        match sim.motion {
+            MotionState::Water => None,
+            MotionState::Air => {
+                let want_bank = sim.unbanked_value() >= 14_000 && sim.vel.y < -2.0;
+
+                // Visual cue 1: Star Rail reticle enters near-approach / lock-on sightline (no oracle!).
+                if !want_bank && sim.phase == Phase::Heat && sim.affix_lockout <= 0.0 && !sim.is_mid_flip_blocked() {
+                    let lead_x = (sim.vel.x * 0.16).clamp(3.0, 12.0);
+                    let tol = sim.rail_capture_tol() + 1.8;
+                    let sees_rail = sim.rails.iter().any(|r| {
+                        !r.ridden
+                            && sim.pos.x + lead_x >= r.x0
+                            && sim.pos.x <= r.x1 - 3.5
+                            && (sim.pos.y - r.y_at((sim.pos.x + lead_x).clamp(r.x0, r.x1))).abs()
+                                <= tol
+                    });
+                    if sees_rail {
+                        self.schedule(Action::Affix);
+                        return None;
                     }
                 }
+
+                // Visual cue 2: Water approach ring tightens on descent -> react to Water Skim.
+                if !want_bank
+                    && sim.phase == Phase::Heat
+                    && sim.affix_lockout <= 0.0
+                    && !sim.is_mid_flip_blocked()
+                    && sim.vel.y < -3.0
+                    && sim.arc_apex >= 3.5
+                    && sim.consecutive_skims == 0
+                    && sim.time_left > 12.0
+                {
+                    let tts = sim.time_to_splash();
+                    if tts > 0.14 && tts <= 0.36 {
+                        self.schedule(Action::Affix);
+                        return None;
+                    }
+                }
+
+                // Visual cue 3: Safely throw flips when visibly high above the sea.
+                if !sim.flipping && sim.jump_flips < 3 && sim.pos.y > 4.0 && sim.vel.y > -4.0 {
+                    // Don't start a flip if an un-ridden rail is visibly right in front of us.
+                    let rail_in_front = sim.rails.iter().any(|r| {
+                        !r.ridden
+                            && r.x0 <= sim.pos.x + 28.0
+                            && r.x1 >= sim.pos.x - 1.0
+                            && (r.y_at(sim.pos.x.clamp(r.x0, r.x1)) - sim.pos.y).abs() <= 9.0
+                    });
+                    if !rail_in_front && sim.time_to_splash() > 1.25 {
+                        self.schedule(Action::Trick);
+                    }
+                }
+                None
             }
-            Scheme::OneBar => {
-                if sim.in_air {
-                    self.fly_by_count(sim, ctl, Bar::Back);
+            MotionState::Rail { .. } => {
+                // Visual cue: golden lip beacon approaching/reached.
+                if sim.rail_progress() >= 0.60 {
+                    self.schedule(Action::Affix);
                 }
+                None
             }
-            Scheme::Latch => {
-                let h = wrap_pi(sim.heading);
-                if sim.in_air {
-                    let left = sim.time_to_splash();
-                    if !self.planned_jump {
-                        self.planned_jump = true;
-                        if left > self.margin + FLIP_TIME {
-                            self.tap(Bar::Back, sim, ctl);
-                        }
-                    } else if ctl.latch() != 0 {
-                        // Stop on a whole flip once there is no room for another.
-                        let frac = (sim.spin_accum.abs() / TAU).fract();
-                        let room = left - self.margin;
-                        if room < 0.0 || (room < FLIP_TIME && frac < 0.08) {
-                            self.tap(Bar::Back, sim, ctl);
-                        }
-                    }
-                } else if ctl.latch() == 0 {
-                    let deep = -sim.pos.y >= sim.carve_depth(1.3) || h >= 0.0;
-                    if deep && h < 1.0 && h > -PI * 0.9 {
-                        self.tap(Bar::Back, sim, ctl);
-                    }
-                } else if h >= 1.22 {
-                    self.tap(Bar::Back, sim, ctl);
+            MotionState::Skim => {
+                // Visual cue: skim ring turns gold at SKIM_CREST_START (0.45 s) -> reacts 150 ± 60 ms later.
+                if sim.skim_time >= SKIM_CREST_START {
+                    self.schedule(Action::Affix);
                 }
+                None
             }
         }
     }
+}
 
-    fn fly_by_count(&mut self, sim: &SurfSim, ctl: &mut Controller, bar: Bar) {
-        if !self.planned_jump {
-            self.planned_jump = true;
-            let room = sim.time_to_splash() - self.margin;
-            self.owed = (room / FLIP_TIME).floor().clamp(0.0, MAX_QUEUE) as u32;
+/// Runs a full 120-second heat with the chosen adversarial bot strategy.
+pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
+    const DT: f32 = 1.0 / 120.0;
+    let mut sim = SurfSim::with_seed(seed);
+    sim.start();
+    sim.drain_events();
+
+    let mut demo_bot = DemoBot::new();
+    let mut noisy_human = NoisyHumanBot::new(seed);
+    let mut spam_timer = 0.0_f32;
+    let mut toggle = false;
+    let mut taps = 0_u32;
+
+    for _ in 0..((crate::sim::HEAT_SECONDS + 45.0) / DT) as usize {
+        if sim.phase == Phase::Done {
+            break;
         }
-        if self.owed > 0 {
-            self.owed -= 1;
-            self.tap(bar, sim, ctl);
+        let action: Option<Action> = match kind {
+            BotKind::HandsOff => None,
+            BotKind::LeftSpammer => {
+                spam_timer += DT;
+                if spam_timer >= 0.13 {
+                    spam_timer = 0.0;
+                    Some(Action::Trick)
+                } else {
+                    None
+                }
+            }
+            BotKind::RightSpammer => {
+                spam_timer += DT;
+                if spam_timer >= 0.13 {
+                    spam_timer = 0.0;
+                    Some(Action::Affix)
+                } else {
+                    None
+                }
+            }
+            BotKind::BothSpammer => {
+                spam_timer += DT;
+                if spam_timer >= 0.11 {
+                    spam_timer = 0.0;
+                    toggle = !toggle;
+                    Some(if toggle { Action::Trick } else { Action::Affix })
+                } else {
+                    None
+                }
+            }
+            BotKind::MicroSkimLooper => {
+                spam_timer = (spam_timer - DT).max(0.0);
+                if spam_timer > 0.0 {
+                    None
+                } else if sim.can_snap_skim_now() {
+                    spam_timer = 0.12;
+                    Some(Action::Affix)
+                } else if sim.is_skimming() && sim.skim_time >= 0.20 {
+                    // Always early-pop right after the grace window without hitting Crest or diving.
+                    spam_timer = 0.12;
+                    Some(Action::Affix)
+                } else {
+                    None
+                }
+            }
+            BotKind::CautiousSurfer => {
+                spam_timer = (spam_timer - DT).max(0.0);
+                if spam_timer > 0.0 {
+                    None
+                } else if sim.in_air() && !sim.flipping && sim.time_to_splash() > 1.35 {
+                    // Conservative flips with huge safety margin; dives cleanly every jump, no skims/rails.
+                    spam_timer = 0.18;
+                    Some(Action::Trick)
+                } else {
+                    None
+                }
+            }
+            BotKind::FlipOnlySurfer => {
+                // Aggressive flip-only surfer: uses Breach Flips + chained air flips, zero rails/skims.
+                spam_timer = (spam_timer - DT).max(0.0);
+                if spam_timer > 0.0 {
+                    None
+                } else if sim.in_breach_window() && !sim.breach_flip_queued {
+                    spam_timer = 0.14;
+                    Some(Action::Trick)
+                } else if sim.in_air() {
+                    let splash_t = sim.time_to_splash();
+                    if !sim.flipping && splash_t > FLIP_TIME + 0.30 {
+                        spam_timer = 0.14;
+                        Some(Action::Trick)
+                    } else if sim.flipping && !sim.queued_flip && sim.flip_angle >= TAU * 0.62 {
+                        let rem = (TAU - sim.flip_angle) / AIR_SPIN + FLIP_TIME;
+                        if splash_t > rem + 0.32 {
+                            spam_timer = 0.14;
+                            Some(Action::Trick)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            BotKind::NoisyHuman => noisy_human.decide(DT, &sim),
+            BotKind::SkilledTrickRailSkim => demo_bot.decide(DT, &sim),
+        };
+
+        if let Some(a) = action {
+            sim.tap(a);
+            taps += 1;
         }
+        sim.step(DT);
+    }
+
+    assert_eq!(sim.phase, Phase::Done, "{kind:?} heat never finished");
+
+    let landmarks = sim.landmarks.iter().filter(|&&b| b).count();
+    BotTelemetry {
+        kind,
+        score: sim.score,
+        jumps: sim.jumps,
+        clean: sim.clean_entries,
+        flops: sim.flops,
+        flips: sim.total_flips,
+        rails: sim.total_rails,
+        skims: sim.total_skims,
+        super_lips: sim.super_lips,
+        crest_launches: sim.crest_launches,
+        max_apex: sim.max_apex,
+        top_speed: sim.top_speed,
+        landmarks,
+        taps,
+        taps_per_sec: taps as f32 / crate::sim::HEAT_SECONDS,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Entry, HEAT_SECONDS, LANDMARKS, MEDAL_SCORES, Medal, SurfEvent, medal_for};
+    use crate::sim::{DEFAULT_SEED, HEAT_SECONDS, LANDMARKS, Medal, medal_for};
 
-    const DT: f32 = 1.0 / 120.0;
-
-    fn started(scheme: Scheme) -> (SurfSim, Controller) {
-        let mut sim = SurfSim::new();
-        sim.start();
-        sim.drain_events();
-        (sim, Controller::new(scheme))
-    }
-
-    fn step(sim: &mut SurfSim, ctl: &mut Controller) {
-        let s = ctl.steer(sim);
-        sim.step(DT, s);
-    }
-
-    fn run_until(sim: &mut SurfSim, ctl: &mut Controller, mut done: impl FnMut(&SurfSim) -> bool) {
-        for _ in 0..(60.0 / DT) as usize {
-            if done(sim) {
-                return;
-            }
-            step(sim, ctl);
-        }
-        panic!("condition never met");
-    }
-
-    struct Heat {
-        sim: SurfSim,
-        taps: u32,
-        reports: Vec<crate::sim::JumpReport>,
-    }
-
-    fn bot_heat(scheme: Scheme, margin: f32) -> Heat {
-        let (mut sim, mut ctl) = started(scheme);
-        let mut bot = Bot::new();
-        bot.margin = margin;
-        let mut taps = 0;
-        let mut reports = Vec::new();
-        for _ in 0..((HEAT_SECONDS + 60.0) / DT) as usize {
-            if sim.phase == Phase::Done {
-                break;
-            }
-            let before = bot.cooldown;
-            bot.drive(DT, &sim, &mut ctl);
-            if bot.cooldown > before {
-                taps += 1;
-            }
-            step(&mut sim, &mut ctl);
-            for ev in sim.drain_events() {
-                if let SurfEvent::Splashed(r) = ev {
-                    reports.push(r);
-                }
-            }
-        }
-        assert_eq!(sim.phase, Phase::Done, "{scheme:?} heat never finished");
-        Heat { sim, taps, reports }
+    fn print_telemetry(t: &BotTelemetry) {
+        println!(
+            "{:<22} score={:<7} medal={:<8?} jumps={:<3} clean={:<3} flops={:<3} flips={:<3} rails={:<2} skims={:<2} lips={:<2} crests={:<2} apex={:<5.1} top={:<4.1} lm={}/{} taps={} ({:.2}/s)",
+            format!("{:?}", t.kind),
+            t.score,
+            medal_for(t.score),
+            t.jumps,
+            t.clean,
+            t.flops,
+            t.flips,
+            t.rails,
+            t.skims,
+            t.super_lips,
+            t.crest_launches,
+            t.max_apex,
+            t.top_speed,
+            t.landmarks,
+            LANDMARKS.len(),
+            t.taps,
+            t.taps_per_sec,
+        );
     }
 
     #[test]
-    fn flick_three_taps_carve_a_dive_into_a_breach() {
-        let (mut sim, mut ctl) = started(Scheme::Flick);
-        let dive = sim.heading;
-        for _ in 0..90 {
-            step(&mut sim, &mut ctl);
+    fn seven_bot_adversarial_separation_suite() {
+        let hands_off = run_bot_heat(BotKind::HandsOff, DEFAULT_SEED);
+        let left_spam = run_bot_heat(BotKind::LeftSpammer, DEFAULT_SEED);
+        let right_spam = run_bot_heat(BotKind::RightSpammer, DEFAULT_SEED);
+        let both_spam = run_bot_heat(BotKind::BothSpammer, DEFAULT_SEED);
+        let micro_skim = run_bot_heat(BotKind::MicroSkimLooper, DEFAULT_SEED);
+        let cautious = run_bot_heat(BotKind::CautiousSurfer, DEFAULT_SEED);
+        let skilled = run_bot_heat(BotKind::SkilledTrickRailSkim, DEFAULT_SEED);
+
+        println!("\n=== Yeti Surflympics V2 — 7-Bot Adversarial Suite (120s Heats) ===");
+        for t in [
+            &hands_off,
+            &left_spam,
+            &right_spam,
+            &both_spam,
+            &micro_skim,
+            &cautious,
+            &skilled,
+        ] {
+            print_telemetry(t);
         }
-        assert!((sim.heading - dive).abs() < 1e-4, "holds its line until tapped");
-        for _ in 0..3 {
-            ctl.tap(Bar::Back, &sim);
-        }
-        let want = dive + 3.0 * NUDGE;
-        run_until(&mut sim, &mut ctl, |s| s.in_air);
-        assert!((sim.heading - want).abs() < 0.05, "{} vs {want}", sim.heading);
+
+        // 1. Hands-off and spammers must NOT earn any medal.
+        assert_eq!(medal_for(hands_off.score), Medal::None, "HandsOff medaled: {}", hands_off.score);
+        assert_eq!(medal_for(left_spam.score), Medal::None, "LeftSpammer medaled: {}", left_spam.score);
+        assert_eq!(medal_for(right_spam.score), Medal::None, "RightSpammer medaled: {}", right_spam.score);
+        assert_eq!(medal_for(both_spam.score), Medal::None, "BothSpammer medaled: {}", both_spam.score);
+
+        // 2. Micro-skim looper cannot farm high medals or beat real play.
+        assert_eq!(
+            medal_for(micro_skim.score),
+            Medal::None,
+            "MicroSkimLooper medaled: {}",
+            micro_skim.score
+        );
+        assert!(
+            micro_skim.score < cautious.score,
+            "MicroSkimLooper exploited scoring: {} vs cautious {}",
+            micro_skim.score,
+            cautious.score
+        );
+
+        // 3. Cautious surfer earns Bronze or Silver (strictly below Gold).
+        let cm = medal_for(cautious.score);
+        assert!(
+            cm >= Medal::Bronze && cm < Medal::Gold,
+            "CautiousSurfer expected Bronze/Silver (< Gold), got {cm:?} ({})",
+            cautious.score
+        );
+
+        // 4. Skilled Trick+Rail+Skim surfer achieves Gold/Platinum, hits all 4 landmarks,
+        // banks cleanly >= 4 times, beats Cautious by > 2x, and stays calm (< 1.8 taps/s).
+        let sm = medal_for(skilled.score);
+        assert!(
+            sm >= Medal::Gold,
+            "Skilled expected Gold/Platinum, got {sm:?} ({})",
+            skilled.score
+        );
+        assert_eq!(
+            skilled.landmarks,
+            LANDMARKS.len(),
+            "Skilled only reached {}/{} landmarks (apex {:.1})",
+            skilled.landmarks,
+            LANDMARKS.len(),
+            skilled.max_apex
+        );
+        assert!(
+            skilled.clean >= 4,
+            "Skilled should bank multiple clean dives (>= 4), got {}",
+            skilled.clean
+        );
+        assert!(
+            skilled.score > cautious.score * 2,
+            "Skilled ({}) must beat Cautious ({}) by > 2x",
+            skilled.score,
+            cautious.score
+        );
+        assert!(
+            (skilled.taps as f32) < HEAT_SECONDS * 1.8,
+            "Skilled tapped too fast: {} ({:.2}/s)",
+            skilled.taps,
+            skilled.taps_per_sec
+        );
+        assert!(skilled.rails >= 4, "Skilled should actively ride Star Rails: {}", skilled.rails);
+        assert!(skilled.skims >= 2, "Skilled should actively Water Skim: {}", skilled.skims);
     }
 
     #[test]
-    fn flick_nudges_stop_short_of_vertical_either_way() {
-        let (sim, mut ctl) = started(Scheme::Flick);
-        for _ in 0..40 {
-            ctl.tap(Bar::Front, &sim);
-        }
-        assert!((ctl.water_target(&sim).unwrap() + STEEPEST).abs() < 1e-4);
-        for _ in 0..40 {
-            ctl.tap(Bar::Back, &sim);
-        }
-        assert!((ctl.water_target(&sim).unwrap() - STEEPEST).abs() < 1e-4);
-
-        // Travelling left, the same bars still mean the same rotation and the same limit.
-        let (mut sim, mut ctl) = started(Scheme::Flick);
-        sim.heading = PI + 0.5;
-        for _ in 0..40 {
-            ctl.tap(Bar::Front, &sim);
-        }
-        let t = ctl.water_target(&sim).unwrap();
-        assert!(t < sim.heading && (wrap_pi(PI - t) - STEEPEST).abs() < 1e-3, "{t}");
-    }
-
-    #[test]
-    fn flick_air_taps_are_whole_flips_and_opposite_taps_cancel() {
-        let (mut sim, mut ctl) = started(Scheme::Flick);
-        for _ in 0..3 {
-            ctl.tap(Bar::Back, &sim);
-        }
-        run_until(&mut sim, &mut ctl, |s| s.in_air);
-        ctl.tap(Bar::Back, &sim);
-        ctl.tap(Bar::Back, &sim);
-        assert_eq!(ctl.queued_flips(&sim), 2);
-        ctl.tap(Bar::Front, &sim);
-        assert_eq!(ctl.queued_flips(&sim), 1);
-        run_until(&mut sim, &mut ctl, |s| !s.in_air);
-        let r = sim.last_report.unwrap();
-        assert_eq!(r.flips, 1);
-        assert_eq!(r.entry, Entry::Clean, "err {}", r.err);
-        assert_eq!(ctl.queued_flips(&sim), 0);
-    }
-
-    #[test]
-    fn latch_one_tap_turns_until_tapped_off_and_clears_at_the_surface() {
-        let (mut sim, mut ctl) = started(Scheme::Latch);
-        ctl.tap(Bar::Back, &sim);
-        assert_eq!(ctl.latch(), 1);
-        let h0 = sim.heading;
-        for _ in 0..12 {
-            step(&mut sim, &mut ctl);
-        }
-        assert!(sim.heading > h0 + 0.3);
-        ctl.tap(Bar::Front, &sim);
-        assert_eq!(ctl.latch(), -1, "the other bar reverses in one tap");
-        ctl.tap(Bar::Front, &sim);
-        assert_eq!(ctl.latch(), 0);
-        let h1 = sim.heading;
-        for _ in 0..12 {
-            step(&mut sim, &mut ctl);
-        }
-        assert!((sim.heading - h1).abs() < 1e-4);
-
-        // One tap and no second: the circle comes out as steep as the dive went in.
-        let (mut sim, mut ctl) = started(Scheme::Latch);
-        let dive = sim.heading;
-        ctl.tap(Bar::Back, &sim);
-        run_until(&mut sim, &mut ctl, |s| s.in_air);
-        assert!((sim.heading + dive).abs() < 0.12, "{} vs {}", sim.heading, -dive);
-        step(&mut sim, &mut ctl);
-        assert_eq!(ctl.latch(), 0);
-        assert_eq!(sim.spin_accum, 0.0);
-    }
-
-    #[test]
-    fn one_bar_carves_itself_and_banks_water_taps_for_the_jump() {
-        let (mut sim, mut ctl) = started(Scheme::OneBar);
-        ctl.tap(Bar::Front, &sim);
-        assert_eq!(ctl.queued_flips(&sim), 1);
-        run_until(&mut sim, &mut ctl, |s| s.in_air);
-        assert!((sim.heading - AUTO_EXIT).abs() < 0.12, "{}", sim.heading);
-        step(&mut sim, &mut ctl);
-        assert_eq!(ctl.queued_flips(&sim), 1);
-        run_until(&mut sim, &mut ctl, |s| !s.in_air);
-        let r = sim.last_report.unwrap();
-        assert_eq!((r.flips, r.entry), (1, Entry::Clean));
-        assert!(sim.spin_accum > 0.0, "either bar is a backflip");
-    }
-
-    #[test]
-    fn taps_before_the_heat_do_nothing() {
-        for scheme in Scheme::ALL {
-            let sim = SurfSim::new();
-            let mut ctl = Controller::new(scheme);
-            ctl.tap(Bar::Back, &sim);
-            assert_eq!(ctl.queued_flips(&sim), 0);
-            assert_eq!(ctl.latch(), 0);
-        }
-    }
-
-    #[test]
-    fn switching_scheme_mid_flight_drops_what_was_owed() {
-        let (mut sim, mut ctl) = started(Scheme::OneBar);
-        for _ in 0..5 {
-            ctl.tap(Bar::Back, &sim);
-        }
-        run_until(&mut sim, &mut ctl, |s| s.in_air);
-        step(&mut sim, &mut ctl);
-        ctl.set_scheme(Scheme::Flick, &sim);
-        assert_eq!(ctl.queued_flips(&sim), 0);
-        run_until(&mut sim, &mut ctl, |s| !s.in_air);
-        assert_eq!(sim.last_report.unwrap().entry, Entry::Clean);
-    }
-
-    #[test]
-    fn every_scheme_can_take_gold_and_none_needs_frantic_tapping() {
-        for scheme in Scheme::ALL {
-            let heat = bot_heat(scheme, 0.75);
-            let sim = &heat.sim;
-            let clean = heat.reports.iter().filter(|r| r.entry == Entry::Clean).count();
+    fn skilled_bot_is_consistent_across_multiple_seeds() {
+        for seed in [2026_1225_u64, 42, 999_001, 7_777_777] {
+            let skilled = run_bot_heat(BotKind::SkilledTrickRailSkim, seed);
+            let cautious = run_bot_heat(BotKind::CautiousSurfer, seed);
             println!(
-                "{scheme:?}: score {} jumps {} clean {clean} flips {} apex {:.0} top {:.0} taps {}",
-                sim.score, sim.jumps, sim.total_flips, sim.max_apex, sim.top_speed, heat.taps
+                "seed={seed}: skilled={} ({:?}, clean={}, rails={}, skims={}, lm={}/4, apex={:.0}m, taps={:.2}/s) | cautious={} ({:?})",
+                skilled.score,
+                medal_for(skilled.score),
+                skilled.clean,
+                skilled.rails,
+                skilled.skims,
+                skilled.landmarks,
+                skilled.max_apex,
+                skilled.taps_per_sec,
+                cautious.score,
+                medal_for(cautious.score),
             );
-            assert!(medal_for(sim.score) >= Medal::Platinum, "{scheme:?} scored {}", sim.score);
-            assert!(sim.max_apex > LANDMARKS[3].0, "{scheme:?} apex {}", sim.max_apex);
-            let apexes: Vec<u32> = heat.reports.iter().map(|r| r.apex as u32).collect();
-            println!("  apexes {apexes:?}");
-            assert!(clean * 10 >= heat.reports.len() * 9, "{scheme:?} {clean}/{}", heat.reports.len());
-            // The whole point: well under two taps a second across the heat.
-            assert!((heat.taps as f32) < HEAT_SECONDS * 1.6, "{scheme:?} tapped {} times", heat.taps);
+            assert!(medal_for(skilled.score) >= Medal::Gold, "seed {seed} scored {}", skilled.score);
+            assert!(skilled.clean >= 4, "seed {seed} clean banks {}", skilled.clean);
+            assert!(skilled.score > cautious.score * 2, "seed {seed} separation failed");
+            assert!(skilled.taps_per_sec < 1.8, "seed {seed} taps/s {:.2}", skilled.taps_per_sec);
         }
     }
 
     #[test]
-    fn greed_is_punished() {
-        // Order more flips than the jump has room for and the entry is thrown away.
-        for scheme in [Scheme::Flick, Scheme::OneBar] {
-            let (mut sim, mut ctl) = started(scheme);
-            let mut bot = Bot::new();
-            // Build up to a jump with room for a few flips.
-            for _ in 0..(30.0 / DT) as usize {
-                if sim.in_air && sim.time_to_splash() > 3.0 && sim.air_time < DT * 1.5 {
-                    break;
-                }
-                bot.drive(DT, &sim, &mut ctl);
-                step(&mut sim, &mut ctl);
-            }
-            assert!(sim.in_air && sim.spin_accum == 0.0);
-            let fits = ((sim.time_to_splash() - 0.75) / FLIP_TIME).floor() as u32;
-            let mut outcomes = Vec::new();
-            for extra in [0, 2] {
-                let (mut s, mut c) = (sim.clone(), ctl.clone());
-                for _ in 0..fits + extra {
-                    c.tap(Bar::Back, &s);
-                }
-                run_until(&mut s, &mut c, |q| !q.in_air);
-                outcomes.push(s.last_report.unwrap());
-            }
-            assert_eq!(outcomes[0].entry, Entry::Clean, "{scheme:?}");
-            assert_eq!(outcomes[0].flips, fits);
-            assert_ne!(outcomes[1].entry, Entry::Clean, "{scheme:?} err {}", outcomes[1].err);
-            assert!(outcomes[1].points < outcomes[0].points);
-            assert!(outcomes[1].speed_after < outcomes[0].speed_after);
-        }
+    fn bot_noisy_human_medals() {
+        let human = run_bot_heat(BotKind::NoisyHuman, DEFAULT_SEED);
+        print_telemetry(&human);
+        let hm = medal_for(human.score);
+        assert!(
+            hm >= Medal::Silver,
+            "NoisyHuman (150ms delay ± 60ms jitter, no oracle) expected >= Silver, got {hm:?} ({})",
+            human.score
+        );
+        assert!(
+            human.rails >= 2,
+            "NoisyHuman should genuinely hit Star Rails, got {}",
+            human.rails
+        );
+        assert!(
+            human.taps_per_sec < 1.8,
+            "NoisyHuman tapped too fast: {:.2}/s",
+            human.taps_per_sec
+        );
     }
 
     #[test]
-    fn a_cautious_surfer_still_medals() {
-        let heat = bot_heat(Scheme::OneBar, 2.2);
-        let m = medal_for(heat.sim.score);
-        println!("cautious: {} {:?}", heat.sim.score, m);
-        assert!(m >= Medal::Silver && heat.sim.score < MEDAL_SCORES[3]);
+    fn bot_flip_only_surfer_below_gold() {
+        let flip_only = run_bot_heat(BotKind::FlipOnlySurfer, DEFAULT_SEED);
+        let skilled = run_bot_heat(BotKind::SkilledTrickRailSkim, DEFAULT_SEED);
+        print_telemetry(&flip_only);
+        let fm = medal_for(flip_only.score);
+        assert_eq!(flip_only.rails, 0);
+        assert_eq!(flip_only.skims, 0);
+        assert!(
+            fm >= Medal::Bronze && fm < Medal::Gold,
+            "FlipOnlySurfer expected Bronze/Silver (< Gold), got {fm:?} ({})",
+            flip_only.score
+        );
+        assert!(
+            flip_only.score < skilled.score,
+            "FlipOnlySurfer ({}) must score strictly below Skilled ({})",
+            flip_only.score,
+            skilled.score
+        );
     }
 }
