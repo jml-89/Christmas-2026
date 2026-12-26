@@ -5,7 +5,9 @@
 //! * [`fit_points`] solves, exactly, for the closest camera of a given orientation that keeps a
 //!   set of world points inside the viewport minus HUD margins, on any aspect ratio.
 //! * [`director_pose`] decides which points matter in each phase (aiming: catapult + whole fort +
-//!   the preview arc; flight: the projectiles + the fort; impact: the close-up around the action).
+//!   the preview arc; chase: over the shoulder of the projectile, closing to a strapped-on
+//!   action-cam as it comes down on the fort; flight: the wide view of a miss; impact: the
+//!   close-up around the action).
 //!
 //! The gameplay plane is `z = 0`, x to the right, y up; the camera sits on the `+z` side.
 
@@ -202,7 +204,10 @@ pub enum CameraBeat {
     Intro,
     /// Catapult + whole fort (+ preview arc and the last landing marker).
     Aiming,
-    /// A projectile is in the air and has not touched anything yet.
+    /// A projectile is in the air and has not touched anything yet: ride along with it, over
+    /// its shoulder at first and strapped to it as it comes down on the fort.
+    Chase,
+    /// The wide view of a shot that came down short or long (the ball, where it landed, the fort).
     Flight,
     /// Close-up around the action after first contact, and while the rubble settles.
     Impact,
@@ -298,6 +303,105 @@ pub fn ndc_subrect(vw: f32, vh: f32, x: f32, y: f32, w: f32, h: f32) -> glam::Ma
     glam::Mat4::from_translation(Vec3::new(tx, ty, 0.0)) * glam::Mat4::from_scale(Vec3::new(sx, sy, 1.0))
 }
 
+fn smooth(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far the ride-along camera has moved from the over-the-shoulder shot (0) to the
+/// strapped-on action-cam (1): it closes in as the projectile tips over and nears the fort.
+pub fn chase_closeness(shot: &TrackedShot, fort_min_x: f32, fort_max_x: f32) -> f32 {
+    let falling = smooth(1.5, -5.0, shot.vel.y);
+    let arriving = smooth(11.0, 3.5, fort_min_x - shot.pos.x);
+    // Past the fort there is nothing left to dive at: back out to the shoulder.
+    let overshot = smooth(1.0, 10.0, shot.pos.x - fort_max_x);
+    (falling.max(arriving) * (0.35 + 0.65 * arriving.max(falling * 0.6))).clamp(0.0, 1.0) * (1.0 - overshot)
+}
+
+/// The ride-along camera for projectiles that have not touched anything yet. It sits behind the
+/// shot on the viewer's side of the gameplay plane, looking down the throw at the fort, so the
+/// backdrop stays in frame and the range ahead reads in depth. Framing is relative to the
+/// projectile (never fitted to the fort), which is what gives the shot its speed.
+fn chase_pose(d: &DirectorInput, aspect: f32, tall: f32) -> Option<CameraPose> {
+    let n = d
+        .shots
+        .iter()
+        .filter(|s| s.pos.is_finite() && s.vel.is_finite())
+        .count();
+    if n == 0 {
+        return None;
+    }
+    let live = || d.shots.iter().filter(|s| s.pos.is_finite() && s.vel.is_finite());
+    let inv = 1.0 / n as f32;
+    let centre = live().fold(Vec2::ZERO, |a, s| a + s.pos) * inv;
+    let vel = live().fold(Vec2::ZERO, |a, s| a + s.vel) * inv;
+    // A split fans out: back off enough to keep every piece in the shot.
+    let spread = live().map(|s| s.pos.distance(centre)).fold(0.0_f32, f32::max).min(6.0);
+    let shot = TrackedShot { pos: centre, vel };
+    let close = chase_closeness(&shot, d.fort_min.x, d.fort_max.x);
+
+    // Heading of the camera: the throw, with the climb and dive played down so the horizon
+    // stays roughly level, and never looking back up the range.
+    let heading = |vertical: f32| {
+        let v = Vec2::new(vel.x.max(0.0), vel.y * vertical);
+        let v = if v.length_squared() > 1.0e-4 {
+            v.normalize()
+        } else {
+            Vec2::X
+        };
+        let v = Vec2::new(v.x.max(0.45), v.y).normalize();
+        Vec3::new(v.x, v.y, 0.0)
+    };
+    let c = Vec3::new(centre.x, centre.y, 0.0);
+    // What the shot is flying at: the middle of the fort, or the snow ahead once it is past it.
+    let fort_aim = Vec3::new(
+        (0.5 * (d.fort_min.x + d.fort_max.x)).max(centre.x + 5.0),
+        (0.45 * d.fort_max.y).max(1.5),
+        0.0,
+    );
+    let to_fort = (fort_aim - c).normalize_or(Vec3::X);
+    // The lens sits on the far side of the shot from its target, so the shot is in the
+    // foreground with the fort beyond it. Never staring straight down at the snow.
+    let sight = |dir: Vec3, pull: f32| {
+        let s = dir.lerp(to_fort, pull).normalize_or(dir);
+        Vec3::new(s.x, s.y.clamp(-0.7, 0.45), 0.0).normalize_or(Vec3::X)
+    };
+    // Narrow screens see a thin slice: keep the camera nearly in line with the shot there.
+    let narrow = ((1.25 - aspect) / 0.7).clamp(0.0, 1.0);
+
+    // Over the shoulder: behind, above and to the side, the fort ahead across the frame.
+    let look = sight(heading(0.45), 0.85);
+    let back = 6.4 + 1.7 * spread;
+    let side = (3.4 - 2.2 * narrow) + 0.6 * spread;
+    let shoulder = CameraPose {
+        pos: c - look * back + Vec3::new(0.0, 1.5 + 0.3 * spread, side),
+        target: c + look * (7.0 - 3.0 * narrow) - Vec3::new(0.0, 0.5, 0.0),
+        fov_y_deg: 50.0 + 12.0 * tall,
+    };
+
+    // Action-cam: strapped just behind the shot with a wide lens, the fort rushing up.
+    let look = sight(heading(0.8), 0.7);
+    let back = 2.2 + 1.5 * narrow + 1.8 * spread;
+    let side = (0.95 - 0.7 * narrow) + 0.5 * spread;
+    let strapped = CameraPose {
+        pos: c - look * back + Vec3::new(0.0, 0.7 + 0.6 * narrow + 0.3 * spread, side),
+        target: c + look * 7.0 - Vec3::new(0.0, 0.3, 0.0),
+        fov_y_deg: 70.0 + 8.0 * tall,
+    };
+
+    let mut pose = shoulder.lerp(&strapped, close);
+    // Tilt so the action sits in the part of the screen the HUD, hint card and dock leave free
+    // (a low, busy bottom edge pushes everything up), plus a touch more to favour the fort.
+    let m = d.margins.sanitized();
+    let shift = 0.5 * (m.bottom - m.top) + 0.08;
+    let tilt = (2.0 * shift * (pose.fov_y_deg.to_radians() * 0.5).tan()).atan();
+    let (r, _, _) = pose.basis();
+    pose.target = pose.pos + glam::Quat::from_axis_angle(r, -tilt) * (pose.target - pose.pos);
+    // Never under the snow, however low the shot skims.
+    pose.pos.y = pose.pos.y.max(0.7);
+    Some(pose)
+}
+
 /// The desired camera for the current beat. The caller eases towards it.
 pub fn director_pose(d: &DirectorInput) -> CameraPose {
     let aspect = if d.aspect.is_finite() && d.aspect > 0.0 {
@@ -350,7 +454,12 @@ pub fn director_pose(d: &DirectorInput) -> CameraPose {
             // The caller's margins already leave room for the briefing card.
             fit_points(&pts, &spec)
         }
-        CameraBeat::Flight => {
+        CameraBeat::Chase | CameraBeat::Flight => {
+            if d.beat == CameraBeat::Chase
+                && let Some(pose) = chase_pose(d, aspect, tall)
+            {
+                return pose;
+            }
             box_points(fort_lo, fort_hi, &mut pts);
             for s in d.shots {
                 let here = clamp_track(s.pos, d);
@@ -600,6 +709,165 @@ mod tests {
                 assert_inside(&pose, aspect, m, Vec3::new(21.0, 10.5, 0.0), "flight fort crown");
             }
         }
+    }
+
+    /// Shots along a lob towards the sample fort (x 8..21): off the arm, at the apex, coming
+    /// down on the fort, and a flat fastball.
+    fn chase_cases() -> [TrackedShot; 5] {
+        let shot = |px: f32, py: f32, vx: f32, vy: f32| TrackedShot {
+            pos: Vec2::new(px, py),
+            vel: Vec2::new(vx, vy),
+        };
+        [
+            shot(-9.0, 3.5, 14.0, 14.0),
+            shot(1.0, 12.5, 13.0, 0.5),
+            shot(6.0, 9.0, 12.0, -9.0),
+            shot(9.5, 5.0, 11.0, -13.0),
+            shot(2.0, 2.4, 24.0, 0.5),
+        ]
+    }
+
+    #[test]
+    fn chase_rides_behind_the_shot_with_the_shot_and_the_fort_ahead_in_frame() {
+        for &aspect in &ASPECTS {
+            for s in chase_cases() {
+                let shots = [s];
+                let pose = director_pose(&director(CameraBeat::Chase, aspect, &[], &shots));
+                assert!(pose.pos.is_finite() && pose.target.is_finite());
+                let ball = Vec3::new(s.pos.x, s.pos.y, 0.0);
+                // Behind the shot, on the viewer's side of the plane, above the snow, and close:
+                // this is a ride-along, not the wide fit.
+                assert!(pose.pos.x < s.pos.x - 1.0, "{s:?}: camera at {:?}", pose.pos);
+                assert!(pose.pos.z > 0.2 && pose.pos.y >= 0.7, "{s:?}: camera at {:?}", pose.pos);
+                assert!(
+                    pose.pos.distance(ball) < 9.0,
+                    "{s:?}: {} m away",
+                    pose.pos.distance(ball)
+                );
+                // The shot is on screen, clear of the HUD, and the camera looks down the range.
+                let m = ViewMargins {
+                    left: 0.04,
+                    right: 0.04,
+                    top: margins().top,
+                    bottom: 0.04,
+                };
+                assert_inside(&pose, aspect, m, ball, "chased shot");
+                let (_, _, f) = pose.basis();
+                assert!(f.x > 0.6, "{s:?}: looking along {f:?}");
+                // The fort it is flying at is in front of the lens, not off to one side.
+                let fort = pose.project(aspect, Vec3::new(14.5, 4.0, 0.0)).expect("fort ahead");
+                assert!(
+                    fort.x.abs() < 1.0 && fort.y.abs() < 1.0,
+                    "{s:?} at {aspect}: fort at {fort:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chase_tilts_the_action_clear_of_a_tall_dock_without_losing_the_shot() {
+        // A phone held upright with a hint card above the dock: nearly half the screen is taken.
+        let aspect = 390.0 / 844.0;
+        let busy = ViewMargins {
+            left: 0.035,
+            right: 0.045,
+            top: 0.11,
+            bottom: 0.4,
+        };
+        for s in chase_cases() {
+            let shots = [s];
+            let plain = director(CameraBeat::Chase, aspect, &[], &shots);
+            let mut tilted = plain.clone();
+            tilted.margins = busy;
+            let (plain, tilted) = (director_pose(&plain), director_pose(&tilted));
+            let ball = Vec3::new(s.pos.x, s.pos.y, 0.0);
+            let (a, b) = (
+                plain.project(aspect, ball).unwrap(),
+                tilted.project(aspect, ball).unwrap(),
+            );
+            assert!(
+                b.y > a.y + 0.1,
+                "{s:?}: the shot moves up the screen ({} -> {})",
+                a.y,
+                b.y
+            );
+            let m = ViewMargins {
+                left: 0.02,
+                right: 0.02,
+                top: busy.top,
+                bottom: 0.1,
+            };
+            assert_inside(&tilted, aspect, m, ball, "chased shot on a phone");
+        }
+    }
+
+    #[test]
+    fn chase_closes_from_the_shoulder_to_a_strapped_on_view_as_the_shot_comes_down() {
+        let aspect = 16.0 / 9.0;
+        let [launch, apex, falling, arriving, _] = chase_cases();
+        let dist = |s: TrackedShot| {
+            let shots = [s];
+            let pose = director_pose(&director(CameraBeat::Chase, aspect, &[], &shots));
+            (pose.pos.distance(Vec3::new(s.pos.x, s.pos.y, 0.0)), pose.fov_y_deg)
+        };
+        assert!(chase_closeness(&launch, 8.0, 21.0) < 0.05 && chase_closeness(&apex, 8.0, 21.0) < 0.5);
+        assert!(chase_closeness(&arriving, 8.0, 21.0) > 0.95);
+        let (d0, f0) = dist(launch);
+        let (d1, _) = dist(falling);
+        let (d2, f2) = dist(arriving);
+        assert!(d0 > 6.5 && d1 < d0 && d2 < 3.0, "{d0} {d1} {d2}");
+        assert!(f2 > f0 + 12.0, "the action-cam is a wide lens: {f0} -> {f2}");
+        // A shot sailing past the fort backs out again rather than staring at empty snow.
+        let over = TrackedShot {
+            pos: Vec2::new(32.0, 6.0),
+            vel: Vec2::new(14.0, -6.0),
+        };
+        assert!(chase_closeness(&over, 8.0, 21.0) < 0.05);
+    }
+
+    #[test]
+    fn chase_is_continuous_along_the_arc_and_keeps_a_split_together() {
+        for &aspect in &ASPECTS {
+            // Fly a lob in small steps: the framing never jumps relative to the shot.
+            let (mut pos, mut vel) = (Vec2::new(-9.0, 3.5), Vec2::new(14.0, 14.0));
+            let mut last: Option<(Vec3, Vec3)> = None;
+            while pos.y > 0.5 {
+                let shots = [TrackedShot { pos, vel }];
+                let pose = director_pose(&director(CameraBeat::Chase, aspect, &[], &shots));
+                let c = Vec3::new(pos.x, pos.y, 0.0);
+                let rel = (pose.pos - c, pose.target - c);
+                if let Some((p, t)) = last {
+                    assert!(rel.0.distance(p) < 0.3 && rel.1.distance(t) < 0.3, "jump at {pos:?}");
+                }
+                last = Some(rel);
+                let dt = 1.0 / 60.0;
+                vel.y -= 9.81 * dt;
+                pos += vel * dt;
+            }
+            // Three fragments fanning out all stay in shot.
+            let shots = [
+                TrackedShot {
+                    pos: Vec2::new(5.0, 9.6),
+                    vel: Vec2::new(12.0, 3.0),
+                },
+                TrackedShot {
+                    pos: Vec2::new(5.4, 8.6),
+                    vel: Vec2::new(12.5, 0.4),
+                },
+                TrackedShot {
+                    pos: Vec2::new(5.0, 7.4),
+                    vel: Vec2::new(12.0, -2.2),
+                },
+            ];
+            let pose = director_pose(&director(CameraBeat::Chase, aspect, &[], &shots));
+            for s in shots {
+                let m = ViewMargins::uniform(0.02);
+                assert_inside(&pose, aspect, m, Vec3::new(s.pos.x, s.pos.y, 0.0), "fragment");
+            }
+        }
+        // With nothing left to chase it falls back to the wide flight view.
+        let wide = director_pose(&director(CameraBeat::Chase, 1.6, &[], &[]));
+        assert_eq!(wide, director_pose(&director(CameraBeat::Flight, 1.6, &[], &[])));
     }
 
     #[test]

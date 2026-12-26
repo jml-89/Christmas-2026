@@ -103,6 +103,37 @@ pub fn build_siege_world() -> MeshData {
         );
     }
 
+    // The far end of the valley, seen down-range when the camera rides along with a shot: more
+    // peaks closing it off, well beyond the longest fort and clear of every side-on camera.
+    for &(x, z, rad, height) in &[
+        (58.0_f32, -19.0_f32, 8.6_f32, 13.2_f32),
+        (66.0, -8.0, 9.4, 16.4),
+        (70.0, 6.0, 9.0, 14.2),
+        (64.0, 19.0, 8.4, 12.0),
+        (52.0, 30.0, 8.0, 10.6),
+    ] {
+        let lower_h = height * 0.62;
+        let mid_r = rad * 0.36;
+        mb.add_cylinder(Vec3::new(x, -0.2, z), rad, mid_r, lower_h, 5, [0.16, 0.24, 0.44]);
+        mb.add_cylinder(
+            Vec3::new(x, lower_h - 0.26, z),
+            mid_r * 1.05,
+            0.0,
+            height - lower_h + 0.06,
+            5,
+            SNOW_BLUE,
+        );
+    }
+    for &(x, z, scale) in &[
+        (46.0_f32, -4.5_f32, 1.7_f32),
+        (50.5, 2.5, 1.9),
+        (48.0, 9.0, 1.6),
+        (54.0, -9.0, 2.0),
+        (55.5, 12.0, 1.8),
+    ] {
+        add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), scale);
+    }
+
     // Snow-dusted pine forest framing the meadow behind the action
     for &(x, z, scale) in &[
         (-16.0_f32, -3.8_f32, 1.35_f32),

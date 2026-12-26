@@ -383,6 +383,49 @@ impl Renderer {
         }
     }
 
+    /// Draw only a mesh's back faces, unlit. An enlarged copy drawn this way before the mesh
+    /// itself shows as a silhouette outline around it (the "inverted hull" trick).
+    pub fn draw_outline(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3]) {
+        unsafe {
+            self.gl.cull_face(glow::FRONT);
+        }
+        self.draw_mesh(mesh, model, tint, 0.0, 1.0);
+        unsafe {
+            self.gl.cull_face(glow::BACK);
+        }
+    }
+
+    /// Draw a faint emissive ghost of a mesh that ignores scene depth, so whatever stands in
+    /// front of it is tinted with its shape (a see-through marker for things that must not be
+    /// lost behind scenery). Draws nothing into the depth buffer.
+    pub fn draw_xray(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3], alpha: f32) {
+        if mesh.vertex_count == 0 || alpha <= 0.001 {
+            return;
+        }
+        unsafe {
+            self.gl.disable(glow::DEPTH_TEST);
+            self.gl.enable(glow::BLEND);
+            self.gl.depth_mask(false);
+            self.gl.enable(glow::CULL_FACE);
+
+            self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
+            self.gl
+                .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, model.as_ref());
+            self.gl.uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
+            self.gl.uniform_1_f32(self.u_specular.as_ref(), 0.0);
+            self.gl.uniform_1_f32(self.u_emissive.as_ref(), 1.0);
+
+            self.gl.bind_vertex_array(Some(mesh.vao));
+            self.gl.draw_arrays(glow::TRIANGLES, 0, mesh.vertex_count);
+            self.gl.bind_vertex_array(None);
+
+            self.gl.depth_mask(true);
+            self.gl.disable(glow::BLEND);
+            self.gl.enable(glow::DEPTH_TEST);
+        }
+    }
+
     /// Draw a translucent double-sided emissive mesh (ideal for aurora ribbons & glowing frost trails).
     pub fn draw_translucent(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3], emissive: f32, alpha: f32) {
         if mesh.vertex_count == 0 || alpha <= 0.001 {

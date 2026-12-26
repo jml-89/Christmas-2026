@@ -41,6 +41,10 @@ const QUIET_FAST_FORWARD: u32 = 5;
 const IDLE_FAST_FORWARD_AFTER: f32 = 0.6;
 /// How long an elf flashes after taking a hit.
 const ELF_FLASH_TIME: f32 = 0.45;
+/// Tint of the rim and see-through ghost drawn around elves that are still standing: strong
+/// enough to push every colour of the elf mesh to the same bright yellow, which nothing a fort
+/// is built from shares.
+const ELF_RIM_TINT: [f32; 3] = [8.0, 5.0, 0.22];
 /// Screens at least this much taller than wide get the fort "scout" inset while aiming.
 const TALL_RATIO: f32 = 1.25;
 /// The aim arc is always drawn at least this far along the predicted flight (well past the apex).
@@ -481,6 +485,8 @@ struct AppState {
     saw_first_impact: bool,
     /// Points the camera must keep on screen for the rest of this shot.
     keep_points: Vec<Vec2>,
+    /// Where the ride-along camera's subject was last frame (see `chase_anchor`).
+    chase_anchor_prev: Option<Vec2>,
     shot_hit_fort: bool,
     post_shot_hold: f32,
     settling_for: f32,
@@ -814,6 +820,7 @@ impl AppState {
             landing: None,
             saw_first_impact: false,
             keep_points: Vec::new(),
+            chase_anchor_prev: None,
             shot_hit_fort: false,
             post_shot_hold: 0.0,
             settling_for: 0.0,
@@ -1785,11 +1792,15 @@ impl AppState {
                     CameraBeat::Aiming
                 }
             }
-            // A shot that reached the fort gets the close-up; a miss keeps the wide flight view so
-            // the ball and where it came down stay on screen.
+            // In the air the camera rides with the shot. One that reaches the fort gets the
+            // close-up; a miss gets the wide flight view so the ball and where it came down stay
+            // on screen.
             SiegePhase::InFlight | SiegePhase::Settling => {
                 if self.shot_hit_fort {
                     CameraBeat::Impact
+                } else if self.sim.projectiles.iter().any(|p| p.active && !p.impacted) {
+                    // Still in the air and untouched: ride along with it.
+                    CameraBeat::Chase
                 } else {
                     CameraBeat::Flight
                 }
@@ -1822,7 +1833,7 @@ impl AppState {
                     bottom_px = bottom_px.max(vh - h.y + 6.0);
                 }
             }
-            CameraBeat::Impact | CameraBeat::Flight => {
+            CameraBeat::Impact | CameraBeat::Flight | CameraBeat::Chase => {
                 match self.hint_slot() {
                     // Tall screens show hints above the dock, wide ones under the HUD.
                     Some(h) if tall => bottom_px = bottom_px.max(vh - h.y + 6.0),
@@ -1852,6 +1863,16 @@ impl AppState {
         m
     }
 
+    /// Centre of the projectiles the ride-along camera is following.
+    fn chase_anchor(&self) -> Option<Vec2> {
+        let (mut sum, mut n) = (Vec2::ZERO, 0.0_f32);
+        for p in self.sim.projectiles.iter().filter(|p| p.active && !p.impacted) {
+            sum += p.pos;
+            n += 1.0;
+        }
+        (n > 0.0).then(|| sum / n)
+    }
+
     fn desired_camera(&self, time: f32) -> CameraPose {
         let beat = self.camera_beat();
         let (vw, vh) = self.viewport();
@@ -1860,7 +1881,8 @@ impl AppState {
             .sim
             .projectiles
             .iter()
-            .filter(|p| p.active && !p.resting)
+            // The ride-along follows only what is still flying untouched.
+            .filter(|p| p.active && !p.resting && (beat != CameraBeat::Chase || !p.impacted))
             .map(|p| TrackedShot { pos: p.pos, vel: p.vel })
             .collect();
         // While aiming keep the preview arc and the last landing marker in view.
@@ -1984,7 +2006,23 @@ impl AppState {
 
         // Camera: ease towards the director's framing for this beat.
         let desired = self.desired_camera(self.sim.elapsed);
-        let cam_speed = match self.camera_beat() {
+        let beat = self.camera_beat();
+        // The ride-along camera is carried with the shot (so it never trails behind a fast
+        // ball); the easing below then only has to settle the framing around it.
+        let anchor = (beat == CameraBeat::Chase).then(|| self.chase_anchor()).flatten();
+        if let (Some(now), Some(prev)) = (anchor, self.chase_anchor_prev) {
+            let step = now - prev;
+            // A fragment landing shifts the centre of what is left: let the easing absorb that.
+            if step.length() < 1.6 {
+                let step = Vec3::new(step.x, step.y, 0.0);
+                self.cam.pos += step;
+                self.cam.target += step;
+            }
+        }
+        self.chase_anchor_prev = anchor;
+        let cam_speed = match beat {
+            // The whip from the wide aiming view round to the shot's shoulder.
+            CameraBeat::Chase => 5.5,
             CameraBeat::Flight => 5.2,
             CameraBeat::Impact => 4.0,
             CameraBeat::Aiming => 3.4,
@@ -2057,12 +2095,18 @@ impl AppState {
         }
     }
 
+    /// From launch until the shot resolves (and while a won fort is still coming down) the elves
+    /// are heard but show no speech bubbles: those sat on top of the action.
+    fn chatter_action(&self) -> bool {
+        matches!(
+            self.sim.phase,
+            SiegePhase::InFlight | SiegePhase::Settling | SiegePhase::Victory
+        )
+    }
+
     fn tick_chatter(&mut self, raw_dt: f32) {
         self.chatter.tick(raw_dt);
-        let impacted = self.sim.first_impact_pos.is_some();
-        self.chatter.set_action_mode(
-            self.sim.phase == SiegePhase::Settling || (self.sim.phase == SiegePhase::InFlight && impacted),
-        );
+        self.chatter.set_action_mode(self.chatter_action());
         if self.card != Card::None {
             return;
         }
@@ -2122,6 +2166,8 @@ impl AppState {
 
     fn process_events(&mut self) {
         let events = self.sim.drain_events();
+        // A shot that has just resolved may be heckled: the taunt below is not "during the action".
+        self.chatter.set_action_mode(self.chatter_action());
         for ev in events {
             if matches!(
                 ev,
@@ -3597,6 +3643,20 @@ impl AppState {
             } else {
                 0.0
             };
+            // Elves still standing are the targets: a warm rim keeps them from melting into the
+            // fort, and a faint ghost shows through anything piled in front of them. Both are
+            // sized by camera distance so they read from the wide views too.
+            if !elf.knocked {
+                let grow = (0.008 * dist).clamp(0.04, 0.12);
+                let beat = 0.5 + 0.5 * (t * 3.2 + elf.idle_phase).sin();
+                let hull = m
+                    * Mat4::from_translation(Vec3::new(0.0, ELF_COM_Y, 0.0))
+                    * Mat4::from_scale(Vec3::new(1.0 + grow / 0.2, 1.0 + grow / 0.4, 1.0 + grow / 0.2))
+                    * Mat4::from_translation(Vec3::new(0.0, -ELF_COM_Y, 0.0));
+                self.renderer.draw_xray(mesh, hull, ELF_RIM_TINT, 0.16 + 0.06 * beat);
+                let glow = 0.82 + 0.18 * beat;
+                self.renderer.draw_outline(mesh, hull, ELF_RIM_TINT.map(|c| c * glow));
+            }
             self.renderer.draw_mesh(
                 mesh,
                 m,
