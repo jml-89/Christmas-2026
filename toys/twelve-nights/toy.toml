@@ -1,0 +1,8 @@
+slug = "twelve-nights"
+crate = "twelve-nights"
+title = "Twelve Nights: Sleigh Down"
+tagline = "The sleigh has crashed in a snowbound valley and dawn is coming. Roam the dark for pines and fallen-star ore, keep the fires fed, and build a little factory of woodcutters, belts and benches to forge new runners — because heat is life, heat is power, and you cannot carry it all yourself."
+badge = "WebGL2 • Survival Factory • Procedural Valleys"
+accent = "#ffb347"
+controls_hint = "Click to walk & use (or WASD + Space) • 1-5 Build • R Turn • X Pack up • Q Cancel • Wheel Zoom"
+order = 13

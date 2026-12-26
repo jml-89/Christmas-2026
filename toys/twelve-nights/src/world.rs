@@ -18,7 +18,7 @@ pub const PINE_REGROW_SECS: f32 = 70.0;
 pub const NEAR_ORE: u8 = 12;
 pub const FAR_ORE: u8 = 18;
 /// Fallen-star ore glows warm for as long as there is any left in the boulder.
-pub const ORE_HEAT_RADIUS: f32 = 2.7;
+pub const ORE_HEAT_RADIUS: f32 = 3.0;
 
 const LAKE_LEVEL: f32 = -1.15;
 const BASE_Y: f32 = 2.0;

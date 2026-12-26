@@ -182,7 +182,7 @@ fn campfire_burns_down_to_embers_and_can_be_fed() {
     let mut sim = Sim::new(5);
     let fire = sim.campfire_tile;
     assert_eq!(sim.campfire().heat_radius(), CAMPFIRE_RADIUS);
-    run(&mut sim, 7.0 * BURN_SECS + 1.0);
+    run(&mut sim, 9.0 * BURN_SECS + 1.0);
     assert!(!sim.campfire().lit());
     assert_eq!(sim.campfire().heat_radius(), EMBER_RADIUS);
     assert!(sim.events.contains(&Event::FireLow { tile: fire }));
@@ -528,5 +528,22 @@ fn lab() {
             );
         }
         println!("{strategy:?}: {wins}/{n}");
+    }
+}
+
+#[test]
+fn a_walk_to_somewhere_unreachable_gives_up() {
+    // Inside the sleigh, and far beyond the rim: the elf should stop trying, not jitter forever.
+    for seed in [3u64, 14, 77] {
+        let mut sim = Sim::new(seed);
+        let sleigh = sim.structures().find(|s| s.kind == Kind::Sleigh).unwrap().tile;
+        sim.set_goal(Goal::Walk(sleigh.offset(1, 0).center()));
+        run(&mut sim, 20.0);
+        assert_eq!(sim.goal, Goal::None, "seed {seed}: still walking into the sleigh");
+
+        let far = sim.player.pos + Vec2::new(500.0, 0.0);
+        sim.set_goal(Goal::Walk(far));
+        run(&mut sim, 60.0);
+        assert_eq!(sim.goal, Goal::None, "seed {seed}: still walking at the mountains");
     }
 }

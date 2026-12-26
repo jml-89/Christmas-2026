@@ -354,6 +354,10 @@ pub struct Sim {
     path: Vec<Vec2>,
     path_valid: bool,
     stuck_timer: f32,
+    /// How many times in a row the elf has been wedged on the way to the current goal.
+    stuck_count: u8,
+    /// The closest the elf was to its goal the last time it got wedged.
+    stuck_best: f32,
     stuck_anchor: Vec2,
     sidestep: f32,
     side_sign: f32,
@@ -400,6 +404,8 @@ impl Sim {
             path: Vec::new(),
             path_valid: false,
             stuck_timer: 0.0,
+            stuck_count: 0,
+            stuck_best: f32::MAX,
             stuck_anchor: Vec2::ZERO,
             sidestep: 0.0,
             side_sign: 1.0,
@@ -407,7 +413,7 @@ impl Sim {
         };
         sim.place(Structure::new(Kind::Sleigh, sleigh_tile, Dir::S));
         let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S);
-        fire.fuel = 7.0;
+        fire.fuel = 9.0;
         sim.place(fire);
         sim.rebuild_heat();
         sim
@@ -575,10 +581,16 @@ impl Sim {
                 return;
             }
         }
+        let goal = match goal {
+            Goal::Walk(p) => Goal::Walk(self.world.clamp_walk(p)),
+            other => other,
+        };
         if self.goal != goal {
             self.goal = goal;
             self.path_valid = false;
             self.stuck_timer = 0.0;
+            self.stuck_count = 0;
+            self.stuck_best = f32::MAX;
             self.stuck_anchor = self.player.pos;
             self.sidestep = 0.0;
         }
@@ -603,7 +615,7 @@ impl Sim {
         Ok(())
     }
 
-    /// Pack a machine back up: full refund, and anything inside goes into your pockets.
+    /// Pack a machine back up: full refund, and anything inside it goes into your pockets.
     pub fn remove(&mut self, tile: Tile) -> bool {
         let Some(id) = self.structure_id_at(tile) else {
             return false;
@@ -632,9 +644,10 @@ impl Sim {
                 Item::Part => parts += 1,
             }
         }
-        self.player.wood = (self.player.wood + wood).min(WOOD_CAP.max(self.player.wood));
-        self.player.ore = (self.player.ore + ore).min(ORE_CAP.max(self.player.ore));
-        self.player.parts = (self.player.parts + parts).min(PART_CAP.max(self.player.parts));
+        // A refund may overfill your pockets; you just cannot pick up more until they empty.
+        self.player.wood += wood;
+        self.player.ore += ore;
+        self.player.parts += parts;
         self.structures[id as usize] = None;
         self.grid[tile.idx()] = NO_ID;
         self.free_ids.push(id);
@@ -911,6 +924,11 @@ impl Sim {
             use_tile = self.focus();
         }
         if !manual && !self.use_held {
+            // Somewhere that cannot be reached (inside a boulder, past the rim): stop trying.
+            if self.stuck_count >= 3 {
+                self.goal = Goal::None;
+                self.stuck_count = 0;
+            }
             match self.goal {
                 Goal::None => {}
                 Goal::Walk(target) => {
@@ -1124,7 +1142,11 @@ impl Sim {
         while self.path.len() >= 2 && self.clear_line(pos, self.path[self.path.len() - 2]) {
             self.path.pop();
         }
-        if self.path.last().is_some_and(|wp| wp.distance(pos) < 0.22) {
+        // A waypoint under a pine cannot be stood on (the trunk is in the way): near is enough.
+        if self.path.last().is_some_and(|wp| {
+            let near = if self.nav_slow(Tile::of(*wp)) { 0.6 } else { 0.22 };
+            wp.distance(pos) < near
+        }) {
             self.path.pop();
         }
         let aim = self.path.last().copied().unwrap_or(target);
@@ -1137,6 +1159,14 @@ impl Sim {
                 self.sidestep = 0.45;
                 self.side_sign = -self.side_sign;
                 self.path_valid = false;
+                // Only count it against the goal if we are no nearer than we have ever been.
+                let left = pos.distance(target);
+                if left < self.stuck_best - 0.5 {
+                    self.stuck_best = left;
+                    self.stuck_count = 0;
+                } else {
+                    self.stuck_count = self.stuck_count.saturating_add(1);
+                }
             }
             self.stuck_anchor = pos;
             self.stuck_timer = 0.0;
