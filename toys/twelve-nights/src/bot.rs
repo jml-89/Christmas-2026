@@ -7,8 +7,7 @@
 use glam::Vec2;
 
 use crate::sim::{
-    BENCH_ORE_CAP, BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Kind, Phase, Sim, WALK_SPEED,
-    WOOD_CAP,
+    BENCH_ORE_CAP, BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Kind, Phase, Sim, WALK_SPEED, WOOD_CAP,
 };
 use crate::world::{Dir, HARVEST_REACH, MAP, NodeKind, Tile};
 
@@ -108,17 +107,20 @@ impl Bot {
             sim.set_goal(Goal::Use(sim.sleigh_tile));
             return;
         }
-        let bench = self.bench.and_then(|t| sim.structure_at(t).map(|s| (t, s.ore, s.wood, s.out)));
+        let bench = self
+            .bench
+            .and_then(|t| sim.structure_at(t).map(|s| (t, s.ore, s.wood, s.out)));
         let next_ore_cost = self
             .plan
             .as_ref()
             .and_then(|p| p.get(self.step))
             .map_or(0, |s| s.kind.cost().1);
-        if let Some((tile, ore, _, _)) = bench {
-            if sim.player.ore > next_ore_cost && ore < BENCH_ORE_CAP {
-                sim.set_goal(Goal::Use(tile));
-                return;
-            }
+        if let Some((tile, ore, _, _)) = bench
+            && sim.player.ore > next_ore_cost
+            && ore < BENCH_ORE_CAP
+        {
+            sim.set_goal(Goal::Use(tile));
+            return;
         }
 
         // 4. Build the next thing.
@@ -169,10 +171,7 @@ impl Bot {
             }
             let (wood, ore) = step.kind.cost();
             // Buy belts in bulk: one trip to the trees per pocketful.
-            let run = plan[self.step..]
-                .iter()
-                .take_while(|s| s.kind == Kind::Belt)
-                .count() as u32;
+            let run = plan[self.step..].iter().take_while(|s| s.kind == Kind::Belt).count() as u32;
             let want_wood = if step.kind == Kind::Belt {
                 run.min(WOOD_CAP)
             } else {
@@ -257,10 +256,7 @@ impl Bot {
 
         // The bench sits against the sleigh and drops runners straight into it.
         let sleigh = sim.sleigh_tile;
-        let bench_tile = (0..3)
-            .rev()
-            .map(|dx| sleigh.offset(dx, 2))
-            .find(|t| sim.site_free(*t));
+        let bench_tile = (0..3).rev().map(|dx| sleigh.offset(dx, 2)).find(|t| sim.site_free(*t));
         self.bench = bench_tile;
         if let Some(t) = bench_tile {
             taken.push(t);
@@ -321,10 +317,7 @@ impl Bot {
         for dz in -r..=r {
             for dx in -r..=r {
                 let t = sim.campfire_tile.offset(dx, dz);
-                if !sim.site_free(t)
-                    || taken.contains(&t)
-                    || t.center().distance(fire) > CAMPFIRE_RADIUS - 0.4
-                {
+                if !sim.site_free(t) || taken.contains(&t) || t.center().distance(fire) > CAMPFIRE_RADIUS - 0.4 {
                     continue;
                 }
                 let pines = self.fresh_pines(sim, t);

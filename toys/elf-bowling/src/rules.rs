@@ -84,11 +84,7 @@ impl Scoreboard {
                 }
                 2 => {
                     if f10[0] == 10 {
-                        if f10[1] == 10 {
-                            10
-                        } else {
-                            10 - f10[1]
-                        }
+                        if f10[1] == 10 { 10 } else { 10 - f10[1] }
                     } else {
                         // Must be a spare to get a 3rd roll
                         10
@@ -182,8 +178,7 @@ impl Scoreboard {
                     if r1 == 10 {
                         slots[1] = "X".to_string();
                         if idx + 2 < self.rolls.len() {
-                            running_total +=
-                                10 + (self.rolls[idx + 1] as u16) + (self.rolls[idx + 2] as u16);
+                            running_total += 10 + (self.rolls[idx + 1] as u16) + (self.rolls[idx + 2] as u16);
                             cumulative = Some(running_total);
                         }
                         idx += 1;
@@ -271,7 +266,7 @@ impl Scoreboard {
         self.frames()
             .into_iter()
             .filter_map(|f| f.cumulative)
-            .last()
+            .next_back()
             .unwrap_or(0)
     }
 
@@ -325,11 +320,7 @@ impl Scoreboard {
 }
 
 fn fmt_roll(pins: u8) -> String {
-    if pins == 0 {
-        "-".to_string()
-    } else {
-        pins.to_string()
-    }
+    if pins == 0 { "-".to_string() } else { pins.to_string() }
 }
 
 #[cfg(test)]

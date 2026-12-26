@@ -28,12 +28,54 @@ pub struct Plan {
     pub anchor_w: f32,
 }
 
-pub const TOWER: Plan = Plan { name: "tower", perfect: 3.0, height: 0.4, moment: 0.02, anchor: Anchor::At(0.0), anchor_w: 2.0 };
-pub const FLAT: Plan = Plan { name: "flat", perfect: 0.0, height: -1.5, moment: 0.15, anchor: Anchor::Free, anchor_w: 0.0 };
-pub const TRIM: Plan = Plan { name: "trim", perfect: 0.5, height: -0.2, moment: 1.0, anchor: Anchor::Free, anchor_w: 0.0 };
-pub const AWAY: Plan = Plan { name: "away", perfect: 3.0, height: 0.4, moment: 0.02, anchor: Anchor::AwayFromSack(1.2), anchor_w: 2.0 };
-pub const UPWIND: Plan = Plan { name: "upwind", perfect: 3.0, height: 0.4, moment: 0.02, anchor: Anchor::Upwind(0.9), anchor_w: 2.0 };
-pub const COLUMNS: Plan = Plan { name: "columns", perfect: 4.0, height: -1.0, moment: 0.1, anchor: Anchor::Free, anchor_w: 0.0 };
+pub const TOWER: Plan = Plan {
+    name: "tower",
+    perfect: 3.0,
+    height: 0.4,
+    moment: 0.02,
+    anchor: Anchor::At(0.0),
+    anchor_w: 2.0,
+};
+pub const FLAT: Plan = Plan {
+    name: "flat",
+    perfect: 0.0,
+    height: -1.5,
+    moment: 0.15,
+    anchor: Anchor::Free,
+    anchor_w: 0.0,
+};
+pub const TRIM: Plan = Plan {
+    name: "trim",
+    perfect: 0.5,
+    height: -0.2,
+    moment: 1.0,
+    anchor: Anchor::Free,
+    anchor_w: 0.0,
+};
+pub const AWAY: Plan = Plan {
+    name: "away",
+    perfect: 3.0,
+    height: 0.4,
+    moment: 0.02,
+    anchor: Anchor::AwayFromSack(1.2),
+    anchor_w: 2.0,
+};
+pub const UPWIND: Plan = Plan {
+    name: "upwind",
+    perfect: 3.0,
+    height: 0.4,
+    moment: 0.02,
+    anchor: Anchor::Upwind(0.9),
+    anchor_w: 2.0,
+};
+pub const COLUMNS: Plan = Plan {
+    name: "columns",
+    perfect: 4.0,
+    height: -1.0,
+    moment: 0.1,
+    anchor: Anchor::Free,
+    anchor_w: 0.0,
+};
 pub const PLANS: [Plan; 6] = [TOWER, FLAT, TRIM, AWAY, UPWIND, COLUMNS];
 
 fn load_moment(sim: &SleighSim) -> f32 {
@@ -106,13 +148,16 @@ pub fn play(mode: Mode, orders: Orders, seed: u64, plan: &Plan, jitter: f32) -> 
         if sim.phase == Phase::Playing && sim.held.is_some() && steps.is_multiple_of(4) {
             match target {
                 None => {
-                    let settled = sim.tilt_vel.abs() < 0.05
-                        && !sim.gifts.iter().any(|g| g.state == GiftState::Falling);
+                    let settled = sim.tilt_vel.abs() < 0.05 && !sim.gifts.iter().any(|g| g.state == GiftState::Falling);
                     let period = std::f32::consts::TAU / sim.crane_omega();
                     if settled || sim.grip < 0.6 * sim.grip_time() {
                         let horizon = (sim.grip - 0.3).min(period).max(0.0);
                         if let Some(t) = scan(&sim, plan, horizon) {
-                            let j = if jitter > 0.0 { rng.range_f32(-jitter, jitter) } else { 0.0 };
+                            let j = if jitter > 0.0 {
+                                rng.range_f32(-jitter, jitter)
+                            } else {
+                                0.0
+                            };
                             target = Some(sim.elapsed + (t + j).max(0.0));
                         }
                     }
@@ -148,7 +193,12 @@ pub fn average(mode: Mode, orders: Orders, plan: &Plan, seeds: u64, jitter: f32)
         acc.seconds += o.seconds;
     }
     let n = seeds as f32;
-    Outcome { score: acc.score / n, landed: acc.landed / n, height: acc.height / n, seconds: acc.seconds / n }
+    Outcome {
+        score: acc.score / n,
+        landed: acc.landed / n,
+        height: acc.height / n,
+        seconds: acc.seconds / n,
+    }
 }
 
 /// `cargo test -p overloaded-sleigh-fable --release -- --ignored --nocapture payoff_matrix`
@@ -173,7 +223,11 @@ fn payoff_matrix() {
                     if sack.is_none() && prevailing < 0.0 {
                         continue;
                     }
-                    let orders = Orders { sack_x: sack, prevailing, bounty };
+                    let orders = Orders {
+                        sack_x: sack,
+                        prevailing,
+                        bounty,
+                    };
                     print!("{:34}", format!("{bounty:?} sack{sack:?} w{prevailing:+}"));
                     for p in PLANS {
                         let o = average(mode, orders, &p, seeds, 0.06);
@@ -202,10 +256,23 @@ fn the_best_plan_depends_on_the_orders() {
         );
     };
     let plain = Orders::PLAIN;
-    let windy = Orders { prevailing: 1.0, ..plain };
-    let sack = Orders { sack_x: Some(1.6), ..plain };
-    let tall_sack_downwind = Orders { sack_x: Some(1.6), prevailing: 1.0, bounty: Bounty::TallOrder };
-    let bulk = Orders { bounty: Bounty::BulkOrder, ..plain };
+    let windy = Orders {
+        prevailing: 1.0,
+        ..plain
+    };
+    let sack = Orders {
+        sack_x: Some(1.6),
+        ..plain
+    };
+    let tall_sack_downwind = Orders {
+        sack_x: Some(1.6),
+        prevailing: 1.0,
+        bounty: Bounty::TallOrder,
+    };
+    let bulk = Orders {
+        bounty: Bounty::BulkOrder,
+        ..plain
+    };
 
     // Empty sleigh, swapping gusts: one proud tower in the middle.
     beats(Mode::Classic, plain, &TOWER, &COLUMNS, 1.08);
@@ -218,6 +285,15 @@ fn the_best_plan_depends_on_the_orders() {
     // Paid per gift, a tower stops being worth its risk.
     beats(Mode::Classic, bulk, &COLUMNS, &TOWER, 1.02);
     // Heavy Haul pivots too.
-    beats(Mode::HeavyHaul, Orders { bounty: Bounty::TallOrder, ..plain }, &TOWER, &COLUMNS, 1.06);
+    beats(
+        Mode::HeavyHaul,
+        Orders {
+            bounty: Bounty::TallOrder,
+            ..plain
+        },
+        &TOWER,
+        &COLUMNS,
+        1.06,
+    );
     beats(Mode::HeavyHaul, sack, &COLUMNS, &TOWER, 1.12);
 }

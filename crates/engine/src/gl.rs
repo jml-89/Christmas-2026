@@ -260,22 +260,16 @@ impl Renderer {
 
             self.gl.bind_vertex_array(Some(vao));
             self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            self.gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                cast_slice(&data.vertices),
-                glow::STATIC_DRAW,
-            );
+            self.gl
+                .buffer_data_u8_slice(glow::ARRAY_BUFFER, cast_slice(&data.vertices), glow::STATIC_DRAW);
 
-            let stride = std::mem::size_of::<crate::mesh::Vertex>() as i32;
+            let stride = size_of::<crate::mesh::Vertex>() as i32;
             self.gl.enable_vertex_attrib_array(0);
-            self.gl
-                .vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+            self.gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
             self.gl.enable_vertex_attrib_array(1);
-            self.gl
-                .vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
+            self.gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
             self.gl.enable_vertex_attrib_array(2);
-            self.gl
-                .vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, stride, 24);
+            self.gl.vertex_attrib_pointer_f32(2, 3, glow::FLOAT, false, stride, 24);
 
             self.gl.bind_vertex_array(None);
             self.gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -295,34 +289,19 @@ impl Renderer {
         }
     }
 
-    pub fn begin_frame_env(
-        &mut self,
-        width: i32,
-        height: i32,
-        env: &LightingEnv,
-        view_proj: Mat4,
-        camera_pos: Vec3,
-    ) {
+    pub fn begin_frame_env(&mut self, width: i32, height: i32, env: &LightingEnv, view_proj: Mat4, camera_pos: Vec3) {
         self.light_dir = env.light_dir.normalize_or_zero();
         unsafe {
             self.gl.viewport(0, 0, width.max(1), height.max(1));
             self.gl
                 .clear_color(env.clear_color[0], env.clear_color[1], env.clear_color[2], 1.0);
-            self.gl
-                .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            self.gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
 
             self.gl.use_program(Some(self.program));
-            self.gl.uniform_matrix_4_f32_slice(
-                self.u_view_proj.as_ref(),
-                false,
-                view_proj.as_ref(),
-            );
-            self.gl.uniform_3_f32(
-                self.u_camera_pos.as_ref(),
-                camera_pos.x,
-                camera_pos.y,
-                camera_pos.z,
-            );
+            self.gl
+                .uniform_matrix_4_f32_slice(self.u_view_proj.as_ref(), false, view_proj.as_ref());
+            self.gl
+                .uniform_3_f32(self.u_camera_pos.as_ref(), camera_pos.x, camera_pos.y, camera_pos.z);
             self.gl.uniform_3_f32(
                 self.u_light_dir.as_ref(),
                 self.light_dir.x,
@@ -357,10 +336,8 @@ impl Renderer {
             for i in 0..4 {
                 let p = env.point_pos[i];
                 let c = env.point_col[i];
-                self.gl
-                    .uniform_3_f32(self.u_point_pos[i].as_ref(), p.x, p.y, p.z);
-                self.gl
-                    .uniform_3_f32(self.u_point_col[i].as_ref(), c[0], c[1], c[2]);
+                self.gl.uniform_3_f32(self.u_point_pos[i].as_ref(), p.x, p.y, p.z);
+                self.gl.uniform_3_f32(self.u_point_col[i].as_ref(), c[0], c[1], c[2]);
             }
 
             self.gl.uniform_1_f32(self.u_shadow_pass.as_ref(), 0.0);
@@ -368,14 +345,7 @@ impl Renderer {
         }
     }
 
-    pub fn draw_mesh(
-        &self,
-        mesh: &GpuMesh,
-        model: Mat4,
-        tint: [f32; 3],
-        specular: f32,
-        emissive: f32,
-    ) {
+    pub fn draw_mesh(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3], specular: f32, emissive: f32) {
         if mesh.vertex_count == 0 {
             return;
         }
@@ -389,13 +359,9 @@ impl Renderer {
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), 1.0);
             self.gl
                 .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, model.as_ref());
-            self.gl.uniform_matrix_3_f32_slice(
-                self.u_normal_mat.as_ref(),
-                false,
-                normal_mat.as_ref(),
-            );
             self.gl
-                .uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
+                .uniform_matrix_3_f32_slice(self.u_normal_mat.as_ref(), false, normal_mat.as_ref());
+            self.gl.uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
             self.gl.uniform_1_f32(self.u_specular.as_ref(), specular);
             self.gl.uniform_1_f32(self.u_emissive.as_ref(), emissive);
 
@@ -418,14 +384,7 @@ impl Renderer {
     }
 
     /// Draw a translucent double-sided emissive mesh (ideal for aurora ribbons & glowing frost trails).
-    pub fn draw_translucent(
-        &self,
-        mesh: &GpuMesh,
-        model: Mat4,
-        tint: [f32; 3],
-        emissive: f32,
-        alpha: f32,
-    ) {
+    pub fn draw_translucent(&self, mesh: &GpuMesh, model: Mat4, tint: [f32; 3], emissive: f32, alpha: f32) {
         if mesh.vertex_count == 0 || alpha <= 0.001 {
             return;
         }
@@ -439,13 +398,9 @@ impl Renderer {
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl
                 .uniform_matrix_4_f32_slice(self.u_model.as_ref(), false, model.as_ref());
-            self.gl.uniform_matrix_3_f32_slice(
-                self.u_normal_mat.as_ref(),
-                false,
-                normal_mat.as_ref(),
-            );
             self.gl
-                .uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
+                .uniform_matrix_3_f32_slice(self.u_normal_mat.as_ref(), false, normal_mat.as_ref());
+            self.gl.uniform_3_f32(self.u_tint.as_ref(), tint[0], tint[1], tint[2]);
             self.gl.uniform_1_f32(self.u_specular.as_ref(), 0.0);
             self.gl.uniform_1_f32(self.u_emissive.as_ref(), emissive);
 
@@ -469,10 +424,22 @@ impl Renderer {
         let sx = -l.x / ly;
         let sz = -l.z / ly;
         let proj = Mat4::from_cols_array(&[
-            1.0, 0.0, 0.0, 0.0,
-            sx, 0.0, sz, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            -sx * ground_y, ground_y + 0.006, -sz * ground_y, 1.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            sx,
+            0.0,
+            sz,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            -sx * ground_y,
+            ground_y + 0.006,
+            -sz * ground_y,
+            1.0,
         ]);
         let shadow_model = proj * model;
 
@@ -496,15 +463,9 @@ impl Renderer {
     }
 }
 
-unsafe fn compile_program(
-    gl: &glow::Context,
-    vert_src: &str,
-    frag_src: &str,
-) -> Result<glow::Program, String> {
+unsafe fn compile_program(gl: &glow::Context, vert_src: &str, frag_src: &str) -> Result<glow::Program, String> {
     unsafe {
-        let program = gl
-            .create_program()
-            .map_err(|e| format!("create_program failed: {e}"))?;
+        let program = gl.create_program().map_err(|e| format!("create_program failed: {e}"))?;
 
         let vs = compile_shader(gl, glow::VERTEX_SHADER, vert_src)?;
         let fs = compile_shader(gl, glow::FRAGMENT_SHADER, frag_src)?;
@@ -525,11 +486,7 @@ unsafe fn compile_program(
     }
 }
 
-unsafe fn compile_shader(
-    gl: &glow::Context,
-    shader_type: u32,
-    src: &str,
-) -> Result<glow::Shader, String> {
+unsafe fn compile_shader(gl: &glow::Context, shader_type: u32, src: &str) -> Result<glow::Shader, String> {
     unsafe {
         let shader = gl
             .create_shader(shader_type)

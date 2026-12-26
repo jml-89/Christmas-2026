@@ -175,9 +175,7 @@ impl HintDirector {
     fn next_candidate(&self, c: &HintContext) -> Option<HintId> {
         let unseen = |id: HintId| !self.has_seen(id);
         match c.phase {
-            SiegePhase::Aiming if c.dragging => {
-                unseen(HintId::ReleaseToFire).then_some(HintId::ReleaseToFire)
-            }
+            SiegePhase::Aiming if c.dragging => unseen(HintId::ReleaseToFire).then_some(HintId::ReleaseToFire),
             SiegePhase::Aiming => {
                 if unseen(HintId::DragToAim) {
                     return Some(HintId::DragToAim);
@@ -202,10 +200,7 @@ impl HintDirector {
                 }
                 None
             }
-            SiegePhase::InFlight => c
-                .ability_ready
-                .map(HintId::Ability)
-                .filter(|id| unseen(*id)),
+            SiegePhase::InFlight => c.ability_ready.map(HintId::Ability).filter(|id| unseen(*id)),
             SiegePhase::Settling => {
                 (c.settling_for > 1.2 && unseen(HintId::FastForward)).then_some(HintId::FastForward)
             }
@@ -247,12 +242,12 @@ impl HintDirector {
         if self.active.is_none() && !c.modal_open {
             // Reaction hints (release, ability) ignore the cooldown: they are only useful now.
             let urgent = c.dragging || c.phase == SiegePhase::InFlight;
-            if self.cooldown <= 0.0 || urgent {
-                if let Some(id) = self.next_candidate(c) {
-                    let n = &mut self.shows[(id.bit() as usize).min(31)];
-                    *n = n.saturating_add(1);
-                    self.active = Some(ActiveHint { id, age: 0.0 });
-                }
+            if (self.cooldown <= 0.0 || urgent)
+                && let Some(id) = self.next_candidate(c)
+            {
+                let n = &mut self.shows[(id.bit() as usize).min(31)];
+                *n = n.saturating_add(1);
+                self.active = Some(ActiveHint { id, age: 0.0 });
             }
         }
         before != (self.active.map(|a| a.id), self.seen)
@@ -327,14 +322,22 @@ pub fn hint_text(id: HintId, touch: bool, loadout: &Loadout) -> (String, String)
 /// fort actually issues (`loadout`) is ever recommended.
 pub fn material_tip(m: BlockMaterial, loadout: &Loadout) -> Option<(&'static str, String)> {
     let has = |k: AmmoKind| loadout.count(k) > 0;
-    let (icicle, bomb, split) = (has(AmmoKind::Icicle), has(AmmoKind::OrnamentBomb), has(AmmoKind::Splitter));
+    let (icicle, bomb, split) = (
+        has(AmmoKind::Icicle),
+        has(AmmoKind::OrnamentBomb),
+        has(AmmoKind::Splitter),
+    );
     match m {
         BlockMaterial::Gingerbread => None,
         BlockMaterial::Ice => Some((
             "Blue = ice",
             format!(
                 "Ice is brittle: {} it. Knock out a support and the roof follows.",
-                if split { "Snowballs and Splitters shatter" } else { "a Snowball shatters" }
+                if split {
+                    "Snowballs and Splitters shatter"
+                } else {
+                    "a Snowball shatters"
+                }
             ),
         )),
         BlockMaterial::CandyBeam => Some((
@@ -459,11 +462,11 @@ mod tests {
         let mut shown = Vec::new();
         for _ in 0..4000 {
             d.update(&c, 0.05);
-            if let Some(id) = d.active() {
-                if shown.last() != Some(&id) {
-                    assert!(!shown.contains(&id), "{id:?} shown twice");
-                    shown.push(id);
-                }
+            if let Some(id) = d.active()
+                && shown.last() != Some(&id)
+            {
+                assert!(!shown.contains(&id), "{id:?} shown twice");
+                shown.push(id);
             }
         }
         assert!(shown.contains(&HintId::DragToAim));
@@ -598,7 +601,9 @@ mod tests {
         }
         assert!(!shown.contains(&HintId::PickAmmo));
         // Marking the hint that is on screen takes it down at once.
-        let mut e = HintDirector::new(seen | HintId::Material(BlockMaterial::Ice).mask() | HintId::Material(BlockMaterial::OrnamentKeg).mask());
+        let mut e = HintDirector::new(
+            seen | HintId::Material(BlockMaterial::Ice).mask() | HintId::Material(BlockMaterial::OrnamentKeg).mask(),
+        );
         run(&mut e, &c, 1.0);
         assert_eq!(e.active(), Some(HintId::PickAmmo));
         e.mark_seen(HintId::PickAmmo);

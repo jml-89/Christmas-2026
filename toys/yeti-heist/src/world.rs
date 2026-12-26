@@ -149,10 +149,7 @@ impl World {
     /// Discard everything far behind `min_x`.
     pub fn prune(&mut self, min_x: f32) {
         let mut drop = 0;
-        while drop + 3 < self.keys.len()
-            && self.keys[drop + 1].x < min_x
-            && self.pruned + drop + 1 < self.decor_abs
-        {
+        while drop + 3 < self.keys.len() && self.keys[drop + 1].x < min_x && self.pruned + drop + 1 < self.decor_abs {
             drop += 1;
         }
         if drop > 0 {
@@ -270,12 +267,7 @@ impl World {
         let id = self.next_id;
         self.next_id += 1;
         let style = (self.rng.next_u64() % GIFT_STYLES as u64) as u8;
-        self.gifts.push(Gift {
-            id,
-            pos,
-            gold,
-            style,
-        });
+        self.gifts.push(Gift { id, pos, gold, style });
     }
 
     fn decorate_segment(&mut self, i: usize) {
@@ -317,9 +309,7 @@ impl World {
                     let apex_k = pts
                         .iter()
                         .enumerate()
-                        .min_by(|x, y| {
-                            (x.1.0 - apex_t).abs().total_cmp(&(y.1.0 - apex_t).abs())
-                        })
+                        .min_by(|x, y| (x.1.0 - apex_t).abs().total_cmp(&(y.1.0 - apex_t).abs()))
                         .map(|(k, _)| k)
                         .unwrap_or(0);
                     for (k, (_, p)) in pts.into_iter().enumerate() {

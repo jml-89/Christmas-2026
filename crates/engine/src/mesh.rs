@@ -33,9 +33,7 @@ pub struct MeshBuilder {
 
 impl MeshBuilder {
     pub fn new() -> Self {
-        Self {
-            vertices: Vec::new(),
-        }
+        Self { vertices: Vec::new() }
     }
 
     pub fn build(self) -> MeshData {
@@ -172,24 +170,13 @@ impl MeshBuilder {
     }
 
     /// Add a faceted low-poly icosphere (subdivisions 0 = 20 tris, 1 = 80 tris, 2 = 320 tris).
-    pub fn add_icosphere(
-        &mut self,
-        center: Vec3,
-        radius: f32,
-        subdivisions: u32,
-        color: [f32; 3],
-    ) {
+    pub fn add_icosphere(&mut self, center: Vec3, radius: f32, subdivisions: u32, color: [f32; 3]) {
         self.add_icosphere_colored(center, radius, subdivisions, |_| color);
     }
 
     /// Add a faceted low-poly icosphere with a per-triangle color function (based on face centroid direction).
-    pub fn add_icosphere_colored<F>(
-        &mut self,
-        center: Vec3,
-        radius: f32,
-        subdivisions: u32,
-        mut color_fn: F,
-    ) where
+    pub fn add_icosphere_colored<F>(&mut self, center: Vec3, radius: f32, subdivisions: u32, mut color_fn: F)
+    where
         F: FnMut(Vec3) -> [f32; 3],
     {
         let phi = (1.0 + 5.0_f32.sqrt()) * 0.5;
@@ -254,18 +241,13 @@ impl MeshBuilder {
         for (a, b, c) in tris {
             let dir = (a + b + c).normalize_or_zero();
             let col = color_fn(dir);
-            self.push_triangle(
-                center + a * radius,
-                center + b * radius,
-                center + c * radius,
-                col,
-            );
+            self.push_triangle(center + a * radius, center + b * radius, center + c * radius, col);
         }
     }
 
     /// Merge another mesh with an affine transform, recomputing flat normals.
     pub fn add_mesh(&mut self, mesh: &MeshData, transform: Mat4) {
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let a = transform.transform_point3(Vec3::from_array(tri[0].pos));
             let b = transform.transform_point3(Vec3::from_array(tri[1].pos));
             let c = transform.transform_point3(Vec3::from_array(tri[2].pos));
@@ -285,13 +267,11 @@ mod tests {
         let mesh = mb.build();
 
         assert_eq!(mesh.vertex_count(), 36);
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let n = Vec3::from_array(tri[0].normal);
             assert!((n.length() - 1.0).abs() < 1e-4, "normal not unit: {n:?}");
-            let centroid = (Vec3::from_array(tri[0].pos)
-                + Vec3::from_array(tri[1].pos)
-                + Vec3::from_array(tri[2].pos))
-                / 3.0;
+            let centroid =
+                (Vec3::from_array(tri[0].pos) + Vec3::from_array(tri[1].pos) + Vec3::from_array(tri[2].pos)) / 3.0;
             assert!(
                 centroid.dot(n) > 0.0,
                 "face normal should point outward from origin: centroid={centroid:?}, n={n:?}"
@@ -306,12 +286,10 @@ mod tests {
         let mesh = mb.build();
         assert_eq!(mesh.vertex_count(), 80 * 3);
 
-        for tri in mesh.vertices.chunks_exact(3) {
+        for tri in mesh.vertices.as_chunks::<3>().0 {
             let n = Vec3::from_array(tri[0].normal);
-            let centroid = (Vec3::from_array(tri[0].pos)
-                + Vec3::from_array(tri[1].pos)
-                + Vec3::from_array(tri[2].pos))
-                / 3.0;
+            let centroid =
+                (Vec3::from_array(tri[0].pos) + Vec3::from_array(tri[1].pos) + Vec3::from_array(tri[2].pos)) / 3.0;
             assert!(centroid.dot(n) > 0.0);
         }
     }

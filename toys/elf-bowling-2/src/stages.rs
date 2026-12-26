@@ -108,12 +108,24 @@ impl StageId {
         match self {
             StageId::GingerbreadPinball => vec![
                 // Outer left bank wall guiding around the dogleg kick, plus a short right corner bumper!
-                RailSegment { z_start: -4.0, z_end: -8.6, side: -1 },
-                RailSegment { z_start: -8.2, z_end: -11.2, side: 1 },
+                RailSegment {
+                    z_start: -4.0,
+                    z_end: -8.6,
+                    side: -1,
+                },
+                RailSegment {
+                    z_start: -8.2,
+                    z_end: -11.2,
+                    side: 1,
+                },
             ],
             StageId::KingpinCitadel => vec![
                 // Short royal bumper rail catching the downhill side of the banked landing right before the throne!
-                RailSegment { z_start: -12.2, z_end: -15.4, side: -1 },
+                RailSegment {
+                    z_start: -12.2,
+                    z_end: -15.4,
+                    side: -1,
+                },
             ],
             _ => Vec::new(),
         }
@@ -397,10 +409,34 @@ impl StageId {
     pub fn moguls(self) -> Vec<MogulBump> {
         match self {
             StageId::AvalancheAlpine => vec![
-                MogulBump { z: -3.8, offset_x: -0.38, radius_x: 0.40, radius_z: 0.95, height: 0.16 },
-                MogulBump { z: -6.4, offset_x:  0.34, radius_x: 0.38, radius_z: 0.95, height: 0.17 },
-                MogulBump { z: -9.6, offset_x:  0.00, radius_x: 0.38, radius_z: 0.95, height: 0.18 },
-                MogulBump { z: -13.2, offset_x: 0.42, radius_x: 0.40, radius_z: 0.95, height: 0.17 },
+                MogulBump {
+                    z: -3.8,
+                    offset_x: -0.38,
+                    radius_x: 0.40,
+                    radius_z: 0.95,
+                    height: 0.16,
+                },
+                MogulBump {
+                    z: -6.4,
+                    offset_x: 0.34,
+                    radius_x: 0.38,
+                    radius_z: 0.95,
+                    height: 0.17,
+                },
+                MogulBump {
+                    z: -9.6,
+                    offset_x: 0.00,
+                    radius_x: 0.38,
+                    radius_z: 0.95,
+                    height: 0.18,
+                },
+                MogulBump {
+                    z: -13.2,
+                    offset_x: 0.42,
+                    radius_x: 0.40,
+                    radius_z: 0.95,
+                    height: 0.17,
+                },
             ],
             _ => Vec::new(),
         }
@@ -627,7 +663,7 @@ impl StageId {
                     half_len_z: 0.18,
                     move_amp: 0.24,
                     move_speed: -2.35,
-                    move_phase: 3.14,
+                    move_phase: std::f32::consts::PI,
                 },
             ],
         }
@@ -653,104 +689,104 @@ impl StageId {
                 // Tightened 10-pin triangle: 1 Heavy Baker anchoring the 5-pin, 1 agile Dodger, 1 Cracker in row 3.
                 push(0.0, 0.0, Regular, 0.0, 0.0);
                 push(-0.26, -0.42, Regular, 0.0, 0.0);
-                push( 0.26, -0.42, Regular, 0.0, 0.0);
+                push(0.26, -0.42, Regular, 0.0, 0.0);
                 push(-0.54, -0.84, Dodger, 0.18, 2.2);
-                push( 0.00, -0.84, Heavy, 0.0, 0.0);
-                push( 0.54, -0.84, Cracker, 0.0, 0.0);
+                push(0.00, -0.84, Heavy, 0.0, 0.0);
+                push(0.54, -0.84, Cracker, 0.0, 0.0);
                 push(-0.76, -1.28, Regular, 0.0, 0.0);
                 push(-0.26, -1.28, Regular, 0.0, 0.0);
-                push( 0.26, -1.28, Regular, 0.0, 0.0);
-                push( 0.76, -1.28, Regular, 0.0, 0.0);
+                push(0.26, -1.28, Regular, 0.0, 0.0);
+                push(0.76, -1.28, Regular, 0.0, 0.0);
             }
             StageId::GingerbreadPinball => {
                 // 12-elf fortified diamond with twin Heavy anchors & scurrying Dodger wings!
-                push( 0.00,  0.00, Regular, 0.0, 0.0);
+                push(0.00, 0.00, Regular, 0.0, 0.0);
                 push(-0.36, -0.44, Regular, 0.0, 0.0);
-                push( 0.36, -0.44, Regular, 0.0, 0.0);
-                push(-0.64, -0.88, Dodger,  0.24, 2.5);
-                push( 0.00, -0.88, Heavy,   0.0, 0.0);
-                push( 0.64, -0.88, Dodger,  0.24, 2.7);
+                push(0.36, -0.44, Regular, 0.0, 0.0);
+                push(-0.64, -0.88, Dodger, 0.24, 2.5);
+                push(0.00, -0.88, Heavy, 0.0, 0.0);
+                push(0.64, -0.88, Dodger, 0.24, 2.7);
                 push(-0.82, -1.32, Regular, 0.0, 0.0);
                 push(-0.30, -1.32, Cracker, 0.0, 0.0);
-                push( 0.30, -1.32, Heavy,   0.0, 0.0);
-                push( 0.82, -1.32, Regular, 0.0, 0.0);
+                push(0.30, -1.32, Heavy, 0.0, 0.0);
+                push(0.82, -1.32, Regular, 0.0, 0.0);
                 push(-0.48, -1.76, Regular, 0.0, 0.0);
-                push( 0.48, -1.76, Regular, 0.0, 0.0);
+                push(0.48, -1.76, Regular, 0.0, 0.0);
             }
             StageId::FrostyTwinSplit => {
                 // 13-elf Twin Islands begging for Twin-Bridge navigation or timed Triple Split!
                 // Left island (5 elves)
-                push(-0.58,  0.00, Regular, 0.0, 0.0);
+                push(-0.58, 0.00, Regular, 0.0, 0.0);
                 push(-0.84, -0.46, Regular, 0.0, 0.0);
-                push(-0.38, -0.46, Heavy,   0.0, 0.0);
+                push(-0.38, -0.46, Heavy, 0.0, 0.0);
                 push(-0.66, -0.94, Cracker, 0.0, 0.0);
                 push(-0.88, -1.40, Regular, 0.0, 0.0);
                 // Right island (5 elves)
-                push( 0.58,  0.00, Regular, 0.0, 0.0);
-                push( 0.38, -0.46, Heavy,   0.0, 0.0);
-                push( 0.84, -0.46, Regular, 0.0, 0.0);
-                push( 0.66, -0.94, Cracker, 0.0, 0.0);
-                push( 0.88, -1.40, Regular, 0.0, 0.0);
+                push(0.58, 0.00, Regular, 0.0, 0.0);
+                push(0.38, -0.46, Heavy, 0.0, 0.0);
+                push(0.84, -0.46, Regular, 0.0, 0.0);
+                push(0.66, -0.94, Cracker, 0.0, 0.0);
+                push(0.88, -1.40, Regular, 0.0, 0.0);
                 // Center rear bridge (3 elves, including two weaving Dodgers!)
-                push( 0.00, -0.96, Dodger,  0.26, 2.8);
+                push(0.00, -0.96, Dodger, 0.26, 2.8);
                 push(-0.34, -1.50, Regular, 0.0, 0.0);
-                push( 0.34, -1.50, Dodger,  0.22, 3.0);
+                push(0.34, -1.50, Dodger, 0.22, 3.0);
             }
             StageId::CandyLaunchCarnival => {
                 // 14-elf Staircase Fortress behind the chasm & seesaw!
-                push( 0.00,  0.00, Dodger,  0.34, 2.7);
+                push(0.00, 0.00, Dodger, 0.34, 2.7);
                 push(-0.34, -0.46, Regular, 0.0, 0.0);
-                push( 0.34, -0.46, Regular, 0.0, 0.0);
+                push(0.34, -0.46, Regular, 0.0, 0.0);
                 push(-0.70, -0.90, Regular, 0.0, 0.0);
-                push(-0.24, -0.90, Heavy,   0.0, 0.0);
-                push( 0.24, -0.90, Heavy,   0.0, 0.0);
-                push( 0.70, -0.90, Regular, 0.0, 0.0);
+                push(-0.24, -0.90, Heavy, 0.0, 0.0);
+                push(0.24, -0.90, Heavy, 0.0, 0.0);
+                push(0.70, -0.90, Regular, 0.0, 0.0);
                 push(-0.86, -1.36, Regular, 0.0, 0.0);
                 push(-0.42, -1.36, Cracker, 0.0, 0.0);
-                push( 0.00, -1.36, Regular, 0.0, 0.0);
-                push( 0.42, -1.36, Cracker, 0.0, 0.0);
-                push( 0.86, -1.36, Regular, 0.0, 0.0);
-                push(-0.50, -1.80, Dodger,  0.24, 3.0);
-                push( 0.50, -1.80, Regular, 0.0, 0.0);
+                push(0.00, -1.36, Regular, 0.0, 0.0);
+                push(0.42, -1.36, Cracker, 0.0, 0.0);
+                push(0.86, -1.36, Regular, 0.0, 0.0);
+                push(-0.50, -1.80, Dodger, 0.24, 3.0);
+                push(0.50, -1.80, Regular, 0.0, 0.0);
             }
             StageId::AvalancheAlpine => {
                 // 16-elf Grand Alpine Phalanx!
-                push(-0.26,  0.00, Regular, 0.0, 0.0);
-                push( 0.26,  0.00, Regular, 0.0, 0.0);
-                push(-0.58, -0.46, Dodger,  0.20, 2.8);
-                push( 0.00, -0.46, Heavy,   0.0, 0.0);
-                push( 0.58, -0.46, Dodger,  0.20, 2.9);
+                push(-0.26, 0.00, Regular, 0.0, 0.0);
+                push(0.26, 0.00, Regular, 0.0, 0.0);
+                push(-0.58, -0.46, Dodger, 0.20, 2.8);
+                push(0.00, -0.46, Heavy, 0.0, 0.0);
+                push(0.58, -0.46, Dodger, 0.20, 2.9);
                 push(-0.86, -0.92, Regular, 0.0, 0.0);
                 push(-0.36, -0.92, Cracker, 0.0, 0.0);
-                push( 0.36, -0.92, Cracker, 0.0, 0.0);
-                push( 0.86, -0.92, Regular, 0.0, 0.0);
-                push(-0.64, -1.40, Heavy,   0.0, 0.0);
-                push( 0.00, -1.40, Regular, 0.0, 0.0);
-                push( 0.64, -1.40, Heavy,   0.0, 0.0);
+                push(0.36, -0.92, Cracker, 0.0, 0.0);
+                push(0.86, -0.92, Regular, 0.0, 0.0);
+                push(-0.64, -1.40, Heavy, 0.0, 0.0);
+                push(0.00, -1.40, Regular, 0.0, 0.0);
+                push(0.64, -1.40, Heavy, 0.0, 0.0);
                 push(-0.82, -1.86, Regular, 0.0, 0.0);
-                push(-0.28, -1.86, Dodger,  0.22, 3.1);
-                push( 0.28, -1.86, Regular, 0.0, 0.0);
-                push( 0.82, -1.86, Regular, 0.0, 0.0);
+                push(-0.28, -1.86, Dodger, 0.22, 3.1);
+                push(0.28, -1.86, Regular, 0.0, 0.0);
+                push(0.82, -1.86, Regular, 0.0, 0.0);
             }
             StageId::KingpinCitadel => {
                 // 15 Royal Guards + THE ARMORED GIANT CROWNED KINGPIN BOSS!
-                push( 0.00,  0.00, Heavy,   0.0, 0.0);
-                push(-0.46, -0.38, Dodger,  0.24, 3.0);
-                push( 0.46, -0.38, Dodger,  0.24, 3.1);
-                push(-0.78, -0.84, Heavy,   0.0, 0.0);
+                push(0.00, 0.00, Heavy, 0.0, 0.0);
+                push(-0.46, -0.38, Dodger, 0.24, 3.0);
+                push(0.46, -0.38, Dodger, 0.24, 3.1);
+                push(-0.78, -0.84, Heavy, 0.0, 0.0);
                 // THE KINGPIN sits regally at the heart of the Citadel with Armor x2!
-                push( 0.00, -0.96, Kingpin, 0.0, 0.0);
-                push( 0.78, -0.84, Heavy,   0.0, 0.0);
+                push(0.00, -0.96, Kingpin, 0.0, 0.0);
+                push(0.78, -0.84, Heavy, 0.0, 0.0);
                 push(-0.56, -1.42, Cracker, 0.0, 0.0);
-                push( 0.56, -1.42, Cracker, 0.0, 0.0);
+                push(0.56, -1.42, Cracker, 0.0, 0.0);
                 push(-0.90, -1.54, Regular, 0.0, 0.0);
-                push( 0.90, -1.54, Regular, 0.0, 0.0);
-                push(-0.28, -1.90, Heavy,   0.0, 0.0);
-                push( 0.28, -1.90, Regular, 0.0, 0.0);
+                push(0.90, -1.54, Regular, 0.0, 0.0);
+                push(-0.28, -1.90, Heavy, 0.0, 0.0);
+                push(0.28, -1.90, Regular, 0.0, 0.0);
                 push(-0.76, -2.06, Regular, 0.0, 0.0);
-                push( 0.76, -2.06, Regular, 0.0, 0.0);
+                push(0.76, -2.06, Regular, 0.0, 0.0);
                 push(-0.48, -2.30, Regular, 0.0, 0.0);
-                push( 0.48, -2.30, Dodger,  0.26, 3.2);
+                push(0.48, -2.30, Dodger, 0.26, 3.2);
             }
         }
         out
@@ -980,11 +1016,7 @@ pub enum TrackGap {
     /// Bottomless chasm slicing all the way across the lane (`z_start > z_end`).
     FullChasm { z_start: f32, z_end: f32 },
     /// Split twin-catwalk void down the center (`|local_x| < half_width` is open abyss!).
-    CenterVoid {
-        z_start: f32,
-        z_end: f32,
-        half_width: f32,
-    },
+    CenterVoid { z_start: f32, z_end: f32, half_width: f32 },
 }
 
 impl TrackGap {
@@ -1263,11 +1295,7 @@ impl LaneLayout {
     pub fn cross_section_sample(&self, local_x: f32, z: f32, elapsed: f32) -> (f32, f32) {
         match self.cross_section {
             CrossSection::Flat => (0.0, 0.0),
-            CrossSection::BankedTilt {
-                z_start,
-                z_end,
-                slope,
-            } => {
+            CrossSection::BankedTilt { z_start, z_end, slope } => {
                 let b = zone_blend(z, z_start, z_end, 0.85);
                 if b <= 0.0 {
                     return (0.0, 0.0);
@@ -1275,11 +1303,7 @@ impl LaneLayout {
                 let s = slope * b;
                 (s * local_x, s)
             }
-            CrossSection::ConvexCrown {
-                z_start,
-                z_end,
-                height,
-            } => {
+            CrossSection::ConvexCrown { z_start, z_end, height } => {
                 let b = zone_blend(z, z_start, z_end, 1.0);
                 if b <= 0.0 {
                     return (0.0, 0.0);
@@ -1290,11 +1314,7 @@ impl LaneLayout {
                 let dy_dx = (-2.0 * height * b * u) / hw;
                 (dy, dy_dx)
             }
-            CrossSection::HalfPipe {
-                z_start,
-                z_end,
-                depth,
-            } => {
+            CrossSection::HalfPipe { z_start, z_end, depth } => {
                 let b = zone_blend(z, z_start, z_end, 1.0);
                 if b <= 0.0 {
                     return (0.0, 0.0);
@@ -1325,13 +1345,7 @@ impl LaneLayout {
         self.sample_surface_at(x, z, moguls, 0.0)
     }
 
-    pub fn sample_surface_at(
-        &self,
-        x: f32,
-        z: f32,
-        moguls: &[MogulBump],
-        elapsed: f32,
-    ) -> (f32, f32, f32) {
+    pub fn sample_surface_at(&self, x: f32, z: f32, moguls: &[MogulBump], elapsed: f32) -> (f32, f32, f32) {
         let (base_y, base_dz) = self.base_elevation(z);
         let local_x = x - self.center_x(z);
         let (cs_y, cs_dx) = self.cross_section_sample(local_x, z, elapsed);
@@ -1374,11 +1388,7 @@ impl LaneLayout {
                     end_x * (t * t * (3.0 - 2.0 * t))
                 }
             }
-            CurveShape::SCurve {
-                amp_x,
-                cycles,
-                end_x,
-            } => {
+            CurveShape::SCurve { amp_x, cycles, end_x } => {
                 let z_start = -1.2_f32;
                 let z_end = self.head_pin_z + 1.2;
                 if z >= z_start {
@@ -1422,11 +1432,7 @@ impl LaneLayout {
                     end_x * ds_dt * (-1.0 / len)
                 }
             }
-            CurveShape::SCurve {
-                amp_x,
-                cycles,
-                end_x,
-            } => {
+            CurveShape::SCurve { amp_x, cycles, end_x } => {
                 let z_start = -1.2_f32;
                 let z_end = self.head_pin_z + 1.2;
                 if z >= z_start || z <= z_end {
@@ -1510,9 +1516,7 @@ impl LaneHazard {
             _ => {
                 if self.move_amp > 0.0 {
                     (
-                        (elapsed * self.move_speed + self.move_phase).cos()
-                            * self.move_amp
-                            * self.move_speed,
+                        (elapsed * self.move_speed + self.move_phase).cos() * self.move_amp * self.move_speed,
                         0.0,
                     )
                 } else {

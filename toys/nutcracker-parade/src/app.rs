@@ -13,7 +13,8 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::ai;
 use crate::battle::{Battle, BattleEvent, Side, Style, UnitKind};
 use crate::run::{
-    AFTERMATH_GUARD, GIFTS, MARCH_TIME, Phase, Pick, Run, RunEvent, SHELF, START_HEARTS, SlotAction, WaveReport, wave_title,
+    AFTERMATH_GUARD, GIFTS, MARCH_TIME, Phase, Pick, Run, RunEvent, SHELF, START_HEARTS, SlotAction, WaveReport,
+    wave_title,
 };
 use crate::scene::{self, CHEST_X, FIRE_X, SHELF_Y, SHELF_Z, mouse_x, shelf_x, toy_x};
 use crate::units::{LINE_CAP, MAX_COPIES, Member, Mouse, MouseKind, Toy, ToyKind, Trinket};
@@ -195,7 +196,11 @@ struct Camera {
 
 impl Camera {
     fn offset(&self) -> Vec3 {
-        Vec3::new(-self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), self.yaw.cos() * self.pitch.cos())
+        Vec3::new(
+            -self.yaw.sin() * self.pitch.cos(),
+            self.pitch.sin(),
+            self.yaw.cos() * self.pitch.cos(),
+        )
     }
 
     fn pos(&self) -> Vec3 {
@@ -222,7 +227,15 @@ struct Pose {
 
 impl Pose {
     fn at(pos: Vec3) -> Self {
-        Self { pos, yaw: 0.0, scale: 1.0, lean: 0.0, squash: 1.0, tint: WHITE, emissive: 0.06 }
+        Self {
+            pos,
+            yaw: 0.0,
+            scale: 1.0,
+            lean: 0.0,
+            squash: 1.0,
+            tint: WHITE,
+            emissive: 0.06,
+        }
     }
 }
 
@@ -341,9 +354,16 @@ fn rgb_hex(c: [f32; 3]) -> String {
 
 fn toy_label(toy: Toy) -> String {
     if toy.copies >= MAX_COPIES {
-        format!("{} <span class=\"parade-stars\">★★★</span> <span class=\"parade-gilded\">MAX</span>", toy.kind.name())
+        format!(
+            "{} <span class=\"parade-stars\">★★★</span> <span class=\"parade-gilded\">MAX</span>",
+            toy.kind.name()
+        )
     } else {
-        format!("{} <span class=\"parade-stars\">{}</span>", toy.kind.name(), stars(toy.star()))
+        format!(
+            "{} <span class=\"parade-stars\">{}</span>",
+            toy.kind.name(),
+            stars(toy.star())
+        )
     }
 }
 
@@ -400,11 +420,25 @@ fn unit_badge_html(
     } else {
         "pt-hp"
     };
-    let mut out = format!("<div class=\"pt-row\"><span class=\"{atk_cls}\">⚔{atk}</span><span class=\"{hp_cls}\">♥{hp}</span></div>");
+    let mut out = format!(
+        "<div class=\"pt-row\"><span class=\"{atk_cls}\">⚔{atk}</span><span class=\"{hp_cls}\">♥{hp}</span></div>"
+    );
     if let Some(max_hp) = hp_max {
-        let pct = if max_hp > 0 { ((hp.max(0) as f32 / max_hp as f32) * 100.0).clamp(0.0, 100.0) } else { 0.0 };
-        let fill_cls = if pct <= 35.0 { " is-low" } else if hp_buffed { " is-buffed" } else { "" };
-        out.push_str(&format!("<div class=\"pt-bar\"><i class=\"{fill_cls}\" style=\"width:{pct:.0}%\"></i></div>"));
+        let pct = if max_hp > 0 {
+            ((hp.max(0) as f32 / max_hp as f32) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let fill_cls = if pct <= 35.0 {
+            " is-low"
+        } else if hp_buffed {
+            " is-buffed"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "<div class=\"pt-bar\"><i class=\"{fill_cls}\" style=\"width:{pct:.0}%\"></i></div>"
+        ));
     }
     let has_stars = star >= 2;
     if has_stars || trinket.is_some() || !sub.is_empty() {
@@ -413,7 +447,11 @@ fn unit_badge_html(
             out.push_str(&format!("<span class=\"pt-stars\">{}</span>", stars(star)));
         }
         if let Some(t) = trinket {
-            out.push_str(&format!("<span class=\"pt-trinket\" style=\"--tc:{}\">{}</span>", rgb_hex(t.color()), t.short()));
+            out.push_str(&format!(
+                "<span class=\"pt-trinket\" style=\"--tc:{}\">{}</span>",
+                rgb_hex(t.color()),
+                t.short()
+            ));
         } else if !sub.is_empty() {
             out.push_str(&format!("<span class=\"pt-note\">{sub}</span>"));
         }
@@ -452,7 +490,9 @@ fn save_u32(window: &Window, key: &str, value: u32) {
 
 fn url_number(url: &str, key: &str) -> Option<u64> {
     let query = url.split('?').nth(1)?;
-    let tail = query.split('&').find_map(|pair| pair.strip_prefix(&format!("{key}=")))?;
+    let tail = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{key}=")))?;
     let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
@@ -467,9 +507,21 @@ fn init_motes(rng: &mut Rng) -> Vec<Mote> {
     // 14 warm hearth embers rising near the fireplace
     for _ in 0..14 {
         motes.push(Mote {
-            pos: Vec3::new(FIRE_X + rng.range_f32(-0.65, 0.65), rng.range_f32(0.3, 2.2), scene::WALL_Z + rng.range_f32(0.5, 1.1)),
-            vel: Vec3::new(rng.range_f32(-0.12, 0.12), rng.range_f32(0.35, 0.85), rng.range_f32(0.05, 0.25)),
-            color: if rng.next_f32() < 0.5 { EMBER_SPARKS[0] } else { EMBER_SPARKS[1] },
+            pos: Vec3::new(
+                FIRE_X + rng.range_f32(-0.65, 0.65),
+                rng.range_f32(0.3, 2.2),
+                scene::WALL_Z + rng.range_f32(0.5, 1.1),
+            ),
+            vel: Vec3::new(
+                rng.range_f32(-0.12, 0.12),
+                rng.range_f32(0.35, 0.85),
+                rng.range_f32(0.05, 0.25),
+            ),
+            color: if rng.next_f32() < 0.5 {
+                EMBER_SPARKS[0]
+            } else {
+                EMBER_SPARKS[1]
+            },
             scale: rng.range_f32(0.28, 0.52),
             phase: rng.range_f32(0.0, TAU),
             ember: true,
@@ -478,8 +530,16 @@ fn init_motes(rng: &mut Rng) -> Vec<Mote> {
     // 14 soft golden holiday dust motes drifting across the parlor
     for _ in 0..14 {
         motes.push(Mote {
-            pos: Vec3::new(rng.range_f32(-7.0, 8.0), rng.range_f32(0.4, 4.4), rng.range_f32(-3.2, 1.8)),
-            vel: Vec3::new(rng.range_f32(-0.08, 0.08), rng.range_f32(0.06, 0.18), rng.range_f32(-0.04, 0.04)),
+            pos: Vec3::new(
+                rng.range_f32(-7.0, 8.0),
+                rng.range_f32(0.4, 4.4),
+                rng.range_f32(-3.2, 1.8),
+            ),
+            vel: Vec3::new(
+                rng.range_f32(-0.08, 0.08),
+                rng.range_f32(0.06, 0.18),
+                rng.range_f32(-0.04, 0.04),
+            ),
             color: [1.0, 0.90, 0.62],
             scale: rng.range_f32(0.22, 0.42),
             phase: rng.range_f32(0.0, TAU),
@@ -491,9 +551,7 @@ fn init_motes(rng: &mut Rng) -> Vec<Mote> {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -622,7 +680,13 @@ impl AppState {
             seen_phase: std::mem::discriminant(&Phase::Title),
             phase_since_ms: -1000.0,
             skip_armed: false,
-            cam: Camera { yaw: 0.0, pitch: 0.36, dist: 14.0, target: Vec3::new(0.0, 1.3, -0.6), fov: FOV_WIDE },
+            cam: Camera {
+                yaw: 0.0,
+                pitch: 0.36,
+                dist: 14.0,
+                target: Vec3::new(0.0, 1.3, -0.6),
+                fov: FOV_WIDE,
+            },
             cam_ready: false,
             cam_right: Vec3::X,
             cam_up: Vec3::Y,
@@ -802,14 +866,26 @@ impl AppState {
     }
 
     fn sfx_squeak(&mut self, big: bool) {
-        let f = if big { 620.0 } else { self.fx_rng.range_f32(1500.0, 2100.0) };
+        let f = if big {
+            620.0
+        } else {
+            self.fx_rng.range_f32(1500.0, 2100.0)
+        };
         self.note(1, f, f * 1.5, 0.0, 0.07, 0.07);
         self.note(1, f * 1.4, f * 0.8, 0.06, 0.10, 0.06);
     }
 
     // --- Effects ----------------------------------------------------------------------------
 
-    fn spawn_sparks(&mut self, origin: Vec3, count: usize, palette: &[[f32; 3]], speed: f32, up_bias: f32, gravity: f32) {
+    fn spawn_sparks(
+        &mut self,
+        origin: Vec3,
+        count: usize,
+        palette: &[[f32; 3]],
+        speed: f32,
+        up_bias: f32,
+        gravity: f32,
+    ) {
         for i in 0..count {
             if self.sparks.len() >= 340 {
                 self.sparks.remove(0);
@@ -819,7 +895,11 @@ impl AppState {
             let life = self.fx_rng.range_f32(0.42, 0.95);
             self.sparks.push(Spark {
                 pos: origin,
-                vel: Vec3::new(ang.cos() * spd, self.fx_rng.range_f32(0.2, 1.0) * spd + up_bias, ang.sin() * spd),
+                vel: Vec3::new(
+                    ang.cos() * spd,
+                    self.fx_rng.range_f32(0.2, 1.0) * spd + up_bias,
+                    ang.sin() * spd,
+                ),
                 color: palette[i % palette.len()],
                 scale: self.fx_rng.range_f32(0.6, 1.45),
                 ttl: life,
@@ -849,7 +929,15 @@ impl AppState {
             self.slashes.remove(0);
         }
         let tilt = self.fx_rng.range_f32(-0.32, 0.32);
-        self.slashes.push(SlashFx { pos, color, dir, scale, age: 0.0, dur, tilt });
+        self.slashes.push(SlashFx {
+            pos,
+            color,
+            dir,
+            scale,
+            age: 0.0,
+            dur,
+            tilt,
+        });
     }
 
     fn spawn_beam(&mut self, from: Vec3, to: Vec3, color: [f32; 3], dur: f32) {
@@ -872,7 +960,13 @@ impl AppState {
             self.popups.remove(0);
         }
         let ttl = if self.run.fast { ttl * 0.6 } else { ttl };
-        self.popups.push(Popup { pos, html, class, ttl, max_ttl: ttl });
+        self.popups.push(Popup {
+            pos,
+            html,
+            class,
+            ttl,
+            max_ttl: ttl,
+        });
     }
 
     fn viz_pos(&self, id: u32) -> Option<(Vec3, UnitKind)> {
@@ -901,9 +995,17 @@ impl AppState {
     }
 
     fn on_pointer_move(&mut self, x: f32, y: f32) {
-        let hit = if self.run.planning() { self.hit_hotspot(x, y) } else { None };
+        let hit = if self.run.planning() {
+            self.hit_hotspot(x, y)
+        } else {
+            None
+        };
         self.hovered = hit;
-        let want_pointer = hit.is_some() || matches!(self.run.phase, Phase::Title | Phase::Aftermath { .. } | Phase::GameOver { .. });
+        let want_pointer = hit.is_some()
+            || matches!(
+                self.run.phase,
+                Phase::Title | Phase::Aftermath { .. } | Phase::GameOver { .. }
+            );
         if want_pointer != self.cursor_pointer {
             self.cursor_pointer = want_pointer;
             self.canvas.set_class_name(if want_pointer { "is-hover" } else { "" });
@@ -1106,7 +1208,14 @@ impl AppState {
                     self.note(1, 659.25, 659.25, 0.0, 0.10, 0.08);
                     self.note(1, 783.99, 783.99, 0.08, 0.14, 0.08);
                     for g in 0..GIFTS {
-                        self.spawn_sparks(Vec3::new(gift_x(g), SHELF_Y + 0.55, SHELF_Z), 10, &GOLD_SPARKS, 2.1, 1.5, 4.0);
+                        self.spawn_sparks(
+                            Vec3::new(gift_x(g), SHELF_Y + 0.55, SHELF_Z),
+                            10,
+                            &GOLD_SPARKS,
+                            2.1,
+                            1.5,
+                            4.0,
+                        );
                     }
                 }
                 RunEvent::Picked(_) => self.note(1, 660.0, 880.0, 0.0, 0.06, 0.08),
@@ -1118,7 +1227,11 @@ impl AppState {
                     if action == SlotAction::Merge {
                         self.spawn_sparks(at + Vec3::Y * 0.85, 26, &GOLD_SPARKS, 3.4, 2.4, 5.0);
                         self.spawn_shockwave(at, [1.4, 1.15, 0.35], 0.35, 1.25, 0.42);
-                        let label = if toy.copies >= MAX_COPIES { "MAX!".to_string() } else { stars(toy.star()) };
+                        let label = if toy.copies >= MAX_COPIES {
+                            "MAX!".to_string()
+                        } else {
+                            stars(toy.star())
+                        };
                         self.push_popup(
                             at + Vec3::Y * (scene::toy_height(toy.kind) + 0.45),
                             format!("{label}<small>⚔{} ♥{}</small>", toy.atk(), toy.max_hp()),
@@ -1144,7 +1257,12 @@ impl AppState {
                     self.slot_pop[slot] = 1.0;
                     self.spawn_sparks(at, 20, &[trinket.color(), [1.0, 1.0, 1.0]], 2.7, 2.0, 5.0);
                     self.spawn_shockwave(Vec3::new(at.x, 0.0, 0.0), trinket.color(), 0.30, 1.05, 0.38);
-                    self.push_popup(at + Vec3::Y * 0.45, trinket.name().to_string(), "score-pop tone-big", 1.3);
+                    self.push_popup(
+                        at + Vec3::Y * 0.45,
+                        trinket.name().to_string(),
+                        "score-pop tone-big",
+                        1.3,
+                    );
                     self.audio.play_chimney_chime(2, true);
                 }
                 RunEvent::MarchStarted => self.audio.play_fanfare(FanfareKind::Spare),
@@ -1181,7 +1299,11 @@ impl AppState {
             self.audio.play_fanfare(FanfareKind::Strike);
             self.audio.play_fanfare(FanfareKind::GameOver);
             for i in 0..7 {
-                let p = Vec3::new(self.fx_rng.range_f32(-5.0, 5.0), 2.5 + i as f32 * 0.3, self.fx_rng.range_f32(-1.5, 1.0));
+                let p = Vec3::new(
+                    self.fx_rng.range_f32(-5.0, 5.0),
+                    2.5 + i as f32 * 0.3,
+                    self.fx_rng.range_f32(-1.5, 1.0),
+                );
                 self.spawn_sparks(p, 34, &CONFETTI, 5.2, 2.2, 5.0);
             }
             self.spawn_shockwave(Vec3::ZERO, [1.5, 1.2, 0.3], 0.4, 4.2, 0.7);
@@ -1215,22 +1337,44 @@ impl AppState {
                     v.trick = 0.0;
                 }
                 // Subtle golden/crimson pulse ring beneath trickster
-                let ring_col = if side == Side::Toys { [1.4, 1.15, 0.35] } else { [1.35, 0.38, 0.30] };
+                let ring_col = if side == Side::Toys {
+                    [1.4, 1.15, 0.35]
+                } else {
+                    [1.35, 0.38, 0.30]
+                };
                 self.spawn_shockwave(pos, ring_col, 0.22, 0.92, 0.34 * dur_mul);
                 if !name.is_empty() {
-                    let class = if side == Side::Toys { "score-pop tone-big" } else { "score-pop tone-bad" };
+                    let class = if side == Side::Toys {
+                        "score-pop tone-big"
+                    } else {
+                        "score-pop tone-bad"
+                    };
                     self.push_popup(pos + Vec3::Y * (height + 0.65), name.to_string(), class, 1.05);
                     let actor = match kind_opt {
                         Some(UnitKind::Toy(k)) => k.name().to_string(),
                         Some(UnitKind::Mouse(k)) => k.name().to_string(),
-                        None => if side == Side::Toys { "Toy".into() } else { "Mouse".into() },
+                        None => {
+                            if side == Side::Toys {
+                                "Toy".into()
+                            } else {
+                                "Mouse".into()
+                            }
+                        }
                     };
                     self.callout = Some((actor, name, side == Side::Toys, 1.85));
                 }
                 self.sfx_trick(kind_opt, side);
             }
-            BattleEvent::Hit { source, target, damage, style, blunted } => {
-                let Some((tpos, tkind)) = self.viz_pos(target) else { return };
+            BattleEvent::Hit {
+                source,
+                target,
+                damage,
+                style,
+                blunted,
+            } => {
+                let Some((tpos, tkind)) = self.viz_pos(target) else {
+                    return;
+                };
                 let target_side = self.viz.iter().find(|v| v.id == target).map(|v| v.side);
                 let head = tpos + Vec3::Y * unit_height(tkind);
                 let from = source.and_then(|a| self.viz_pos(a));
@@ -1241,7 +1385,11 @@ impl AppState {
                 let hit_dir = if target_side == Some(Side::Mice) { 1.0 } else { -1.0 };
                 match (style, from) {
                     (Style::Melee, _) => {
-                        let col = if target_side == Some(Side::Mice) { [1.4, 1.15, 0.45] } else { [1.35, 0.45, 0.38] };
+                        let col = if target_side == Some(Side::Mice) {
+                            [1.4, 1.15, 0.45]
+                        } else {
+                            [1.35, 0.45, 0.38]
+                        };
                         self.spawn_slash(tpos + Vec3::Y * 0.65, col, hit_dir, 0.68, 0.20 * dur_mul);
                         if damage >= 6 {
                             self.cam_shake = self.cam_shake.max(0.055);
@@ -1249,7 +1397,14 @@ impl AppState {
                         }
                     }
                     (Style::Shell, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(0.5, 0.9, 0.0), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.30 * dur_mul, arc: 1.85, kind: ShotKind::Ball });
+                        self.shots.push(Shot {
+                            from: fpos + Vec3::new(0.5, 0.9, 0.0),
+                            to: tpos + Vec3::Y * 0.5,
+                            age: 0.0,
+                            dur: 0.30 * dur_mul,
+                            arc: 1.85,
+                            kind: ShotKind::Ball,
+                        });
                         self.spawn_sparks(fpos + Vec3::new(0.6, 0.9, 0.0), 8, &SMOKE, 1.6, 0.7, 1.0);
                         self.spawn_sparks(tpos + Vec3::Y * 0.5, 16, &EMBER_SPARKS, 3.6, 1.4, 4.5);
                         self.spawn_shockwave(tpos, [1.5, 0.72, 0.22], 0.25, 1.65, 0.42 * dur_mul);
@@ -1257,11 +1412,25 @@ impl AppState {
                         self.hitstop = self.hitstop.max(0.032 * dur_mul);
                     }
                     (Style::Cheese, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(-0.3, 0.8, 0.0), to: head - Vec3::Y * 0.4, age: 0.0, dur: 0.30 * dur_mul, arc: 2.1, kind: ShotKind::Cheese });
+                        self.shots.push(Shot {
+                            from: fpos + Vec3::new(-0.3, 0.8, 0.0),
+                            to: head - Vec3::Y * 0.4,
+                            age: 0.0,
+                            dur: 0.30 * dur_mul,
+                            arc: 2.1,
+                            kind: ShotKind::Cheese,
+                        });
                         self.spawn_sparks(tpos + Vec3::Y * 0.6, 7, &GOLD_SPARKS, 2.2, 0.8, 5.0);
                     }
                     (Style::Shot, Some((fpos, _))) => {
-                        self.shots.push(Shot { from: fpos + Vec3::new(0.8, 0.75, 0.24), to: tpos + Vec3::Y * 0.5, age: 0.0, dur: 0.14 * dur_mul, arc: 0.45, kind: ShotKind::Bullet });
+                        self.shots.push(Shot {
+                            from: fpos + Vec3::new(0.8, 0.75, 0.24),
+                            to: tpos + Vec3::Y * 0.5,
+                            age: 0.0,
+                            dur: 0.14 * dur_mul,
+                            arc: 0.45,
+                            kind: ShotKind::Bullet,
+                        });
                         self.spawn_sparks(fpos + Vec3::new(0.85, 0.78, 0.24), 5, &GOLD_SPARKS, 1.5, 0.4, 1.0);
                         self.spawn_shockwave(tpos, [1.4, 1.2, 0.5], 0.15, 0.75, 0.24 * dur_mul);
                     }
@@ -1279,15 +1448,34 @@ impl AppState {
                     }
                     (Style::Lash, _) => {
                         self.spawn_slash(tpos + Vec3::Y * 0.72, [0.35, 1.45, 0.65], 1.0, 0.85, 0.22 * dur_mul);
-                        self.spawn_sparks(head - Vec3::Y * 0.3, 10, &[Trinket::Tinsel.color(), WHITE], 2.8, 0.9, 5.0);
+                        self.spawn_sparks(
+                            head - Vec3::Y * 0.3,
+                            10,
+                            &[Trinket::Tinsel.color(), WHITE],
+                            2.8,
+                            0.9,
+                            5.0,
+                        );
                     }
                     _ => {}
                 }
-                let palette: &[[f32; 3]] = if target_side == Some(Side::Mice) { &FLUFF } else { &GOLD_SPARKS };
+                let palette: &[[f32; 3]] = if target_side == Some(Side::Mice) {
+                    &FLUFF
+                } else {
+                    &GOLD_SPARKS
+                };
                 self.spawn_sparks(head - Vec3::Y * 0.4, 6, palette, 2.4, 0.9, 6.0);
-                let class = if target_side == Some(Side::Toys) { "score-pop tone-bad" } else { "score-pop" };
+                let class = if target_side == Some(Side::Toys) {
+                    "score-pop tone-bad"
+                } else {
+                    "score-pop"
+                };
                 let jx = self.fx_rng.range_f32(-0.22, 0.22);
-                let text = if blunted { format!("−{damage}<small>clink!</small>") } else { format!("−{damage}") };
+                let text = if blunted {
+                    format!("−{damage}<small>clink!</small>")
+                } else {
+                    format!("−{damage}")
+                };
                 self.push_popup(head + Vec3::new(jx, 0.12, 0.0), text, class, 0.82);
                 if blunted {
                     self.spawn_shockwave(tpos, [0.85, 0.92, 1.2], 0.22, 0.95, 0.28 * dur_mul);
@@ -1300,7 +1488,12 @@ impl AppState {
                     let mid = pos + Vec3::Y * (unit_height(kind) * 0.6);
                     self.spawn_sparks(mid, 18, &[Trinket::Bubble.color(), WHITE], 3.2, 1.1, 3.0);
                     self.spawn_shockwave(pos, [0.55, 1.1, 1.4], 0.35, 1.35, 0.36 * dur_mul);
-                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.35), "POP!<small>blocked</small>".into(), "score-pop tone-miss", 0.92);
+                    self.push_popup(
+                        pos + Vec3::Y * (unit_height(kind) + 0.35),
+                        "POP!<small>blocked</small>".into(),
+                        "score-pop tone-miss",
+                        0.92,
+                    );
                     self.noise(4200.0, 3.0, 0.0, 0.04, 0.14);
                 }
             }
@@ -1311,25 +1504,43 @@ impl AppState {
                 if let Some((pos, kind)) = self.viz_pos(target) {
                     let side = self.viz.iter().find(|v| v.id == target).map(|v| v.side);
                     // Launch a glowing synergy arc from the trickster to the recipient!
-                    if let Some(src_id) = self.last_trick_unit.filter(|&s| s != target) {
-                        if let Some((spos, skind)) = self.viz_pos(src_id) {
-                            let beam_col = if side == Some(Side::Toys) { [1.4, 1.15, 0.38] } else { [1.4, 0.42, 0.34] };
-                            self.spawn_beam(
-                                spos + Vec3::Y * (unit_height(skind) * 0.65),
-                                pos + Vec3::Y * (unit_height(kind) * 0.65),
-                                beam_col,
-                                0.30 * dur_mul,
-                            );
-                        }
+                    if let Some(src_id) = self.last_trick_unit.filter(|&s| s != target)
+                        && let Some((spos, skind)) = self.viz_pos(src_id)
+                    {
+                        let beam_col = if side == Some(Side::Toys) {
+                            [1.4, 1.15, 0.38]
+                        } else {
+                            [1.4, 0.42, 0.34]
+                        };
+                        self.spawn_beam(
+                            spos + Vec3::Y * (unit_height(skind) * 0.65),
+                            pos + Vec3::Y * (unit_height(kind) * 0.65),
+                            beam_col,
+                            0.30 * dur_mul,
+                        );
                     }
                     let text = match (atk, hp) {
                         (a, 0) => format!("+{a} ⚔"),
                         (0, h) => format!("+{h} ♥"),
                         (a, h) => format!("+{a}/+{h}"),
                     };
-                    let class = if side == Some(Side::Toys) { "score-pop tone-heal" } else { "score-pop tone-bad" };
+                    let class = if side == Some(Side::Toys) {
+                        "score-pop tone-heal"
+                    } else {
+                        "score-pop tone-bad"
+                    };
                     self.spawn_sparks(pos + Vec3::Y * 0.65, 10, &HEAL_SPARKS, 1.8, 1.8, 0.5);
-                    self.spawn_shockwave(pos, if side == Some(Side::Toys) { [0.45, 1.35, 0.72] } else { [1.35, 0.45, 0.35] }, 0.22, 0.85, 0.32 * dur_mul);
+                    self.spawn_shockwave(
+                        pos,
+                        if side == Some(Side::Toys) {
+                            [0.45, 1.35, 0.72]
+                        } else {
+                            [1.35, 0.45, 0.35]
+                        },
+                        0.22,
+                        0.85,
+                        0.32 * dur_mul,
+                    );
                     self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.22), text, class, 1.0);
                 }
                 self.note(1, 880.0, 1100.0, 0.05, 0.12, 0.055);
@@ -1341,7 +1552,12 @@ impl AppState {
                 if let Some((pos, kind)) = self.viz_pos(target) {
                     self.spawn_sparks(pos + Vec3::Y * 0.65, 10, &HEAL_SPARKS, 1.6, 1.9, -0.4);
                     self.spawn_shockwave(pos, [0.45, 1.35, 0.75], 0.22, 0.85, 0.32 * dur_mul);
-                    self.push_popup(pos + Vec3::Y * (unit_height(kind) + 0.22), format!("+{amount} ♥<small>cocoa</small>"), "score-pop tone-heal", 0.92);
+                    self.push_popup(
+                        pos + Vec3::Y * (unit_height(kind) + 0.22),
+                        format!("+{amount} ♥<small>cocoa</small>"),
+                        "score-pop tone-heal",
+                        0.92,
+                    );
                 }
                 self.note(1, 880.0, 880.0, 0.0, 0.16, 0.06);
             }
@@ -1350,17 +1566,34 @@ impl AppState {
                     let v = self.viz.remove(i);
                     let pos = Vec3::new(v.x, 0.6, 0.0);
                     let scale = self.viz_scale(v.id, v.kind);
-                    self.ghosts.push(Ghost { kind: v.kind, x: v.x, scale, age: 0.0 });
+                    self.ghosts.push(Ghost {
+                        kind: v.kind,
+                        x: v.x,
+                        scale,
+                        age: 0.0,
+                    });
                     self.hitstop = self.hitstop.max(0.025 * dur_mul);
                     match side {
                         Side::Mice => {
                             self.spawn_sparks(pos, 16, &FLUFF, 3.2, 1.7, 6.0);
-                            self.spawn_shockwave(Vec3::new(v.x, 0.0, 0.0), [0.95, 0.90, 1.1], 0.25, 1.15, 0.34 * dur_mul);
+                            self.spawn_shockwave(
+                                Vec3::new(v.x, 0.0, 0.0),
+                                [0.95, 0.90, 1.1],
+                                0.25,
+                                1.15,
+                                0.34 * dur_mul,
+                            );
                             self.sfx_squeak(matches!(v.kind, UnitKind::Mouse(MouseKind::Brute | MouseKind::King)));
                         }
                         Side::Toys => {
                             self.spawn_sparks(pos, 16, &GOLD_SPARKS, 3.2, 1.7, 7.0);
-                            self.spawn_shockwave(Vec3::new(v.x, 0.0, 0.0), [1.35, 0.85, 0.35], 0.25, 1.15, 0.34 * dur_mul);
+                            self.spawn_shockwave(
+                                Vec3::new(v.x, 0.0, 0.0),
+                                [1.35, 0.85, 0.35],
+                                0.25,
+                                1.15,
+                                0.34 * dur_mul,
+                            );
                             self.noise(900.0, 1.5, 0.0, 0.12, 0.12);
                             self.note(2, 300.0, 110.0, 0.0, 0.2, 0.065);
                         }
@@ -1397,7 +1630,14 @@ impl AppState {
                     None
                 };
                 if let Some(x) = vx {
-                    self.spawn_sparks(Vec3::new(x, 0.8, 0.0), 12, &[Trinket::Key.color(), GOLD_SPARKS[0]], 2.2, 1.4, 2.0);
+                    self.spawn_sparks(
+                        Vec3::new(x, 0.8, 0.0),
+                        12,
+                        &[Trinket::Key.color(), GOLD_SPARKS[0]],
+                        2.2,
+                        1.4,
+                        2.0,
+                    );
                 }
                 self.note(1, 1318.5, 1568.0, 0.0, 0.10, 0.06);
                 self.note(1, 1568.0, 2093.0, 0.08, 0.14, 0.055);
@@ -1491,11 +1731,15 @@ impl AppState {
         self.ghosts.retain(|g| g.age < 0.7);
 
         // Winners throw confetti.
-        if let Phase::Aftermath { won: true, .. } = self.run.phase {
-            if self.fx_rng.next_f32() < raw_dt * 6.0 {
-                let p = Vec3::new(self.fx_rng.range_f32(-5.0, 0.5), self.fx_rng.range_f32(1.8, 3.3), self.fx_rng.range_f32(-1.0, 1.0));
-                self.spawn_sparks(p, 8, &CONFETTI, 3.2, 1.3, 4.8);
-            }
+        if let Phase::Aftermath { won: true, .. } = self.run.phase
+            && self.fx_rng.next_f32() < raw_dt * 6.0
+        {
+            let p = Vec3::new(
+                self.fx_rng.range_f32(-5.0, 0.5),
+                self.fx_rng.range_f32(1.8, 3.3),
+                self.fx_rng.range_f32(-1.0, 1.0),
+            );
+            self.spawn_sparks(p, 8, &CONFETTI, 3.2, 1.3, 4.8);
         }
 
         self.sync_hud();
@@ -1517,11 +1761,7 @@ impl AppState {
                     );
                 }
             } else if m.pos.y > 4.6 || m.pos.x < -7.5 || m.pos.x > 8.5 {
-                m.pos = Vec3::new(
-                    self.fx_rng.range_f32(-6.5, 7.5),
-                    0.35,
-                    self.fx_rng.range_f32(-3.0, 1.6),
-                );
+                m.pos = Vec3::new(self.fx_rng.range_f32(-6.5, 7.5), 0.35, self.fx_rng.range_f32(-3.0, 1.6));
             }
         }
     }
@@ -1549,7 +1789,13 @@ impl AppState {
     }
 
     fn viz_scale(&self, id: u32, kind: UnitKind) -> f32 {
-        let mini = self.run.battle.as_ref().and_then(|b| b.unit(id)).map(|(_, _, u)| u.mini).unwrap_or(0);
+        let mini = self
+            .run
+            .battle
+            .as_ref()
+            .and_then(|b| b.unit(id))
+            .map(|(_, _, u)| u.mini)
+            .unwrap_or(0);
         let base = match kind {
             UnitKind::Toy(_) => 1.0,
             UnitKind::Mouse(k) => scene::mouse_scale(k),
@@ -1560,7 +1806,9 @@ impl AppState {
     // --- HUD --------------------------------------------------------------------------------
 
     fn hearts(&self) -> String {
-        (0..START_HEARTS).map(|i| if i < self.run.hearts { '♥' } else { '♡' }).collect()
+        (0..START_HEARTS)
+            .map(|i| if i < self.run.hearts { '♥' } else { '♡' })
+            .collect()
     }
 
     fn go_label(&self) -> String {
@@ -1593,7 +1841,11 @@ impl AppState {
     fn sync_hud(&mut self) {
         let run = &self.run;
         let hearts = self.hearts();
-        let best = if self.best_score > 0 { self.best_score.to_string() } else { "—".into() };
+        let best = if self.best_score > 0 {
+            self.best_score.to_string()
+        } else {
+            "—".into()
+        };
         let pins = format!("Wave {} • {hearts} • Score {} • Best {best}", run.wave, run.score);
         if pins != self.last_hud_pins {
             if let Some(el) = &self.hud.pins {
@@ -1603,33 +1855,60 @@ impl AppState {
         }
 
         let compact = self.canvas.client_width() < 620;
-        let prefix = if compact { format!("{hearts} W{} • ", run.wave) } else { String::new() };
+        let prefix = if compact {
+            format!("{hearts} W{} • ", run.wave)
+        } else {
+            String::new()
+        };
         let status = match (run.phase, run.picked) {
-            (Phase::Title, _) => "Pick toys • arrange their order • hand out a trinket • watch the chain reactions".to_string(),
-            (Phase::Recruit, Some(Pick::Shelf(_))) => format!("{prefix}Tap a medallion on the red carpet to place or merge"),
-            (Phase::Recruit | Phase::Equip, Some(Pick::Slot(_))) => format!("{prefix}Tap another medallion to swap positions"),
+            (Phase::Title, _) => {
+                "Pick toys • arrange their order • hand out a trinket • watch the chain reactions".to_string()
+            }
+            (Phase::Recruit, Some(Pick::Shelf(_))) => {
+                format!("{prefix}Tap a medallion on the red carpet to place or merge")
+            }
+            (Phase::Recruit | Phase::Equip, Some(Pick::Slot(_))) => {
+                format!("{prefix}Tap another medallion to swap positions")
+            }
             (Phase::Recruit, None) if run.picks_left > 0 => {
                 let n = run.picks_left;
-                format!("{prefix}Pick {n} toy{} from the shelf — or tap two on your line to swap", if n == 1 { "" } else { "s" })
+                format!(
+                    "{prefix}Pick {n} toy{} from the shelf — or tap two on your line to swap",
+                    if n == 1 { "" } else { "s" }
+                )
             }
             (Phase::Recruit, None) => format!("{prefix}Reorder your line if you like, then move on to trinkets"),
             (Phase::Equip, Some(Pick::Shelf(_))) => format!("{prefix}Tap the toy on your line who should carry it"),
-            (Phase::Equip, None) if run.gift_picks_left > 0 => format!("{prefix}Choose one trinket from the gallery for your line"),
+            (Phase::Equip, None) if run.gift_picks_left > 0 => {
+                format!("{prefix}Choose one trinket from the gallery for your line")
+            }
             (Phase::Equip, None) => format!("{prefix}Last chance to reorder — then march to battle!"),
             (Phase::March { .. }, _) => format!("{prefix}Sound the drums — to arms!"),
             (Phase::Battle, _) => format!("{prefix}Watch the parade clash — tap Faster or Space to speed up"),
             (Phase::Aftermath { t, won }, _) => {
                 if t < AFTERMATH_GUARD {
-                    if won { "Hurrah! The toys hold the parlor!".to_string() } else { "The mice broke through!".to_string() }
+                    if won {
+                        "Hurrah! The toys hold the parlor!".to_string()
+                    } else {
+                        "The mice broke through!".to_string()
+                    }
                 } else {
                     format!("{prefix}Tap anywhere or press Space to continue")
                 }
             }
             (Phase::GameOver { t }, _) => {
-                if t > 1.2 { "Tap anywhere or press Space for a new parade".to_string() } else { "The parade is over".to_string() }
+                if t > 1.2 {
+                    "Tap anywhere or press Space for a new parade".to_string()
+                } else {
+                    "The parade is over".to_string()
+                }
             }
         };
-        let status = if self.demo { format!("DEMO • {status}") } else { status };
+        let status = if self.demo {
+            format!("DEMO • {status}")
+        } else {
+            status
+        };
         if status != self.last_hud_status {
             if let Some(el) = &self.hud.status {
                 el.set_text_content(Some(&status));
@@ -1661,8 +1940,17 @@ impl AppState {
 
     /// A line about the most notable mouse in the coming wave.
     fn enemy_hint(&self) -> String {
-        let order = [MouseKind::King, MouseKind::Brute, MouseKind::Bomber, MouseKind::Shield, MouseKind::Slinger, MouseKind::Pip, MouseKind::Mouse];
-        let seen_before = |k: MouseKind| (1..self.run.wave).any(|w| crate::run::wave_mice(w).iter().any(|m| m.kind == k));
+        let order = [
+            MouseKind::King,
+            MouseKind::Brute,
+            MouseKind::Bomber,
+            MouseKind::Shield,
+            MouseKind::Slinger,
+            MouseKind::Pip,
+            MouseKind::Mouse,
+        ];
+        let seen_before =
+            |k: MouseKind| (1..self.run.wave).any(|w| crate::run::wave_mice(w).iter().any(|m| m.kind == k));
         let present = |k: MouseKind| self.run.enemy.iter().any(|m| m.kind == k);
         order
             .iter()
@@ -1675,7 +1963,10 @@ impl AppState {
     fn member_card(&self, m: Member, note: &str) -> String {
         let trinket = match m.trinket {
             Some(Trinket::Key) if m.toy.kind == ToyKind::Doll => {
-                format!("<div class=\"parade-foe\">Carrying <b>{}</b>: one more doll nested inside</div>", Trinket::Key.name())
+                format!(
+                    "<div class=\"parade-foe\">Carrying <b>{}</b>: one more doll nested inside</div>",
+                    Trinket::Key.name()
+                )
             }
             Some(t) => format!(
                 "<div class=\"parade-foe\"><span class=\"pt-trinket\" style=\"--tc:{}\">{}</span> {}</div>",
@@ -1711,7 +2002,11 @@ impl AppState {
         let run = &self.run;
         match run.shelf[s] {
             Some(offer) => {
-                let owned = run.line.iter().flatten().any(|m| m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES);
+                let owned = run
+                    .line
+                    .iter()
+                    .flatten()
+                    .any(|m| m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES);
                 let note = if owned && run.toy_count() >= LINE_CAP {
                     "<div class=\"parade-note\">Tap your matching toy to MERGE — any other slot SWAPS OUT</div>"
                 } else if owned {
@@ -1721,7 +2016,11 @@ impl AppState {
                 } else {
                     ""
                 };
-                let gilded = if offer.copies > 1 { " <span class=\"parade-gilded\">2× GILDED</span>" } else { "" };
+                let gilded = if offer.copies > 1 {
+                    " <span class=\"parade-gilded\">2× GILDED</span>"
+                } else {
+                    ""
+                };
                 format!(
                     "<div class=\"parade-name\">{}{gilded} <span class=\"parade-stats\">{}</span></div><div class=\"parade-desc\">{}</div>{note}",
                     toy_label(offer.toy()),
@@ -1754,7 +2053,13 @@ impl AppState {
     fn card_html(&self) -> String {
         let run = &self.run;
         let step = |n: u8, label: &str, now: bool, done: bool| {
-            let cls = if now { " is-now" } else if done { " is-done" } else { "" };
+            let cls = if now {
+                " is-now"
+            } else if done {
+                " is-done"
+            } else {
+                ""
+            };
             format!("<span class=\"parade-step{cls}\">{n} {label}</span>")
         };
         let steps = |now: u8| {
@@ -1765,8 +2070,16 @@ impl AppState {
                 step(3, "Parade", now == 3, false)
             )
         };
-        let boss_cls = if run.wave == 10 || (run.wave > 10 && (run.wave - 11) % 5 == 4) { " is-boss" } else { "" };
-        let wave_line = format!("<div class=\"parade-wave{boss_cls}\">Wave {} — {}</div>", run.wave, wave_title(run.wave));
+        let boss_cls = if run.wave == 10 || (run.wave > 10 && (run.wave - 11) % 5 == 4) {
+            " is-boss"
+        } else {
+            ""
+        };
+        let wave_line = format!(
+            "<div class=\"parade-wave{boss_cls}\">Wave {} — {}</div>",
+            run.wave,
+            wave_title(run.wave)
+        );
         match run.phase {
             Phase::Title => format!(
                 "<div class=\"parade-card is-title\">\
@@ -1779,7 +2092,10 @@ impl AppState {
                    <div class=\"parade-tri-item\"><b>3. Watch the Chain</b><span>Every toy has a trick, and tricks set each other off</span></div>\
                  </div>{}</div>",
                 if self.best_wave > 0 {
-                    format!("<div class=\"parade-best\">Best Parade: Wave {} • {} pts</div>", self.best_wave, self.best_score)
+                    format!(
+                        "<div class=\"parade-best\">Best Parade: Wave {} • {} pts</div>",
+                        self.best_wave, self.best_score
+                    )
                 } else {
                     String::new()
                 }
@@ -1797,7 +2113,9 @@ impl AppState {
                         _ => match (run.phase, self.hovered) {
                             (Phase::Recruit, Some(Target::Shelf(s))) if run.shelf[s].is_some() => self.offer_card(s),
                             (Phase::Equip, Some(Target::Shelf(g))) if run.gifts[g].is_some() => self.trinket_card(g),
-                            (_, Some(Target::Slot(i))) if run.line[i].is_some() => run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default(),
+                            (_, Some(Target::Slot(i))) if run.line[i].is_some() => {
+                                run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default()
+                            }
                             (_, Some(Target::Mouse(i))) if run.enemy.get(i).is_some() => self.mouse_card(run.enemy[i]),
                             _ => format!("<div class=\"parade-foe is-plain\">{}</div>", self.enemy_hint()),
                         },
@@ -1805,9 +2123,17 @@ impl AppState {
                 };
                 format!("<div class=\"parade-card\">{}{wave_line}{body}</div>", steps(now))
             }
-            Phase::March { .. } => format!("<div class=\"parade-card is-battle\">{}{wave_line}<div class=\"parade-callout is-toy\">To arms!</div></div>", steps(3)),
+            Phase::March { .. } => format!(
+                "<div class=\"parade-card is-battle\">{}{wave_line}<div class=\"parade-callout is-toy\">To arms!</div></div>",
+                steps(3)
+            ),
             Phase::Battle => {
-                let (toys_n, mice_n) = self.run.battle.as_ref().map(|b| (b.toys.len(), b.mice.len())).unwrap_or((0, 0));
+                let (toys_n, mice_n) = self
+                    .run
+                    .battle
+                    .as_ref()
+                    .map(|b| (b.toys.len(), b.mice.len()))
+                    .unwrap_or((0, 0));
                 let toy_pips = "●".repeat(toys_n);
                 let mouse_pips = "●".repeat(mice_n);
                 let ticker = match &self.callout {
@@ -1815,7 +2141,8 @@ impl AppState {
                         "<div class=\"parade-callout {}\"><b>{actor}:</b> {trick}</div>",
                         if *is_toy { "is-toy" } else { "is-mouse" }
                     ),
-                    None => "<div class=\"parade-callout is-idle\">Front toys clash — watch the tricks trigger</div>".to_string(),
+                    None => "<div class=\"parade-callout is-idle\">Front toys clash — watch the tricks trigger</div>"
+                        .to_string(),
                 };
                 format!(
                     "<div class=\"parade-card is-battle\">\
@@ -1842,7 +2169,11 @@ impl AppState {
                         r.points, run.score
                     )
                 } else if r.won {
-                    let flawless = if r.flawless { "<div class=\"result-new\">✦ Flawless Parade — not one toy toppled! +50</div>" } else { "" };
+                    let flawless = if r.flawless {
+                        "<div class=\"result-new\">✦ Flawless Parade — not one toy toppled! +50</div>"
+                    } else {
+                        ""
+                    };
                     format!(
                         "<div class=\"result-card\"><div class=\"parade-title\">Wave {} Cleared!</div>\
                          <div class=\"result-score\">+{} • Score {}</div>{flawless}\
@@ -1870,9 +2201,16 @@ impl AppState {
                 let best = if self.new_best {
                     "<div class=\"result-new\">✦ New Best Score! ✦</div>".to_string()
                 } else {
-                    format!("<div class=\"parade-desc\">Best: {} • Furthest wave {}</div>", self.best_score, self.best_wave)
+                    format!(
+                        "<div class=\"parade-desc\">Best: {} • Furthest wave {}</div>",
+                        self.best_score, self.best_wave
+                    )
                 };
-                let crown = if run.crowned { "<div class=\"result-stars\">♛</div>" } else { "" };
+                let crown = if run.crowned {
+                    "<div class=\"result-stars\">♛</div>"
+                } else {
+                    ""
+                };
                 format!(
                     "<div class=\"result-card\">{crown}<div class=\"parade-title\">The Parade is Over</div>\
                      <div class=\"parade-desc\">Waves cleared: {}</div>\
@@ -1921,7 +2259,10 @@ impl AppState {
             }
         };
 
-        let planning = matches!(run.phase, Phase::Title | Phase::Recruit | Phase::Equip | Phase::March { .. });
+        let planning = matches!(
+            run.phase,
+            Phase::Title | Phase::Recruit | Phase::Equip | Phase::March { .. }
+        );
         if planning {
             let slot_r = reach(Vec3::new(toy_x(0.0), 0.7, 0.0), Vec3::new(toy_x(1.0), 0.7, 0.0));
             for i in 0..LINE_CAP {
@@ -1932,7 +2273,11 @@ impl AppState {
                     spot(&mut hotspots, Vec3::new(x, 0.0, 0.35), slot_r, Target::Slot(i));
                     spot(&mut hotspots, feet, slot_r * 0.85, Target::Slot(i));
                 }
-                let action = if run.picked.is_some() { run.slot_action(i) } else { SlotAction::None };
+                let action = if run.picked.is_some() {
+                    run.slot_action(i)
+                } else {
+                    SlotAction::None
+                };
                 let word = match action {
                     SlotAction::Place if i == 0 => "FRONT",
                     SlotAction::Place => "PLACE",
@@ -1961,7 +2306,13 @@ impl AppState {
                         }
                         let merged = match (action, run.picked) {
                             (SlotAction::Merge, Some(Pick::Shelf(s))) => run.shelf[s].map(|offer| {
-                                let grown = Member { toy: Toy { copies: (m.toy.copies + offer.copies).min(MAX_COPIES), ..m.toy }, ..m };
+                                let grown = Member {
+                                    toy: Toy {
+                                        copies: (m.toy.copies + offer.copies).min(MAX_COPIES),
+                                        ..m.toy
+                                    },
+                                    ..m
+                                };
                                 format!("→ {} ⚔{} ♥{}", stars(grown.toy.star()), grown.atk(), grown.hp())
                             }),
                             (SlotAction::Give, _) => m.trinket.map(|t| format!("−{}", t.short())),
@@ -1976,7 +2327,16 @@ impl AppState {
                                 None => (None, short_name(m.toy.kind)),
                             },
                         };
-                        let inner = unit_badge_html(m.atk(), m.hp(), None, false, false, m.toy.star(), trinket_pill, sub_text);
+                        let inner = unit_badge_html(
+                            m.atk(),
+                            m.hp(),
+                            None,
+                            false,
+                            false,
+                            m.toy.star(),
+                            trinket_pill,
+                            sub_text,
+                        );
                         tag_raw(&mut html, feet, &inner, &cls);
                     }
                     None if !word.is_empty() => tag_raw(&mut html, feet, word, "is-spot"),
@@ -2007,7 +2367,10 @@ impl AppState {
                     spot(&mut hotspots, feet, mouse_r * 0.85, Target::Mouse(i));
                 }
             }
-            let shelf_r = reach(Vec3::new(shelf_x(0), SHELF_Y, SHELF_Z), Vec3::new(shelf_x(1), SHELF_Y, SHELF_Z));
+            let shelf_r = reach(
+                Vec3::new(shelf_x(0), SHELF_Y, SHELF_Z),
+                Vec3::new(shelf_x(1), SHELF_Y, SHELF_Z),
+            );
             let label_at = |x: f32| Vec3::new(x, SHELF_Y - 0.16, SHELF_Z + 0.62);
             if run.phase == Phase::Recruit {
                 for slot in 0..SHELF {
@@ -2022,10 +2385,29 @@ impl AppState {
                         cls.push_str(" is-spent");
                     }
                     let toy = offer.toy();
-                    let inner = unit_badge_html(toy.atk(), toy.max_hp(), None, false, false, toy.star(), None, short_name(offer.kind));
+                    let inner = unit_badge_html(
+                        toy.atk(),
+                        toy.max_hp(),
+                        None,
+                        false,
+                        false,
+                        toy.star(),
+                        None,
+                        short_name(offer.kind),
+                    );
                     tag_raw(&mut html, label_at(shelf_x(slot)), &inner, &cls);
-                    spot(&mut hotspots, Vec3::new(shelf_x(slot), SHELF_Y + 0.72, SHELF_Z), shelf_r, Target::Shelf(slot));
-                    spot(&mut hotspots, label_at(shelf_x(slot)), shelf_r * 0.85, Target::Shelf(slot));
+                    spot(
+                        &mut hotspots,
+                        Vec3::new(shelf_x(slot), SHELF_Y + 0.72, SHELF_Z),
+                        shelf_r,
+                        Target::Shelf(slot),
+                    );
+                    spot(
+                        &mut hotspots,
+                        label_at(shelf_x(slot)),
+                        shelf_r * 0.85,
+                        Target::Shelf(slot),
+                    );
                 }
             } else if run.phase == Phase::Equip {
                 for slot in 0..GIFTS {
@@ -2045,14 +2427,30 @@ impl AppState {
                         trinket.name()
                     );
                     tag_raw(&mut html, label_at(gift_x(slot)), &inner, &cls);
-                    spot(&mut hotspots, Vec3::new(gift_x(slot), SHELF_Y + 0.45, SHELF_Z), shelf_r, Target::Shelf(slot));
-                    spot(&mut hotspots, label_at(gift_x(slot)), shelf_r * 0.85, Target::Shelf(slot));
+                    spot(
+                        &mut hotspots,
+                        Vec3::new(gift_x(slot), SHELF_Y + 0.45, SHELF_Z),
+                        shelf_r,
+                        Target::Shelf(slot),
+                    );
+                    spot(
+                        &mut hotspots,
+                        label_at(gift_x(slot)),
+                        shelf_r * 0.85,
+                        Target::Shelf(slot),
+                    );
                 }
             }
         } else if let (Phase::Battle | Phase::Aftermath { .. }, Some(battle)) = (run.phase, &run.battle) {
             for v in &self.viz {
-                let Some((side, _, unit)) = battle.unit(v.id) else { continue };
-                let class = if side == Side::Toys { "is-toy is-live" } else { "is-mouse is-live" };
+                let Some((side, _, unit)) = battle.unit(v.id) else {
+                    continue;
+                };
+                let class = if side == Side::Toys {
+                    "is-toy is-live"
+                } else {
+                    "is-mouse is-live"
+                };
                 let active_trinket = match unit.trinket {
                     Some(Trinket::Bubble) if !unit.bubble => None,
                     Some(Trinket::Cracker) if !unit.cracker => None,
@@ -2091,7 +2489,12 @@ impl AppState {
             let py = y.clamp(78.0, (vh - 90.0).max(78.0));
             let opacity = (p.ttl / 0.28).clamp(0.0, 1.0);
             let pop = 1.0 + 0.45 * (1.0 - (age / 0.14).clamp(0.0, 1.0));
-            let longest = p.html.split("<small>").map(|part| part.chars().count()).max().unwrap_or(4) as f32;
+            let longest = p
+                .html
+                .split("<small>")
+                .map(|part| part.chars().count())
+                .max()
+                .unwrap_or(4) as f32;
             let per_char = if p.class.contains("tone-big") { 8.5 } else { 5.5 };
             let half = (longest * per_char * pop).min(vw * 0.5 - 4.0).max(24.0) + 6.0;
             let px = x.clamp(half, (vw - half).max(half));
@@ -2112,7 +2515,10 @@ impl AppState {
 
     /// Points the camera must keep on screen right now.
     fn key_points(&self) -> Vec<Vec3> {
-        let planning = !matches!(self.run.phase, Phase::Battle | Phase::Aftermath { .. } | Phase::GameOver { .. });
+        let planning = !matches!(
+            self.run.phase,
+            Phase::Battle | Phase::Aftermath { .. } | Phase::GameOver { .. }
+        );
         let mut pts = vec![
             Vec3::new(toy_x(4.4), 0.0, 1.15),
             Vec3::new(toy_x(0.0), 2.1, 0.0),
@@ -2126,11 +2532,24 @@ impl AppState {
             pts.push(Vec3::new(shelf_x(4) + 0.85, SHELF_Y + 2.05, SHELF_Z));
         } else {
             // Heroic tighter framing during battle!
-            let toys_n = self.run.battle.as_ref().map(|b| b.toys.len()).unwrap_or(self.run.toy_count()).clamp(2, LINE_CAP);
+            let toys_n = self
+                .run
+                .battle
+                .as_ref()
+                .map(|b| b.toys.len())
+                .unwrap_or(self.run.toy_count())
+                .clamp(2, LINE_CAP);
             pts.push(Vec3::new(toy_x(toys_n as f32 - 0.3), 2.0, -0.4));
             pts.push(Vec3::new(toy_x(toys_n as f32 - 0.3), 0.0, 1.15));
         }
-        let shown = self.run.battle.as_ref().map(|b| b.mice.len()).unwrap_or(0).max(self.run.enemy.len()).clamp(3, 7);
+        let shown = self
+            .run
+            .battle
+            .as_ref()
+            .map(|b| b.mice.len())
+            .unwrap_or(0)
+            .max(self.run.enemy.len())
+            .clamp(3, 7);
         let far = mouse_x(shown as f32 - 0.4) + if planning { AT_EASE } else { 0.2 };
         pts.push(Vec3::new(far, 0.0, 1.1));
         pts.push(Vec3::new(far, 2.35, -0.9));
@@ -2238,16 +2657,22 @@ impl AppState {
             let r = (0.44 + 0.025 * (t * 4.5 + base_pos.x).sin()) * scale;
             let m = Mat4::from_translation(Vec3::new(base_pos.x, FLOOR_Y + 0.022, base_pos.z))
                 * Mat4::from_scale(Vec3::new(r, 1.0, r));
-            self.renderer.draw_translucent(&self.meshes.ring, m, col, 1.0, if star >= 3 { 0.72 } else { 0.46 });
+            self.renderer
+                .draw_translucent(&self.meshes.ring, m, col, 1.0, if star >= 3 { 0.72 } else { 0.46 });
         }
         if let Some(tr) = trinket {
             // Miniature bespoke 3D trinket hovering neatly at shoulder height behind/beside the toy!
             let bob = 0.045 * (t * 3.4 + base_pos.x * 1.3).sin();
-            let pos = Vec3::new(base_pos.x - 0.34 * scale, base_pos.y + 0.86 * scale + bob, base_pos.z - 0.22);
+            let pos = Vec3::new(
+                base_pos.x - 0.34 * scale,
+                base_pos.y + 0.86 * scale + bob,
+                base_pos.z - 0.22,
+            );
             let m = Mat4::from_translation(pos)
                 * Mat4::from_rotation_y(t * 1.4 + base_pos.x)
                 * Mat4::from_scale(Vec3::splat(0.42 * scale));
-            self.renderer.draw_mesh(&self.meshes.trinkets[tr.index()], m, WHITE, 0.45, 0.22);
+            self.renderer
+                .draw_mesh(&self.meshes.trinkets[tr.index()], m, WHITE, 0.45, 0.22);
         }
     }
 
@@ -2256,7 +2681,8 @@ impl AppState {
             let glow = 1.15 + 0.22 * (self.time * 3.2).sin();
             let model = Mat4::from_translation(pose.pos + Vec3::Y * (1.22 * pose.scale * pose.squash))
                 * Mat4::from_scale(Vec3::splat(pose.scale));
-            self.renderer.draw_mesh(&self.meshes.halo, model, [glow, glow * 0.85, 0.32], 0.0, 1.0);
+            self.renderer
+                .draw_mesh(&self.meshes.halo, model, [glow, glow * 0.85, 0.32], 0.0, 1.0);
         }
     }
 
@@ -2264,7 +2690,9 @@ impl AppState {
         let t = self.time;
         let pace = if self.run.fast { 0.5 } else { 1.0 };
         for v in &self.viz {
-            let Some((side, idx, unit)) = battle.unit(v.id) else { continue };
+            let Some((side, idx, unit)) = battle.unit(v.id) else {
+                continue;
+            };
             let (mesh, base_tint) = self.unit_mesh(v.kind);
             let scale = self.viz_scale(v.id, v.kind);
             let dir = if side == Side::Toys { 1.0 } else { -1.0 };
@@ -2296,7 +2724,15 @@ impl AppState {
                 pose.pos.y += 0.30 * (t * 8.0 + v.id as f32).sin().abs();
             }
             pose.tint = mix3(base_tint, [1.9, 1.25, 1.15], v.flash);
-            pose.tint = mix3(pose.tint, if side == Side::Toys { [0.85, 1.65, 0.95] } else { [1.6, 0.8, 0.7] }, v.glow * 0.7);
+            pose.tint = mix3(
+                pose.tint,
+                if side == Side::Toys {
+                    [0.85, 1.65, 0.95]
+                } else {
+                    [1.6, 0.8, 0.7]
+                },
+                v.glow * 0.7,
+            );
             pose.tint = mix3(pose.tint, [1.55, 1.32, 0.62], hop * 0.6);
             pose.emissive = 0.06 + 0.55 * v.flash + 0.32 * v.glow + 0.32 * hop;
             self.draw_pose(mesh, &pose, true);
@@ -2313,7 +2749,13 @@ impl AppState {
                 let h = unit_height(v.kind) * scale;
                 let model = Mat4::from_translation(pose.pos + Vec3::Y * (h * 0.5))
                     * Mat4::from_scale(Vec3::new(h * 0.38, h * 0.58, h * 0.38));
-                self.renderer.draw_translucent(&self.meshes.ball, model, Trinket::Bubble.color(), 1.0, 0.24 + 0.06 * (t * 5.0).sin());
+                self.renderer.draw_translucent(
+                    &self.meshes.ball,
+                    model,
+                    Trinket::Bubble.color(),
+                    1.0,
+                    0.24 + 0.06 * (t * 5.0).sin(),
+                );
             }
         }
         for g in &self.ghosts {
@@ -2393,7 +2835,11 @@ impl AppState {
                 [1.35 * fire_flicker, 0.72 * fire_flicker, 0.24 * fire_flicker],
                 [1.08 + 0.18 * heat, 0.86 + 0.10 * heat, 0.56],
                 [0.42 + 0.36 * heat, 0.48 + 0.08 * heat, 0.82 - 0.28 * heat],
-                [0.85 * (1.0 - heat * 0.72), 0.68 * (1.0 - heat * 0.72), 0.38 * (1.0 - heat * 0.72)],
+                [
+                    0.85 * (1.0 - heat * 0.72),
+                    0.68 * (1.0 - heat * 0.72),
+                    0.38 * (1.0 - heat * 0.72),
+                ],
             ],
         };
         self.renderer
@@ -2452,7 +2898,8 @@ impl AppState {
         }
 
         let phase = self.run.phase;
-        let in_battle = matches!(phase, Phase::Battle | Phase::Aftermath { .. } | Phase::GameOver { .. }) && self.run.battle.is_some();
+        let in_battle = matches!(phase, Phase::Battle | Phase::Aftermath { .. } | Phase::GameOver { .. })
+            && self.run.battle.is_some();
         if in_battle {
             if let Some(battle) = &self.run.battle {
                 let cheer = match (phase, battle.outcome) {
@@ -2472,9 +2919,13 @@ impl AppState {
             let u = (s.age / s.dur).clamp(0.0, 1.0);
             let pos = s.from.lerp(s.to, u) + Vec3::Y * (s.arc * (u * PI).sin());
             match s.kind {
-                ShotKind::Ball => {
-                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.15)), [0.14, 0.14, 0.16], 0.65, 0.15)
-                }
+                ShotKind::Ball => r.draw_mesh(
+                    &m.ball,
+                    Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.15)),
+                    [0.14, 0.14, 0.16],
+                    0.65,
+                    0.15,
+                ),
                 ShotKind::Cheese => r.draw_mesh(
                     &m.cheese,
                     Mat4::from_translation(pos) * Mat4::from_rotation_z(t * 14.0) * Mat4::from_scale(Vec3::splat(1.35)),
@@ -2482,9 +2933,13 @@ impl AppState {
                     0.2,
                     0.4,
                 ),
-                ShotKind::Bullet => {
-                    r.draw_mesh(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.075)), [1.5, 1.25, 0.55], 0.0, 1.0)
-                }
+                ShotKind::Bullet => r.draw_mesh(
+                    &m.ball,
+                    Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.075)),
+                    [1.5, 1.25, 0.55],
+                    0.0,
+                    1.0,
+                ),
             }
         }
 
@@ -2496,7 +2951,13 @@ impl AppState {
                 let pos = b.from.lerp(b.to, uk) + Vec3::Y * (b.arc * (uk * PI).sin());
                 let rad = (0.14 - k as f32 * 0.028) * (1.0 - 0.35 * u);
                 let alpha = (1.0 - k as f32 * 0.22) * (1.0 - 0.5 * u);
-                r.draw_translucent(&m.ball, Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(rad.max(0.02))), b.color, 1.0, alpha);
+                r.draw_translucent(
+                    &m.ball,
+                    Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(rad.max(0.02))),
+                    b.color,
+                    1.0,
+                    alpha,
+                );
             }
         }
 
@@ -2529,7 +2990,13 @@ impl AppState {
             let s = mt.scale * (0.75 + 0.35 * pulse);
             let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 2.5 + mt.phase, t * 1.8, 0.0);
             let model = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, mt.pos);
-            r.draw_translucent(&m.spark, model, mt.color, 1.0, if mt.ember { 0.82 * pulse } else { 0.48 * pulse });
+            r.draw_translucent(
+                &m.spark,
+                model,
+                mt.color,
+                1.0,
+                if mt.ember { 0.82 * pulse } else { 0.48 * pulse },
+            );
         }
 
         // Confetti, fluff, sparks.
@@ -2588,7 +3055,13 @@ impl AppState {
             }
             self.draw_pose(&m.toys[toy.kind.index()], &pose, true);
             self.draw_toy_extras(toy.kind, &pose);
-            self.draw_unit_ornaments(pose.pos, toy.star(), toy.copies >= MAX_COPIES, member.trinket, pose.scale);
+            self.draw_unit_ornaments(
+                pose.pos,
+                toy.star(),
+                toy.copies >= MAX_COPIES,
+                member.trinket,
+                pose.scale,
+            );
         }
 
         // The mice wait their turn at the far end.
@@ -2624,7 +3097,13 @@ impl AppState {
                 let spent = run.picks_left == 0;
                 let mut pose = Pose::at(Vec3::new(shelf_x(slot), deck_y, SHELF_Z));
                 pose.yaw = face;
-                pose.scale = if chosen { 0.96 } else if hovered { 0.90 } else { 0.84 };
+                pose.scale = if chosen {
+                    0.96
+                } else if hovered {
+                    0.90
+                } else {
+                    0.84
+                };
                 if chosen {
                     pose.pos.y += 0.14 + 0.05 * (t * 8.0).sin();
                     pose.emissive = 0.30;
@@ -2637,8 +3116,13 @@ impl AppState {
                     pose.tint = [1.28, 1.14, 0.72];
                     pose.emissive += 0.14;
                     let aura = Mat4::from_translation(Vec3::new(shelf_x(slot), deck_y + 0.015, SHELF_Z))
-                        * Mat4::from_scale(Vec3::new(0.42 + 0.03 * (t * 5.0).sin(), 1.0, 0.42 + 0.03 * (t * 5.0).sin()));
-                    self.renderer.draw_translucent(&m.ring, aura, [1.5, 1.2, 0.35], 1.0, 0.85);
+                        * Mat4::from_scale(Vec3::new(
+                            0.42 + 0.03 * (t * 5.0).sin(),
+                            1.0,
+                            0.42 + 0.03 * (t * 5.0).sin(),
+                        ));
+                    self.renderer
+                        .draw_translucent(&m.ring, aura, [1.5, 1.2, 0.35], 1.0, 0.85);
                 }
                 if spent {
                     pose.tint = [0.42, 0.42, 0.50];
@@ -2661,25 +3145,44 @@ impl AppState {
                 } else {
                     0.06 + 0.04 * (t * 2.4 + slot as f32 * 1.4).sin().abs()
                 };
-                let scale = if chosen { 1.38 } else if hovered { 1.24 } else { 1.12 };
-                let spin = if chosen { t * 1.8 } else { 0.38 * (t * 1.1 + slot as f32).sin() };
+                let scale = if chosen {
+                    1.38
+                } else if hovered {
+                    1.24
+                } else {
+                    1.12
+                };
+                let spin = if chosen {
+                    t * 1.8
+                } else {
+                    0.38 * (t * 1.1 + slot as f32).sin()
+                };
                 let pos = Vec3::new(gift_x(slot), deck_y + lift, SHELF_Z);
-                let model = Mat4::from_translation(pos)
-                    * Mat4::from_rotation_y(spin)
-                    * Mat4::from_scale(Vec3::splat(scale));
+                let model =
+                    Mat4::from_translation(pos) * Mat4::from_rotation_y(spin) * Mat4::from_scale(Vec3::splat(scale));
                 let dim = if spent { 0.42 } else { 1.0 };
-                let emissive = if chosen { 0.36 } else if hovered { 0.24 } else { 0.14 };
-                self.renderer.draw_mesh(&m.trinkets[trinket.index()], model, [dim, dim, dim], 0.42, emissive);
+                let emissive = if chosen {
+                    0.36
+                } else if hovered {
+                    0.24
+                } else {
+                    0.14
+                };
+                self.renderer
+                    .draw_mesh(&m.trinkets[trinket.index()], model, [dim, dim, dim], 0.42, emissive);
                 // Soft color-matched pedestal glow halo under each trinket
                 let c = trinket.color();
                 let ring_s = if chosen { 0.46 } else { 0.38 };
                 let halo_m = Mat4::from_translation(Vec3::new(gift_x(slot), deck_y + 0.015, SHELF_Z))
                     * Mat4::from_scale(Vec3::new(ring_s, 1.0, ring_s));
-                self.renderer.draw_translucent(&m.disc, halo_m, c, 1.0, if spent { 0.12 } else { 0.34 });
+                self.renderer
+                    .draw_translucent(&m.disc, halo_m, c, 1.0, if spent { 0.12 } else { 0.34 });
                 // Extra shimmer dome around Bubble Wrap on the shelf
                 if trinket == Trinket::Bubble && !spent {
-                    let b_m = Mat4::from_translation(pos + Vec3::Y * (0.40 * scale)) * Mat4::from_scale(Vec3::splat(0.46 * scale));
-                    self.renderer.draw_translucent(&m.ball, b_m, c, 1.0, 0.22 + 0.06 * (t * 5.0).sin());
+                    let b_m = Mat4::from_translation(pos + Vec3::Y * (0.40 * scale))
+                        * Mat4::from_scale(Vec3::splat(0.46 * scale));
+                    self.renderer
+                        .draw_translucent(&m.ball, b_m, c, 1.0, 0.22 + 0.06 * (t * 5.0).sin());
                 }
             }
         }
@@ -2702,7 +3205,9 @@ impl AppState {
                     let live = run.picked.is_some();
                     let hovered = self.hovered == Some(Target::Slot(i));
                     let (tint, alpha, size): ([f32; 3], f32, f32) = match action {
-                        SlotAction::Place | SlotAction::Swap | SlotAction::Squeeze if live => ([0.42, 1.25, 0.65], 0.55 + 0.30 * pulse, 0.52),
+                        SlotAction::Place | SlotAction::Swap | SlotAction::Squeeze if live => {
+                            ([0.42, 1.25, 0.65], 0.55 + 0.30 * pulse, 0.52)
+                        }
                         SlotAction::Merge | SlotAction::Give => ([1.38, 1.10, 0.30], 0.65 + 0.30 * pulse, 0.56),
                         SlotAction::Replace => ([1.38, 0.35, 0.30], 0.55 + 0.30 * pulse, 0.52),
                         SlotAction::Deselect => ([1.40, 1.25, 0.78], 0.92, 0.56),
@@ -2712,7 +3217,9 @@ impl AppState {
                     };
                     let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(size, 1.0, size));
                     r.draw_translucent(&m.ring, model, tint, 1.0, alpha);
-                    let wants_arrow = live && run.line[i].is_none() && !matches!(action, SlotAction::Deselect | SlotAction::None | SlotAction::Select);
+                    let wants_arrow = live
+                        && run.line[i].is_none()
+                        && !matches!(action, SlotAction::Deselect | SlotAction::None | SlotAction::Select);
                     if wants_arrow {
                         let model = Mat4::from_translation(Vec3::new(at.x, 0.58 + 0.14 * pulse, 0.0))
                             * Mat4::from_rotation_y(t * 3.0)
@@ -2729,21 +3236,40 @@ impl AppState {
                     },
                 };
                 if let Some((slot, picked)) = shelf_hl {
-                    let x = if phase == Phase::Recruit { shelf_x(slot) } else { gift_x(slot) };
+                    let x = if phase == Phase::Recruit {
+                        shelf_x(slot)
+                    } else {
+                        gift_x(slot)
+                    };
                     let s = if picked { 0.48 + 0.04 * pulse } else { 0.44 };
                     let model = Mat4::from_translation(Vec3::new(x, SHELF_Y + 0.075, SHELF_Z))
                         * Mat4::from_scale(Vec3::new(s, 1.0, s));
-                    r.draw_translucent(&m.ring, model, [1.45, 1.18, 0.35], 1.0, if picked { 0.95 } else { 0.65 });
+                    r.draw_translucent(
+                        &m.ring,
+                        model,
+                        [1.45, 1.18, 0.35],
+                        1.0,
+                        if picked { 0.95 } else { 0.65 },
+                    );
                 }
             }
             Phase::Battle => {
                 // Warm golden vs crimson duel spotlight under the two front combatants.
                 for v in &self.viz {
-                    let front = run.battle.as_ref().and_then(|b| b.unit(v.id)).is_some_and(|(_, idx, _)| idx == 0);
+                    let front = run
+                        .battle
+                        .as_ref()
+                        .and_then(|b| b.unit(v.id))
+                        .is_some_and(|(_, idx, _)| idx == 0);
                     if front {
-                        let tint = if v.side == Side::Toys { [1.45, 1.15, 0.32] } else { [1.38, 0.30, 0.28] };
+                        let tint = if v.side == Side::Toys {
+                            [1.45, 1.15, 0.32]
+                        } else {
+                            [1.38, 0.30, 0.28]
+                        };
                         let s = 0.50 + 0.03 * pulse;
-                        let model = Mat4::from_translation(Vec3::new(v.x, floor, 0.0)) * Mat4::from_scale(Vec3::new(s, 1.0, s));
+                        let model =
+                            Mat4::from_translation(Vec3::new(v.x, floor, 0.0)) * Mat4::from_scale(Vec3::new(s, 1.0, s));
                         r.draw_translucent(&m.disc, model, tint, 1.0, 0.32);
                         r.draw_translucent(&m.ring, model, tint, 1.0, 0.62);
                     }
@@ -2756,9 +3282,7 @@ impl AppState {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?
@@ -2778,7 +3302,8 @@ pub fn run() -> Result<(), String> {
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 && ev.is_primary() {
-                st.borrow_mut().press_at(ev.offset_x() as f32, ev.offset_y() as f32, now_ms());
+                st.borrow_mut()
+                    .press_at(ev.offset_x() as f32, ev.offset_y() as f32, now_ms());
             }
         });
         canvas
@@ -2791,7 +3316,8 @@ pub fn run() -> Result<(), String> {
         let st = Rc::clone(&state);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             if ev.is_primary() {
-                st.borrow_mut().on_pointer_move(ev.offset_x() as f32, ev.offset_y() as f32);
+                st.borrow_mut()
+                    .on_pointer_move(ev.offset_x() as f32, ev.offset_y() as f32);
             }
         });
         canvas

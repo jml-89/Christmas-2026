@@ -144,7 +144,11 @@ fn after_place(run: &Run, shelf: usize, slot: usize) -> Option<[Option<Member>; 
 /// The best (shelf toy, slot) to take next, if any is worth taking.
 fn best_pick(run: &Run, drafter: Drafter) -> Option<(usize, usize)> {
     let mut best: Option<(i32, usize, usize)> = None;
-    let stay = if run.toy_count() == 0 { i32::MIN } else { value(run, &by_rank(&run.line)) };
+    let stay = if run.toy_count() == 0 {
+        i32::MIN
+    } else {
+        value(run, &by_rank(&run.line))
+    };
     for shelf in 0..run.shelf.len() {
         let Some(offer) = run.shelf[shelf] else { continue };
         let bias = match drafter {
@@ -153,7 +157,9 @@ fn best_pick(run: &Run, drafter: Drafter) -> Option<(usize, usize)> {
             _ => 0,
         };
         for slot in 0..LINE_CAP {
-            let Some(line) = after_place(run, shelf, slot) else { continue };
+            let Some(line) = after_place(run, shelf, slot) else {
+                continue;
+            };
             let v = value(run, &by_rank(&line)).max(value(run, &line)) + bias;
             if best.is_none_or(|(bv, ..)| v > bv) {
                 best = Some((v, shelf, slot));
@@ -166,16 +172,27 @@ fn best_pick(run: &Run, drafter: Drafter) -> Option<(usize, usize)> {
 fn casual_pick(run: &Run) -> Option<(usize, usize)> {
     let owned = |k: ToyKind| run.line.iter().flatten().any(|m| m.toy.kind == k);
     let full = run.toy_count() >= LINE_CAP;
-    let shelf = (0..run.shelf.len()).filter(|s| run.shelf[*s].is_some()).max_by_key(|s| {
-        let offer = run.shelf[*s].expect("filtered");
-        let bonus = if owned(offer.kind) { 6 } else if full { -8 } else { 0 };
-        (worth(run, offer.toy()) + bonus, std::cmp::Reverse(*s))
-    })?;
+    let shelf = (0..run.shelf.len())
+        .filter(|s| run.shelf[*s].is_some())
+        .max_by_key(|s| {
+            let offer = run.shelf[*s].expect("filtered");
+            let bonus = if owned(offer.kind) {
+                6
+            } else if full {
+                -8
+            } else {
+                0
+            };
+            (worth(run, offer.toy()) + bonus, std::cmp::Reverse(*s))
+        })?;
     let offer = run.shelf[shelf]?;
-    let merge = (0..LINE_CAP).find(|i| after_place(run, shelf, *i).is_some() && run.line[*i].is_some_and(|m| m.toy.kind == offer.kind));
+    let merge = (0..LINE_CAP)
+        .find(|i| after_place(run, shelf, *i).is_some() && run.line[*i].is_some_and(|m| m.toy.kind == offer.kind));
     let empty = (0..LINE_CAP).find(|i| run.line[*i].is_none());
     let weakest = (0..LINE_CAP).min_by_key(|i| run.line[*i].map(|m| worth(run, m.toy)).unwrap_or(0));
-    let slot = merge.or(empty).or(weakest.filter(|i| run.line[*i].is_some_and(|m| worth(run, offer.toy()) > worth(run, m.toy) + 2)))?;
+    let slot = merge
+        .or(empty)
+        .or(weakest.filter(|i| run.line[*i].is_some_and(|m| worth(run, offer.toy()) > worth(run, m.toy) + 2)))?;
     Some((shelf, slot))
 }
 
@@ -187,7 +204,10 @@ fn best_gift(run: &Run) -> Option<(usize, usize)> {
         for slot in 0..LINE_CAP {
             let Some(member) = run.line[slot] else { continue };
             let mut line = run.line;
-            line[slot] = Some(Member { trinket: Some(trinket), ..member });
+            line[slot] = Some(Member {
+                trinket: Some(trinket),
+                ..member
+            });
             // A trinket in the hand of a toy that already had one is worth a little less.
             let v = value(run, &line) - if member.trinket.is_some() { 6 } else { 0 };
             if best.is_none_or(|(bv, ..)| v > bv) {
@@ -204,7 +224,11 @@ fn casual_gift(run: &Run) -> Option<(usize, usize)> {
     let bare = |i: &usize| run.line[*i].is_some_and(|m| m.trinket.is_none());
     let occupied: Vec<usize> = (0..LINE_CAP).filter(|i| run.line[*i].is_some()).collect();
     let front = occupied.iter().copied().find(bare).or(occupied.first().copied());
-    let hitter = occupied.iter().copied().filter(bare).max_by_key(|i| run.line[*i].map(|m| m.atk()).unwrap_or(0));
+    let hitter = occupied
+        .iter()
+        .copied()
+        .filter(bare)
+        .max_by_key(|i| run.line[*i].map(|m| m.atk()).unwrap_or(0));
     let slot = match trinket {
         Trinket::Thimble | Trinket::Bubble | Trinket::Cocoa | Trinket::Cookie => front,
         _ => hitter.or(front),
@@ -273,7 +297,10 @@ pub fn next_action(run: &Run, drafter: Drafter, rng: &mut Rng) -> Option<Action>
                 Drafter::NoTrinkets => None,
                 Drafter::Random => {
                     let occupied: Vec<usize> = (0..LINE_CAP).filter(|i| run.line[*i].is_some()).collect();
-                    Some((random_below(rng, run.gifts.len()), occupied[random_below(rng, occupied.len())]))
+                    Some((
+                        random_below(rng, run.gifts.len()),
+                        occupied[random_below(rng, occupied.len())],
+                    ))
                 }
                 Drafter::Casual => casual_gift(run),
                 _ => best_gift(run),
@@ -313,7 +340,9 @@ pub fn advance(run: &mut Run, drafter: Drafter, rng: &mut Rng) -> bool {
             // A phase never needs more than a few dozen taps; the cap only guards against a
             // drafter that dithers.
             for _ in 0..60 {
-                let Some(action) = next_action(run, drafter, rng) else { break };
+                let Some(action) = next_action(run, drafter, rng) else {
+                    break;
+                };
                 apply(run, action);
                 if action == Action::Go {
                     return true;
@@ -349,7 +378,10 @@ mod tests {
         let mut run = planning(9);
         let mut rng = Rng::new(1);
         run.shelf = [None; crate::run::SHELF];
-        run.shelf[2] = Some(Offer { kind: ToyKind::Soldier, copies: 1 });
+        run.shelf[2] = Some(Offer {
+            kind: ToyKind::Soldier,
+            copies: 1,
+        });
         run.line[0] = Some(Member::new(ToyKind::Soldier));
         run.line[1] = Some(Member::new(ToyKind::Teddy));
         run.picks_left = 1;
@@ -371,7 +403,13 @@ mod tests {
 
     #[test]
     fn every_autopilot_plays_a_whole_parade() {
-        for drafter in [Drafter::Random, Drafter::Casual, Drafter::Planner, Drafter::NoTrinkets, Drafter::NoReorder] {
+        for drafter in [
+            Drafter::Random,
+            Drafter::Casual,
+            Drafter::Planner,
+            Drafter::NoTrinkets,
+            Drafter::NoReorder,
+        ] {
             let mut run = Run::new(11);
             let mut rng = Rng::new(11);
             let mut guard = 0;
@@ -391,7 +429,12 @@ mod tests {
         for (i, k) in kinds.iter().enumerate() {
             run.line[i] = Some(Member::new(*k));
         }
-        let target = pack(&[Member::new(ToyKind::Angel), Member::new(ToyKind::Jack), Member::new(ToyKind::Teddy), Member::new(ToyKind::Soldier)]);
+        let target = pack(&[
+            Member::new(ToyKind::Angel),
+            Member::new(ToyKind::Jack),
+            Member::new(ToyKind::Teddy),
+            Member::new(ToyKind::Soldier),
+        ]);
         let mut taps = 0;
         while let Some(Action::Slot(s)) = reorder_step(&run, &target) {
             run.tap_slot(s);

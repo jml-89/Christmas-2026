@@ -26,11 +26,7 @@ pub enum Ability {
     /// A dart along the current heading: speed is multiplied by `mult`, raised to at least
     /// `min_speed` and capped at `max_speed`, so the rest of the flight is fast and nearly flat
     /// (under overhangs, through gaps) and hits harder.
-    Boost {
-        mult: f32,
-        min_speed: f32,
-        max_speed: f32,
-    },
+    Boost { mult: f32, min_speed: f32, max_speed: f32 },
     /// Replace the projectile by `count` fragments fanned `fan_rad` apart around the current heading.
     Split { count: u8, fan_rad: f32 },
     /// Explode right here.
@@ -175,10 +171,7 @@ pub const SPLITTER_FRAGMENT: AmmoSpec = AmmoSpec {
     short_name: "Shard",
     role: "",
     ability_name: "",
-    ability: Ability::Split {
-        count: 0,
-        fan_rad: 0.0,
-    },
+    ability: Ability::Split { count: 0, fan_rad: 0.0 },
     radius: 0.24,
     mass: 0.4,
     block_dmg_per_mps: 1.5,
@@ -278,10 +271,7 @@ pub const LAUNCH_SPEED_MAX: f32 = 23.8;
 /// just short of the nearest fort and 100% just past the farthest, so the whole bar is usable.
 #[inline]
 pub fn launch_speed(power: f32) -> f32 {
-    let (lo, hi) = (
-        LAUNCH_SPEED_MIN * LAUNCH_SPEED_MIN,
-        LAUNCH_SPEED_MAX * LAUNCH_SPEED_MAX,
-    );
+    let (lo, hi) = (LAUNCH_SPEED_MIN * LAUNCH_SPEED_MIN, LAUNCH_SPEED_MAX * LAUNCH_SPEED_MAX);
     (lo + power.clamp(0.0, 1.0) * (hi - lo)).sqrt()
 }
 
@@ -357,13 +347,7 @@ mod tests {
         assert!(3.0 * dmg(&SPLITTER_FRAGMENT, ice) > dmg(AmmoKind::Snowball.spec(), ice));
         // Only the bomb explodes; only the icicle keeps most of its momentum through a shatter.
         assert!(AmmoKind::OrnamentBomb.spec().blast.is_some());
-        assert!(
-            AmmoKind::ALL
-                .iter()
-                .filter(|k| k.spec().blast.is_some())
-                .count()
-                == 1
-        );
+        assert!(AmmoKind::ALL.iter().filter(|k| k.spec().blast.is_some()).count() == 1);
         assert!(AmmoKind::Icicle.spec().shatter_keep > 0.7);
         assert!(AmmoKind::Snowball.spec().shatter_keep < 0.4);
         // The plain snowball is no longer heavier than the masonry it hits.
@@ -375,21 +359,12 @@ mod tests {
         let mut l = Loadout::new(1, 0, 1, 0);
         assert_eq!(l.total(), 2);
         assert!(!l.take(AmmoKind::Splitter));
-        assert_eq!(
-            l.next_available(AmmoKind::Snowball),
-            Some(AmmoKind::OrnamentBomb)
-        );
-        assert_eq!(
-            l.next_available(AmmoKind::OrnamentBomb),
-            Some(AmmoKind::Snowball)
-        );
+        assert_eq!(l.next_available(AmmoKind::Snowball), Some(AmmoKind::OrnamentBomb));
+        assert_eq!(l.next_available(AmmoKind::OrnamentBomb), Some(AmmoKind::Snowball));
         assert!(l.take(AmmoKind::Snowball));
         assert!(!l.take(AmmoKind::Snowball));
         assert_eq!(l.first_available(), Some(AmmoKind::OrnamentBomb));
-        assert_eq!(
-            l.next_available(AmmoKind::OrnamentBomb),
-            Some(AmmoKind::OrnamentBomb)
-        );
+        assert_eq!(l.next_available(AmmoKind::OrnamentBomb), Some(AmmoKind::OrnamentBomb));
         assert!(l.take(AmmoKind::OrnamentBomb));
         assert!(l.is_empty());
         assert_eq!(l.next_available(AmmoKind::Snowball), None);

@@ -63,7 +63,10 @@ mod tests {
             hints_seen: 0b1011_0000_0111,
         };
         assert_eq!(Prefs::decode(&p.encode()), Some(p));
-        assert_eq!(Prefs::decode_or_default(Some(&Prefs::default().encode())), Prefs::default());
+        assert_eq!(
+            Prefs::decode_or_default(Some(&Prefs::default().encode())),
+            Prefs::default()
+        );
     }
 
     #[test]

@@ -101,8 +101,15 @@ impl SurfaceKind {
 #[derive(Clone, Copy, Debug)]
 enum Shape {
     /// Capsule segment.
-    Seg { a: Vec2, b: Vec2, radius: f32 },
-    Ball { c: Vec2, radius: f32 },
+    Seg {
+        a: Vec2,
+        b: Vec2,
+        radius: f32,
+    },
+    Ball {
+        c: Vec2,
+        radius: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -208,9 +215,7 @@ fn build_colliders(course: &Course) -> Vec<Collider> {
 /// Index of the house whose open flue contains point `p`, if any.
 fn flue_at(houses: &[House], p: Vec2) -> Option<usize> {
     houses.iter().position(|h| {
-        (p.x - h.chimney_x).abs() < h.flue_half()
-            && p.y < h.chimney_top - 0.12
-            && p.y > h.chimney_top - 1.3
+        (p.x - h.chimney_x).abs() < h.flue_half() && p.y < h.chimney_top - 0.12 && p.y > h.chimney_top - 1.3
     })
 }
 
@@ -407,10 +412,7 @@ impl DropSim {
     }
 
     pub fn live_gifts(&self) -> usize {
-        self.gifts
-            .iter()
-            .filter(|g| g.state == GiftState::Live)
-            .count()
+        self.gifts.iter().filter(|g| g.state == GiftState::Live).count()
     }
 
     /// Horizontal wind acceleration at time `t` (positive blows toward +X).
@@ -622,10 +624,10 @@ impl DropSim {
         let mut touching_ground = false;
         let mut hits: Vec<(f32, SurfaceKind, Option<usize>)> = Vec::new();
         for c in &self.colliders {
-            if let Some((n, depth)) = c.contact(g.pos) {
-                if let Some(speed) = resolve_contact(g, n, depth, c.kind) {
-                    hits.push((speed, c.kind, c.house));
-                }
+            if let Some((n, depth)) = c.contact(g.pos)
+                && let Some(speed) = resolve_contact(g, n, depth, c.kind)
+            {
+                hits.push((speed, c.kind, c.house));
             }
         }
         if g.pos.y < GIFT_RADIUS {
@@ -676,10 +678,7 @@ impl DropSim {
         g.still_time = if slow { g.still_time + dt } else { 0.0 };
 
         if g.state == GiftState::Live {
-            let lost = touching_ground
-                || g.still_time > 0.9
-                || g.age > 12.0
-                || !street.contains(&g.pos.x);
+            let lost = touching_ground || g.still_time > 0.9 || g.age > 12.0 || !street.contains(&g.pos.x);
             if lost {
                 g.state = GiftState::Spent;
                 let pos = g.pos;
@@ -849,7 +848,13 @@ pub(crate) mod tests {
         assert_eq!(sim.streak, 1);
         assert!(events.iter().any(|e| matches!(
             e,
-            DropEvent::Delivered { house: 0, shot: ShotKind::Swish, points: 150, repeat: false, .. }
+            DropEvent::Delivered {
+                house: 0,
+                shot: ShotKind::Swish,
+                points: 150,
+                repeat: false,
+                ..
+            }
         )));
 
         assert!(aim_at(&mut sim, 1, 1.0));
@@ -857,7 +862,12 @@ pub(crate) mod tests {
         let events = run(&mut sim, 3.0);
         assert!(events.iter().any(|e| matches!(
             e,
-            DropEvent::Delivered { house: 1, multiplier: 2, points: 300, .. }
+            DropEvent::Delivered {
+                house: 1,
+                multiplier: 2,
+                points: 300,
+                ..
+            }
         )));
         assert_eq!(sim.score, 450);
     }
@@ -868,7 +878,10 @@ pub(crate) mod tests {
             let mut sim = DropSim::new(id);
             for house in 0..sim.course.houses.len() {
                 for dir in [1.0, -1.0] {
-                    assert!(aim_at(&mut sim, house, dir), "{id:?} house {house} dir {dir} unreachable");
+                    assert!(
+                        aim_at(&mut sim, house, dir),
+                        "{id:?} house {house} dir {dir} unreachable"
+                    );
                 }
             }
         }
@@ -887,9 +900,14 @@ pub(crate) mod tests {
         sim.sleigh_vx = 0.0;
         sim.drop_gift();
         let events = run(&mut sim, 4.0);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, DropEvent::Missed { streak_lost: 1, guarded: false, .. })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            DropEvent::Missed {
+                streak_lost: 1,
+                guarded: false,
+                ..
+            }
+        )));
         assert_eq!(sim.streak, 0);
         assert_eq!(sim.live_gifts(), 0);
     }
@@ -984,7 +1002,11 @@ pub(crate) mod tests {
         sim.drop_gift();
         let events = run(&mut sim, 2.5);
         let boing = events.iter().find_map(|e| match e {
-            DropEvent::Bounce { kind: SurfaceKind::Snowman, speed, .. } => Some(*speed),
+            DropEvent::Bounce {
+                kind: SurfaceKind::Snowman,
+                speed,
+                ..
+            } => Some(*speed),
             _ => None,
         });
         assert!(boing.is_some(), "expected a snowman bounce, got {events:?}");
@@ -992,7 +1014,14 @@ pub(crate) mod tests {
 
     fn sim_on(id: CourseId, mods: Mods) -> DropSim {
         let course = Course::generate(id);
-        DropSim::from_course(course, Loadout { gifts: 12, streak: 0, mods })
+        DropSim::from_course(
+            course,
+            Loadout {
+                gifts: 12,
+                streak: 0,
+                mods,
+            },
+        )
     }
 
     fn calm_sim(mods: Mods) -> DropSim {
@@ -1020,8 +1049,20 @@ pub(crate) mod tests {
     fn chimney_magnets_widen_every_window_without_playing_the_game() {
         for id in CourseId::ALL {
             let mut plain = sim_on(id, Mods::default());
-            let mut one = sim_on(id, Mods { magnet: MAGNET_PER_STACK, ..Mods::default() });
-            let mut two = sim_on(id, Mods { magnet: 2.0 * MAGNET_PER_STACK, ..Mods::default() });
+            let mut one = sim_on(
+                id,
+                Mods {
+                    magnet: MAGNET_PER_STACK,
+                    ..Mods::default()
+                },
+            );
+            let mut two = sim_on(
+                id,
+                Mods {
+                    magnet: 2.0 * MAGNET_PER_STACK,
+                    ..Mods::default()
+                },
+            );
             for house in [1, 4] {
                 let width = |w: (f32, f32)| w.1 - w.0;
                 let narrow = width(window(&mut plain, house));
@@ -1040,13 +1081,19 @@ pub(crate) mod tests {
     #[test]
     fn drops_from_both_edges_of_a_magnet_window_go_in() {
         for edge in [0, 1] {
-            let mut sim = calm_sim(Mods { magnet: 2.0 * MAGNET_PER_STACK, ..Mods::default() });
+            let mut sim = calm_sim(Mods {
+                magnet: 2.0 * MAGNET_PER_STACK,
+                ..Mods::default()
+            });
             let (near, far) = window(&mut sim, 2);
             sim.sleigh_x = if edge == 0 { near + 0.02 } else { far - 0.02 };
             assert_eq!(sim.predict_drop().outcome, PreviewOutcome::Chimney(2));
             assert!(sim.drop_gift());
             run(&mut sim, 3.0);
-            assert!(sim.lit[2], "edge {edge}: the preview promised a delivery the magnet did not make");
+            assert!(
+                sim.lit[2],
+                "edge {edge}: the preview promised a delivery the magnet did not make"
+            );
         }
     }
 
@@ -1056,13 +1103,15 @@ pub(crate) mod tests {
         let (mut drops, mut kept) = (0, 0);
         let mut promised: Option<usize> = None;
         for _ in 0..(seconds / DT) as usize {
-            if promised.is_none() && sim.can_drop() && sim.live_gifts() == 0 {
-                if let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome {
-                    if !sim.lit[i] && sim.drop_gift() {
-                        drops += 1;
-                        promised = Some(i);
-                    }
-                }
+            if promised.is_none()
+                && sim.can_drop()
+                && sim.live_gifts() == 0
+                && let PreviewOutcome::Chimney(i) = sim.predict_drop().outcome
+                && !sim.lit[i]
+                && sim.drop_gift()
+            {
+                drops += 1;
+                promised = Some(i);
             }
             sim.step(DT);
             if let Some(i) = promised {
@@ -1124,7 +1173,10 @@ pub(crate) mod tests {
 
     #[test]
     fn combo_guards_absorb_misses_until_they_run_out() {
-        let mut sim = calm_sim(Mods { combo_guards: 1, ..Mods::default() });
+        let mut sim = calm_sim(Mods {
+            combo_guards: 1,
+            ..Mods::default()
+        });
         assert!(aim_at(&mut sim, 0, 1.0));
         sim.drop_gift();
         run(&mut sim, 3.0);
@@ -1147,7 +1199,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_guard_is_not_wasted_when_there_is_no_combo_to_save() {
-        let mut sim = calm_sim(Mods { combo_guards: 1, ..Mods::default() });
+        let mut sim = calm_sim(Mods {
+            combo_guards: 1,
+            ..Mods::default()
+        });
         sim.sleigh_x = -12.0;
         sim.sleigh_vx = 0.0;
         sim.drop_gift();
@@ -1195,16 +1250,32 @@ pub(crate) mod tests {
 
     #[test]
     fn golden_wrapping_only_gilds_swishes_and_the_combo_cap_can_rise() {
-        let mods = Mods { swish_bonus: 25, max_multiplier: 10, ..Mods::default() };
+        let mods = Mods {
+            swish_bonus: 25,
+            max_multiplier: 10,
+            ..Mods::default()
+        };
         let course = Course::generate(CourseId::CalmSuburbia);
-        let mut sim = DropSim::from_course(course, Loadout { gifts: 12, streak: 20, mods });
+        let mut sim = DropSim::from_course(
+            course,
+            Loadout {
+                gifts: 12,
+                streak: 20,
+                mods,
+            },
+        );
         assert_eq!(sim.multiplier(), 10);
         assert!(aim_at(&mut sim, 0, 1.0));
         sim.drop_gift();
         let events = run(&mut sim, 3.0);
         assert!(events.iter().any(|e| matches!(
             e,
-            DropEvent::Delivered { shot: ShotKind::Swish, points: 1750, multiplier: 10, .. }
+            DropEvent::Delivered {
+                shot: ShotKind::Swish,
+                points: 1750,
+                multiplier: 10,
+                ..
+            }
         )));
     }
 }

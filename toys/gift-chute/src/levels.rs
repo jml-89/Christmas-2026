@@ -41,12 +41,19 @@ pub static LEVELS: [Level; 10] = [
         bells: &[(3.0, 4.0)],
         tray: &[(Kind::Snowball, 1), (Kind::Plank, 2)],
         par: 2,
-        solution: &[Part::new(Kind::Snowball, 0.5, 7.75), Part::new(Kind::Plank, 2.75, 3.75).rot(22)],
+        solution: &[
+            Part::new(Kind::Snowball, 0.5, 7.75),
+            Part::new(Kind::Plank, 2.75, 3.75).rot(22),
+        ],
     },
     Level {
         name: "Nutcracker Suite",
         hint: "The snowball is too big for the doorway, but a row of toppling nutcrackers can pass its push along.",
-        walls: &[wall(0.0, 2.7, 2.5, 0.8), wall(2.5, 2.7, 3.5, 0.3), wall(2.6, 4.0, 3.5, 0.3)],
+        walls: &[
+            wall(0.0, 2.7, 2.5, 0.8),
+            wall(2.5, 2.7, 3.5, 0.3),
+            wall(2.6, 4.0, 3.5, 0.3),
+        ],
         fixed: &[
             Part::new(Kind::Plank, 1.0, 3.85).rot(23),
             Part::new(Kind::Snowball, 0.5, 4.4),
@@ -73,7 +80,10 @@ pub static LEVELS: [Level; 10] = [
         bells: &[(3.0, 4.5)],
         tray: &[(Kind::Conveyor, 2), (Kind::Plank, 1)],
         par: 2,
-        solution: &[Part::new(Kind::Conveyor, 6.5, 5.5).flipped(), Part::new(Kind::Conveyor, 4.5, 4.5).flipped()],
+        solution: &[
+            Part::new(Kind::Conveyor, 6.5, 5.5).flipped(),
+            Part::new(Kind::Conveyor, 4.5, 4.5).flipped(),
+        ],
     },
     Level {
         name: "Fling",
@@ -83,7 +93,12 @@ pub static LEVELS: [Level; 10] = [
         cargo: &[(CargoKind::Present, 6.5, 0.6)],
         sack: (0.65, 0.0),
         bells: &[(3.0, 3.5)],
-        tray: &[(Kind::Snowball, 1), (Kind::Crate, 1), (Kind::Plank, 1), (Kind::Trampoline, 1)],
+        tray: &[
+            (Kind::Snowball, 1),
+            (Kind::Crate, 1),
+            (Kind::Plank, 1),
+            (Kind::Trampoline, 1),
+        ],
         par: 1,
         solution: &[Part::new(Kind::Snowball, 5.25, 5.75)],
     },
@@ -109,7 +124,10 @@ pub static LEVELS: [Level; 10] = [
         bells: &[(6.0, 7.75)],
         tray: &[(Kind::Fan, 1), (Kind::Trampoline, 2), (Kind::Plank, 2)],
         par: 2,
-        solution: &[Part::new(Kind::Fan, 0.75, 6.75).rot(23), Part::new(Kind::Trampoline, 4.25, 5.5).rot(1)],
+        solution: &[
+            Part::new(Kind::Fan, 0.75, 6.75).rot(23),
+            Part::new(Kind::Trampoline, 4.25, 5.5).rot(1),
+        ],
     },
     Level {
         name: "Up, Up and Away",
@@ -121,7 +139,10 @@ pub static LEVELS: [Level; 10] = [
         bells: &[(1.75, 2.75)],
         tray: &[(Kind::Balloon, 2), (Kind::Plank, 2)],
         par: 2,
-        solution: &[Part::new(Kind::Balloon, 5.0, 2.25), Part::new(Kind::Plank, 3.5, 3.75).rot(2)],
+        solution: &[
+            Part::new(Kind::Balloon, 5.0, 2.25),
+            Part::new(Kind::Plank, 3.5, 3.75).rot(2),
+        ],
     },
     Level {
         name: "The Night Before",
@@ -153,7 +174,7 @@ pub static LEVELS: [Level; 10] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{stars, Machine, Outcome, BOARD_H, BOARD_W, SACK_HEIGHT, SACK_INNER_HALF, SNAP};
+    use crate::machine::{BOARD_H, BOARD_W, Machine, Outcome, SACK_HEIGHT, SACK_INNER_HALF, SNAP, stars};
     use glam::Vec2;
 
     /// A small fixed-seed xorshift, so the jiggle test is the same on every run.
@@ -176,22 +197,66 @@ mod tests {
     fn stored_solutions_earn_three_stars() {
         for level in &LEVELS {
             assert!(!level.solution.is_empty(), "{}: no stored solution", level.name);
-            assert_eq!(level.solution.len(), level.par as usize, "{}: par is the stored solution's size", level.name);
+            assert_eq!(
+                level.solution.len(),
+                level.par as usize,
+                "{}: par is the stored solution's size",
+                level.name
+            );
             for (kind, stock) in level.tray {
                 let used = level.solution.iter().filter(|p| p.kind == *kind).count();
-                assert!(used <= *stock as usize, "{}: uses {used} of {kind:?}, tray has {stock}", level.name);
+                assert!(
+                    used <= *stock as usize,
+                    "{}: uses {used} of {kind:?}, tray has {stock}",
+                    level.name
+                );
             }
             for part in level.solution {
-                assert!(level.tray.iter().any(|(k, _)| *k == part.kind), "{}: {:?} is not in the tray", level.name, part.kind);
-                assert_eq!(*part, part.snapped(), "{}: {part:?} is off the placement grid", level.name);
-                assert!(part.kind.rotatable() || part.rot == 0, "{}: {:?} cannot be turned", level.name, part.kind);
-                assert!(part.kind.flippable() || !part.flip, "{}: {:?} cannot be flipped", level.name, part.kind);
+                assert!(
+                    level.tray.iter().any(|(k, _)| *k == part.kind),
+                    "{}: {:?} is not in the tray",
+                    level.name,
+                    part.kind
+                );
+                assert_eq!(
+                    *part,
+                    part.snapped(),
+                    "{}: {part:?} is off the placement grid",
+                    level.name
+                );
+                assert!(
+                    part.kind.rotatable() || part.rot == 0,
+                    "{}: {:?} cannot be turned",
+                    level.name,
+                    part.kind
+                );
+                assert!(
+                    part.kind.flippable() || !part.flip,
+                    "{}: {:?} cannot be flipped",
+                    level.name,
+                    part.kind
+                );
             }
             let mut machine = Machine::new(level, level.solution);
             assert!(clean(&machine), "{}: stored solution has overlapping parts", level.name);
-            assert_eq!(machine.run_to_end(), Outcome::Won, "{}: stored solution does not deliver", level.name);
-            assert_eq!(stars(level, &machine), 3, "{}: stored solution misses a star", level.name);
-            assert!(machine.time < 10.0, "{}: stored solution takes {:.1}s", level.name, machine.time);
+            assert_eq!(
+                machine.run_to_end(),
+                Outcome::Won,
+                "{}: stored solution does not deliver",
+                level.name
+            );
+            assert_eq!(
+                stars(level, &machine),
+                3,
+                "{}: stored solution misses a star",
+                level.name
+            );
+            assert!(
+                machine.time < 10.0,
+                "{}: stored solution takes {:.1}s",
+                level.name,
+                machine.time
+            );
         }
     }
 
@@ -200,7 +265,12 @@ mod tests {
         for level in &LEVELS {
             let mut machine = Machine::new(level, &[]);
             assert!(clean(&machine), "{}: the level's own parts overlap", level.name);
-            assert_ne!(machine.run_to_end(), Outcome::Won, "{}: wins with an empty board", level.name);
+            assert_ne!(
+                machine.run_to_end(),
+                Outcome::Won,
+                "{}: wins with an empty board",
+                level.name
+            );
         }
     }
 
@@ -213,7 +283,11 @@ mod tests {
             let (mut legal, mut wins, mut tries) = (0, 0, 0);
             while legal < 16 {
                 tries += 1;
-                assert!(tries < 5000, "{}: hardly any jiggle of the stored solution is legal", level.name);
+                assert!(
+                    tries < 5000,
+                    "{}: hardly any jiggle of the stored solution is legal",
+                    level.name
+                );
                 let jiggled: Vec<Part> = level
                     .solution
                     .iter()
@@ -237,19 +311,37 @@ mod tests {
     #[test]
     fn names_and_hints() {
         for (i, level) in LEVELS.iter().enumerate() {
-            assert!(!level.name.is_empty() && !level.hint.is_empty(), "level {} needs a name and a hint", i + 1);
-            assert!(LEVELS[..i].iter().all(|other| other.name != level.name), "two levels are called {}", level.name);
-            assert!(!level.tray.is_empty() && level.par > 0, "{}: empty tray or zero par", level.name);
+            assert!(
+                !level.name.is_empty() && !level.hint.is_empty(),
+                "level {} needs a name and a hint",
+                i + 1
+            );
+            assert!(
+                LEVELS[..i].iter().all(|other| other.name != level.name),
+                "two levels are called {}",
+                level.name
+            );
+            assert!(
+                !level.tray.is_empty() && level.par > 0,
+                "{}: empty tray or zero par",
+                level.name
+            );
         }
     }
 
     #[test]
     fn everything_starts_on_the_board() {
-        let inside = |x: f32, y: f32, margin: f32| x >= margin && x <= BOARD_W - margin && y >= margin && y <= BOARD_H - margin;
+        let inside =
+            |x: f32, y: f32, margin: f32| x >= margin && x <= BOARD_W - margin && y >= margin && y <= BOARD_H - margin;
         for level in &LEVELS {
             assert!(!level.cargo.is_empty(), "{}: nothing to deliver", level.name);
             for (kind, x, y) in level.cargo {
-                assert!(inside(*x, *y, 0.25), "{}: {} starts off the board", level.name, kind.name());
+                assert!(
+                    inside(*x, *y, 0.25),
+                    "{}: {} starts off the board",
+                    level.name,
+                    kind.name()
+                );
             }
             for (x, y) in level.bells {
                 assert!(inside(*x, *y, 0.2), "{}: bell off the board", level.name);
@@ -257,10 +349,22 @@ mod tests {
             let (x, y) = level.sack;
             // The cloth is 0.1 thick outside the pocket.
             let half = SACK_INNER_HALF + 0.1 - 1e-4;
-            assert!(x - half >= 0.0 && x + half <= BOARD_W, "{}: sack off the board", level.name);
-            assert!(y >= 0.0 && y + SACK_HEIGHT <= BOARD_H, "{}: sack off the board", level.name);
+            assert!(
+                x - half >= 0.0 && x + half <= BOARD_W,
+                "{}: sack off the board",
+                level.name
+            );
+            assert!(
+                y >= 0.0 && y + SACK_HEIGHT <= BOARD_H,
+                "{}: sack off the board",
+                level.name
+            );
             for w in level.walls {
-                assert!(w.x >= 0.0 && w.y >= 0.0 && w.x + w.w <= BOARD_W && w.y + w.h <= BOARD_H, "{}: wall off the board", level.name);
+                assert!(
+                    w.x >= 0.0 && w.y >= 0.0 && w.x + w.w <= BOARD_W && w.y + w.h <= BOARD_H,
+                    "{}: wall off the board",
+                    level.name
+                );
             }
         }
     }

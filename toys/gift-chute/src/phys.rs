@@ -45,14 +45,12 @@ pub fn sin_cos(angle: f32) -> (f32, f32) {
             + x2 * (-1.0 / 6.0
                 + x2 * (1.0 / 120.0
                     + x2 * (-1.0 / 5040.0
-                        + x2 * (1.0 / 362_880.0
-                            + x2 * (-1.0 / 39_916_800.0 + x2 * (1.0 / 6_227_020_800.0)))))));
+                        + x2 * (1.0 / 362_880.0 + x2 * (-1.0 / 39_916_800.0 + x2 * (1.0 / 6_227_020_800.0)))))));
     let c = 1.0
         + x2 * (-0.5
             + x2 * (1.0 / 24.0
                 + x2 * (-1.0 / 720.0
-                    + x2 * (1.0 / 40_320.0
-                        + x2 * (-1.0 / 3_628_800.0 + x2 * (1.0 / 479_001_600.0))))));
+                    + x2 * (1.0 / 40_320.0 + x2 * (-1.0 / 3_628_800.0 + x2 * (1.0 / 479_001_600.0))))));
     (s, c * flip)
 }
 
@@ -72,7 +70,10 @@ impl Rot {
 
     fn normalized(self) -> Rot {
         let inv = 1.0 / (self.c * self.c + self.s * self.s).sqrt();
-        Rot { c: self.c * inv, s: self.s * inv }
+        Rot {
+            c: self.c * inv,
+            s: self.s * inv,
+        }
     }
 
     pub fn apply(self, v: Vec2) -> Vec2 {
@@ -88,7 +89,11 @@ impl Rot {
         let h = d * 0.5;
         let k = 1.0 / (1.0 + h * h);
         let (dc, ds) = ((1.0 - h * h) * k, 2.0 * h * k);
-        Rot { c: self.c * dc - self.s * ds, s: self.s * dc + self.c * ds }.normalized()
+        Rot {
+            c: self.c * dc - self.s * ds,
+            s: self.s * dc + self.c * ds,
+        }
+        .normalized()
     }
 
     /// For drawing only; uses libm.
@@ -99,9 +104,15 @@ impl Rot {
 
 #[derive(Clone, Debug)]
 pub enum Geom {
-    Circle { center: Vec2, radius: f32 },
+    Circle {
+        center: Vec2,
+        radius: f32,
+    },
     /// Convex, counter-clockwise.
-    Poly { verts: Vec<Vec2>, normals: Vec<Vec2> },
+    Poly {
+        verts: Vec<Vec2>,
+        normals: Vec<Vec2>,
+    },
 }
 
 impl Geom {
@@ -170,7 +181,13 @@ pub struct Shape {
 
 impl Shape {
     pub fn new(geom: Geom) -> Shape {
-        Shape { geom, friction: 0.5, restitution: 0.1, belt: 0.0, tag: 0 }
+        Shape {
+            geom,
+            friction: 0.5,
+            restitution: 0.1,
+            belt: 0.0,
+            tag: 0,
+        }
     }
 
     pub fn friction(mut self, f: f32) -> Shape {
@@ -247,7 +264,10 @@ impl Body {
             mass += area * density;
             inertia += i * density;
         }
-        assert!(mass > 0.0 && inertia > 0.0, "dynamic body needs counter-clockwise shapes and a density");
+        assert!(
+            mass > 0.0 && inertia > 0.0,
+            "dynamic body needs counter-clockwise shapes and a density"
+        );
         let mut b = Body::fixed(pos, angle, shapes);
         b.mass = mass;
         b.inv_mass = 1.0 / mass;
@@ -289,7 +309,15 @@ pub struct Hinge {
 
 impl Hinge {
     pub fn new(a: usize, b: usize, local_a: Vec2, local_b: Vec2, limits: Option<(f32, f32)>) -> Hinge {
-        Hinge { a, b, local_a, local_b, limits, impulse: Vec2::ZERO, limit_impulse: 0.0 }
+        Hinge {
+            a,
+            b,
+            local_a,
+            local_b,
+            limits,
+            impulse: Vec2::ZERO,
+            limit_impulse: 0.0,
+        }
     }
 }
 
@@ -359,7 +387,10 @@ fn to_world(body: &Body, geom: &Geom) -> WorldShape {
             WorldShape {
                 aabb_min: c - Vec2::splat(*radius),
                 aabb_max: c + Vec2::splat(*radius),
-                geom: Geom::Circle { center: c, radius: *radius },
+                geom: Geom::Circle {
+                    center: c,
+                    radius: *radius,
+                },
             }
         }
         Geom::Poly { verts, normals } => {
@@ -371,7 +402,11 @@ fn to_world(body: &Body, geom: &Geom) -> WorldShape {
                 lo = lo.min(*p);
                 hi = hi.max(*p);
             }
-            WorldShape { aabb_min: lo, aabb_max: hi, geom: Geom::Poly { verts: v, normals: n } }
+            WorldShape {
+                aabb_min: lo,
+                aabb_max: hi,
+                geom: Geom::Poly { verts: v, normals: n },
+            }
         }
     }
 }
@@ -393,7 +428,11 @@ fn collide(a: &Geom, b: &Geom) -> Option<RawManifold> {
             }
             let normal = if dist > 1e-6 { d / dist } else { Vec2::Y };
             let p = *ca + normal * (*ra + sep * 0.5);
-            Some(RawManifold { normal, points: [(p, sep, 0), (p, sep, 0)], count: 1 })
+            Some(RawManifold {
+                normal,
+                points: [(p, sep, 0), (p, sep, 0)],
+                count: 1,
+            })
         }
         (Geom::Poly { verts, normals }, Geom::Circle { center, radius }) => {
             poly_circle(verts, normals, *center, *radius)
@@ -404,9 +443,7 @@ fn collide(a: &Geom, b: &Geom) -> Option<RawManifold> {
                 m
             })
         }
-        (Geom::Poly { verts: va, normals: na }, Geom::Poly { verts: vb, normals: nb }) => {
-            poly_poly(va, na, vb, nb)
-        }
+        (Geom::Poly { verts: va, normals: na }, Geom::Poly { verts: vb, normals: nb }) => poly_poly(va, na, vb, nb),
     }
 }
 
@@ -441,7 +478,11 @@ fn poly_circle(verts: &[Vec2], normals: &[Vec2], center: Vec2, radius: f32) -> O
     };
     let sep = dist - radius;
     let p = center - normal * (radius + sep * 0.5);
-    Some(RawManifold { normal, points: [(p, sep, 0), (p, sep, 0)], count: 1 })
+    Some(RawManifold {
+        normal,
+        points: [(p, sep, 0), (p, sep, 0)],
+        count: 1,
+    })
 }
 
 fn max_separation(va: &[Vec2], na: &[Vec2], vb: &[Vec2]) -> (usize, f32) {
@@ -477,8 +518,20 @@ fn poly_poly(va: &[Vec2], na: &[Vec2], vb: &[Vec2], nb: &[Vec2]) -> Option<RawMa
     }
 }
 
-fn poly_poly_ref(va: &[Vec2], na: &[Vec2], vb: &[Vec2], nb: &[Vec2], ea: usize, eb: usize, flip: bool) -> Result<Option<RawManifold>, ()> {
-    let (rv, rn, iv, inorm, re) = if flip { (vb, nb, va, na, eb) } else { (va, na, vb, nb, ea) };
+fn poly_poly_ref(
+    va: &[Vec2],
+    na: &[Vec2],
+    vb: &[Vec2],
+    nb: &[Vec2],
+    ea: usize,
+    eb: usize,
+    flip: bool,
+) -> Result<Option<RawManifold>, ()> {
+    let (rv, rn, iv, inorm, re) = if flip {
+        (vb, nb, va, na, eb)
+    } else {
+        (va, na, vb, nb, ea)
+    };
     let normal = rn[re];
     // Incident face: the one on the other polygon facing most against the reference normal.
     let mut ie = 0;
@@ -642,7 +695,9 @@ impl World {
                         {
                             continue;
                         }
-                        let Some(raw) = collide(&wa.geom, &wb.geom) else { continue };
+                        let Some(raw) = collide(&wa.geom, &wb.geom) else {
+                            continue;
+                        };
                         let (ma, mb) = (&ba.shapes[sa], &bb.shapes[sb]);
                         let mut m = Manifold {
                             a,
@@ -658,12 +713,15 @@ impl World {
                         };
                         for i in 0..raw.count {
                             let (p, sep, id) = raw.points[i];
-                            m.points[i] = ContactPoint { p, sep, id, ..Default::default() };
+                            m.points[i] = ContactPoint {
+                                p,
+                                sep,
+                                id,
+                                ..Default::default()
+                            };
                         }
                         // Carry last step's impulses over for warm starting.
-                        if let Some(prev) =
-                            old.iter().find(|o| o.a == a && o.b == b && o.sa == sa && o.sb == sb)
-                        {
+                        if let Some(prev) = old.iter().find(|o| o.a == a && o.b == b && o.sa == sa && o.sb == sb) {
                             for p in &mut m.points[..raw.count] {
                                 if let Some(q) = prev.points[..prev.count].iter().find(|q| q.id == p.id) {
                                     p.pn = q.pn;
@@ -721,7 +779,6 @@ impl World {
                     let arrive = (-vn + GRAVITY * dt).max(0.0);
                     p.target = p.target.max(m.restitution * arrive);
                 }
-
             }
             approaches.push(approach);
         }
@@ -746,8 +803,12 @@ impl World {
             }
             let (ra, rb) = (bodies[h.a].rot.apply(h.local_a), bodies[h.b].rot.apply(h.local_b));
             let (p, l) = (h.impulse, h.limit_impulse);
-            let (ima, iia, imb, iib) =
-                (bodies[h.a].inv_mass, bodies[h.a].inv_inertia, bodies[h.b].inv_mass, bodies[h.b].inv_inertia);
+            let (ima, iia, imb, iib) = (
+                bodies[h.a].inv_mass,
+                bodies[h.a].inv_inertia,
+                bodies[h.b].inv_mass,
+                bodies[h.b].inv_inertia,
+            );
             bodies[h.a].vel -= p * ima;
             bodies[h.a].omega -= iia * (cross(ra, p) + l);
             bodies[h.b].vel += p * imb;
@@ -759,8 +820,12 @@ impl World {
                 if !bodies[h.a].alive || !bodies[h.b].alive {
                     continue;
                 }
-                let (ima, iia, imb, iib) =
-                    (bodies[h.a].inv_mass, bodies[h.a].inv_inertia, bodies[h.b].inv_mass, bodies[h.b].inv_inertia);
+                let (ima, iia, imb, iib) = (
+                    bodies[h.a].inv_mass,
+                    bodies[h.a].inv_inertia,
+                    bodies[h.b].inv_mass,
+                    bodies[h.b].inv_inertia,
+                );
                 // Angle limits, as one-sided angular constraints.
                 if let Some((lo, hi)) = h.limits {
                     let k = iia + iib;
@@ -808,8 +873,12 @@ impl World {
             for m in &mut self.manifolds {
                 let n = m.normal;
                 let t = Vec2::new(n.y, -n.x);
-                let (ima, iia, imb, iib) =
-                    (bodies[m.a].inv_mass, bodies[m.a].inv_inertia, bodies[m.b].inv_mass, bodies[m.b].inv_inertia);
+                let (ima, iia, imb, iib) = (
+                    bodies[m.a].inv_mass,
+                    bodies[m.a].inv_inertia,
+                    bodies[m.b].inv_mass,
+                    bodies[m.b].inv_inertia,
+                );
                 for p in &mut m.points[..m.count] {
                     // Friction (and conveyor drive) first, clamped by the current normal load.
                     let dv = bodies[m.b].velocity_at(p.p) - bodies[m.a].velocity_at(p.p);
@@ -893,7 +962,12 @@ mod tests {
     }
 
     fn crate_box(pos: Vec2, half: Vec2) -> Body {
-        Body::dynamic(pos, 0.0, vec![Shape::new(Geom::rect(Vec2::ZERO, half, Rot::IDENTITY))], 1.0)
+        Body::dynamic(
+            pos,
+            0.0,
+            vec![Shape::new(Geom::rect(Vec2::ZERO, half, Rot::IDENTITY))],
+            1.0,
+        )
     }
 
     fn run(world: &mut World, seconds: f32) {
@@ -907,7 +981,10 @@ mod tests {
         for i in -720..=720 {
             let a = i as f32 * 0.0173;
             let (s, c) = sin_cos(a);
-            assert!((s - a.sin()).abs() < 2e-5 && (c - a.cos()).abs() < 2e-5, "angle {a}: {s} {c}");
+            assert!(
+                (s - a.sin()).abs() < 2e-5 && (c - a.cos()).abs() < 2e-5,
+                "angle {a}: {s} {c}"
+            );
         }
     }
 
@@ -933,7 +1010,11 @@ mod tests {
         for (i, id) in ids.iter().enumerate() {
             let b = &w.bodies[*id];
             assert!(b.pos.x.abs() < 0.02, "crate {i} slid to {}", b.pos.x);
-            assert!((b.pos.y - (0.3 + 0.6 * i as f32)).abs() < 0.03, "crate {i} at {}", b.pos.y);
+            assert!(
+                (b.pos.y - (0.3 + 0.6 * i as f32)).abs() < 0.03,
+                "crate {i} at {}",
+                b.pos.y
+            );
             assert!(b.rot.s.abs() < 0.02);
         }
     }
@@ -994,7 +1075,11 @@ mod tests {
         w.add(Body::fixed(
             Vec2::new(0.0, -0.15),
             0.0,
-            vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(6.0, 0.15), Rot::IDENTITY)).belt(2.0).friction(0.9)],
+            vec![
+                Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(6.0, 0.15), Rot::IDENTITY))
+                    .belt(2.0)
+                    .friction(0.9),
+            ],
         ));
         let b = w.add(crate_box(Vec2::new(0.0, 0.3), Vec2::splat(0.3)));
         run(&mut w, 2.0);
@@ -1008,12 +1093,17 @@ mod tests {
         let mut w = World::new();
         let base = w.add(Body::fixed(Vec2::new(0.0, 1.0), 0.0, vec![]));
         let plank = w.add(crate_box(Vec2::new(0.0, 1.0), Vec2::new(1.2, 0.06)));
-        w.hinges.push(Hinge::new(base, plank, Vec2::ZERO, Vec2::ZERO, Some((-0.4, 0.4))));
+        w.hinges
+            .push(Hinge::new(base, plank, Vec2::ZERO, Vec2::ZERO, Some((-0.4, 0.4))));
         // A weight dropped on the right end tips it clockwise.
         w.add(ball(Vec2::new(1.0, 1.6), 0.2));
         run(&mut w, 2.0);
         let p = &w.bodies[plank];
-        assert!((p.pos - Vec2::new(0.0, 1.0)).length() < 0.02, "pin drifted to {:?}", p.pos);
+        assert!(
+            (p.pos - Vec2::new(0.0, 1.0)).length() < 0.02,
+            "pin drifted to {:?}",
+            p.pos
+        );
         assert!((p.angle + 0.4).abs() < 0.05, "angle {}", p.angle);
     }
 
@@ -1043,7 +1133,12 @@ mod tests {
         run(&mut w, 6.0);
         for (i, id) in ids.iter().enumerate() {
             let b = &w.bodies[*id];
-            assert!(b.pos.x.abs() < 0.05 && b.vel.length() < 0.2, "crate {i} at {:?} moving {:?}", b.pos, b.vel);
+            assert!(
+                b.pos.x.abs() < 0.05 && b.vel.length() < 0.2,
+                "crate {i} at {:?} moving {:?}",
+                b.pos,
+                b.vel
+            );
         }
     }
 
@@ -1081,12 +1176,29 @@ mod tests {
     fn a_heavy_crate_comes_to_rest_on_a_light_ball() {
         let mut w = World::new();
         ground(&mut w);
-        w.add(Body::fixed(Vec2::new(-0.3, 0.5), 0.0, vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.05, 0.5), Rot::IDENTITY))]));
-        w.add(Body::fixed(Vec2::new(0.3, 0.5), 0.0, vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.05, 0.5), Rot::IDENTITY))]));
+        w.add(Body::fixed(
+            Vec2::new(-0.3, 0.5),
+            0.0,
+            vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.05, 0.5), Rot::IDENTITY))],
+        ));
+        w.add(Body::fixed(
+            Vec2::new(0.3, 0.5),
+            0.0,
+            vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.05, 0.5), Rot::IDENTITY))],
+        ));
         let b = w.add(ball(Vec2::new(0.0, 0.25), 0.25));
-        let c = w.add(Body::dynamic(Vec2::new(0.0, 2.5), 0.0, vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.6, 0.4), Rot::IDENTITY))], 4.0));
+        let c = w.add(Body::dynamic(
+            Vec2::new(0.0, 2.5),
+            0.0,
+            vec![Shape::new(Geom::rect(Vec2::ZERO, Vec2::new(0.6, 0.4), Rot::IDENTITY))],
+            4.0,
+        ));
         run(&mut w, 8.0);
-        assert!(w.bodies[c].vel.length() < 0.1 && w.bodies[b].vel.length() < 0.1, "still bouncing: {:?}", w.bodies[c].vel);
+        assert!(
+            w.bodies[c].vel.length() < 0.1 && w.bodies[b].vel.length() < 0.1,
+            "still bouncing: {:?}",
+            w.bodies[c].vel
+        );
     }
 
     #[test]
@@ -1095,11 +1207,17 @@ mod tests {
             let mut w = World::new();
             ground(&mut w);
             for i in 0..6 {
-                w.add(crate_box(Vec2::new(i as f32 * 0.31 - 1.0, 0.5 + i as f32 * 0.7), Vec2::new(0.3, 0.2)));
+                w.add(crate_box(
+                    Vec2::new(i as f32 * 0.31 - 1.0, 0.5 + i as f32 * 0.7),
+                    Vec2::new(0.3, 0.2),
+                ));
                 w.add(ball(Vec2::new(i as f32 * 0.2, 5.0 + i as f32 * 0.6), 0.2));
             }
             run(&mut w, 4.0);
-            w.bodies.iter().map(|b| (b.pos.x.to_bits(), b.pos.y.to_bits(), b.rot.s.to_bits())).collect::<Vec<_>>()
+            w.bodies
+                .iter()
+                .map(|b| (b.pos.x.to_bits(), b.pos.y.to_bits(), b.rot.s.to_bits()))
+                .collect::<Vec<_>>()
         };
         assert_eq!(build(), build());
     }

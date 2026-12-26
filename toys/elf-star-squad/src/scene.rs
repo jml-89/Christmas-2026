@@ -108,14 +108,7 @@ fn add_rod(mb: &mut MeshBuilder, a: Vec3, b: Vec3, radius: f32, color: [f32; 3])
         return;
     }
     let rot = Quat::from_rotation_arc(Vec3::Y, d / len);
-    mb.add_cylinder_transformed(
-        Mat4::from_rotation_translation(rot, a),
-        radius,
-        radius,
-        len,
-        5,
-        color,
-    );
+    mb.add_cylinder_transformed(Mat4::from_rotation_translation(rot, a), radius, radius, len, 5, color);
 }
 
 fn add_pine(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
@@ -182,11 +175,7 @@ pub fn build_world(spec: &LevelSpec) -> MeshData {
     let tree = TreeLayout::new(spec);
 
     // Snowfield + soft drifts
-    mb.add_box(
-        Vec3::new(0.0, -0.5, -14.0),
-        Vec3::new(160.0, 1.0, 90.0),
-        SNOW_WHITE,
-    );
+    mb.add_box(Vec3::new(0.0, -0.5, -14.0), Vec3::new(160.0, 1.0, 90.0), SNOW_WHITE);
     let mut rng = Rng::new(0xE1F_5A0 + spec.tower_height as u64);
     for _ in 0..16 {
         let r = rng.range_f32(1.6, 4.2);
@@ -293,15 +282,18 @@ pub fn build_elf(style: usize) -> MeshData {
     mb.add_icosphere(Vec3::new(0.0, 0.81, 0.0), 0.17, 1, SKIN);
     for sx in [-1.0_f32, 1.0] {
         mb.add_cylinder_transformed(
-            Mat4::from_translation(Vec3::new(sx * 0.14, 0.81, 0.0))
-                * Mat4::from_rotation_z(-sx * 1.15),
+            Mat4::from_translation(Vec3::new(sx * 0.14, 0.81, 0.0)) * Mat4::from_rotation_z(-sx * 1.15),
             0.05,
             0.0,
             0.17,
             4,
             SKIN,
         );
-        mb.add_box(Vec3::new(sx * 0.065, 0.84, 0.155), Vec3::splat(0.035), [0.08, 0.06, 0.08]);
+        mb.add_box(
+            Vec3::new(sx * 0.065, 0.84, 0.155),
+            Vec3::splat(0.035),
+            [0.08, 0.06, 0.08],
+        );
     }
     mb.add_icosphere(Vec3::new(0.0, 0.79, 0.17), 0.038, 0, [0.98, 0.55, 0.50]);
 
@@ -313,8 +305,7 @@ pub fn build_elf(style: usize) -> MeshData {
 
     // Arms up!
     for sx in [-1.0_f32, 1.0] {
-        let tf = Mat4::from_translation(Vec3::new(sx * 0.22, 0.58, 0.0))
-            * Mat4::from_rotation_z(-sx * 0.35);
+        let tf = Mat4::from_translation(Vec3::new(sx * 0.22, 0.58, 0.0)) * Mat4::from_rotation_z(-sx * 0.35);
         mb.add_cylinder_transformed(tf, 0.055, 0.05, 0.40, 5, tunic);
         mb.add_icosphere(tf.transform_point3(Vec3::Y * 0.42), 0.068, 0, SNOW_WHITE);
     }
@@ -369,10 +360,7 @@ pub fn build_ring(inner: f32, outer: f32) -> MeshData {
     for k in 0..n {
         let a0 = k as f32 * TAU / n as f32;
         let a1 = (k + 1) as f32 * TAU / n as f32;
-        let (d0, d1) = (
-            Vec3::new(a0.cos(), a0.sin(), 0.0),
-            Vec3::new(a1.cos(), a1.sin(), 0.0),
-        );
+        let (d0, d1) = (Vec3::new(a0.cos(), a0.sin(), 0.0), Vec3::new(a1.cos(), a1.sin(), 0.0));
         mb.push_quad(d0 * inner, d0 * outer, d1 * outer, d1 * inner, [1.0, 1.0, 1.0]);
     }
     mb.build()

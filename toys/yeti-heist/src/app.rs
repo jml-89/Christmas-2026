@@ -225,7 +225,7 @@ fn fmt_n(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -239,9 +239,7 @@ fn sack_radius(count: u32) -> f32 {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -251,16 +249,16 @@ impl AppState {
         if let Some(body) = document.body() {
             body.set_class_name("toy-page toy-heist-hud");
             for (id, class) in [("heist-hud", "heist-hud"), ("heist-coach", "heist-coach")] {
-                if document.get_element_by_id(id).is_none() {
-                    if let Ok(el) = document.create_element("div") {
-                        el.set_id(id);
-                        el.set_class_name(class);
-                        let _ = el.set_attribute("aria-hidden", "true");
-                        if id == "heist-hud" {
-                            el.set_inner_html(HUD_HTML);
-                        }
-                        let _ = body.append_child(&el);
+                if document.get_element_by_id(id).is_none()
+                    && let Ok(el) = document.create_element("div")
+                {
+                    el.set_id(id);
+                    el.set_class_name(class);
+                    let _ = el.set_attribute("aria-hidden", "true");
+                    if id == "heist-hud" {
+                        el.set_inner_html(HUD_HTML);
                     }
+                    let _ = body.append_child(&el);
                 }
             }
         }
@@ -320,15 +318,9 @@ impl AppState {
         let best_stash = load_u32(&window, BEST_STASH_KEY);
         let runs_played = load_u32(&window, RUNS_KEY).unwrap_or(0);
 
-        let demo = document
-            .url()
-            .map(|u| u.contains("?demo"))
-            .unwrap_or(false);
+        let demo = document.url().map(|u| u.contains("?demo")).unwrap_or(false);
 
-        let demo_coast = document
-            .url()
-            .map(|u| u.contains("?demo=coast"))
-            .unwrap_or(false);
+        let demo_coast = document.url().map(|u| u.contains("?demo=coast")).unwrap_or(false);
 
         let mut rope = engine::mesh::MeshBuilder::new();
         rope.add_box(Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.09, 0.09), [1.0, 1.0, 1.0]);
@@ -550,15 +542,7 @@ impl AppState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn spawn_sparks(
-        &mut self,
-        origin: Vec3,
-        count: usize,
-        palette: &[[f32; 3]],
-        speed: f32,
-        bias: Vec3,
-        gravity: f32,
-    ) {
+    fn spawn_sparks(&mut self, origin: Vec3, count: usize, palette: &[[f32; 3]], speed: f32, bias: Vec3, gravity: f32) {
         for i in 0..count {
             if self.sparks.len() >= 320 {
                 self.sparks.remove(0);
@@ -768,12 +752,7 @@ impl AppState {
                         }
                     }
                 }
-                HeistEvent::Collected {
-                    pos,
-                    gold,
-                    points,
-                    ..
-                } => {
+                HeistEvent::Collected { pos, gold, points, .. } => {
                     self.collect_chain = if self.collect_timer > 0.0 {
                         (self.collect_chain + 1).min(7)
                     } else {
@@ -926,8 +905,8 @@ impl AppState {
         }
         // Coach beginners, and anyone who is wiping out more than landing slick.
         let struggling = sim.wipeouts >= 2 && sim.wipeouts > sim.slicks;
-        let learning = (self.runs_played <= 3 && sim.stashes_reached < 2)
-            || (sim.stashes_reached == 0 && sim.slicks < 3);
+        let learning =
+            (self.runs_played <= 3 && sim.stashes_reached < 2) || (sim.stashes_reached == 0 && sim.slicks < 3);
         if !learning && !struggling {
             return "";
         }
@@ -945,12 +924,8 @@ impl AppState {
             }
         } else {
             match sim.dive_forecast().map(|f| f.kind) {
-                Some(Landing::Slick) if stance != Stance::Dive => {
-                    "DIVE ↓<small>marker on green snow — dive!</small>"
-                }
-                Some(Landing::Wipeout) if stance == Stance::Dive => {
-                    "LET GO<small>red marker — don't dive!</small>"
-                }
+                Some(Landing::Slick) if stance != Stance::Dive => "DIVE ↓<small>marker on green snow — dive!</small>",
+                Some(Landing::Wipeout) if stance == Stance::Dive => "LET GO<small>red marker — don't dive!</small>",
                 _ if stance == Stance::Neutral
                     && matches!(sim.float_forecast(), Some(f) if f.kind == Landing::Bump)
                     && !matches!(sim.glide_forecast(), Some(f) if f.kind == Landing::Bump) =>
@@ -974,7 +949,11 @@ impl AppState {
             match self.sim.phase {
                 Phase::Ready => self.sim.set_hold(true),
                 Phase::Playing => {
-                    let c = if self.demo_coast { Default::default() } else { self.sim.autopilot() };
+                    let c = if self.demo_coast {
+                        Default::default()
+                    } else {
+                        self.sim.autopilot()
+                    };
                     self.sim.set_input(c.tuck, c.lift);
                 }
                 Phase::Buried => {
@@ -1059,8 +1038,7 @@ impl AppState {
             left -= h;
         }
 
-        let (pos, hold, grounded, mult_now, phase_now) =
-            (sim.pos, sim.hold, sim.grounded, sim.mult(), sim.phase);
+        let (pos, hold, grounded, mult_now, phase_now) = (sim.pos, sim.hold, sim.grounded, sim.mult(), sim.phase);
         let gliding = playing && !grounded && stance == Stance::Glide;
         let lead = sim.lead();
         let ava_x = sim.avalanche_x;
@@ -1116,10 +1094,8 @@ impl AppState {
             );
         }
         if playing {
-            self.audio.set_roll_rumble(
-                (danger * 0.85 + speed / 46.0 * 0.25).clamp(0.05, 1.0),
-                true,
-            );
+            self.audio
+                .set_roll_rumble((danger * 0.85 + speed / 46.0 * 0.25).clamp(0.05, 1.0), true);
             self.cam_shake = self.cam_shake.max(danger * danger * 0.13);
         }
 
@@ -1303,8 +1279,7 @@ impl AppState {
                     "LEFT thumb: tuck & dive • RIGHT thumb: pop & glide — press to go! (sideways sees further)"
                         .to_string()
                 } else {
-                    "↓ / Space / left side: TUCK & DIVE • ↑ / right side: POP & GLIDE — press to go!"
-                        .to_string()
+                    "↓ / Space / left side: TUCK & DIVE • ↑ / right side: POP & GLIDE — press to go!".to_string()
                 }
             }
             Phase::Playing => String::new(),
@@ -1347,7 +1322,11 @@ impl AppState {
                 continue;
             }
             let ndc = clip.truncate() / clip.w;
-            let margin_x = if p.html.len() > 40 || vw < 520.0 { (vw * 0.45).min(250.0) } else { (vw * 0.25).min(130.0) };
+            let margin_x = if p.html.len() > 40 || vw < 520.0 {
+                (vw * 0.45).min(250.0)
+            } else {
+                (vw * 0.25).min(130.0)
+            };
             let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
             let top = (vh * 0.3).clamp(120.0, 160.0);
             let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(top, (vh - 90.0).max(top));
@@ -1381,10 +1360,7 @@ impl AppState {
         let first_x = world.keys.first().map(|k| k.x).unwrap_or(0.0);
         for idx in lo..=hi {
             let x0 = idx as f32 * scene::CHUNK_LEN;
-            if self.chunks.iter().any(|c| c.index == idx)
-                || x0 + scene::CHUNK_LEN > world.end_x()
-                || x0 < first_x
-            {
+            if self.chunks.iter().any(|c| c.index == idx) || x0 + scene::CHUNK_LEN > world.end_x() || x0 < first_x {
                 continue;
             }
             let base_y = world.height(x0);
@@ -1438,8 +1414,7 @@ impl AppState {
         let slow_k = (1.0 - (-2.4 * raw_dt).exp()).clamp(0.0, 1.0);
         let zoom_target = match phase {
             Phase::Playing => {
-                (((vel.length() - 12.0) / 34.0).max(0.0) * 0.55 + (altitude / 20.0) * 0.6)
-                    .clamp(0.0, 1.0)
+                (((vel.length() - 12.0) / 34.0).max(0.0) * 0.55 + (altitude / 20.0) * 0.6).clamp(0.0, 1.0)
             }
             Phase::Ready => 0.0,
             Phase::Buried => 0.1,
@@ -1449,8 +1424,7 @@ impl AppState {
         // Frame by look-ahead: the yeti sits near the left edge with a fixed stretch of slope
         // visible in front of it, whatever the screen shape. Phones in portrait pull way back.
         let portrait = aspect < 1.0;
-        let fov = (if portrait { 62.0 } else { 52.0 } + 8.0 * self.cam_zoom + 4.0 * self.fov_kick)
-            .to_radians();
+        let fov = (if portrait { 62.0 } else { 52.0 } + 8.0 * self.cam_zoom + 4.0 * self.fov_kick).to_radians();
         let glance = match phase {
             Phase::Playing => ((30.0 - lead) / 20.0).clamp(0.0, 1.0),
             _ => 0.0,
@@ -1464,8 +1438,7 @@ impl AppState {
                 let base = if portrait { 0.16 } else { 0.3 } - 0.05 * pace;
                 (
                     base + (0.5 - base) * glance * 0.85,
-                    if portrait { 19.0 } else { 30.0 }
-                        + if portrait { 8.0 } else { 14.0 } * self.cam_zoom,
+                    if portrait { 19.0 } else { 30.0 } + if portrait { 8.0 } else { 14.0 } * self.cam_zoom,
                 )
             }
         };
@@ -1496,14 +1469,18 @@ impl AppState {
         // the sled's velocity swings it the other way — it hangs back when a dive bites or a
         // slick kicks, sails on past when a wipeout stops the sled dead, and dips with the
         // thump of a landing — then it settles back onto its framing.
-        let dv = if phase == Phase::Ready { Vec2::ZERO } else { vel - self.cam_prev_vel };
+        let dv = if phase == Phase::Ready {
+            Vec2::ZERO
+        } else {
+            vel - self.cam_prev_vel
+        };
         self.cam_prev_vel = vel;
         self.cam_swing_v -= dv * Vec2::new(CAM_INERTIA_X, CAM_INERTIA_Y);
         let mut left = raw_dt;
         while left > 1e-5 {
             let h = left.min(1.0 / 120.0);
-            let pull = -self.cam_swing * (CAM_SPRING * CAM_SPRING)
-                - self.cam_swing_v * (2.0 * CAM_DAMPING * CAM_SPRING);
+            let pull =
+                -self.cam_swing * (CAM_SPRING * CAM_SPRING) - self.cam_swing_v * (2.0 * CAM_DAMPING * CAM_SPRING);
             self.cam_swing_v += pull * h;
             self.cam_swing += self.cam_swing_v * h;
             left -= h;
@@ -1521,8 +1498,7 @@ impl AppState {
         let roll_target = match phase {
             Phase::Playing => {
                 let pitch = vel.y.atan2(vel.x.max(1.0));
-                (-pitch * CAM_ROLL).clamp(-CAM_ROLL_MAX, CAM_ROLL_MAX)
-                    * (vel.length() / 24.0).clamp(0.0, 1.0)
+                (-pitch * CAM_ROLL).clamp(-CAM_ROLL_MAX, CAM_ROLL_MAX) * (vel.length() / 24.0).clamp(0.0, 1.0)
             }
             _ => 0.0,
         };
@@ -1624,13 +1600,8 @@ impl AppState {
         // The slope.
         for c in &self.chunks {
             let x0 = c.index as f32 * scene::CHUNK_LEN;
-            self.renderer.draw_mesh(
-                &c.mesh,
-                Mat4::from_translation(w(x0, c.base_y, 0.0)),
-                white,
-                0.3,
-                0.06,
-            );
+            self.renderer
+                .draw_mesh(&c.mesh, Mat4::from_translation(w(x0, c.base_y, 0.0)), white, 0.3, 0.06);
         }
 
         // Summit workshop the sack came from.
@@ -1647,8 +1618,7 @@ impl AppState {
             } else {
                 [1.0, alarm * 0.5, alarm * 0.4]
             };
-            self.renderer
-                .draw_mesh(&self.workshop_glow_mesh, m, tint, 0.0, 1.0);
+            self.renderer.draw_mesh(&self.workshop_glow_mesh, m, tint, 0.0, 1.0);
         }
 
         // Stash caves with cheering yeti cubs.
@@ -1664,8 +1634,8 @@ impl AppState {
             let reached = s.number <= self.sim.stashes_reached;
             for (k, dx) in [-2.6_f32, 2.4].into_iter().enumerate() {
                 let hop_rate = if reached && self.cheer > 0.0 { 13.0 } else { 5.0 };
-                let hop = (t * hop_rate + k as f32 * 1.7).sin().abs()
-                    * if reached && self.cheer > 0.0 { 1.3 } else { 0.35 };
+                let hop =
+                    (t * hop_rate + k as f32 * 1.7).sin().abs() * if reached && self.cheer > 0.0 { 1.3 } else { 0.35 };
                 let cub = Mat4::from_translation(w(s.x + dx, s.y + 0.52 + hop, -3.4))
                     * Mat4::from_rotation_y(-0.5 + k as f32)
                     * Mat4::from_scale(Vec3::splat(0.62));
@@ -1681,17 +1651,9 @@ impl AppState {
             let bob = (t * 2.2 + g.id as f32 * 0.7).sin() * 0.14;
             let yaw = t * 1.4 + g.id as f32 * 0.8;
             let (mesh, r, glow) = if g.gold {
-                (
-                    &self.gold_gift_mesh,
-                    0.78,
-                    0.75 + 0.2 * (t * 5.0 + g.id as f32).sin(),
-                )
+                (&self.gold_gift_mesh, 0.78, 0.75 + 0.2 * (t * 5.0 + g.id as f32).sin())
             } else {
-                (
-                    &self.gift_meshes[g.style as usize % self.gift_meshes.len()],
-                    0.5,
-                    0.5,
-                )
+                (&self.gift_meshes[g.style as usize % self.gift_meshes.len()], 0.5, 0.5)
             };
             let m = Mat4::from_translation(w(g.pos.x, g.pos.y + bob, 0.0))
                 * Mat4::from_rotation_y(yaw)
@@ -1764,14 +1726,15 @@ impl AppState {
             let seat = base + up * (0.2 * SLED_SCALE + 0.80 * YETI_SCALE * tall);
             let yeti_m = Mat4::from_translation(w(seat.x, seat.y, 0.0))
                 * Mat4::from_rotation_z(angle + lean)
-                * Mat4::from_scale(Vec3::new(
-                    YETI_SCALE * wide,
-                    YETI_SCALE * tall,
-                    YETI_SCALE * wide,
-                ));
+                * Mat4::from_scale(Vec3::new(YETI_SCALE * wide, YETI_SCALE * tall, YETI_SCALE * wide));
             let glow = 0.5 + 0.3 * self.flash;
-            self.renderer
-                .draw_mesh(&self.yeti_mesh, yeti_m, lerp3(white, mult_col, 0.25 * self.flash), 0.28, glow);
+            self.renderer.draw_mesh(
+                &self.yeti_mesh,
+                yeti_m,
+                lerp3(white, mult_col, 0.25 * self.flash),
+                0.28,
+                glow,
+            );
 
             let hitch = base + up * 0.7 - fwd * 0.9;
             self.draw_strap(
@@ -1802,22 +1765,15 @@ impl AppState {
             let m = Mat4::from_translation(d.pos - origin)
                 * Mat4::from_rotation_z(d.spin * d.ttl)
                 * Mat4::from_scale(Vec3::splat(d.radius * fade));
-            self.renderer
-                .draw_mesh(&self.gift_meshes[d.style], m, white, 0.45, 0.4);
+            self.renderer.draw_mesh(&self.gift_meshes[d.style], m, white, 0.45, 0.4);
         }
 
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos - origin);
-            self.renderer
-                .draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.85);
+            self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.85);
         }
 
         for flake in &self.snow {
@@ -1856,75 +1812,77 @@ impl AppState {
                 let m = Mat4::from_translation(w(left - r * 0.75 + reach, y, 2.5))
                     * Mat4::from_rotation_z(-t * 1.3 + kf)
                     * Mat4::from_scale(Vec3::splat(r));
-                self.renderer.draw_translucent(
-                    &self.boulder_mesh,
-                    m,
-                    [1.0, 1.0, 1.0],
-                    0.9,
-                    0.10 + 0.34 * edge_dust,
-                );
+                self.renderer
+                    .draw_translucent(&self.boulder_mesh, m, [1.0, 1.0, 1.0], 0.9, 0.10 + 0.34 * edge_dust);
             }
         }
 
         // Landing marker: where a dive from this instant comes down, and what it would be.
         // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
         // of the view.
-        if let Some(f) = forecast {
-            if self.sim.air_time > 0.1 && f.time > 0.08 {
-                let col = match f.kind {
-                    Landing::Slick => [0.30, 1.0, 0.50],
-                    Landing::Wipeout => [1.0, 0.25, 0.22],
-                    Landing::Thud => [1.0, 0.62, 0.20],
-                    _ => [0.92, 0.95, 1.0],
-                };
-                let pulse = 1.0 + 0.12 * (t * 10.0).sin();
-                let edge = cam_x + half_w * 0.9;
-                let size = (half_w / 22.0).max(1.0);
-                let m = if f.pos.x > edge {
-                    let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
-                    Mat4::from_translation(w(edge, y, 0.6))
-                        * Mat4::from_rotation_x(FRAC_PI_2)
-                        * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
-                } else {
-                    let slope = self.sim.world.slope(f.pos.x);
-                    Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
-                };
-                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
-            }
+        if let Some(f) = forecast
+            && self.sim.air_time > 0.1
+            && f.time > 0.08
+        {
+            let col = match f.kind {
+                Landing::Slick => [0.30, 1.0, 0.50],
+                Landing::Wipeout => [1.0, 0.25, 0.22],
+                Landing::Thud => [1.0, 0.62, 0.20],
+                _ => [0.92, 0.95, 1.0],
+            };
+            let pulse = 1.0 + 0.12 * (t * 10.0).sin();
+            let edge = cam_x + half_w * 0.9;
+            let size = (half_w / 22.0).max(1.0);
+            let m = if f.pos.x > edge {
+                let y = f.pos.y.clamp(cam_y - half_h * 0.7, cam_y + half_h * 0.6) + 1.5;
+                Mat4::from_translation(w(edge, y, 0.6))
+                    * Mat4::from_rotation_x(FRAC_PI_2)
+                    * Mat4::from_scale(Vec3::splat(1.6 * size * pulse))
+            } else {
+                let slope = self.sim.world.slope(f.pos.x);
+                Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7 * pulse, 1.0, 2.6 * pulse) * size)
+            };
+            self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
         }
 
         // Float warning: if letting the sled drift would bump a hill, a small amber marker
         // shows where — dive short of it or accept the knock.
         // Glide reach: a pale chevron where a full glide would set down. Between it and the
         // dive marker is the stretch of slope the yeti can still choose from.
-        if self.sim.air_time > 0.1 && self.sim.stance() != Stance::Dive {
-            if let Some(f) = self.sim.glide_forecast() {
-                let edge = cam_x + half_w * 0.9;
-                if f.time > 0.12 && f.pos.x < edge {
-                    let size = (half_w / 22.0).max(1.0) * 0.6;
-                    let slope = self.sim.world.slope(f.pos.x);
-                    let col = if f.kind == Landing::Bump { [1.0, 0.72, 0.25] } else { [0.55, 0.9, 1.0] };
-                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
-                    self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.7);
-                }
+        if self.sim.air_time > 0.1
+            && self.sim.stance() != Stance::Dive
+            && let Some(f) = self.sim.glide_forecast()
+        {
+            let edge = cam_x + half_w * 0.9;
+            if f.time > 0.12 && f.pos.x < edge {
+                let size = (half_w / 22.0).max(1.0) * 0.6;
+                let slope = self.sim.world.slope(f.pos.x);
+                let col = if f.kind == Landing::Bump {
+                    [1.0, 0.72, 0.25]
+                } else {
+                    [0.55, 0.9, 1.0]
+                };
+                let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.7);
             }
         }
 
-        if self.sim.stance() == Stance::Neutral && self.sim.air_time > 0.1 {
-            if let Some(f) = self.sim.float_forecast() {
-                let edge = cam_x + half_w * 0.9;
-                if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
-                    let size = (half_w / 22.0).max(1.0) * 0.6;
-                    let slope = self.sim.world.slope(f.pos.x);
-                    let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
-                        * Mat4::from_rotation_z(slope.atan())
-                        * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
-                    self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
-                }
+        if self.sim.stance() == Stance::Neutral
+            && self.sim.air_time > 0.1
+            && let Some(f) = self.sim.float_forecast()
+        {
+            let edge = cam_x + half_w * 0.9;
+            if f.kind == Landing::Bump && f.time > 0.12 && f.pos.x < edge {
+                let size = (half_w / 22.0).max(1.0) * 0.6;
+                let slope = self.sim.world.slope(f.pos.x);
+                let m = Mat4::from_translation(w(f.pos.x, f.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(slope.atan())
+                    * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * size);
+                self.renderer.draw_overlay(&self.marker_mesh, m, [1.0, 0.72, 0.25], 0.8);
             }
         }
 
@@ -1951,9 +1909,7 @@ fn save_u32(window: &Window, key: &str, val: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

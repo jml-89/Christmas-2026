@@ -36,7 +36,10 @@ pub struct Offer {
 
 impl Offer {
     pub fn toy(self) -> Toy {
-        Toy { kind: self.kind, copies: self.copies }
+        Toy {
+            kind: self.kind,
+            copies: self.copies,
+        }
     }
 }
 
@@ -47,10 +50,17 @@ pub enum Phase {
     Recruit,
     /// Phase two: a trinket for one of the toys.
     Equip,
-    March { t: f32 },
+    March {
+        t: f32,
+    },
     Battle,
-    Aftermath { t: f32, won: bool },
-    GameOver { t: f32 },
+    Aftermath {
+        t: f32,
+        won: bool,
+    },
+    GameOver {
+        t: f32,
+    },
 }
 
 /// What the player currently has picked up.
@@ -99,14 +109,26 @@ pub struct WaveReport {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEvent {
-    DraftOpened { picks: u8 },
+    DraftOpened {
+        picks: u8,
+    },
     EquipOpened,
     Picked(Pick),
     PutBack,
     /// A shelf toy went onto the line at `slot`.
-    Placed { slot: usize, action: SlotAction, toy: Toy },
-    Swapped { a: usize, b: usize },
-    Equipped { slot: usize, trinket: Trinket },
+    Placed {
+        slot: usize,
+        action: SlotAction,
+        toy: Toy,
+    },
+    Swapped {
+        a: usize,
+        b: usize,
+    },
+    Equipped {
+        slot: usize,
+        trinket: Trinket,
+    },
     /// A tap that could not do anything.
     Refused,
     MarchStarted,
@@ -167,7 +189,12 @@ pub fn gift_pool(wave: u32) -> &'static [Trinket] {
 /// The mice of a wave, front first.
 pub fn wave_mice(wave: u32) -> Vec<Mouse> {
     use MouseKind::*;
-    let build = |tier: u8, kinds: &[MouseKind]| kinds.iter().map(|k| crate::units::Mouse::new(*k, tier)).collect::<Vec<_>>();
+    let build = |tier: u8, kinds: &[MouseKind]| {
+        kinds
+            .iter()
+            .map(|k| crate::units::Mouse::new(*k, tier))
+            .collect::<Vec<_>>()
+    };
     match wave {
         0 | 1 => build(0, &[Mouse, Mouse]),
         2 => build(0, &[Mouse, Pip, Pip, Mouse]),
@@ -192,7 +219,7 @@ pub fn wave_mice(wave: u32) -> Vec<Mouse> {
             let (lap, step) = ((wave - 11) / 5, (wave - 11) % 5);
             // (The lap-squared term is what finally ends the parade: every lap climbs a
             // little more steeply than the one before.)
-            let tier = |base: u32, climb_x2: u32| (base + (lap * climb_x2 + 1) / 2 + lap * lap / 3).min(80) as u8;
+            let tier = |base: u32, climb_x2: u32| (base + (lap * climb_x2).div_ceil(2) + lap * lap / 3).min(80) as u8;
             match step {
                 0 => build(tier(13, 6), &[Pip, Pip, Shield, Bomber, Brute, Slinger, Slinger]),
                 1 => build(tier(13, 4), &[Shield, Brute, Slinger, Mouse, Bomber, Mouse]),
@@ -292,7 +319,13 @@ impl Run {
             offers.push(Offer { kind, copies });
         }
         // Always something to build on: one toy the player already owns and can still grow.
-        let owned: Vec<ToyKind> = self.line.iter().flatten().filter(|m| m.toy.copies < MAX_COPIES).map(|m| m.toy.kind).collect();
+        let owned: Vec<ToyKind> = self
+            .line
+            .iter()
+            .flatten()
+            .filter(|m| m.toy.copies < MAX_COPIES)
+            .map(|m| m.toy.kind)
+            .collect();
         if !owned.is_empty() && !offers.iter().any(|o| owned.contains(&o.kind)) {
             let kind = self.pick_from(&owned);
             let slot = (self.rng.next_u64() % SHELF as u64) as usize;
@@ -359,13 +392,23 @@ impl Run {
         let here = self.line[slot];
         match (self.phase, self.picked) {
             (Phase::Recruit | Phase::Equip, None) => {
-                if here.is_some() { SlotAction::Select } else { SlotAction::None }
+                if here.is_some() {
+                    SlotAction::Select
+                } else {
+                    SlotAction::None
+                }
             }
             (Phase::Recruit | Phase::Equip, Some(Pick::Slot(from))) => {
-                if from == slot { SlotAction::Deselect } else { SlotAction::Swap }
+                if from == slot {
+                    SlotAction::Deselect
+                } else {
+                    SlotAction::Swap
+                }
             }
             (Phase::Recruit, Some(Pick::Shelf(s))) => {
-                let Some(offer) = self.shelf[s] else { return SlotAction::None };
+                let Some(offer) = self.shelf[s] else {
+                    return SlotAction::None;
+                };
                 match here {
                     None => SlotAction::Place,
                     Some(m) if m.toy.kind == offer.kind && m.toy.copies < MAX_COPIES => SlotAction::Merge,
@@ -401,9 +444,17 @@ impl Run {
                 self.picked = None;
                 self.events.push(RunEvent::Swapped { a: from, b: slot });
             }
-            (SlotAction::Place | SlotAction::Squeeze | SlotAction::Merge | SlotAction::Replace, Some(Pick::Shelf(s))) => {
-                let Some(offer) = self.shelf[s].take() else { return SlotAction::None };
-                let fresh = Member { toy: offer.toy(), trinket: None };
+            (
+                SlotAction::Place | SlotAction::Squeeze | SlotAction::Merge | SlotAction::Replace,
+                Some(Pick::Shelf(s)),
+            ) => {
+                let Some(offer) = self.shelf[s].take() else {
+                    return SlotAction::None;
+                };
+                let fresh = Member {
+                    toy: offer.toy(),
+                    trinket: None,
+                };
                 match action {
                     SlotAction::Merge => {
                         if let Some(m) = &mut self.line[slot] {
@@ -431,7 +482,9 @@ impl Run {
                 self.events.push(RunEvent::Placed { slot, action, toy });
             }
             (SlotAction::Give, Some(Pick::Shelf(g))) => {
-                let Some(trinket) = self.gifts[g].take() else { return SlotAction::None };
+                let Some(trinket) = self.gifts[g].take() else {
+                    return SlotAction::None;
+                };
                 if let Some(m) = &mut self.line[slot] {
                     m.trinket = Some(trinket);
                 }
@@ -535,7 +588,9 @@ impl Run {
     }
 
     fn leave_aftermath(&mut self) {
-        let Phase::Aftermath { won, .. } = self.phase else { return };
+        let Phase::Aftermath { won, .. } = self.phase else {
+            return;
+        };
         if won {
             self.wave += 1;
             self.enemy = wave_mice(self.wave);
@@ -666,7 +721,10 @@ mod tests {
         // Into an empty slot, too.
         run.tap_slot(1);
         assert_eq!(run.tap_slot(4), SlotAction::Swap);
-        assert_eq!(kinds(&run), vec![Some(ToyKind::Soldier), None, None, None, Some(ToyKind::Teddy)]);
+        assert_eq!(
+            kinds(&run),
+            vec![Some(ToyKind::Soldier), None, None, None, Some(ToyKind::Teddy)]
+        );
         assert_eq!(run.picks_left, FIRST_PICKS, "reordering is free");
     }
 
@@ -675,9 +733,18 @@ mod tests {
         let mut run = started(7);
         put(&mut run, 0, ToyKind::Teddy);
         put(&mut run, 1, ToyKind::Soldier);
-        run.shelf[0] = Some(Offer { kind: ToyKind::Soldier, copies: 1 });
-        run.shelf[1] = Some(Offer { kind: ToyKind::Jack, copies: 1 });
-        run.shelf[2] = Some(Offer { kind: ToyKind::Angel, copies: 2 });
+        run.shelf[0] = Some(Offer {
+            kind: ToyKind::Soldier,
+            copies: 1,
+        });
+        run.shelf[1] = Some(Offer {
+            kind: ToyKind::Jack,
+            copies: 1,
+        });
+        run.shelf[2] = Some(Offer {
+            kind: ToyKind::Angel,
+            copies: 2,
+        });
         run.picks_left = 3;
         // Same kind: merge.
         run.tap_shelf(0);
@@ -686,14 +753,23 @@ mod tests {
         // Different kind with room on the line: everyone shuffles back one.
         run.tap_shelf(1);
         assert_eq!(run.tap_slot(0), SlotAction::Squeeze);
-        assert_eq!(kinds(&run)[..3], [Some(ToyKind::Jack), Some(ToyKind::Teddy), Some(ToyKind::Soldier)]);
+        assert_eq!(
+            kinds(&run)[..3],
+            [Some(ToyKind::Jack), Some(ToyKind::Teddy), Some(ToyKind::Soldier)]
+        );
         // A full line: the toy standing there makes way.
         put(&mut run, 3, ToyKind::Cannon);
         put(&mut run, 4, ToyKind::Cannon);
         run.tap_shelf(2);
         assert_eq!(run.slot_action(1), SlotAction::Replace);
         run.tap_slot(1);
-        assert_eq!(run.line[1].unwrap().toy, Toy { kind: ToyKind::Angel, copies: 2 });
+        assert_eq!(
+            run.line[1].unwrap().toy,
+            Toy {
+                kind: ToyKind::Angel,
+                copies: 2
+            }
+        );
         assert_eq!(run.picks_left, 0);
         assert_eq!(run.shelf.iter().flatten().count(), SHELF - 3);
     }
@@ -701,15 +777,29 @@ mod tests {
     #[test]
     fn squeezing_shuffles_toward_the_nearest_gap() {
         let mut run = started(7);
-        for (slot, kind) in [(1, ToyKind::Teddy), (2, ToyKind::Soldier), (3, ToyKind::Cannon), (4, ToyKind::Angel)] {
+        for (slot, kind) in [
+            (1, ToyKind::Teddy),
+            (2, ToyKind::Soldier),
+            (3, ToyKind::Cannon),
+            (4, ToyKind::Angel),
+        ] {
             put(&mut run, slot, kind);
         }
-        run.shelf[0] = Some(Offer { kind: ToyKind::Jack, copies: 1 });
+        run.shelf[0] = Some(Offer {
+            kind: ToyKind::Jack,
+            copies: 1,
+        });
         run.tap_shelf(0);
         assert_eq!(run.tap_slot(2), SlotAction::Squeeze);
         assert_eq!(
             kinds(&run),
-            vec![Some(ToyKind::Teddy), Some(ToyKind::Soldier), Some(ToyKind::Jack), Some(ToyKind::Cannon), Some(ToyKind::Angel)]
+            vec![
+                Some(ToyKind::Teddy),
+                Some(ToyKind::Soldier),
+                Some(ToyKind::Jack),
+                Some(ToyKind::Cannon),
+                Some(ToyKind::Angel)
+            ]
         );
     }
 
@@ -717,12 +807,21 @@ mod tests {
     fn merging_caps_and_keeps_the_trinket() {
         let mut run = started(1);
         run.line[2] = Some(Member::with(ToyKind::Cannon, MAX_COPIES - 1, Some(Trinket::Key)));
-        run.shelf[0] = Some(Offer { kind: ToyKind::Cannon, copies: 2 });
+        run.shelf[0] = Some(Offer {
+            kind: ToyKind::Cannon,
+            copies: 2,
+        });
         run.tap_shelf(0);
         assert_eq!(run.tap_slot(2), SlotAction::Merge);
-        assert_eq!(run.line[2], Some(Member::with(ToyKind::Cannon, MAX_COPIES, Some(Trinket::Key))));
+        assert_eq!(
+            run.line[2],
+            Some(Member::with(ToyKind::Cannon, MAX_COPIES, Some(Trinket::Key)))
+        );
         // Gilded and full: no more merging, it would squeeze in beside it instead.
-        run.shelf[1] = Some(Offer { kind: ToyKind::Cannon, copies: 1 });
+        run.shelf[1] = Some(Offer {
+            kind: ToyKind::Cannon,
+            copies: 1,
+        });
         run.tap_shelf(1);
         assert_eq!(run.slot_action(2), SlotAction::Squeeze);
     }
@@ -764,7 +863,10 @@ mod tests {
         run.go();
         run.go();
         assert!(matches!(run.phase, Phase::March { .. }));
-        assert_eq!(kinds(&run), vec![Some(ToyKind::Teddy), Some(ToyKind::Soldier), None, None, None]);
+        assert_eq!(
+            kinds(&run),
+            vec![Some(ToyKind::Teddy), Some(ToyKind::Soldier), None, None, None]
+        );
         let mut seconds = 0.0;
         while !matches!(run.phase, Phase::Aftermath { .. }) {
             run.step(0.05);
@@ -776,8 +878,14 @@ mod tests {
         assert!(report.won && report.flawless);
         assert_eq!((report.points, run.score), (150, 150));
         let evs = run.drain_events();
-        assert!(evs.iter().any(|e| matches!(e, RunEvent::Battle(BattleEvent::Clash { .. }))));
-        assert!(evs.iter().any(|e| matches!(e, RunEvent::Battle(BattleEvent::Ended { won: true }))));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::Battle(BattleEvent::Clash { .. })))
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, RunEvent::Battle(BattleEvent::Ended { won: true })))
+        );
     }
 
     #[test]
@@ -796,7 +904,17 @@ mod tests {
                 run.step(0.01);
                 seconds += 0.01;
             }
-            (seconds, run.last.unwrap(), run.battle.as_ref().unwrap().toys.iter().map(|u| u.hp).collect::<Vec<_>>())
+            (
+                seconds,
+                run.last.unwrap(),
+                run.battle
+                    .as_ref()
+                    .unwrap()
+                    .toys
+                    .iter()
+                    .map(|u| u.hp)
+                    .collect::<Vec<_>>(),
+            )
         };
         let (slow, report, hp) = time(false);
         let (quick, report2, hp2) = time(true);
@@ -822,7 +940,11 @@ mod tests {
         assert!(run.go());
         assert_eq!((run.phase, run.wave), (Phase::Recruit, 5));
         assert_eq!(run.enemy, wave_mice(5));
-        assert_eq!(kinds(&run)[0], Some(ToyKind::Drummer), "the line survives a lost battle");
+        assert_eq!(
+            kinds(&run)[0],
+            Some(ToyKind::Drummer),
+            "the line survives a lost battle"
+        );
         assert_eq!(run.picks_left, RETRY_PICKS);
     }
 
@@ -857,7 +979,10 @@ mod tests {
         assert_eq!(run.last.unwrap().points, 1000 + 50 + 500 + 750);
         run.step(AFTERMATH_GUARD);
         run.go();
-        assert_eq!((run.wave, run.phase, run.picks_left), (KING_WAVE + 1, Phase::Recruit, WAVE_PICKS));
+        assert_eq!(
+            (run.wave, run.phase, run.picks_left),
+            (KING_WAVE + 1, Phase::Recruit, WAVE_PICKS)
+        );
     }
 
     #[test]

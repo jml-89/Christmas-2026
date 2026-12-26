@@ -11,8 +11,8 @@
 use std::collections::VecDeque;
 
 use crate::units::{
-    COCOA_MEND, COOKIE_SIZE, CRACKER_BONUS, LINE_CAP, MOUSE_CAP, Member, Mouse, MouseKind, THIMBLE_ARMOR, Toy, ToyKind, Trinket,
-    by_star,
+    COCOA_MEND, COOKIE_SIZE, CRACKER_BONUS, LINE_CAP, MOUSE_CAP, Member, Mouse, MouseKind, THIMBLE_ARMOR, Toy, ToyKind,
+    Trinket, by_star,
 };
 
 /// A battle that somehow runs this many clashes is called for the mice.
@@ -105,21 +105,55 @@ pub enum Style {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BattleEvent {
     /// The two front units swing at each other.
-    Clash { toy: u32, mouse: u32 },
+    Clash {
+        toy: u32,
+        mouse: u32,
+    },
     /// A trick (or trinket) goes off. `slot` is where the unit stands, or stood when it fainted.
-    Trick { unit: u32, side: Side, slot: usize, name: &'static str },
+    Trick {
+        unit: u32,
+        side: Side,
+        slot: usize,
+        name: &'static str,
+    },
     /// `blunted`: armor took some of it.
-    Hit { source: Option<u32>, target: u32, damage: i32, style: Style, blunted: bool },
+    Hit {
+        source: Option<u32>,
+        target: u32,
+        damage: i32,
+        style: Style,
+        blunted: bool,
+    },
     /// Bubble Wrap swallowed a hit whole.
-    Popped { target: u32 },
-    Buff { target: u32, atk: i32, hp: i32 },
-    Mend { target: u32, amount: i32 },
-    Faint { id: u32, side: Side },
+    Popped {
+        target: u32,
+    },
+    Buff {
+        target: u32,
+        atk: i32,
+        hp: i32,
+    },
+    Mend {
+        target: u32,
+        amount: i32,
+    },
+    Faint {
+        id: u32,
+        side: Side,
+    },
     /// A new unit joined mid-battle. `from` is the unit it came out of or was called by.
-    Summon { id: u32, side: Side, from: u32 },
+    Summon {
+        id: u32,
+        side: Side,
+        from: u32,
+    },
     /// The Ballerina twirled to the back of the line.
-    Twirl { id: u32 },
-    Ended { won: bool },
+    Twirl {
+        id: u32,
+    },
+    Ended {
+        won: bool,
+    },
 }
 
 /// How big a moment `advance` just resolved (the screen lingers accordingly).
@@ -195,7 +229,11 @@ fn toy_unit(id: u32, m: Member) -> Unit {
         hp: m.hp(),
         hp0: m.hp(),
         hp_max: m.hp(),
-        armor: if m.trinket == Some(Trinket::Thimble) { by_star(THIMBLE_ARMOR, toy.star()) } else { 0 },
+        armor: if m.trinket == Some(Trinket::Thimble) {
+            by_star(THIMBLE_ARMOR, toy.star())
+        } else {
+            0
+        },
         power: toy.power(),
         trinket: m.trinket,
         bubble: m.trinket == Some(Trinket::Bubble),
@@ -226,7 +264,11 @@ fn mouse_unit(id: u32, mouse: Mouse) -> Unit {
         bubble: false,
         cracker: false,
         mini: 0,
-        spare: if mouse.kind == MouseKind::King { mouse.power() as u8 } else { 0 },
+        spare: if mouse.kind == MouseKind::King {
+            mouse.power() as u8
+        } else {
+            0
+        },
         tier: mouse.tier,
     }
 }
@@ -286,9 +328,17 @@ impl Battle {
     }
 
     fn enqueue(&mut self, unit: u32, trig: Trig, twice: bool) {
-        self.queue.push_back(Pending { unit, trig: trig.clone(), encore: false });
+        self.queue.push_back(Pending {
+            unit,
+            trig: trig.clone(),
+            encore: false,
+        });
         if twice {
-            self.queue.push_back(Pending { unit, trig, encore: true });
+            self.queue.push_back(Pending {
+                unit,
+                trig,
+                encore: true,
+            });
         }
     }
 
@@ -354,7 +404,9 @@ impl Battle {
 
     /// Deal damage to the unit at `idx`. Returns true if that knocked it out.
     fn hit(&mut self, side: Side, idx: usize, damage: i32, source: Option<u32>, style: Style, pierce: bool) -> bool {
-        let Some(unit) = self.line_mut(side).get_mut(idx) else { return false };
+        let Some(unit) = self.line_mut(side).get_mut(idx) else {
+            return false;
+        };
         if unit.hp <= 0 {
             return false;
         }
@@ -364,11 +416,21 @@ impl Battle {
             self.events.push(BattleEvent::Popped { target: id });
             return false;
         }
-        let dealt = if pierce || unit.armor == 0 { damage } else { (damage - unit.armor).max(1) };
+        let dealt = if pierce || unit.armor == 0 {
+            damage
+        } else {
+            (damage - unit.armor).max(1)
+        };
         unit.hp -= dealt;
         let alive = unit.hp > 0;
         let touchy = unit.is_toy(ToyKind::Teddy) || unit.is_toy(ToyKind::Robot) || unit.is_mouse(MouseKind::Brute);
-        self.events.push(BattleEvent::Hit { source, target: id, damage: dealt, style, blunted: dealt < damage });
+        self.events.push(BattleEvent::Hit {
+            source,
+            target: id,
+            damage: dealt,
+            style,
+            blunted: dealt < damage,
+        });
         if alive && touchy {
             self.trigger(id, Trig::Hurt);
         }
@@ -398,7 +460,12 @@ impl Battle {
         if self.toys[0].cracker {
             self.toys[0].cracker = false;
             toy_dmg += by_star(CRACKER_BONUS, self.toys[0].star);
-            self.events.push(BattleEvent::Trick { unit: toy, side: Side::Toys, slot: 0, name: "POP!" });
+            self.events.push(BattleEvent::Trick {
+                unit: toy,
+                side: Side::Toys,
+                slot: 0,
+                name: "POP!",
+            });
         }
         let mouse_dmg = self.mice[0].atk;
         let cracks = self.toys[0].is_toy(ToyKind::Nutcracker);
@@ -418,14 +485,24 @@ impl Battle {
         if let Some(behind) = self.toys.get(1).filter(|u| u.is_toy(ToyKind::Soldier)).map(|u| u.id) {
             self.trigger(behind, Trig::AheadAttacked);
         }
-        if let Some(behind) = self.mice.get(1).filter(|u| u.is_mouse(MouseKind::Slinger)).map(|u| u.id) {
+        if let Some(behind) = self
+            .mice
+            .get(1)
+            .filter(|u| u.is_mouse(MouseKind::Slinger))
+            .map(|u| u.id)
+        {
             self.trigger(behind, Trig::AheadAttacked);
         }
         if self.toys[0].is_toy(ToyKind::Ballerina) {
             self.trigger(toy, Trig::AfterAttack);
         }
         // Cocoa is sipped after every clash, wherever its holder stands.
-        let sippers: Vec<u32> = self.toys.iter().filter(|u| u.trinket == Some(Trinket::Cocoa)).map(|u| u.id).collect();
+        let sippers: Vec<u32> = self
+            .toys
+            .iter()
+            .filter(|u| u.trinket == Some(Trinket::Cocoa))
+            .map(|u| u.id)
+            .collect();
         for id in sippers {
             self.enqueue(id, Trig::Cocoa, false);
         }
@@ -463,10 +540,14 @@ impl Battle {
                     || (unit.is_toy(ToyKind::Doll) && unit.spare > 0)
                     || unit.is_mouse(MouseKind::Bomber);
                 // Every mouse that falls, however it fell, cheers a Nutcracker at the front.
-                if side == Side::Mice {
-                    if let Some(front) = self.toys.first().filter(|u| u.hp > 0 && u.is_toy(ToyKind::Nutcracker)).map(|u| u.id) {
-                        self.trigger(front, Trig::Knockout);
-                    }
+                if side == Side::Mice
+                    && let Some(front) = self
+                        .toys
+                        .first()
+                        .filter(|u| u.hp > 0 && u.is_toy(ToyKind::Nutcracker))
+                        .map(|u| u.id)
+                {
+                    self.trigger(front, Trig::Knockout);
                 }
                 let opens = unit.is_toy(ToyKind::Doll) && unit.spare > 0;
                 if parting {
@@ -518,7 +599,10 @@ impl Battle {
     fn gap(&self, ghost: &Ghost) -> usize {
         let line = self.line(ghost.side);
         match ghost.behind {
-            Some(id) => line.iter().position(|u| u.id == id).unwrap_or(ghost.slot.min(line.len())),
+            Some(id) => line
+                .iter()
+                .position(|u| u.id == id)
+                .unwrap_or(ghost.slot.min(line.len())),
             None => line.len(),
         }
     }
@@ -530,11 +614,21 @@ impl Battle {
             UnitKind::Toy(k) => k.trick(),
             UnitKind::Mouse(k) => k.trick(),
         };
-        self.events.push(BattleEvent::Trick { unit: unit.id, side: unit.side(), slot, name });
-        if unit.side() == Side::Toys && !unit.is_toy(ToyKind::Soldier) {
-            if let Some(behind) = self.toys.get(slot + 1).filter(|u| u.hp > 0 && u.is_toy(ToyKind::Soldier)).map(|u| u.id) {
-                self.trigger(behind, Trig::AheadAttacked);
-            }
+        self.events.push(BattleEvent::Trick {
+            unit: unit.id,
+            side: unit.side(),
+            slot,
+            name,
+        });
+        if unit.side() == Side::Toys
+            && !unit.is_toy(ToyKind::Soldier)
+            && let Some(behind) = self
+                .toys
+                .get(slot + 1)
+                .filter(|u| u.hp > 0 && u.is_toy(ToyKind::Soldier))
+                .map(|u| u.id)
+        {
+            self.trigger(behind, Trig::AheadAttacked);
         }
     }
 
@@ -556,7 +650,12 @@ impl Battle {
                 man.hp_max = man.hp;
                 if self.toys.len() < LINE_CAP {
                     let slot = self.gap(&ghost);
-                    self.events.push(BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot, name: "Fresh from the oven!" });
+                    self.events.push(BattleEvent::Trick {
+                        unit: ghost.id,
+                        side: ghost.side,
+                        slot,
+                        name: "Fresh from the oven!",
+                    });
                     self.summon(ghost.side, slot, ghost.id, man);
                 }
                 return;
@@ -564,10 +663,16 @@ impl Battle {
             _ => {}
         }
         // Everything else needs the unit to still be standing.
-        let Some((side, idx)) = self.find(pending.unit) else { return };
+        let Some((side, idx)) = self.find(pending.unit) else {
+            return;
+        };
         let unit = self.line(side)[idx].clone();
         let id = unit.id;
-        let p = if pending.encore { encore_power(unit.kind, unit.star).min(unit.power) } else { unit.power };
+        let p = if pending.encore {
+            encore_power(unit.kind, unit.star).min(unit.power)
+        } else {
+            unit.power
+        };
         match (pending.trig, unit.kind) {
             (Trig::Start, UnitKind::Toy(ToyKind::Cannon)) => {
                 if let Some(back) = self.mice.len().checked_sub(1) {
@@ -648,11 +753,9 @@ impl Battle {
                     self.summon(Side::Mice, idx + 1, id, pip);
                 }
             }
-            (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) => {
-                if self.find(new).is_some() {
-                    self.call(&unit, idx);
-                    self.buff(new, 2 * p, 2 * p, id);
-                }
+            (Trig::FriendSummoned(new), UnitKind::Toy(ToyKind::Horse)) if self.find(new).is_some() => {
+                self.call(&unit, idx);
+                self.buff(new, 2 * p, 2 * p, id);
             }
             _ => {}
         }
@@ -664,7 +767,12 @@ impl Battle {
             UnitKind::Toy(k) => k.trick(),
             UnitKind::Mouse(k) => k.trick(),
         };
-        let call = BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot: ghost.slot, name };
+        let call = BattleEvent::Trick {
+            unit: ghost.id,
+            side: ghost.side,
+            slot: ghost.slot,
+            name,
+        };
         match ghost.kind {
             UnitKind::Toy(ToyKind::Jack) => {
                 if self.mice.is_empty() {
@@ -692,7 +800,12 @@ impl Battle {
                     doll.trinket = Some(Trinket::Cookie);
                 }
                 let slot = self.gap(&ghost);
-                self.events.push(BattleEvent::Trick { unit: ghost.id, side: ghost.side, slot, name });
+                self.events.push(BattleEvent::Trick {
+                    unit: ghost.id,
+                    side: ghost.side,
+                    slot,
+                    name,
+                });
                 self.summon(Side::Toys, slot, ghost.id, doll);
             }
             UnitKind::Mouse(MouseKind::Bomber) => {
@@ -728,7 +841,13 @@ pub fn simulate(toys: &[Member], mice: &[Mouse]) -> (bool, i32) {
 
 /// A stand-in so callers can name a plain toy without a trinket.
 pub fn plain(kinds: &[ToyKind]) -> Vec<Member> {
-    kinds.iter().map(|k| Member { toy: Toy::new(*k), trinket: None }).collect()
+    kinds
+        .iter()
+        .map(|k| Member {
+            toy: Toy::new(*k),
+            trinket: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -764,7 +883,16 @@ mod tests {
     }
 
     fn tricks(events: &[BattleEvent]) -> Vec<&'static str> {
-        events.iter().filter_map(|e| if let BattleEvent::Trick { name, .. } = e { Some(*name) } else { None }).collect()
+        events
+            .iter()
+            .filter_map(|e| {
+                if let BattleEvent::Trick { name, .. } = e {
+                    Some(*name)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -779,8 +907,20 @@ mod tests {
 
     #[test]
     fn the_same_lines_always_fight_the_same_battle() {
-        let line = [with(Teddy, Trinket::Cocoa), Member::new(Soldier), with(Jack, Trinket::Key), Member::new(Angel), Member::new(Doll)];
-        let wave = mice(&[MouseKind::Shield, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Brute, MouseKind::Pip]);
+        let line = [
+            with(Teddy, Trinket::Cocoa),
+            Member::new(Soldier),
+            with(Jack, Trinket::Key),
+            Member::new(Angel),
+            Member::new(Doll),
+        ];
+        let wave = mice(&[
+            MouseKind::Shield,
+            MouseKind::Slinger,
+            MouseKind::Bomber,
+            MouseKind::Brute,
+            MouseKind::Pip,
+        ]);
         let run = || {
             let mut b = Battle::new(&line, &wave);
             let mut log = Vec::new();
@@ -803,7 +943,10 @@ mod tests {
 
     #[test]
     fn soldier_covers_the_toy_ahead_and_picks_the_weakest_mouse() {
-        let mut b = Battle::new(&plain(&[Teddy, Soldier]), &mice(&[MouseKind::Brute, MouseKind::Mouse, MouseKind::Slinger]));
+        let mut b = Battle::new(
+            &plain(&[Teddy, Soldier]),
+            &mice(&[MouseKind::Brute, MouseKind::Mouse, MouseKind::Slinger]),
+        );
         let evs = through_clash(&mut b);
         assert!(tricks(&evs).is_empty(), "nothing fires before the clash");
         let evs = drain_tricks(&mut b);
@@ -861,7 +1004,10 @@ mod tests {
 
     #[test]
     fn drummer_lifts_the_two_toys_ahead_of_him() {
-        let mut b = Battle::new(&plain(&[Soldier, Soldier, Soldier, Drummer, Soldier]), &mice(&[MouseKind::Brute]));
+        let mut b = Battle::new(
+            &plain(&[Soldier, Soldier, Soldier, Drummer, Soldier]),
+            &mice(&[MouseKind::Brute]),
+        );
         b.advance();
         let atk: Vec<i32> = b.toys.iter().map(|u| u.atk).collect();
         assert_eq!(atk, vec![2, 3, 3, 1, 2]);
@@ -873,7 +1019,10 @@ mod tests {
 
     #[test]
     fn jack_goes_boing_at_every_mouse_when_he_faints() {
-        let mut b = Battle::new(&plain(&[Jack]), &mice(&[MouseKind::Brute, MouseKind::Pip, MouseKind::Mouse]));
+        let mut b = Battle::new(
+            &plain(&[Jack]),
+            &mice(&[MouseKind::Brute, MouseKind::Pip, MouseKind::Mouse]),
+        );
         assert!(!b.play_out());
         // Clash took 2 off the rat, the spring 2 more; the Pip is gone and the trooper is hurt.
         assert_eq!(b.mice.len(), 2);
@@ -896,12 +1045,18 @@ mod tests {
         assert_eq!(b.mice.len(), 1);
         assert_eq!((b.toys[0].atk, b.toys[0].hp), (3 + 1, 10 - 2 - 2 + 1));
         // Any mouse that falls while he leads counts, whoever felled it.
-        let mut b = Battle::new(&plain(&[Nutcracker, Cannon]), &mice(&[MouseKind::Brute, MouseKind::Pip]));
+        let mut b = Battle::new(
+            &plain(&[Nutcracker, Cannon]),
+            &mice(&[MouseKind::Brute, MouseKind::Pip]),
+        );
         b.advance();
         b.advance();
         assert_eq!((b.clashes, b.toys[0].atk, b.toys[0].hp), (0, 4, 5));
         // From the second rank he only watches.
-        let mut b = Battle::new(&plain(&[Teddy, Nutcracker, Cannon]), &mice(&[MouseKind::Brute, MouseKind::Pip]));
+        let mut b = Battle::new(
+            &plain(&[Teddy, Nutcracker, Cannon]),
+            &mice(&[MouseKind::Brute, MouseKind::Pip]),
+        );
         b.advance();
         assert_eq!(b.toys[1].atk, 3);
     }
@@ -956,7 +1111,10 @@ mod tests {
         let mine: Vec<_> = tricks(&evs).into_iter().filter(|n| *n != "Grrr!").collect();
         assert_eq!(mine, vec!["Surprise!", "Giddy-up!"]);
         // Half of 3/6 is 2/3, plus the horse's +2/+2.
-        assert_eq!((b.toys[0].atk, b.toys[0].hp, b.toys[0].mini, b.toys[0].spare), (2 + 2, 3 + 2, 1, 1));
+        assert_eq!(
+            (b.toys[0].atk, b.toys[0].hp, b.toys[0].mini, b.toys[0].spare),
+            (2 + 2, 3 + 2, 1, 1)
+        );
         assert_eq!(b.toys.len(), 2);
         // A two-star doll opens twice in all.
         let mut b = Battle::new(&[Member::with(Doll, 2, None)], &mice(&[MouseKind::Brute]));
@@ -973,20 +1131,32 @@ mod tests {
         assert_eq!(b.clashes, 0);
         // The encore is one star smaller than the trick itself: a three-star cannon lobs 15,
         // then 9 (and a one-star toy, having nothing smaller, simply does it twice).
-        let mut b = Battle::new(&[Member::with(Cannon, 4, Some(Trinket::Key))], &mice(&[MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[Member::with(Cannon, 4, Some(Trinket::Key))],
+            &mice(&[MouseKind::Brute]),
+        );
         b.mice[0].hp = 40;
         b.advance();
         assert_eq!(b.mice[0].hp, 40 - 15);
         b.advance();
         assert_eq!(b.mice[0].hp, 40 - 15 - 9);
         // Jack's parting BOING! gets its encore too.
-        let mut b = Battle::new(&[Member::with(Jack, 2, Some(Trinket::Key))], &mice(&[MouseKind::Brute, MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[Member::with(Jack, 2, Some(Trinket::Key))],
+            &mice(&[MouseKind::Brute, MouseKind::Brute]),
+        );
         b.mice[1].hp = 30;
         through_clash(&mut b);
         drain_tricks(&mut b);
         assert_eq!(b.mice.last().map(|m| m.hp), Some(30 - 4 - 2));
         // A Nesting Doll holds one more doll, even in a full line.
-        let line = [with(Doll, Trinket::Key), Member::new(Teddy), Member::new(Teddy), Member::new(Teddy), Member::new(Teddy)];
+        let line = [
+            with(Doll, Trinket::Key),
+            Member::new(Teddy),
+            Member::new(Teddy),
+            Member::new(Teddy),
+            Member::new(Teddy),
+        ];
         let mut b = Battle::new(&line, &mice(&[MouseKind::Brute]));
         through_clash(&mut b);
         drain_tricks(&mut b);
@@ -999,11 +1169,16 @@ mod tests {
         let b = Battle::new(&[with(Soldier, Trinket::Sword)], &mice(&[MouseKind::Brute]));
         assert_eq!(b.toys[0].atk, 5);
         // Trinkets grow with the stars of the toy that carries them.
-        let sizes = |t: Trinket| [1u8, 2, 4].map(|copies| Battle::new(&[Member::with(Teddy, copies, Some(t))], &[]).toys[0].clone());
+        let sizes = |t: Trinket| {
+            [1u8, 2, 4].map(|copies| Battle::new(&[Member::with(Teddy, copies, Some(t))], &[]).toys[0].clone())
+        };
         assert_eq!(sizes(Trinket::Sword).map(|u| u.atk), [1 + 3, 2 + 5, 4 + 7]);
         assert_eq!(sizes(Trinket::Thimble).map(|u| u.armor), [2, 3, 4]);
         // Thimble: 2 less from every hit, never less than 1.
-        let mut b = Battle::new(&[with(Teddy, Trinket::Thimble)], &mice(&[MouseKind::Brute, MouseKind::Pip]));
+        let mut b = Battle::new(
+            &[with(Teddy, Trinket::Thimble)],
+            &mice(&[MouseKind::Brute, MouseKind::Pip]),
+        );
         through_clash(&mut b);
         assert_eq!(b.toys[0].hp, 6 - 2);
         b.mice[0].atk = 1;
@@ -1017,7 +1192,10 @@ mod tests {
         assert_eq!(b.mice[0].hp, 20 - 9);
         through_clash(&mut b);
         assert_eq!(b.mice[0].hp, 20 - 9 - 1);
-        let mut b = Battle::new(&[Member::with(Teddy, 4, Some(Trinket::Cracker))], &mice(&[MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[Member::with(Teddy, 4, Some(Trinket::Cracker))],
+            &mice(&[MouseKind::Brute]),
+        );
         b.mice[0].hp = 30;
         through_clash(&mut b);
         assert_eq!(b.mice[0].hp, 30 - 4 - 16, "a three-star toy pulls a bigger cracker");
@@ -1027,7 +1205,10 @@ mod tests {
         assert!(evs.iter().any(|e| matches!(e, BattleEvent::Popped { .. })));
         assert_eq!((b.toys[0].hp, b.toys[0].atk), (5, 2));
         // Tinsel: half again to the mouse behind.
-        let mut b = Battle::new(&[with(Nutcracker, Trinket::Tinsel)], &mice(&[MouseKind::Brute, MouseKind::Mouse]));
+        let mut b = Battle::new(
+            &[with(Nutcracker, Trinket::Tinsel)],
+            &mice(&[MouseKind::Brute, MouseKind::Mouse]),
+        );
         through_clash(&mut b);
         assert_eq!(b.mice[1].hp, 3 - 2);
         // Cocoa: mends after each clash survived.
@@ -1036,23 +1217,41 @@ mod tests {
         drain_tricks(&mut b);
         assert_eq!(b.toys[0].hp, 6, "mended back to full and no further");
         // ...wherever the holder stands.
-        let mut b = Battle::new(&[Member::new(Teddy), with(Robot, Trinket::Cocoa)], &mice(&[MouseKind::Brute, MouseKind::Slinger]));
+        let mut b = Battle::new(
+            &[Member::new(Teddy), with(Robot, Trinket::Cocoa)],
+            &mice(&[MouseKind::Brute, MouseKind::Slinger]),
+        );
         through_clash(&mut b);
         let evs = drain_tricks(&mut b);
         assert!(evs.iter().any(|e| matches!(e, BattleEvent::Mend { .. })));
-        let mut b = Battle::new(&[Member::with(Teddy, 4, Some(Trinket::Cocoa))], &mice(&[MouseKind::Brute, MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[Member::with(Teddy, 4, Some(Trinket::Cocoa))],
+            &mice(&[MouseKind::Brute, MouseKind::Brute]),
+        );
         b.mice[0].atk = 9;
         through_clash(&mut b);
         let evs = drain_tricks(&mut b);
-        assert!(evs.contains(&BattleEvent::Mend { target: b.toys[0].id, amount: 5 }), "a bigger mug for a bigger toy");
+        assert!(
+            evs.contains(&BattleEvent::Mend {
+                target: b.toys[0].id,
+                amount: 5
+            }),
+            "a bigger mug for a bigger toy"
+        );
         // Cookie: a Gingerbread Man takes the fallen toy's place.
-        let mut b = Battle::new(&[with(Jack, Trinket::Cookie), Member::new(Soldier)], &mice(&[MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[with(Jack, Trinket::Cookie), Member::new(Soldier)],
+            &mice(&[MouseKind::Brute]),
+        );
         through_clash(&mut b);
         drain_tricks(&mut b);
         assert!(b.toys[0].is_toy(Gingerbread) && b.toys[1].is_toy(Soldier));
         assert_eq!((b.toys[0].atk, b.toys[0].hp), (3, 3));
         // ...and he is as big as the toy that carried him.
-        let mut b = Battle::new(&[Member::with(Jack, 4, Some(Trinket::Cookie))], &mice(&[MouseKind::Brute]));
+        let mut b = Battle::new(
+            &[Member::with(Jack, 4, Some(Trinket::Cookie))],
+            &mice(&[MouseKind::Brute]),
+        );
         b.mice[0].atk = 30;
         through_clash(&mut b);
         drain_tricks(&mut b);
@@ -1070,7 +1269,11 @@ mod tests {
     #[test]
     fn what_a_fallen_toy_leaves_behind_stands_where_it_stood() {
         // The King's sweep fells the first two at once: their stand-ins keep their order.
-        let line = [with(Soldier, Trinket::Cookie), Member::new(Doll), Member::with(Teddy, 6, None)];
+        let line = [
+            with(Soldier, Trinket::Cookie),
+            Member::new(Doll),
+            Member::with(Teddy, 6, None),
+        ];
         let mut b = Battle::new(&line, &[Mouse::new(MouseKind::King, 20)]);
         through_clash(&mut b);
         drain_tricks(&mut b);
@@ -1079,7 +1282,10 @@ mod tests {
 
     #[test]
     fn slingers_pelt_the_back_toy_when_the_mouse_ahead_attacks() {
-        let mut b = Battle::new(&plain(&[Teddy, Cannon]), &mice(&[MouseKind::Brute, MouseKind::Slinger, MouseKind::Slinger]));
+        let mut b = Battle::new(
+            &plain(&[Teddy, Cannon]),
+            &mice(&[MouseKind::Brute, MouseKind::Slinger, MouseKind::Slinger]),
+        );
         // The cannon removes the rear slinger; the other one is right behind the rat.
         through_clash(&mut b);
         drain_tricks(&mut b);
@@ -1090,20 +1296,37 @@ mod tests {
 
     #[test]
     fn firecracker_mice_hurt_the_first_two_toys() {
-        let mut b = Battle::new(&plain(&[Nutcracker, Soldier, Soldier]), &mice(&[MouseKind::Bomber, MouseKind::Brute]));
+        let mut b = Battle::new(
+            &plain(&[Nutcracker, Soldier, Soldier]),
+            &mice(&[MouseKind::Bomber, MouseKind::Brute]),
+        );
         through_clash(&mut b);
         drain_tricks(&mut b);
-        assert_eq!(b.toys[0].hp, 4 - 2 - 2 + 1, "bitten, banged, then cheered by the knockout");
+        assert_eq!(b.toys[0].hp, 1, "bitten, banged, then cheered by the knockout");
         assert_eq!(b.toys[1].hp, 3 - 2);
         assert_eq!(b.toys[2].hp, 3);
     }
 
     #[test]
     fn the_king_sweeps_two_toys_and_whistles_up_pips() {
-        let line = [Member::with(Teddy, MAX_COPIES_T, None), Member::with(Nutcracker, MAX_COPIES_T, None)];
+        let line = [
+            Member::with(Teddy, MAX_COPIES_T, None),
+            Member::with(Nutcracker, MAX_COPIES_T, None),
+        ];
         let mut b = Battle::new(&line, &mice(&[MouseKind::King, MouseKind::Pip, MouseKind::Pip]));
         let evs = through_clash(&mut b);
-        assert!(evs.iter().filter(|e| matches!(e, BattleEvent::Hit { style: Style::Sweep, .. })).count() == 2);
+        assert!(
+            evs.iter()
+                .filter(|e| matches!(
+                    e,
+                    BattleEvent::Hit {
+                        style: Style::Sweep,
+                        ..
+                    }
+                ))
+                .count()
+                == 2
+        );
         let spare = b.mice[0].spare;
         assert!(spare >= 3);
         // Knock out a Pip-squeak at the back: the King whistles up another right behind himself.
@@ -1123,8 +1346,25 @@ mod tests {
 
     #[test]
     fn lines_never_overflow() {
-        let line = [with(Doll, Trinket::Key), with(Jack, Trinket::Cookie), Member::new(Horse), Member::new(Angel), with(Doll, Trinket::Key)];
-        let mut b = Battle::new(&line, &mice(&[MouseKind::King, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip, MouseKind::Pip]));
+        let line = [
+            with(Doll, Trinket::Key),
+            with(Jack, Trinket::Cookie),
+            Member::new(Horse),
+            Member::new(Angel),
+            with(Doll, Trinket::Key),
+        ];
+        let mut b = Battle::new(
+            &line,
+            &mice(&[
+                MouseKind::King,
+                MouseKind::Pip,
+                MouseKind::Pip,
+                MouseKind::Pip,
+                MouseKind::Pip,
+                MouseKind::Pip,
+                MouseKind::Pip,
+            ]),
+        );
         while b.advance().is_some() {
             assert!(b.toys.len() <= LINE_CAP && b.mice.len() <= MOUSE_CAP);
         }
@@ -1134,14 +1374,23 @@ mod tests {
     fn every_battle_ends() {
         // Every pairing of toys with every trinket against awkward waves: nothing loops forever.
         let waves = [
-            mice(&[MouseKind::King, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Shield]),
+            mice(&[
+                MouseKind::King,
+                MouseKind::Slinger,
+                MouseKind::Bomber,
+                MouseKind::Shield,
+            ]),
             mice(&[MouseKind::Pip; 7]),
             vec![Mouse::new(MouseKind::Brute, 20), Mouse::new(MouseKind::Shield, 20)],
         ];
         for a in ToyKind::ALL {
             for b in ToyKind::ALL {
                 for t in Trinket::ALL {
-                    let line = [Member::with(a, 4, Some(t)), Member::with(b, 2, Some(t)), Member::with(a, 1, None)];
+                    let line = [
+                        Member::with(a, 4, Some(t)),
+                        Member::with(b, 2, Some(t)),
+                        Member::with(a, 1, None),
+                    ];
                     for wave in &waves {
                         let mut battle = Battle::new(&line, wave);
                         let mut moments = 0;
@@ -1158,8 +1407,20 @@ mod tests {
 
     #[test]
     fn every_moment_shows_something() {
-        let line = [with(Teddy, Trinket::Cocoa), Member::new(Soldier), with(Jack, Trinket::Key), Member::new(Angel), Member::new(Doll)];
-        let wave = mice(&[MouseKind::Shield, MouseKind::Slinger, MouseKind::Bomber, MouseKind::Brute, MouseKind::Pip]);
+        let line = [
+            with(Teddy, Trinket::Cocoa),
+            Member::new(Soldier),
+            with(Jack, Trinket::Key),
+            Member::new(Angel),
+            Member::new(Doll),
+        ];
+        let wave = mice(&[
+            MouseKind::Shield,
+            MouseKind::Slinger,
+            MouseKind::Bomber,
+            MouseKind::Brute,
+            MouseKind::Pip,
+        ]);
         let mut b = Battle::new(&line, &wave);
         while b.advance().is_some() {
             assert!(!b.drain_events().is_empty());

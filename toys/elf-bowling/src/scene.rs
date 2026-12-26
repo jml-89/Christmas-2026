@@ -126,16 +126,24 @@ pub fn build_elf_archetype(archetype: u8) -> ElfMeshSet {
     body.add_icosphere(Vec3::new(0.0, 0.535, 0.0), 0.106, 1, SKIN);
 
     for side in [-1.0_f32, 1.0_f32] {
-        let ear_xform = Mat4::from_translation(Vec3::new(side * 0.096, 0.54, -0.005))
-            * Mat4::from_rotation_z(side * -1.25);
+        let ear_xform =
+            Mat4::from_translation(Vec3::new(side * 0.096, 0.54, -0.005)) * Mat4::from_rotation_z(side * -1.25);
         body.add_cylinder_transformed(ear_xform, 0.028, 0.0, 0.088, 4, SKIN);
     }
 
     body.add_icosphere(Vec3::new(0.0, 0.525, 0.104), 0.022, 0, ROSY);
     body.add_icosphere(Vec3::new(-0.056, 0.515, 0.088), 0.018, 0, [0.96, 0.58, 0.58]);
     body.add_icosphere(Vec3::new(0.056, 0.515, 0.088), 0.018, 0, [0.96, 0.58, 0.58]);
-    body.add_box(Vec3::new(-0.038, 0.556, 0.095), Vec3::new(0.022, 0.024, 0.022), DARK_BOOT);
-    body.add_box(Vec3::new(0.038, 0.556, 0.095), Vec3::new(0.022, 0.024, 0.022), DARK_BOOT);
+    body.add_box(
+        Vec3::new(-0.038, 0.556, 0.095),
+        Vec3::new(0.022, 0.024, 0.022),
+        DARK_BOOT,
+    );
+    body.add_box(
+        Vec3::new(0.038, 0.556, 0.095),
+        Vec3::new(0.022, 0.024, 0.022),
+        DARK_BOOT,
+    );
 
     match archetype % 5 {
         2 => {
@@ -149,8 +157,8 @@ pub fn build_elf_archetype(archetype: u8) -> ElfMeshSet {
         3 => {
             body.add_cylinder(Vec3::new(0.0, 0.60, 0.0), 0.112, 0.108, 0.04, 7, CANDY_RED);
             for (side, col) in [(-1.0_f32, CANDY_RED), (1.0_f32, [0.14, 0.62, 0.34])] {
-                let prong = Mat4::from_translation(Vec3::new(side * 0.035, 0.635, 0.0))
-                    * Mat4::from_rotation_z(side * -0.52);
+                let prong =
+                    Mat4::from_translation(Vec3::new(side * 0.035, 0.635, 0.0)) * Mat4::from_rotation_z(side * -0.52);
                 body.add_cylinder_transformed(prong, 0.068, 0.0, 0.22, 5, col);
                 let bell = prong.transform_point3(Vec3::new(0.0, 0.225, 0.0));
                 body.add_icosphere(bell, 0.034, 0, GOLD);
@@ -159,8 +167,8 @@ pub fn build_elf_archetype(archetype: u8) -> ElfMeshSet {
         4 => {
             body.add_cylinder(Vec3::new(0.0, 0.60, 0.0), 0.110, 0.104, 0.04, 7, CANDY_RED);
             for side in [-1.0_f32, 1.0_f32] {
-                let main_antler = Mat4::from_translation(Vec3::new(side * 0.055, 0.63, 0.0))
-                    * Mat4::from_rotation_z(side * -0.35);
+                let main_antler =
+                    Mat4::from_translation(Vec3::new(side * 0.055, 0.63, 0.0)) * Mat4::from_rotation_z(side * -0.35);
                 body.add_cylinder_transformed(main_antler, 0.018, 0.012, 0.19, 5, hat);
                 let tine = main_antler
                     * Mat4::from_translation(Vec3::new(0.0, 0.09, 0.0))
@@ -218,7 +226,11 @@ pub fn build_moving_gift_blocker() -> MeshData {
     let mut mb = MeshBuilder::new();
     // Wooden sleigh runners
     for side in [-1.0_f32, 1.0_f32] {
-        mb.add_box(Vec3::new(side * 0.18, 0.025, 0.0), Vec3::new(0.05, 0.05, 0.34), WOOD_DARK);
+        mb.add_box(
+            Vec3::new(side * 0.18, 0.025, 0.0),
+            Vec3::new(0.05, 0.05, 0.34),
+            WOOD_DARK,
+        );
     }
     // Wrapped festive gift cube + gold ribbon + top bow
     mb.add_box(Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.42, 0.34, 0.32), CANDY_RED);
@@ -232,12 +244,15 @@ pub fn build_moving_gift_blocker() -> MeshData {
 pub fn build_turbo_boost_pad() -> MeshData {
     let mut mb = MeshBuilder::new();
     // Glowing recessed backing strip
-    mb.add_box(Vec3::new(0.0, 0.004, 0.0), Vec3::new(0.58, 0.008, 1.48), [0.10, 0.28, 0.48]);
+    mb.add_box(
+        Vec3::new(0.0, 0.004, 0.0),
+        Vec3::new(0.58, 0.008, 1.48),
+        [0.10, 0.28, 0.48],
+    );
     // 3 bright forward-pointing chevron arrows
     for &dz in &[0.42_f32, 0.0, -0.42] {
         for side in [-1.0_f32, 1.0_f32] {
-            let xform = Mat4::from_translation(Vec3::new(side * 0.11, 0.010, dz))
-                * Mat4::from_rotation_y(side * -0.62);
+            let xform = Mat4::from_translation(Vec3::new(side * 0.11, 0.010, dz)) * Mat4::from_rotation_y(side * -0.62);
             mb.add_box_transformed(xform, Vec3::new(0.24, 0.008, 0.075), CRYSTAL_GLOW);
         }
     }
@@ -306,8 +321,8 @@ pub fn build_candy_ramp_mesh(half_width: f32, length: f32, height: f32) -> MeshD
     let pitch = (height / length).atan();
     for side in [-1.0_f32, 1.0_f32] {
         let rx = side * (half_width - 0.022);
-        let rail_xform = Mat4::from_translation(Vec3::new(rx, height * 0.5 + 0.018, -length * 0.5))
-            * Mat4::from_rotation_x(pitch);
+        let rail_xform =
+            Mat4::from_translation(Vec3::new(rx, height * 0.5 + 0.018, -length * 0.5)) * Mat4::from_rotation_x(pitch);
         mb.add_box_transformed(rail_xform, Vec3::new(0.044, 0.032, slope_len), GOLD);
     }
 
@@ -352,8 +367,8 @@ pub fn build_aim_guide_meshes() -> AimGuideMeshes {
     for i in 0..segs {
         let ang = (i as f32 + 0.5) * (std::f32::consts::TAU / segs as f32);
         let seg_len = 2.0 * ring_r * (std::f32::consts::PI / segs as f32) * 1.08;
-        let xform = Mat4::from_translation(Vec3::new(ang.sin() * ring_r, 0.0, ang.cos() * ring_r))
-            * Mat4::from_rotation_y(ang);
+        let xform =
+            Mat4::from_translation(Vec3::new(ang.sin() * ring_r, 0.0, ang.cos() * ring_r)) * Mat4::from_rotation_y(ang);
         target_outer.add_box_transformed(xform, Vec3::new(seg_len, 0.046, 0.098), RIM_DARK);
         target_inner.add_box_transformed(
             xform * Mat4::from_translation(Vec3::new(0.0, 0.010, 0.0)),
@@ -403,10 +418,7 @@ fn build_bowling_ball(alley: AlleyId) -> MeshData {
     };
 
     mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
-        if dir.dot(hole_dir_1) > 0.965
-            || dir.dot(hole_dir_2) > 0.965
-            || dir.dot(hole_dir_3) > 0.955
-        {
+        if dir.dot(hole_dir_1) > 0.965 || dir.dot(hole_dir_2) > 0.965 || dir.dot(hole_dir_3) > 0.955 {
             return [0.05, 0.06, 0.09];
         }
         let angle = dir.z.atan2(dir.x) + dir.y * 3.8;
@@ -635,7 +647,11 @@ fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     let deck_x = layout.pin_deck_x();
 
     // Endless open frozen glacier valley extending far into the yonder!
-    mb.add_box(Vec3::new(0.0, -0.30, -18.0), Vec3::new(60.0, 0.32, 62.0), [0.64, 0.80, 0.95]);
+    mb.add_box(
+        Vec3::new(0.0, -0.30, -18.0),
+        Vec3::new(60.0, 0.32, 62.0),
+        [0.64, 0.80, 0.95],
+    );
     add_horizon_mountains(&mut mb, [0.16, 0.30, 0.56], ICE_PALE);
 
     for (pos, r_bot, r_top, h) in [
@@ -679,8 +695,8 @@ fn build_glacier_cavern_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     for i in -3_i32..=3 {
         let ix = deck_x + (i as f32) * 0.40;
         let len = 0.26 + ((i.abs() % 2) as f32) * 0.18;
-        let icicle = Mat4::from_translation(Vec3::new(ix, 2.14, arch_z + 0.14))
-            * Mat4::from_rotation_x(std::f32::consts::PI);
+        let icicle =
+            Mat4::from_translation(Vec3::new(ix, 2.14, arch_z + 0.14)) * Mat4::from_rotation_x(std::f32::consts::PI);
         mb.add_cylinder_transformed(icicle, 0.055, 0.0, len, 4, CRYSTAL_GLOW);
     }
 
@@ -741,9 +757,21 @@ fn build_workshop_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
 
     // Extended warm timber hall floor so balls & elves roll cleanly past the open workshop arch!
-    mb.add_box(Vec3::new(0.0, -0.30, -14.0), Vec3::new(22.0, 0.32, 42.0), [0.28, 0.16, 0.11]);
-    mb.add_box(Vec3::new(-3.8, -0.135, -10.5), Vec3::new(3.8, 0.03, 30.0), [0.54, 0.11, 0.15]);
-    mb.add_box(Vec3::new(3.8, -0.135, -10.5), Vec3::new(3.8, 0.03, 30.0), [0.54, 0.11, 0.15]);
+    mb.add_box(
+        Vec3::new(0.0, -0.30, -14.0),
+        Vec3::new(22.0, 0.32, 42.0),
+        [0.28, 0.16, 0.11],
+    );
+    mb.add_box(
+        Vec3::new(-3.8, -0.135, -10.5),
+        Vec3::new(3.8, 0.03, 30.0),
+        [0.54, 0.11, 0.15],
+    );
+    mb.add_box(
+        Vec3::new(3.8, -0.135, -10.5),
+        Vec3::new(3.8, 0.03, 30.0),
+        [0.54, 0.11, 0.15],
+    );
 
     // Enclosing warm timber walls far back (z = -28) so the rear loading bay feels open & deep!
     let wall_timber = [0.34, 0.19, 0.12];
@@ -751,14 +779,34 @@ fn build_workshop_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     for side in [-1.0_f32, 1.0_f32] {
         let wx = side * 6.8;
         mb.add_box(Vec3::new(wx, 2.5, -12.0), Vec3::new(0.45, 5.4, 38.0), wall_timber);
-        mb.add_box(Vec3::new(wx - side * 0.20, 0.85, -12.0), Vec3::new(0.12, 1.9, 37.5), wall_wainscot);
+        mb.add_box(
+            Vec3::new(wx - side * 0.20, 0.85, -12.0),
+            Vec3::new(0.12, 1.9, 37.5),
+            wall_wainscot,
+        );
         for &wz in &[-2.5_f32, -8.0, -13.5, -19.0] {
-            mb.add_box(Vec3::new(wx - side * 0.25, 2.4, wz), Vec3::new(0.35, 5.2, 0.35), WOOD_DARK);
+            mb.add_box(
+                Vec3::new(wx - side * 0.25, 2.4, wz),
+                Vec3::new(0.35, 5.2, 0.35),
+                WOOD_DARK,
+            );
         }
         for &wz in &[-5.1_f32, -10.6, -16.1] {
-            mb.add_box(Vec3::new(wx - side * 0.26, 2.85, wz), Vec3::new(0.14, 1.55, 1.85), WOOD_DARK);
-            mb.add_box(Vec3::new(wx - side * 0.42, 2.85, wz), Vec3::new(0.05, 1.40, 0.09), WOOD_DARK);
-            mb.add_box(Vec3::new(wx - side * 0.42, 2.85, wz), Vec3::new(0.05, 0.09, 1.70), WOOD_DARK);
+            mb.add_box(
+                Vec3::new(wx - side * 0.26, 2.85, wz),
+                Vec3::new(0.14, 1.55, 1.85),
+                WOOD_DARK,
+            );
+            mb.add_box(
+                Vec3::new(wx - side * 0.42, 2.85, wz),
+                Vec3::new(0.05, 1.40, 0.09),
+                WOOD_DARK,
+            );
+            mb.add_box(
+                Vec3::new(wx - side * 0.42, 2.85, wz),
+                Vec3::new(0.05, 0.09, 1.70),
+                WOOD_DARK,
+            );
         }
     }
     // Far-back workshop wall well beyond the open pin-deck arch (15m behind the pins!)
@@ -773,7 +821,15 @@ fn build_workshop_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         mb.add_box(Vec3::new(0.0, 5.25, rz), Vec3::new(14.0, 0.32, 0.32), WOOD_DARK);
     }
 
-    add_curved_lane_planks(&mut mb, layout, oil_end_z, OAK_WARM, WALNUT, [0.78, 0.56, 0.30], OAK_WARM);
+    add_curved_lane_planks(
+        &mut mb,
+        layout,
+        oil_end_z,
+        OAK_WARM,
+        WALNUT,
+        [0.78, 0.56, 0.30],
+        OAK_WARM,
+    );
     add_curved_gutters(&mut mb, layout, [0.16, 0.09, 0.08]);
     add_curved_arrows(&mut mb, layout, GOLD, CANDY_RED, oil_end_z);
     add_curved_striped_rails(&mut mb, layout, CANDY_RED, GOLD);
@@ -786,11 +842,7 @@ fn build_workshop_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
             Vec3::new(0.30, 2.55, 0.36),
             WOOD_DARK,
         );
-        mb.add_box(
-            Vec3::new(side * 1.56, 2.40, arch_z),
-            Vec3::new(0.38, 0.16, 0.44),
-            GOLD,
-        );
+        mb.add_box(Vec3::new(side * 1.56, 2.40, arch_z), Vec3::new(0.38, 0.16, 0.44), GOLD);
     }
     mb.add_box(Vec3::new(0.0, 2.20, arch_z), Vec3::new(3.45, 0.32, 0.38), PINE_DARK);
     mb.add_icosphere(Vec3::new(0.0, 2.42, arch_z + 0.25), 0.24, 0, GOLD);
@@ -815,13 +867,25 @@ fn build_workshop_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     add_gift_box(&mut mb, Vec3::new(3.3, 0.36, -8.2), 1.00, CANDY_RED, CANDY_WHITE);
     add_gift_box(&mut mb, Vec3::new(3.3, 1.14, -8.2), 0.58, GOLD, CANDY_RED);
 
-    add_gift_box(&mut mb, Vec3::new(-5.1, 0.46, -5.8), 1.20, [0.22, 0.52, 0.82], CANDY_WHITE);
+    add_gift_box(
+        &mut mb,
+        Vec3::new(-5.1, 0.46, -5.8),
+        1.20,
+        [0.22, 0.52, 0.82],
+        CANDY_WHITE,
+    );
     add_gift_box(&mut mb, Vec3::new(5.2, 0.46, -6.2), 1.20, PINE_MID, GOLD);
     add_pine_tree(&mut mb, Vec3::new(-4.0, -0.14, -13.5), 1.45);
     add_pine_tree(&mut mb, Vec3::new(4.1, -0.14, -13.8), 1.50);
     // Distant festive gift stacks visible straight through the open arch!
     add_gift_box(&mut mb, Vec3::new(-3.2, 0.44, -20.5), 1.15, CANDY_RED, GOLD);
-    add_gift_box(&mut mb, Vec3::new(3.4, 0.44, -21.0), 1.15, [0.20, 0.54, 0.84], CANDY_WHITE);
+    add_gift_box(
+        &mut mb,
+        Vec3::new(3.4, 0.44, -21.0),
+        1.15,
+        [0.20, 0.54, 0.84],
+        CANDY_WHITE,
+    );
 
     mb.build()
 }
@@ -835,7 +899,11 @@ fn build_workshop_lights(layout: &LaneLayout) -> MeshData {
         }
     }
     for &bx in &[-4.2_f32, 0.0, 4.2] {
-        mb.add_box(Vec3::new(bx, 3.1, -27.61), Vec3::new(1.88, 1.48, 0.06), [1.0, 0.80, 0.38]);
+        mb.add_box(
+            Vec3::new(bx, 3.1, -27.61),
+            Vec3::new(1.88, 1.48, 0.06),
+            [1.0, 0.80, 0.38],
+        );
     }
     let palette = [[1.0, 0.78, 0.24], [1.0, 0.34, 0.24]];
     let mut idx = 0;
@@ -863,7 +931,11 @@ fn build_candy_ramps_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     let deck_x = layout.pin_deck_x();
 
     // Frosted sugar-snow carnival meadow extending endlessly into the yonder!
-    mb.add_box(Vec3::new(0.0, -0.30, -17.0), Vec3::new(58.0, 0.32, 62.0), [0.95, 0.90, 0.97]);
+    mb.add_box(
+        Vec3::new(0.0, -0.30, -17.0),
+        Vec3::new(58.0, 0.32, 62.0),
+        [0.95, 0.90, 0.97],
+    );
     add_horizon_mountains(&mut mb, [0.34, 0.18, 0.44], [0.96, 0.86, 0.96]);
 
     for (pos, r_bot, r_top, h) in [
@@ -897,7 +969,11 @@ fn build_candy_ramps_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         }
     }
     mb.add_box(Vec3::new(deck_x, 2.32, arch_z), Vec3::new(3.55, 0.28, 0.42), CANDY_PINK);
-    mb.add_box(Vec3::new(deck_x, 2.50, arch_z), Vec3::new(3.70, 0.12, 0.48), CANDY_WHITE);
+    mb.add_box(
+        Vec3::new(deck_x, 2.50, arch_z),
+        Vec3::new(3.70, 0.12, 0.48),
+        CANDY_WHITE,
+    );
     mb.add_icosphere(Vec3::new(deck_x, 2.72, arch_z + 0.12), 0.24, 0, GOLD);
 
     // Giant Peppermint Lollipops & Candy Canes framing the jump carnival!
@@ -919,7 +995,11 @@ fn build_candy_ramps_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         if idx % 2 == 0 {
             add_giant_lollipop(&mut mb, Vec3::new(px, -0.14, pz), lollipop_colors[idx % 4]);
         } else {
-            add_giant_candy_cane(&mut mb, Vec3::new(px, -0.14, pz), if side_off < 0.0 { 0.4 } else { -0.4 });
+            add_giant_candy_cane(
+                &mut mb,
+                Vec3::new(px, -0.14, pz),
+                if side_off < 0.0 { 0.4 } else { -0.4 },
+            );
         }
     }
 
@@ -939,7 +1019,14 @@ fn build_candy_ramps_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
     for &pz in &[-1.8_f32, -5.6, -9.4, -13.2, -15.6] {
         let cx = layout.center_x(pz);
         for side in [-1.0_f32, 1.0_f32] {
-            mb.add_cylinder(Vec3::new(cx + side * 1.66, -0.14, pz), 0.055, 0.05, 1.54, 6, CANDY_WHITE);
+            mb.add_cylinder(
+                Vec3::new(cx + side * 1.66, -0.14, pz),
+                0.055,
+                0.05,
+                1.54,
+                6,
+                CANDY_WHITE,
+            );
         }
     }
 
@@ -977,11 +1064,7 @@ fn build_candy_ramps_lights(layout: &LaneLayout) -> MeshData {
 // ---------------------------------------------------------------------------
 // ALLEY 5: ALPINE MOGULS (Long 18.2m Downhill Snow Slope + 3D Moguls!)
 // ---------------------------------------------------------------------------
-fn build_alpine_moguls_world(
-    layout: &LaneLayout,
-    moguls: &[MogulBump],
-    oil_end_z: f32,
-) -> MeshData {
+fn build_alpine_moguls_world(layout: &LaneLayout, moguls: &[MogulBump], oil_end_z: f32) -> MeshData {
     let mut mb = MeshBuilder::new();
     let deck_y = layout.deck_y();
     let valley_y = layout.yonder_floor_y();
@@ -1364,11 +1447,7 @@ fn build_ski_jump_world(layout: &LaneLayout, oil_end_z: f32) -> MeshData {
         Vec3::new(3.85, 0.42, 0.44),
         CANDY_RED,
     );
-    mb.add_box(
-        Vec3::new(0.0, deck_y + 3.04, arch_z),
-        Vec3::new(4.05, 0.16, 0.50),
-        GOLD,
-    );
+    mb.add_box(Vec3::new(0.0, deck_y + 3.04, arch_z), Vec3::new(4.05, 0.16, 0.50), GOLD);
     mb.add_icosphere(Vec3::new(0.0, deck_y + 3.38, arch_z + 0.12), 0.30, 0, GOLD);
 
     // Distant pine forest & stadium perimeter trees
@@ -1441,12 +1520,7 @@ fn build_ski_jump_lights(layout: &LaneLayout) -> MeshData {
         let t = (i as f32) / 8.0;
         let x = -1.44 + t * 2.88;
         let sag = (t * std::f32::consts::PI).sin() * 0.14;
-        mb.add_icosphere(
-            Vec3::new(x, deck_y + 2.48 - sag, arch_z),
-            0.082,
-            1,
-            palette[i % 4],
-        );
+        mb.add_icosphere(Vec3::new(x, deck_y + 2.48 - sag, arch_z), 0.082, 1, palette[i % 4]);
     }
 
     mb.build()
@@ -1461,13 +1535,8 @@ const LANE_SEGMENTS: usize = 32;
 fn solid_lane_ranges(layout: &LaneLayout, default_segs: usize) -> Vec<(f32, f32, usize)> {
     match layout.elevation {
         ElevationProfile::SkiJump {
-            lip_z,
-            landing_start_z,
-            ..
-        } => vec![
-            (3.0, lip_z, 32),
-            (landing_start_z, layout.deck_end_z, 26),
-        ],
+            lip_z, landing_start_z, ..
+        } => vec![(3.0, lip_z, 32), (landing_start_z, layout.deck_end_z, 26)],
         ElevationProfile::DownhillSlope { .. } => vec![(3.0, layout.deck_end_z, default_segs.max(68))],
         ElevationProfile::Flat => vec![(3.0, layout.deck_end_z, default_segs)],
     }
@@ -1515,32 +1584,18 @@ fn add_sloped_lane_planks(
             let is_dry = z_mid < oil_end_z;
 
             // Special takeoff lip & K-point painted markers on the Ski Jump!
-            let is_takeoff_lip = lip_z_opt
-                .map(|lz| z_mid >= lz && z_mid <= lz + 0.85)
-                .unwrap_or(false);
-            let is_kpoint_line = layout.is_ski_jump()
-                && ((z_mid - (-19.8)).abs() < 0.24 || (z_mid - (-21.6)).abs() < 0.24);
+            let is_takeoff_lip = lip_z_opt.map(|lz| z_mid >= lz && z_mid <= lz + 0.85).unwrap_or(false);
+            let is_kpoint_line =
+                layout.is_ski_jump() && ((z_mid - (-19.8)).abs() < 0.24 || (z_mid - (-21.6)).abs() < 0.24);
 
             for p in 0..planks {
                 let lx0 = -LANE_HALF_WIDTH + (p as f32) * plank_w + 0.002;
                 let lx1 = -LANE_HALF_WIDTH + ((p + 1) as f32) * plank_w - 0.002;
 
-                let y00 = layout
-                    .sample_surface(cx0 + lx0, z0, moguls)
-                    .map(|v| v.0)
-                    .unwrap_or(by0);
-                let y10 = layout
-                    .sample_surface(cx0 + lx1, z0, moguls)
-                    .map(|v| v.0)
-                    .unwrap_or(by0);
-                let y11 = layout
-                    .sample_surface(cx1 + lx1, z1, moguls)
-                    .map(|v| v.0)
-                    .unwrap_or(by1);
-                let y01 = layout
-                    .sample_surface(cx1 + lx0, z1, moguls)
-                    .map(|v| v.0)
-                    .unwrap_or(by1);
+                let y00 = layout.sample_surface(cx0 + lx0, z0, moguls).map(|v| v.0).unwrap_or(by0);
+                let y10 = layout.sample_surface(cx0 + lx1, z0, moguls).map(|v| v.0).unwrap_or(by0);
+                let y11 = layout.sample_surface(cx1 + lx1, z1, moguls).map(|v| v.0).unwrap_or(by1);
+                let y01 = layout.sample_surface(cx1 + lx0, z1, moguls).map(|v| v.0).unwrap_or(by1);
 
                 let avg_mogul = ((y00 - by0) + (y10 - by0) + (y11 - by1) + (y01 - by1)) * 0.25;
 
@@ -1645,12 +1700,7 @@ fn add_curved_gutters(mb: &mut MeshBuilder, layout: &LaneLayout, gutter_col: [f3
     }
 }
 
-fn add_curved_striped_rails(
-    mb: &mut MeshBuilder,
-    layout: &LaneLayout,
-    col_a: [f32; 3],
-    col_b: [f32; 3],
-) {
+fn add_curved_striped_rails(mb: &mut MeshBuilder, layout: &LaneLayout, col_a: [f32; 3], col_b: [f32; 3]) {
     let inner_r = PIT_HALF_WIDTH;
     let outer_r = PIT_HALF_WIDTH + 0.17;
     let ranges = solid_lane_ranges(layout, 24);
@@ -1671,7 +1721,7 @@ fn add_curved_striped_rails(
             let bot1 = by1 - 0.14;
             let top0 = by0 + 0.20;
             let top1 = by1 + 0.20;
-            let col = if stripe_idx % 2 == 0 { col_a } else { col_b };
+            let col = if stripe_idx.is_multiple_of(2) { col_a } else { col_b };
             stripe_idx += 1;
 
             for side in [-1.0_f32, 1.0_f32] {
@@ -1829,8 +1879,7 @@ fn add_snowman(mb: &mut MeshBuilder, base: Vec3, yaw: f32) {
     tmp.add_icosphere(Vec3::new(0.0, 0.84, 0.0), 0.28, 1, SNOW_WHITE);
     tmp.add_icosphere(Vec3::new(0.0, 1.24, 0.0), 0.20, 1, SNOW_WHITE);
     tmp.add_cylinder(Vec3::new(0.0, 1.03, 0.0), 0.22, 0.20, 0.08, 7, CANDY_RED);
-    let nose = Mat4::from_translation(Vec3::new(0.0, 1.24, 0.18))
-        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let nose = Mat4::from_translation(Vec3::new(0.0, 1.24, 0.18)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     tmp.add_cylinder_transformed(nose, 0.036, 0.0, 0.16, 5, [0.96, 0.48, 0.10]);
     for sx in [-0.07_f32, 0.07] {
         tmp.add_icosphere(Vec3::new(sx, 1.30, 0.17), 0.024, 0, DARK_BOOT);
@@ -1842,8 +1891,7 @@ fn add_snowman(mb: &mut MeshBuilder, base: Vec3, yaw: f32) {
     tmp.add_cylinder(Vec3::new(0.0, 1.43, 0.0), 0.16, 0.17, 0.26, 7, DARK_BOOT);
     tmp.add_cylinder(Vec3::new(0.0, 1.43, 0.0), 0.168, 0.168, 0.055, 7, CANDY_RED);
     for side in [-1.0_f32, 1.0_f32] {
-        let arm = Mat4::from_translation(Vec3::new(side * 0.24, 0.90, 0.0))
-            * Mat4::from_rotation_z(side * -1.05);
+        let arm = Mat4::from_translation(Vec3::new(side * 0.24, 0.90, 0.0)) * Mat4::from_rotation_z(side * -1.05);
         tmp.add_cylinder_transformed(arm, 0.022, 0.014, 0.42, 4, WOOD_DARK);
     }
     mb.add_mesh(&tmp.build(), rot);
@@ -1892,12 +1940,11 @@ fn add_giant_candy_cane(mb: &mut MeshBuilder, base: Vec3, yaw: f32) {
 
 fn add_giant_lollipop(mb: &mut MeshBuilder, base: Vec3, candy_col: [f32; 3]) {
     mb.add_cylinder(base, 0.05, 0.05, 1.45, 6, CANDY_WHITE);
-    let disc = Mat4::from_translation(base + Vec3::new(0.0, 1.72, 0.0))
-        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let disc =
+        Mat4::from_translation(base + Vec3::new(0.0, 1.72, 0.0)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     mb.add_cylinder_transformed(disc, 0.42, 0.42, 0.12, 10, candy_col);
     mb.add_cylinder_transformed(
-        Mat4::from_translation(base + Vec3::new(0.0, 1.72, 0.02))
-            * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        Mat4::from_translation(base + Vec3::new(0.0, 1.72, 0.02)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
         0.24,
         0.24,
         0.15,
@@ -1909,30 +1956,16 @@ fn add_giant_lollipop(mb: &mut MeshBuilder, base: Vec3, candy_col: [f32; 3]) {
 fn add_ice_crystal_cluster(mb: &mut MeshBuilder, base: Vec3, scale: f32, tilt: f32) {
     let main_x = Mat4::from_translation(base) * Mat4::from_rotation_z(tilt);
     mb.add_cylinder_transformed(main_x, 0.42 * scale, 0.0, 2.25 * scale, 5, ICE_MID);
-    let side_a = Mat4::from_translation(base + Vec3::new(0.32 * scale, 0.0, 0.22 * scale))
-        * Mat4::from_rotation_z(tilt - 0.28);
+    let side_a =
+        Mat4::from_translation(base + Vec3::new(0.32 * scale, 0.0, 0.22 * scale)) * Mat4::from_rotation_z(tilt - 0.28);
     mb.add_cylinder_transformed(side_a, 0.26 * scale, 0.0, 1.45 * scale, 5, ICE_PALE);
     let side_b = Mat4::from_translation(base + Vec3::new(-0.28 * scale, 0.0, -0.18 * scale))
         * Mat4::from_rotation_z(tilt + 0.30);
     mb.add_cylinder_transformed(side_b, 0.22 * scale, 0.0, 1.15 * scale, 5, ICE_DEEP);
 }
 
-fn add_gift_box(
-    mb: &mut MeshBuilder,
-    center: Vec3,
-    size: f32,
-    box_col: [f32; 3],
-    ribbon_col: [f32; 3],
-) {
+fn add_gift_box(mb: &mut MeshBuilder, center: Vec3, size: f32, box_col: [f32; 3], ribbon_col: [f32; 3]) {
     mb.add_box(center, Vec3::splat(size), box_col);
-    mb.add_box(
-        center,
-        Vec3::new(size + 0.02, size + 0.02, size * 0.2),
-        ribbon_col,
-    );
-    mb.add_box(
-        center,
-        Vec3::new(size * 0.2, size + 0.02, size + 0.02),
-        ribbon_col,
-    );
+    mb.add_box(center, Vec3::new(size + 0.02, size + 0.02, size * 0.2), ribbon_col);
+    mb.add_box(center, Vec3::new(size * 0.2, size + 0.02, size + 0.02), ribbon_col);
 }

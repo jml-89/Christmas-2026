@@ -144,15 +144,9 @@ const BOMB_PANIC_SHOUTS: &[&str] = &[
     "WHOA—ABANDON THE BATTLEMENT!!",
 ];
 
-const ICICLE_PANIC_SHOUTS: &[&str] = &[
-    "THAT ONE'S POINTY!! SCATTER!!",
-    "ICICLE!! IT GOES RIGHT THROUGH!!",
-];
+const ICICLE_PANIC_SHOUTS: &[&str] = &["THAT ONE'S POINTY!! SCATTER!!", "ICICLE!! IT GOES RIGHT THROUGH!!"];
 
-const SPLITTER_PANIC_SHOUTS: &[&str] = &[
-    "THERE'S THREE OF THEM NOW?!",
-    "IT'S SPLITTING!! EVERYBODY DOWN!!",
-];
+const SPLITTER_PANIC_SHOUTS: &[&str] = &["THERE'S THREE OF THEM NOW?!", "IT'S SPLITTING!! EVERYBODY DOWN!!"];
 
 /// Only when a keg has really been primed.
 const KEG_PRIMED_SHOUTS: &[&str] = &[
@@ -266,7 +260,9 @@ impl SiegeChatterDirector {
 
     /// Tell the director what the fort is built from so material lines stay truthful.
     pub fn set_fort_materials(&mut self, materials: &[BlockMaterial]) {
-        self.materials = materials.iter().fold(0, |m, mat| m | (1u32 << (mat.index() as u32).min(31)));
+        self.materials = materials
+            .iter()
+            .fold(0, |m, mat| m | (1u32 << (mat.index() as u32).min(31)));
     }
 
     /// Whether a gingerbread roof stands over an elf right now (gates the "icing roof" line).
@@ -440,16 +436,12 @@ impl SiegeChatterDirector {
         if self.panic_triggered_this_shot {
             return None;
         }
-        let chosen = elves
-            .iter()
-            .copied()
-            .filter(|e| !e.knocked)
-            .min_by(|a, b| {
-                (a.x - proj_x)
-                    .abs()
-                    .partial_cmp(&(b.x - proj_x).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
+        let chosen = elves.iter().copied().filter(|e| !e.knocked).min_by(|a, b| {
+            (a.x - proj_x)
+                .abs()
+                .partial_cmp(&(b.x - proj_x).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
         self.panic_triggered_this_shot = true;
         // The line matches what is really flying at them and what the fort is really made of.
         let mut pools: Vec<&'static [&'static str]> = Vec::with_capacity(4);
@@ -480,16 +472,12 @@ impl SiegeChatterDirector {
         if self.keg_triggered_this_shot {
             return None;
         }
-        let chosen = elves
-            .iter()
-            .copied()
-            .filter(|e| !e.knocked)
-            .min_by(|a, b| {
-                (a.x - keg_x)
-                    .abs()
-                    .partial_cmp(&(b.x - keg_x).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })?;
+        let chosen = elves.iter().copied().filter(|e| !e.knocked).min_by(|a, b| {
+            (a.x - keg_x)
+                .abs()
+                .partial_cmp(&(b.x - keg_x).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
         self.keg_triggered_this_shot = true;
         let text = self.pick_non_repeating(KEG_PRIMED_SHOUTS);
         self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Panic, 1.3);
@@ -497,11 +485,7 @@ impl SiegeChatterDirector {
     }
 
     /// A block of `material` really broke: one dismayed reaction per shot, from a standing elf.
-    pub fn trigger_block_broken(
-        &mut self,
-        elves: &[ElfChatterInfo],
-        material: BlockMaterial,
-    ) -> Option<usize> {
+    pub fn trigger_block_broken(&mut self, elves: &[ElfChatterInfo], material: BlockMaterial) -> Option<usize> {
         if self.break_triggered_this_shot || self.hit_bubbles_this_shot > 0 {
             return None;
         }
@@ -578,36 +562,27 @@ impl SiegeChatterDirector {
     }
 
     /// Cheeky taunt when a shot misses every elf or the player runs out of ammo!
-    pub fn trigger_miss_taunt(
-        &mut self,
-        elves: &[ElfChatterInfo],
-        out_of_ammo: bool,
-    ) -> Option<usize> {
+    pub fn trigger_miss_taunt(&mut self, elves: &[ElfChatterInfo], out_of_ammo: bool) -> Option<usize> {
         let standing: Vec<ElfChatterInfo> = elves.iter().copied().filter(|e| !e.knocked).collect();
         if standing.is_empty() {
             return None;
         }
         let chosen = standing[self.pick_index(standing.len())];
-        let pool = if out_of_ammo {
-            OUT_OF_AMMO_TAUNTS
-        } else {
-            MISS_TAUNTS
-        };
+        let pool = if out_of_ammo { OUT_OF_AMMO_TAUNTS } else { MISS_TAUNTS };
         let text = self.pick_non_repeating(pool);
-        self.force_bubble(chosen.id, chosen.name, text, BubbleTone::Taunt, if out_of_ammo { 2.6 } else { 1.9 });
+        self.force_bubble(
+            chosen.id,
+            chosen.name,
+            text,
+            BubbleTone::Taunt,
+            if out_of_ammo { 2.6 } else { 1.9 },
+        );
         self.idle_cooldown = 5.0;
         Some(chosen.id)
     }
 
     /// Replace whatever is on screen with this line (important beats: panic, KO, taunts).
-    fn force_bubble(
-        &mut self,
-        elf_id: usize,
-        speaker: &'static str,
-        text: &'static str,
-        tone: BubbleTone,
-        ttl: f32,
-    ) {
+    fn force_bubble(&mut self, elf_id: usize, speaker: &'static str, text: &'static str, tone: BubbleTone, ttl: f32) {
         self.bubbles.clear();
         self.since_last_bubble = 60.0;
         let _ = self.push_bubble(elf_id, speaker, text, tone, ttl);
@@ -749,7 +724,7 @@ mod tests {
                     helmet_intact: false,
                     x: 8.0 + i as f32,
                     y: 0.0,
-                knocked: false,
+                    knocked: false,
                 })
                 .collect();
             idle.tick(2.0);

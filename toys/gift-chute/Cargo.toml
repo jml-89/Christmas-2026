@@ -2,16 +2,21 @@
 name = "gift-chute"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-engine = { path = "../../crates/engine" }
 glam.workspace = true
 
+# Only the browser front end (app/scene) uses the shared engine; the simulation is standalone.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+engine = { path = "../../crates/engine" }
 console_error_panic_hook.workspace = true
 wasm-bindgen.workspace = true
 web-sys.workspace = true
 js-sys.workspace = true
+
+[lints]
+workspace = true

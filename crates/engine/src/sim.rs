@@ -115,20 +115,14 @@ impl DragFlickTracker {
         self.active = true;
         self.start = norm_pos;
         self.samples.clear();
-        self.samples.push(DragSample {
-            pos: norm_pos,
-            time_s,
-        });
+        self.samples.push(DragSample { pos: norm_pos, time_s });
     }
 
     pub fn update(&mut self, norm_pos: Vec2, time_s: f32) {
         if !self.active {
             return;
         }
-        self.samples.push(DragSample {
-            pos: norm_pos,
-            time_s,
-        });
+        self.samples.push(DragSample { pos: norm_pos, time_s });
         if self.samples.len() > 64 {
             self.samples.remove(0);
         }
@@ -221,9 +215,7 @@ mod tests {
         let mut tracker = DragFlickTracker::new();
         tracker.begin(Vec2::new(0.5, 0.85), 0.0);
         tracker.update(Vec2::new(0.5, 0.65), 0.08);
-        let flick = tracker
-            .end(Vec2::new(0.5, 0.45), 0.16)
-            .expect("valid upward flick");
+        let flick = tracker.end(Vec2::new(0.5, 0.45), 0.16).expect("valid upward flick");
         assert!(flick.power > 0.7);
         assert!(flick.aim_angle.abs() < 1e-4);
         assert!(flick.spin.abs() < 1e-4);
@@ -235,9 +227,7 @@ mod tests {
         tracker.begin(Vec2::new(0.5, 0.85), 0.0);
         tracker.update(Vec2::new(0.52, 0.65), 0.07);
         tracker.update(Vec2::new(0.44, 0.48), 0.14);
-        let flick = tracker
-            .end(Vec2::new(0.38, 0.38), 0.19)
-            .expect("valid curved flick");
+        let flick = tracker.end(Vec2::new(0.38, 0.38), 0.19).expect("valid curved flick");
         assert!(flick.spin < -0.2, "expected left hook spin, got {}", flick.spin);
     }
 

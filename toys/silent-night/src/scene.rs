@@ -124,17 +124,29 @@ pub fn build_room(spec: &LevelSpec) -> MeshData {
     let mut k = 0;
     while sx < x1 {
         let c = if k % 2 == 0 { WALLPAPER } else { WALLPAPER_STRIPE };
-        mb.add_box(Vec3::new(sx + 0.5, WALL_H * 0.5, WALL_Z - 0.1), Vec3::new(1.0, WALL_H, 0.2), c);
+        mb.add_box(
+            Vec3::new(sx + 0.5, WALL_H * 0.5, WALL_Z - 0.1),
+            Vec3::new(1.0, WALL_H, 0.2),
+            c,
+        );
         sx += 1.0;
         k += 1;
     }
     // Shadowy upper wall so the camera never sees past the room
-    mb.add_box(Vec3::new(mid, WALL_H + 3.0, WALL_Z - 0.1), Vec3::new(len, 6.0, 0.2), [0.10, 0.13, 0.17]);
+    mb.add_box(
+        Vec3::new(mid, WALL_H + 3.0, WALL_Z - 0.1),
+        Vec3::new(len, 6.0, 0.2),
+        [0.10, 0.13, 0.17],
+    );
     mb.add_box(Vec3::new(mid, 0.55, WALL_Z + 0.03), Vec3::new(len, 1.1, 0.08), WAINSCOT);
     mb.add_box(Vec3::new(mid, 1.13, WALL_Z + 0.06), Vec3::new(len, 0.08, 0.14), FUR);
     mb.add_box(Vec3::new(mid, 0.07, WALL_Z + 0.07), Vec3::new(len, 0.14, 0.14), FUR);
     // Crown moulding where the garland hangs
-    mb.add_box(Vec3::new(mid, WALL_H - 0.1, WALL_Z + 0.05), Vec3::new(len, 0.2, 0.12), WOOD_DARK);
+    mb.add_box(
+        Vec3::new(mid, WALL_H - 0.1, WALL_Z + 0.05),
+        Vec3::new(len, 0.2, 0.12),
+        WOOD_DARK,
+    );
 
     // Window frames (the panes are a separate glowing mesh)
     for wx in window_positions(spec) {
@@ -146,7 +158,11 @@ pub fn build_room(spec: &LevelSpec) -> MeshData {
         mb.add_box(c + Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.07, 1.8, 0.08), FUR);
         mb.add_box(c + Vec3::new(0.0, 0.0, 0.02), Vec3::new(1.5, 0.07, 0.08), FUR);
         // Snow heaped on the sill
-        mb.add_box(c + Vec3::new(0.0, -0.84, 0.03), Vec3::new(1.5, 0.12, 0.06), [0.9, 0.94, 1.0]);
+        mb.add_box(
+            c + Vec3::new(0.0, -0.84, 0.03),
+            Vec3::new(1.5, 0.12, 0.06),
+            [0.9, 0.94, 1.0],
+        );
     }
 
     add_fireplace(&mut mb);
@@ -177,8 +193,22 @@ pub fn build_room(spec: &LevelSpec) -> MeshData {
     mb.add_cylinder(Vec3::new(tx, 0.0, -2.3), 0.07, 0.07, 0.7, 6, WOOD_DARK);
     mb.add_cylinder(Vec3::new(tx, 0.7, -2.3), 0.42, 0.42, 0.06, 10, WOOD);
     mb.add_cylinder(Vec3::new(tx - 0.1, 0.76, -2.3), 0.2, 0.2, 0.025, 10, FUR);
-    mb.add_cylinder(Vec3::new(tx - 0.14, 0.785, -2.28), 0.07, 0.07, 0.03, 7, [0.78, 0.55, 0.30]);
-    mb.add_cylinder(Vec3::new(tx - 0.04, 0.785, -2.36), 0.07, 0.07, 0.03, 7, [0.72, 0.50, 0.26]);
+    mb.add_cylinder(
+        Vec3::new(tx - 0.14, 0.785, -2.28),
+        0.07,
+        0.07,
+        0.03,
+        7,
+        [0.78, 0.55, 0.30],
+    );
+    mb.add_cylinder(
+        Vec3::new(tx - 0.04, 0.785, -2.36),
+        0.07,
+        0.07,
+        0.03,
+        7,
+        [0.72, 0.50, 0.26],
+    );
     mb.add_cylinder(Vec3::new(tx + 0.22, 0.76, -2.2), 0.06, 0.07, 0.18, 8, [0.96, 0.97, 1.0]);
 
     mb.build()
@@ -188,26 +218,61 @@ fn add_fireplace(mb: &mut MeshBuilder) {
     let x = FIRE_X;
     let z = WALL_Z + 0.45;
     // Chimney breast
-    mb.add_box(Vec3::new(x, WALL_H * 0.5, WALL_Z + 0.25), Vec3::new(2.5, WALL_H, 0.5), BRICK_DARK);
+    mb.add_box(
+        Vec3::new(x, WALL_H * 0.5, WALL_Z + 0.25),
+        Vec3::new(2.5, WALL_H, 0.5),
+        BRICK_DARK,
+    );
     // Surround: two piers and a lintel around the dark firebox
     mb.add_box(Vec3::new(x - 1.05, 0.85, z + 0.25), Vec3::new(0.5, 1.7, 0.9), BRICK);
     mb.add_box(Vec3::new(x + 1.05, 0.85, z + 0.25), Vec3::new(0.5, 1.7, 0.9), BRICK);
     mb.add_box(Vec3::new(x, 1.5, z + 0.25), Vec3::new(1.6, 0.4, 0.9), BRICK);
-    mb.add_box(Vec3::new(x, 0.65, z - 0.1), Vec3::new(1.6, 1.3, 0.1), [0.05, 0.04, 0.04]);
+    mb.add_box(
+        Vec3::new(x, 0.65, z - 0.1),
+        Vec3::new(1.6, 1.3, 0.1),
+        [0.05, 0.04, 0.04],
+    );
     // Mortar lines
     for (i, y) in [0.45, 0.9, 1.35].into_iter().enumerate() {
         let off = if i % 2 == 0 { 0.0 } else { 0.02 };
-        mb.add_box(Vec3::new(x - 1.05, y, z + 0.71 + off), Vec3::new(0.5, 0.03, 0.02), BRICK_DARK);
-        mb.add_box(Vec3::new(x + 1.05, y, z + 0.71 + off), Vec3::new(0.5, 0.03, 0.02), BRICK_DARK);
+        mb.add_box(
+            Vec3::new(x - 1.05, y, z + 0.71 + off),
+            Vec3::new(0.5, 0.03, 0.02),
+            BRICK_DARK,
+        );
+        mb.add_box(
+            Vec3::new(x + 1.05, y, z + 0.71 + off),
+            Vec3::new(0.5, 0.03, 0.02),
+            BRICK_DARK,
+        );
     }
     // Mantel shelf
     mb.add_box(Vec3::new(x, 1.78, z + 0.3), Vec3::new(2.9, 0.14, 1.1), WOOD_DARK);
     // Hearth stone and logs
-    mb.add_box(Vec3::new(x, 0.04, z + 0.55), Vec3::new(2.7, 0.08, 1.5), [0.36, 0.34, 0.36]);
-    rod(mb, Vec3::new(x - 0.5, 0.16, z + 0.2), Vec3::new(x + 0.5, 0.16, z + 0.3), 0.09, WOOD_DARK);
-    rod(mb, Vec3::new(x - 0.45, 0.2, z + 0.42), Vec3::new(x + 0.45, 0.24, z + 0.12), 0.08, WOOD);
+    mb.add_box(
+        Vec3::new(x, 0.04, z + 0.55),
+        Vec3::new(2.7, 0.08, 1.5),
+        [0.36, 0.34, 0.36],
+    );
+    rod(
+        mb,
+        Vec3::new(x - 0.5, 0.16, z + 0.2),
+        Vec3::new(x + 0.5, 0.16, z + 0.3),
+        0.09,
+        WOOD_DARK,
+    );
+    rod(
+        mb,
+        Vec3::new(x - 0.45, 0.2, z + 0.42),
+        Vec3::new(x + 0.45, 0.24, z + 0.12),
+        0.08,
+        WOOD,
+    );
     // Stockings hung by the chimney with care
-    for (i, c) in [[0.86, 0.14, 0.16], [0.14, 0.58, 0.30], [0.86, 0.14, 0.16]].into_iter().enumerate() {
+    for (i, c) in [[0.86, 0.14, 0.16], [0.14, 0.58, 0.30], [0.86, 0.14, 0.16]]
+        .into_iter()
+        .enumerate()
+    {
         let sx = x - 0.9 + i as f32 * 0.9;
         mb.add_box(Vec3::new(sx, 1.62, z + 0.87), Vec3::new(0.2, 0.1, 0.05), FUR);
         mb.add_box(Vec3::new(sx, 1.42, z + 0.87), Vec3::new(0.17, 0.32, 0.05), c);
@@ -238,16 +303,24 @@ pub fn tree_bulbs(spec: &LevelSpec) -> Vec<(Vec3, usize)> {
     let base = Vec3::new(tree_x(spec), 0.0, -1.5);
     let mut out = Vec::new();
     let mut k = 0;
-    for (ti, (y, r, h)) in [(0.6_f32, 1.25_f32, 1.2_f32), (1.3, 1.0, 1.1), (1.95, 0.75, 1.0), (2.55, 0.5, 0.9)]
-        .into_iter()
-        .enumerate()
+    for (ti, (y, r, h)) in [
+        (0.6_f32, 1.25_f32, 1.2_f32),
+        (1.3, 1.0, 1.1),
+        (1.95, 0.75, 1.0),
+        (2.55, 0.5, 0.9),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let n = 3 + (r * 4.0) as usize;
         for j in 0..n {
             let a = PI * (j as f32 + 0.5 + 0.4 * (ti % 2) as f32) / n as f32;
             let up = 0.12 + 0.2 * ((j + ti) % 2) as f32;
             let rr = r * (1.0 - up / h) + 0.03;
-            out.push((base + Vec3::new(a.cos() * rr, y + up, a.sin() * rr), k % BULB_COLORS.len()));
+            out.push((
+                base + Vec3::new(a.cos() * rr, y + up, a.sin() * rr),
+                k % BULB_COLORS.len(),
+            ));
             k += 1;
         }
     }
@@ -288,7 +361,11 @@ fn add_grandfather_clock(mb: &mut MeshBuilder, x: f32) {
     );
     mb.add_box(Vec3::new(x, 2.53, z + 0.32), Vec3::new(0.03, 0.2, 0.02), BOOT);
     mb.add_box(Vec3::new(x + 0.06, 2.45, z + 0.32), Vec3::new(0.14, 0.03, 0.02), BOOT);
-    mb.add_box(Vec3::new(x, 1.2, z + 0.23), Vec3::new(0.36, 1.3, 0.02), [0.10, 0.07, 0.06]);
+    mb.add_box(
+        Vec3::new(x, 1.2, z + 0.23),
+        Vec3::new(0.36, 1.3, 0.02),
+        [0.10, 0.07, 0.06],
+    );
     mb.add_cylinder_transformed(
         Mat4::from_translation(Vec3::new(x, 0.8, z + 0.25)) * Mat4::from_rotation_x(PI * 0.5),
         0.12,
@@ -306,8 +383,16 @@ fn add_sofa(mb: &mut MeshBuilder, x: f32) {
     mb.add_box(Vec3::new(x, 0.85, z - 0.35), Vec3::new(2.2, 0.9, 0.28), SOFA);
     mb.add_box(Vec3::new(x - 1.2, 0.5, z), Vec3::new(0.3, 0.8, 1.0), [0.20, 0.31, 0.26]);
     mb.add_box(Vec3::new(x + 1.2, 0.5, z), Vec3::new(0.3, 0.8, 1.0), [0.20, 0.31, 0.26]);
-    mb.add_box(Vec3::new(x - 0.5, 0.56, z + 0.05), Vec3::new(0.95, 0.14, 0.8), [0.30, 0.44, 0.36]);
-    mb.add_box(Vec3::new(x + 0.5, 0.56, z + 0.05), Vec3::new(0.95, 0.14, 0.8), [0.30, 0.44, 0.36]);
+    mb.add_box(
+        Vec3::new(x - 0.5, 0.56, z + 0.05),
+        Vec3::new(0.95, 0.14, 0.8),
+        [0.30, 0.44, 0.36],
+    );
+    mb.add_box(
+        Vec3::new(x + 0.5, 0.56, z + 0.05),
+        Vec3::new(0.95, 0.14, 0.8),
+        [0.30, 0.44, 0.36],
+    );
     mb.add_box_transformed(
         Mat4::from_translation(Vec3::new(x - 0.75, 0.86, z - 0.1)) * Mat4::from_rotation_z(0.3),
         Vec3::new(0.42, 0.42, 0.16),
@@ -318,23 +403,41 @@ fn add_sofa(mb: &mut MeshBuilder, x: f32) {
     }
     // Framed picture above
     mb.add_box(Vec3::new(x, 2.6, WALL_Z + 0.05), Vec3::new(1.3, 0.9, 0.08), GOLD);
-    mb.add_box(Vec3::new(x, 2.6, WALL_Z + 0.08), Vec3::new(1.1, 0.7, 0.06), [0.30, 0.46, 0.62]);
+    mb.add_box(
+        Vec3::new(x, 2.6, WALL_Z + 0.08),
+        Vec3::new(1.1, 0.7, 0.06),
+        [0.30, 0.46, 0.62],
+    );
     mb.add_cylinder(Vec3::new(x - 0.2, 2.28, WALL_Z + 0.12), 0.3, 0.0, 0.45, 4, FUR);
 }
 
 fn add_bookshelf(mb: &mut MeshBuilder, x: f32) {
     let z = WALL_Z + 0.35;
     mb.add_box(Vec3::new(x, 1.3, z), Vec3::new(1.5, 2.6, 0.5), WOOD_DARK);
-    let spines = [[0.76, 0.20, 0.20], [0.20, 0.46, 0.66], [0.86, 0.66, 0.24], [0.24, 0.52, 0.34], [0.56, 0.30, 0.60]];
+    let spines = [
+        [0.76, 0.20, 0.20],
+        [0.20, 0.46, 0.66],
+        [0.86, 0.66, 0.24],
+        [0.24, 0.52, 0.34],
+        [0.56, 0.30, 0.60],
+    ];
     for row in 0..4 {
         let y = 0.42 + row as f32 * 0.6;
-        mb.add_box(Vec3::new(x, y + 0.02, z + 0.2), Vec3::new(1.3, 0.46, 0.14), [0.12, 0.08, 0.06]);
+        mb.add_box(
+            Vec3::new(x, y + 0.02, z + 0.2),
+            Vec3::new(1.3, 0.46, 0.14),
+            [0.12, 0.08, 0.06],
+        );
         let mut bx = x - 0.6;
         let mut k = row;
         while bx < x + 0.55 {
             let w = 0.09 + 0.04 * ((k * 7) % 3) as f32;
             let h = 0.30 + 0.05 * ((k * 5) % 3) as f32;
-            mb.add_box(Vec3::new(bx + w * 0.5, y - 0.2 + h * 0.5, z + 0.24), Vec3::new(w, h, 0.12), spines[k % spines.len()]);
+            mb.add_box(
+                Vec3::new(bx + w * 0.5, y - 0.2 + h * 0.5, z + 0.24),
+                Vec3::new(w, h, 0.12),
+                spines[k % spines.len()],
+            );
             bx += w + 0.015;
             k += 1;
         }
@@ -354,10 +457,22 @@ fn add_dog_bed(mb: &mut MeshBuilder, x: f32) {
 fn add_armchair(mb: &mut MeshBuilder, x: f32) {
     let z = CAT_Z - 0.1;
     mb.add_box(Vec3::new(x, 0.28, z + 0.2), Vec3::new(1.2, 0.36, 1.0), CHAIR);
-    mb.add_box(Vec3::new(x, 0.55, z + 0.25), Vec3::new(0.86, 0.16, 0.8), [0.66, 0.34, 0.32]);
+    mb.add_box(
+        Vec3::new(x, 0.55, z + 0.25),
+        Vec3::new(0.86, 0.16, 0.8),
+        [0.66, 0.34, 0.32],
+    );
     mb.add_box(Vec3::new(x, 0.75, z - 0.12), Vec3::new(1.2, 1.0, 0.32), CHAIR);
-    mb.add_box(Vec3::new(x - 0.62, 0.5, z + 0.2), Vec3::new(0.26, 0.72, 1.0), [0.48, 0.22, 0.22]);
-    mb.add_box(Vec3::new(x + 0.62, 0.5, z + 0.2), Vec3::new(0.26, 0.72, 1.0), [0.48, 0.22, 0.22]);
+    mb.add_box(
+        Vec3::new(x - 0.62, 0.5, z + 0.2),
+        Vec3::new(0.26, 0.72, 1.0),
+        [0.48, 0.22, 0.22],
+    );
+    mb.add_box(
+        Vec3::new(x + 0.62, 0.5, z + 0.2),
+        Vec3::new(0.26, 0.72, 1.0),
+        [0.48, 0.22, 0.22],
+    );
     for (dx, dz) in [(-0.55, 0.6), (0.55, 0.6)] {
         mb.add_box(Vec3::new(x + dx, 0.05, z + dz), Vec3::new(0.12, 0.1, 0.12), WOOD_DARK);
     }
@@ -375,7 +490,11 @@ fn add_landing(mb: &mut MeshBuilder, x: f32) {
         );
     }
     // Dark doorway behind
-    mb.add_box(Vec3::new(x, y + 1.0, WALL_Z + 0.02), Vec3::new(1.1, 1.85, 0.06), [0.05, 0.05, 0.08]);
+    mb.add_box(
+        Vec3::new(x, y + 1.0, WALL_Z + 0.02),
+        Vec3::new(1.1, 1.85, 0.06),
+        [0.05, 0.05, 0.08],
+    );
     mb.add_box(Vec3::new(x, y + 1.96, WALL_Z + 0.04), Vec3::new(1.3, 0.1, 0.1), FUR);
     // Banister
     let front = WALL_Z + 1.14;
@@ -393,7 +512,11 @@ fn add_landing(mb: &mut MeshBuilder, x: f32) {
 pub fn build_windows(spec: &LevelSpec) -> MeshData {
     let mut mb = MeshBuilder::new();
     for wx in window_positions(spec) {
-        mb.add_box(Vec3::new(wx, 2.55, WALL_Z + 0.01), Vec3::new(1.5, 1.8, 0.04), [1.0, 1.0, 1.0]);
+        mb.add_box(
+            Vec3::new(wx, 2.55, WALL_Z + 0.01),
+            Vec3::new(1.5, 1.8, 0.04),
+            [1.0, 1.0, 1.0],
+        );
     }
     mb.build()
 }
@@ -456,7 +579,11 @@ pub fn build_sack() -> MeshData {
     mb.add_icosphere(Vec3::new(-0.16, -0.36, 0.0), 0.37, 1, SACK);
     mb.add_cylinder(Vec3::new(-0.08, -0.10, 0.0), 0.16, 0.08, 0.16, 7, SACK);
     mb.add_cylinder(Vec3::new(-0.08, -0.04, 0.0), 0.10, 0.10, 0.04, 7, GOLD);
-    mb.add_box(Vec3::new(-0.34, -0.22, 0.2), Vec3::new(0.2, 0.2, 0.06), [0.64, 0.46, 0.26]);
+    mb.add_box(
+        Vec3::new(-0.34, -0.22, 0.2),
+        Vec3::new(0.2, 0.2, 0.06),
+        [0.64, 0.46, 0.26],
+    );
     // A present poking out and the bells
     mb.add_box_transformed(
         Mat4::from_translation(Vec3::new(-0.2, 0.0, -0.1)) * Mat4::from_rotation_z(0.4),
@@ -498,7 +625,11 @@ pub fn build_dog_body() -> MeshData {
 pub fn build_dog_head() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_icosphere(Vec3::new(-0.14, 0.06, 0.0), 0.23, 1, DOG_FUR);
-    mb.add_box(Vec3::new(-0.38, 0.0, 0.0), Vec3::new(0.24, 0.15, 0.18), [0.90, 0.72, 0.48]);
+    mb.add_box(
+        Vec3::new(-0.38, 0.0, 0.0),
+        Vec3::new(0.24, 0.15, 0.18),
+        [0.90, 0.72, 0.48],
+    );
     mb.add_icosphere(Vec3::new(-0.50, 0.04, 0.0), 0.05, 0, BOOT);
     for z in [-1.0_f32, 1.0] {
         mb.add_box_transformed(
@@ -580,7 +711,13 @@ pub fn build_kid() -> MeshData {
     }
     // Both arms reach forward round the flashlight
     for x in [-0.17, 0.17] {
-        rod(&mut mb, Vec3::new(x, 0.7, 0.0), Vec3::new(x * 0.4, 0.62, 0.26), 0.055, PAJAMA);
+        rod(
+            &mut mb,
+            Vec3::new(x, 0.7, 0.0),
+            Vec3::new(x * 0.4, 0.62, 0.26),
+            0.055,
+            PAJAMA,
+        );
     }
     mb.add_cylinder_transformed(
         Mat4::from_translation(Vec3::new(0.0, 0.62, 0.22)) * Mat4::from_rotation_x(PI * 0.5),

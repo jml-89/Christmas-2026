@@ -70,27 +70,14 @@ pub fn build_yeti() -> MeshData {
     }
     // Stubby horns
     for z in [-0.2_f32, 0.2] {
-        let m = Mat4::from_translation(Vec3::new(0.02, 0.66, z))
-            * Mat4::from_rotation_x(z.signum() * 0.5);
+        let m = Mat4::from_translation(Vec3::new(0.02, 0.66, z)) * Mat4::from_rotation_x(z.signum() * 0.5);
         mb.add_cylinder_transformed(m, 0.07, 0.0, 0.22, 5, [0.84, 0.78, 0.64]);
     }
     // A Santa hat that is clearly too small
     let hat = Mat4::from_translation(Vec3::new(0.02, 0.70, 0.0)) * Mat4::from_rotation_z(0.5);
     mb.add_cylinder_transformed(hat, 0.16, 0.16, 0.07, 7, SNOW_WHITE);
-    mb.add_cylinder_transformed(
-        hat * Mat4::from_translation(Vec3::Y * 0.07),
-        0.14,
-        0.0,
-        0.34,
-        7,
-        RED,
-    );
-    mb.add_icosphere(
-        hat.transform_point3(Vec3::new(0.0, 0.43, 0.0)),
-        0.07,
-        0,
-        SNOW_WHITE,
-    );
+    mb.add_cylinder_transformed(hat * Mat4::from_translation(Vec3::Y * 0.07), 0.14, 0.0, 0.34, 7, RED);
+    mb.add_icosphere(hat.transform_point3(Vec3::new(0.0, 0.43, 0.0)), 0.07, 0, SNOW_WHITE);
     // Raised rope arm and a trailing arm clutching the sack strap
     mb.add_box(Vec3::new(0.0, 0.62, 0.36), Vec3::new(0.18, 0.62, 0.18), FUR_ICE);
     mb.add_icosphere(Vec3::new(0.0, 0.95, 0.36), 0.13, 0, YETI_SKIN);
@@ -99,11 +86,7 @@ pub fn build_yeti() -> MeshData {
     // Dangling legs with big yeti feet (extra funny when sticking straight up out of snow!)
     for (x, z) in [(0.14_f32, 0.2_f32), (-0.1, -0.2)] {
         mb.add_box(Vec3::new(x, -0.56, z), Vec3::new(0.22, 0.34, 0.22), FUR_ICE);
-        mb.add_box(
-            Vec3::new(x + 0.09, -0.74, z),
-            Vec3::new(0.38, 0.14, 0.26),
-            YETI_SKIN,
-        );
+        mb.add_box(Vec3::new(x + 0.09, -0.74, z), Vec3::new(0.38, 0.14, 0.26), YETI_SKIN);
     }
     mb.build()
 }
@@ -112,20 +95,17 @@ pub fn build_yeti() -> MeshData {
 pub fn build_sack() -> MeshData {
     let mut mb = MeshBuilder::new();
     let mut rng = Lcg(0x5AC0_0001);
-    mb.add_icosphere_colored(Vec3::ZERO, 1.0, 1, |_| {
-        if rng.next() > 0.7 {
-            BURLAP_DARK
-        } else {
-            BURLAP
-        }
-    });
+    mb.add_icosphere_colored(
+        Vec3::ZERO,
+        1.0,
+        1,
+        |_| {
+            if rng.next() > 0.7 { BURLAP_DARK } else { BURLAP }
+        },
+    );
     mb.add_cylinder(Vec3::new(0.0, 0.8, 0.0), 0.5, 0.26, 0.42, 6, BURLAP_DARK);
     mb.add_cylinder(Vec3::new(0.0, 1.16, 0.0), 0.3, 0.42, 0.22, 6, BURLAP);
-    mb.add_box(
-        Vec3::new(0.2, -0.1, 0.9),
-        Vec3::new(0.5, 0.5, 0.12),
-        [0.84, 0.24, 0.22],
-    );
+    mb.add_box(Vec3::new(0.2, -0.1, 0.9), Vec3::new(0.5, 0.5, 0.12), [0.84, 0.24, 0.22]);
     mb.build()
 }
 
@@ -299,10 +279,7 @@ pub fn build_terrain_chunk(world: &World, index: i32, base_y: f32) -> MeshData {
     let back_z = -22.0;
     for i in 0..n {
         let (xa, xb) = (i as f32 * step, (i + 1) as f32 * step);
-        let (ha, hb) = (
-            world.height(x0 + xa) - base_y,
-            world.height(x0 + xb) - base_y,
-        );
+        let (ha, hb) = (world.height(x0 + xa) - base_y, world.height(x0 + xb) - base_y);
         let stripe = (index * n + i).rem_euclid(2) == 0;
         // The snow itself is colour-coded: mint where a dive lands slick (downhill), rose
         // where a dive wipes out (uphill faces).
@@ -458,7 +435,11 @@ pub fn build_workshop_glow() -> MeshData {
     for x in [-3.0_f32, 3.0] {
         mb.add_box(Vec3::new(x, 2.3, z), Vec3::new(1.3, 1.3, 0.08), [1.0, 0.84, 0.42]);
     }
-    mb.add_box(Vec3::new(0.0, 5.2, z - 0.22), Vec3::new(1.0, 1.0, 0.08), [1.0, 0.84, 0.42]);
+    mb.add_box(
+        Vec3::new(0.0, 5.2, z - 0.22),
+        Vec3::new(1.0, 1.0, 0.08),
+        [1.0, 0.84, 0.42],
+    );
     mb.build()
 }
 

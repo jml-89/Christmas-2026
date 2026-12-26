@@ -12,6 +12,11 @@ A Rust + WebAssembly + WebGL2 holiday toybox built to generate static GitHub Pag
 ## Local Development
 
 ```bash
+# Format, then lint (native targets, then the wasm32-only front ends) — CI enforces all three
+cargo fmt --all
+cargo lint
+cargo lint-wasm
+
 # Run native simulation & engine unit tests
 cargo test --workspace
 

@@ -97,23 +97,51 @@ pub enum LossReason {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SneakEvent {
-    Step { scurry: bool },
-    Froze { loudness: f32 },
+    Step {
+        scurry: bool,
+    },
+    Froze {
+        loudness: f32,
+    },
     Resumed,
-    Stirring { idx: usize },
-    LookStart { idx: usize },
-    LookEnd { idx: usize },
-    DoubleTake { idx: usize },
-    Investigate { idx: usize },
+    Stirring {
+        idx: usize,
+    },
+    LookStart {
+        idx: usize,
+    },
+    LookEnd {
+        idx: usize,
+    },
+    DoubleTake {
+        idx: usize,
+    },
+    Investigate {
+        idx: usize,
+    },
     /// Froze a heartbeat before the look landed.
-    CloseCall { points: u32, combo: u32 },
+    CloseCall {
+        points: u32,
+        combo: u32,
+    },
     /// Set off again the instant the coast was clear.
-    Slick { points: u32, combo: u32 },
-    ZoneCleared { idx: usize, ghosted: bool, points: u32 },
+    Slick {
+        points: u32,
+        combo: u32,
+    },
+    ZoneCleared {
+        idx: usize,
+        ghosted: bool,
+        points: u32,
+    },
     Wobble,
     Stumble,
     /// `skidding`: he had already been told to freeze but was still sliding.
-    Caught { idx: usize, cookies_left: u8, skidding: bool },
+    Caught {
+        idx: usize,
+        cookies_left: u8,
+        skidding: bool,
+    },
     Respawned,
     Arrived,
     Finished {
@@ -523,7 +551,11 @@ impl SneakSim {
         self.earned_freeze = self.walk_time >= EARNED_WALK;
         self.pose = (self.rng.next_u64() % 4) as u8;
         let loudness = ((self.speed - JINGLE_SPEED) / (SCURRY_SPEED - JINGLE_SPEED)).clamp(0.0, 1.0);
-        let loudness = if self.speed > JINGLE_SPEED { 0.35 + 0.65 * loudness } else { 0.0 };
+        let loudness = if self.speed > JINGLE_SPEED {
+            0.35 + 0.65 * loudness
+        } else {
+            0.0
+        };
         if loudness > 0.0 {
             // Jingling is the opposite of nerve: it dents the streak and forfeits the close call.
             self.combo /= 2;
@@ -559,7 +591,10 @@ impl SneakSim {
                 self.bump_combo();
                 let points = round10((30.0 + 90.0 * closeness) * share) * self.multiplier();
                 self.score += points;
-                self.events.push(SneakEvent::Slick { points, combo: self.combo });
+                self.events.push(SneakEvent::Slick {
+                    points,
+                    combo: self.combo,
+                });
             }
         }
         self.seen_by_idx = None;
@@ -687,7 +722,9 @@ impl SneakSim {
             let before = self.stride.floor();
             self.stride += self.speed * dt / STRIDE;
             if self.stride.floor() > before {
-                self.events.push(SneakEvent::Step { scurry: self.speed > JINGLE_SPEED });
+                self.events.push(SneakEvent::Step {
+                    scurry: self.speed > JINGLE_SPEED,
+                });
             }
         }
         self.step_sack(0.0, (self.speed - prev_speed) / dt);
@@ -729,7 +766,10 @@ impl SneakSim {
                 let closeness = 1.0 - self.freeze_age / CLOSE_WINDOW;
                 let points = round10((40.0 + 160.0 * closeness) * share) * self.multiplier();
                 self.score += points;
-                self.events.push(SneakEvent::CloseCall { points, combo: self.combo });
+                self.events.push(SneakEvent::CloseCall {
+                    points,
+                    combo: self.combo,
+                });
             }
         }
         if let Some(idx) = seen_by {
@@ -812,7 +852,11 @@ impl SneakSim {
             w.investigate = CAUGHT_TIME;
             w.investigate_x = self.x;
         }
-        self.events.push(SneakEvent::Caught { idx, cookies_left: self.cookies, skidding });
+        self.events.push(SneakEvent::Caught {
+            idx,
+            cookies_left: self.cookies,
+            skidding,
+        });
     }
 
     fn respawn(&mut self) {
@@ -969,7 +1013,10 @@ mod tests {
             sim.step(DT);
             if std::env::var("SN_TRACE").is_ok() && sim.mode == Mode::Caught && pm != Mode::Caught {
                 let i = sim.caught_by.unwrap();
-                println!("  caught {level:?} salt {salt} by #{i} {:?} at x={:.2} mode {pm:?} speed {ps:.2} hold {ph:.1}", sim.watchers[i].spec.kind, sim.x);
+                println!(
+                    "  caught {level:?} salt {salt} by #{i} {:?} at x={:.2} mode {pm:?} speed {ps:.2} hold {ph:.1}",
+                    sim.watchers[i].spec.kind, sim.x
+                );
             }
             if sim.mode == Mode::Finished {
                 break;
@@ -1084,7 +1131,10 @@ mod tests {
         assert!(sim.jingle_risk());
         sim.tap();
         let evs = sim.drain_events();
-        assert!(evs.iter().any(|e| matches!(e, SneakEvent::Froze { loudness } if *loudness > 0.5)));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, SneakEvent::Froze { loudness } if *loudness > 0.5))
+        );
         assert_eq!(sim.watchers[0].state, Gaze::Stirring);
         assert!(sim.watchers[0].timer <= 0.4);
 
@@ -1187,7 +1237,10 @@ mod tests {
         for _ in 0..(1.5 / DT) as usize {
             sim.watchers[0].step(0, DT, &mut Rng::new(1), &mut Vec::new());
         }
-        assert!((sim.watchers[0].beam_x - 5.0).abs() < 0.1, "beam should point at the noise");
+        assert!(
+            (sim.watchers[0].beam_x - 5.0).abs() < 0.1,
+            "beam should point at the noise"
+        );
     }
 
     #[test]
@@ -1218,7 +1271,11 @@ mod tests {
                 sim.step(DT);
             }
             let zone = sim.watchers[0].spec.zone;
-            assert!(sim.x > zone.0 + 0.5 && sim.x < zone.1 - 3.0, "stirred with Santa at {}", sim.x);
+            assert!(
+                sim.x > zone.0 + 0.5 && sim.x < zone.1 - 3.0,
+                "stirred with Santa at {}",
+                sim.x
+            );
         }
     }
 
@@ -1244,7 +1301,12 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(sim.mode, Mode::Caught, "go {go}s / stop {stop}s crept {} m unseen", sim.x - x0);
+            assert_eq!(
+                sim.mode,
+                Mode::Caught,
+                "go {go}s / stop {stop}s crept {} m unseen",
+                sim.x - x0
+            );
         }
     }
 
@@ -1305,7 +1367,14 @@ mod tests {
         sim.drain_events();
         run(&mut sim, 8.0);
         let evs = sim.drain_events();
-        assert!(evs.iter().any(|e| matches!(e, SneakEvent::ZoneCleared { ghosted: false, points: 100, .. })));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            SneakEvent::ZoneCleared {
+                ghosted: false,
+                points: 100,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1322,7 +1391,10 @@ mod tests {
         sim.watchers[0].timer = 100.0;
         run(&mut sim, WOBBLE_FALL + 3.0);
         assert!(sim.drain_events().contains(&SneakEvent::Stumble));
-        assert_eq!(sim.cookies, START_COOKIES, "the stumble's own noise must not be a death sentence");
+        assert_eq!(
+            sim.cookies, START_COOKIES,
+            "the stumble's own noise must not be a death sentence"
+        );
     }
 
     #[test]

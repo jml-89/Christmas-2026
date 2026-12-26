@@ -13,9 +13,7 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::courses::CourseId;
 use crate::route::{Night, NightEvent, Perk, Stage};
 use crate::scene;
-use crate::sim::{
-    DropEvent, DropPhase, DropSim, GiftState, PreviewOutcome, ShotKind, SurfaceKind,
-};
+use crate::sim::{DropEvent, DropPhase, DropSim, GiftState, PreviewOutcome, ShotKind, SurfaceKind};
 
 struct SnowParticle {
     pos: Vec3,
@@ -164,9 +162,7 @@ fn upload_course(renderer: &Renderer, sim: &DropSim) -> Result<CourseMeshes, Str
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -502,10 +498,10 @@ impl AppState {
         if now_ms < self.input_lock_until_ms || !self.sim.can_drop() || self.sim.live_gifts() > 0 {
             return;
         }
-        if let PreviewOutcome::Chimney(i) = self.sim.predict_drop().outcome {
-            if !self.sim.lit[i] {
-                let _ = self.sim.drop_gift();
-            }
+        if let PreviewOutcome::Chimney(i) = self.sim.predict_drop().outcome
+            && !self.sim.lit[i]
+        {
+            let _ = self.sim.drop_gift();
         }
     }
 
@@ -629,12 +625,18 @@ impl AppState {
                     self.audio
                         .play_chimney_chime(multiplier.saturating_sub(1), shot != ShotKind::RimIn);
                     let fancy = matches!(shot, ShotKind::BankShot | ShotKind::TrickShot);
-                    let count = if repeat { 10 } else if fancy { 44 } else { 26 };
+                    let count = if repeat {
+                        10
+                    } else if fancy {
+                        44
+                    } else {
+                        26
+                    };
                     self.spawn_sparks(p, count, &CONFETTI, 5.5, 4.2, 9.0);
-                    if let Some(age) = self.lit_age.get_mut(house) {
-                        if !repeat {
-                            *age = 0.0;
-                        }
+                    if let Some(age) = self.lit_age.get_mut(house)
+                        && !repeat
+                    {
+                        *age = 0.0;
                     }
                     if at_depot {
                         // The night's PerkGained event announces what the drop chose.
@@ -679,12 +681,7 @@ impl AppState {
                     } else {
                         "Missed!".to_string()
                     };
-                    self.push_popup(
-                        Vec3::new(pos.x, pos.y + 0.8, 0.0),
-                        text,
-                        "score-pop tone-miss",
-                        1.2,
-                    );
+                    self.push_popup(Vec3::new(pos.x, pos.y + 0.8, 0.0), text, "score-pop tone-miss", 1.2);
                     if streak_lost >= 2 {
                         self.audio.play_elf_giggle(-0.6);
                     }
@@ -858,12 +855,7 @@ impl AppState {
                 NightEvent::DawnWarning { seconds } => {
                     self.audio.play_meter_lock(if seconds <= 10 { 2 } else { 1 });
                     let p = Vec3::new(self.sim.sleigh_x, self.sim.sleigh_y() + 1.6, 0.0);
-                    self.push_popup(
-                        p,
-                        format!("{seconds} seconds to dawn!"),
-                        "score-pop tone-big",
-                        1.8,
-                    );
+                    self.push_popup(p, format!("{seconds} seconds to dawn!"), "score-pop tone-big", 1.8);
                 }
                 NightEvent::Dawn => {
                     self.finished_at_ms = now_ms;
@@ -985,12 +977,12 @@ impl AppState {
 
         // The night swapped in a new street or the depot: rebuild the scenery around it.
         // (Checked before the night's own events so their toasts land on the new street.)
-        if let Some(serial) = self.night.as_ref().map(|n| n.serial) {
-            if serial != self.night_serial {
-                self.night_serial = serial;
-                self.rebuild_course_meshes();
-                self.enter_street();
-            }
+        if let Some(serial) = self.night.as_ref().map(|n| n.serial)
+            && serial != self.night_serial
+        {
+            self.night_serial = serial;
+            self.rebuild_course_meshes();
+            self.enter_street();
         }
         self.handle_night_events(now_ms);
 
@@ -1005,22 +997,16 @@ impl AppState {
         // Dip to black across a street change.
         self.fade_in = (self.fade_in - raw_dt / FADE_IN).max(0.0);
         let fade_out = match &self.night {
-            Some(n) if n.in_intermission() => {
-                (1.0 - n.intermission_left() / FADE_OUT).clamp(0.0, 1.0)
-            }
+            Some(n) if n.in_intermission() => (1.0 - n.intermission_left() / FADE_OUT).clamp(0.0, 1.0),
             _ => 0.0,
         };
         let opacity = 1.0 - self.fade_in.max(fade_out);
-        if opacity != self.last_opacity
-            && ((opacity - self.last_opacity).abs() > 0.004 || opacity >= 1.0)
-        {
+        if opacity != self.last_opacity && ((opacity - self.last_opacity).abs() > 0.004 || opacity >= 1.0) {
             // The canvas carries no other inline style, so the attribute is ours to own.
             if opacity >= 1.0 {
                 let _ = self.canvas.remove_attribute("style");
             } else {
-                let _ = self
-                    .canvas
-                    .set_attribute("style", &format!("opacity:{opacity:.3}"));
+                let _ = self.canvas.set_attribute("style", &format!("opacity:{opacity:.3}"));
             }
             self.last_opacity = opacity;
         }
@@ -1158,7 +1144,13 @@ impl AppState {
                 let wind_str = if w.abs() < 0.35 {
                     "Wind: calm".to_string()
                 } else {
-                    let n = if w.abs() > 3.2 { 3 } else if w.abs() > 1.4 { 2 } else { 1 };
+                    let n = if w.abs() > 3.2 {
+                        3
+                    } else if w.abs() > 1.4 {
+                        2
+                    } else {
+                        1
+                    };
                     let arrow = if w > 0.0 { "→" } else { "←" };
                     format!("Wind: {}", arrow.repeat(n))
                 };
@@ -1321,8 +1313,7 @@ impl AppState {
         }
         let cam_pos = Vec3::new(self.cam_x, 9.8, dist) + shake;
         let cam_target = Vec3::new(self.cam_x, 8.1, 0.0) + shake * 0.4;
-        let proj =
-            glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1378,13 +1369,8 @@ impl AppState {
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
         let sky_tint = mix([twinkle; 3], [1.0, 0.90, 0.84]);
         if dawn < 0.85 {
-            self.renderer.draw_mesh(
-                &self.course_meshes.sky,
-                Mat4::IDENTITY,
-                sky_tint,
-                0.0,
-                1.0,
-            );
+            self.renderer
+                .draw_mesh(&self.course_meshes.sky, Mat4::IDENTITY, sky_tint, 0.0, 1.0);
         }
 
         // House windows + fairy lights: dim until delivered, then flash on and twinkle.
@@ -1394,8 +1380,7 @@ impl AppState {
             if *lit {
                 let flash = 1.0 + 0.9 * (-3.5 * age).exp();
                 let tw = flash * (0.92 + 0.08 * (t * 5.0 + i as f32 * 1.7).sin());
-                self.renderer
-                    .draw_mesh(glow, Mat4::IDENTITY, [tw, tw, tw], 0.1, 0.96);
+                self.renderer.draw_mesh(glow, Mat4::IDENTITY, [tw, tw, tw], 0.1, 0.96);
             } else {
                 self.renderer
                     .draw_mesh(glow, Mat4::IDENTITY, [0.20, 0.23, 0.34], 0.3, 0.0);
@@ -1405,8 +1390,7 @@ impl AppState {
         // Weathervanes
         let wobble = (t * 7.0).sin() * 0.35 / (1.0 + wind.abs() * 1.5);
         for h in self.sim.course.houses.iter().filter(|h| h.has_vane) {
-            let m = Mat4::from_translation(scene::vane_pivot(h))
-                * Mat4::from_rotation_y(self.vane_yaw + wobble);
+            let m = Mat4::from_translation(scene::vane_pivot(h)) * Mat4::from_rotation_y(self.vane_yaw + wobble);
             self.renderer.draw_mesh(&self.vane_mesh, m, white, 0.6, 0.25);
         }
 
@@ -1418,8 +1402,7 @@ impl AppState {
             * Mat4::from_rotation_y(yaw)
             * Mat4::from_rotation_x(-yaw.sin() * 0.3)
             * Mat4::from_rotation_z(0.04 * (t * 1.4 + 1.2).sin());
-        self.renderer
-            .draw_mesh(&self.sleigh_mesh, team, white, 0.4, 0.08);
+        self.renderer.draw_mesh(&self.sleigh_mesh, team, white, 0.4, 0.08);
         let gallop = 7.0 + speed * 0.5;
         for (i, x) in [2.7_f32, 4.15, 5.6].into_iter().enumerate() {
             let phase = t * gallop + i as f32 * 1.3;
@@ -1458,12 +1441,7 @@ impl AppState {
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
             self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.8);
         }
@@ -1472,8 +1450,7 @@ impl AppState {
         let streak = Vec3::new(1.0 + wind.abs() * 0.55, 1.0, 1.0);
         for flake in &self.snow {
             let m = Mat4::from_translation(flake.pos) * Mat4::from_scale(streak);
-            self.renderer
-                .draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
+            self.renderer.draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
         }
 
         // Chimney smoke from every house still waiting for its gift (drifts with the wind)
@@ -1524,10 +1501,8 @@ impl AppState {
                 let m = Mat4::from_translation(Vec3::new(mid.x, mid.y, 0.0))
                     * Mat4::from_rotation_z(delta.y.atan2(delta.x))
                     * Mat4::from_scale(Vec3::new(len.min(0.6), 1.0, 1.0));
-                self.renderer
-                    .draw_overlay(&self.guides.dash_outer, m, white, 0.5);
-                self.renderer
-                    .draw_overlay(&self.guides.dash_inner, m, tint, 0.98);
+                self.renderer.draw_overlay(&self.guides.dash_outer, m, white, 0.5);
+                self.renderer.draw_overlay(&self.guides.dash_inner, m, tint, 0.98);
             }
             if let Some(end) = pts.last() {
                 let on_target = matches!(preview.outcome, PreviewOutcome::Chimney(_));
@@ -1536,12 +1511,9 @@ impl AppState {
                 } else {
                     1.0 + 0.08 * (t * 6.0).sin()
                 };
-                let m = Mat4::from_translation(Vec3::new(end.x, end.y, 0.0))
-                    * Mat4::from_scale(Vec3::splat(s));
-                self.renderer
-                    .draw_overlay(&self.guides.target_outer, m, white, 0.5);
-                self.renderer
-                    .draw_overlay(&self.guides.target_inner, m, tint, 0.98);
+                let m = Mat4::from_translation(Vec3::new(end.x, end.y, 0.0)) * Mat4::from_scale(Vec3::splat(s));
+                self.renderer.draw_overlay(&self.guides.target_outer, m, white, 0.5);
+                self.renderer.draw_overlay(&self.guides.target_inner, m, tint, 0.98);
             }
         }
 
@@ -1583,9 +1555,7 @@ fn night_seed(nights_started: u32) -> u64 {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

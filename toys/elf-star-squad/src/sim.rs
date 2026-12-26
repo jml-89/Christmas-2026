@@ -368,10 +368,7 @@ impl SquadSim {
     }
 
     fn top_kind(&self) -> ElfKind {
-        self.tower
-            .last()
-            .map(|e| e.recruit.kind)
-            .unwrap_or(ElfKind::Baker)
+        self.tower.last().map(|e| e.recruit.kind).unwrap_or(ElfKind::Baker)
     }
 
     /// Total mass and centre of mass of the tower in its own frame.
@@ -577,8 +574,8 @@ impl SquadSim {
                             f.vel = Vec2::new(dx.signum() * 3.2, 3.6);
                             f.spin = -dx.signum() * 7.0;
                             let m: f32 = self.tower.iter().map(|e| e.recruit.kind.mass()).sum();
-                            self.lean_vel += dx.signum() * BONK_IMPULSE * f.recruit.kind.mass()
-                                / (m + f.recruit.kind.mass());
+                            self.lean_vel +=
+                                dx.signum() * BONK_IMPULSE * f.recruit.kind.mass() / (m + f.recruit.kind.mass());
                             self.events.push(SquadEvent::Bonk { pos: f.pos });
                         }
                         Landing::Miss => {
@@ -740,7 +737,11 @@ mod tests {
     fn simulation_is_deterministic() {
         let run = || {
             let mut sim = SquadSim::new(LevelId::WorkshopPine);
-            auto_play(&mut sim, |_, p| p.outcome != Landing::Miss && p.outcome != Landing::Bonk, 200.0);
+            auto_play(
+                &mut sim,
+                |_, p| p.outcome != Landing::Miss && p.outcome != Landing::Bonk,
+                200.0,
+            );
             (sim.score, sim.tower.len(), sim.lean, sim.elapsed)
         };
         assert_eq!(run(), run());

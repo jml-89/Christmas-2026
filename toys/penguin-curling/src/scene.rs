@@ -3,10 +3,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec2, Vec3};
 
-use crate::sim::{
-    BACK_Y, HOG_Y, HOUSE_R, ICE_CELL, SHEET_END_Y, SHEET_HALF_W, SHEET_START_Y, STONE_R, TEE_Y,
-    Team,
-};
+use crate::sim::{BACK_Y, HOG_Y, HOUSE_R, ICE_CELL, SHEET_END_Y, SHEET_HALF_W, SHEET_START_Y, STONE_R, TEE_Y, Team};
 
 const SNOW_WHITE: [f32; 3] = [0.93, 0.96, 1.0];
 const SNOW_BLUE: [f32; 3] = [0.74, 0.83, 0.96];
@@ -55,14 +52,7 @@ fn xorshift(seed: &mut u32) -> f32 {
 }
 
 /// Flat upward-facing ring (or disc when `r_inner` is zero) in the XZ plane.
-fn add_annulus(
-    mb: &mut MeshBuilder,
-    center: Vec3,
-    r_inner: f32,
-    r_outer: f32,
-    segments: u32,
-    color: [f32; 3],
-) {
+fn add_annulus(mb: &mut MeshBuilder, center: Vec3, r_inner: f32, r_outer: f32, segments: u32, color: [f32; 3]) {
     for i in 0..segments {
         let a0 = (i as f32 / segments as f32) * TAU;
         let a1 = ((i + 1) as f32 / segments as f32) * TAU;
@@ -89,10 +79,7 @@ where
 {
     let mut ball = MeshBuilder::new();
     ball.add_icosphere_colored(Vec3::ZERO, 1.0, subdiv, color_fn);
-    mb.add_mesh(
-        &ball.build(),
-        Mat4::from_translation(center) * Mat4::from_scale(radii),
-    );
+    mb.add_mesh(&ball.build(), Mat4::from_translation(center) * Mat4::from_scale(radii));
 }
 
 fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32, lights: bool) {
@@ -166,18 +153,18 @@ pub fn build_markings() -> MeshData {
         line,
     );
     // Subtle release line at y = 0 where the curler twists and lets go of the stone.
-    mb.add_box(Vec3::new(0.0, 0.008, 0.0), Vec3::new(w, 0.002, 0.055), [0.34, 0.62, 0.88]);
+    mb.add_box(
+        Vec3::new(0.0, 0.008, 0.0),
+        Vec3::new(w, 0.002, 0.055),
+        [0.34, 0.62, 0.88],
+    );
     // Hack line behind the release point.
     mb.add_box(Vec3::new(0.0, 0.008, hack_z), Vec3::new(w, 0.002, 0.04), line);
     // Hog line: bold candy red, stones must fully cross it.
     mb.add_box(Vec3::new(0.0, 0.008, -HOG_Y), Vec3::new(w, 0.002, 0.14), CANDY_RED);
     // Hack footholds where the delivering penguin pushes off.
     for side in [-1.0_f32, 1.0] {
-        mb.add_box(
-            Vec3::new(side * 0.24, 0.025, hack_z),
-            Vec3::new(0.18, 0.05, 0.32),
-            COAL,
-        );
+        mb.add_box(Vec3::new(side * 0.24, 0.025, hack_z), Vec3::new(0.18, 0.05, 0.32), COAL);
     }
     mb.build()
 }
@@ -190,11 +177,7 @@ pub fn build_surroundings() -> MeshData {
     let mid_z = -(SHEET_START_Y + SHEET_END_Y) * 0.5;
 
     // Snowfield
-    mb.add_box(
-        Vec3::new(0.0, -0.22, mid_z),
-        Vec3::new(90.0, 0.4, 110.0),
-        SNOW_BLUE,
-    );
+    mb.add_box(Vec3::new(0.0, -0.22, mid_z), Vec3::new(90.0, 0.4, 110.0), SNOW_BLUE);
 
     // Candy-cane side boards and end bumpers.
     let board_x = SHEET_HALF_W + 0.09;
@@ -204,11 +187,7 @@ pub fn build_surroundings() -> MeshData {
         let col = if i % 2 == 0 { CANDY_RED } else { SNOW_WHITE };
         let z = -SHEET_START_Y - (i as f32 + 0.5) * seg_len;
         for side in [-1.0_f32, 1.0] {
-            mb.add_box(
-                Vec3::new(side * board_x, 0.09, z),
-                Vec3::new(0.18, 0.22, seg_len),
-                col,
-            );
+            mb.add_box(Vec3::new(side * board_x, 0.09, z), Vec3::new(0.18, 0.22, seg_len), col);
         }
     }
     for (z, col) in [(-SHEET_END_Y - 0.09, CANDY_RED), (-SHEET_START_Y + 0.09, SNOW_WHITE)] {
@@ -225,7 +204,11 @@ pub fn build_surroundings() -> MeshData {
         while z > -SHEET_END_Y - 3.0 {
             let r = 0.55 + xorshift(&mut seed) * 0.5;
             let x = side * (SHEET_HALF_W + 2.3 + xorshift(&mut seed) * 0.9);
-            let col = if xorshift(&mut seed) > 0.5 { SNOW_WHITE } else { [0.86, 0.91, 0.99] };
+            let col = if xorshift(&mut seed) > 0.5 {
+                SNOW_WHITE
+            } else {
+                [0.86, 0.91, 0.99]
+            };
             add_ellipsoid(
                 &mut mb,
                 Vec3::new(x, -0.05, z),
@@ -269,7 +252,11 @@ pub fn build_surroundings() -> MeshData {
         }
     });
     mb.add_box(igloo + Vec3::new(0.0, 0.5, 2.2), Vec3::new(1.2, 1.0, 1.0), SNOW_WHITE);
-    mb.add_box(igloo + Vec3::new(0.0, 0.42, 2.72), Vec3::new(0.7, 0.84, 0.05), [1.0, 0.78, 0.36]);
+    mb.add_box(
+        igloo + Vec3::new(0.0, 0.42, 2.72),
+        Vec3::new(0.7, 0.84, 0.05),
+        [1.0, 0.78, 0.36],
+    );
 
     // Lantern posts flanking the house and the hack delivery zone, strung with fairy lights.
     for (x, z) in [
@@ -294,12 +281,7 @@ pub fn build_surroundings() -> MeshData {
             let t = k as f32 / 12.0;
             let z = -(TEE_Y - 3.4) - t * 6.0;
             let sag = (t - 0.5) * (t - 0.5) * 2.0;
-            mb.add_icosphere(
-                Vec3::new(x, 1.95 + sag, z),
-                0.075,
-                0,
-                BULB_COLORS[k % 4],
-            );
+            mb.add_icosphere(Vec3::new(x, 1.95 + sag, z), 0.075, 0, BULB_COLORS[k % 4]);
         }
     }
     mb.build()
@@ -314,7 +296,11 @@ pub fn build_sky() -> MeshData {
         let x = -75.0 + xorshift(&mut seed) * 150.0;
         let y = 7.0 + xorshift(&mut seed) * 42.0;
         let s = 0.12 + xorshift(&mut seed) * 0.2;
-        let col = if xorshift(&mut seed) > 0.8 { [1.0, 0.9, 0.7] } else { [0.85, 0.92, 1.0] };
+        let col = if xorshift(&mut seed) > 0.8 {
+            [1.0, 0.9, 0.7]
+        } else {
+            [0.85, 0.92, 1.0]
+        };
         mb.add_box(Vec3::new(x, y, -84.0), Vec3::splat(s), col);
     }
     mb.build()
@@ -336,10 +322,14 @@ pub fn build_aurora_strip() -> MeshData {
 fn add_penguin_head(mb: &mut MeshBuilder, center: Vec3, r: f32) {
     // Faces -Z: white cheeks low on the front of a dark head.
     mb.add_icosphere_colored(center, r, 1, |d| {
-        if d.z < -0.35 && d.y < 0.45 { PENGUIN_BELLY } else { PENGUIN_DARK }
+        if d.z < -0.35 && d.y < 0.45 {
+            PENGUIN_BELLY
+        } else {
+            PENGUIN_DARK
+        }
     });
-    let beak = Mat4::from_translation(center + Vec3::new(0.0, -r * 0.12, -r * 0.82))
-        * Mat4::from_rotation_x(-FRAC_PI_2);
+    let beak =
+        Mat4::from_translation(center + Vec3::new(0.0, -r * 0.12, -r * 0.82)) * Mat4::from_rotation_x(-FRAC_PI_2);
     mb.add_cylinder_transformed(beak, r * 0.36, 0.0, r * 0.9, 5, BEAK);
     for side in [-1.0_f32, 1.0] {
         let eye = center + Vec3::new(side * r * 0.42, r * 0.28, -r * 0.80);
@@ -354,15 +344,27 @@ fn add_team_hat(mb: &mut MeshBuilder, head: Vec3, r: f32, team: Team) {
         Team::Red => {
             // Floppy Santa hat
             mb.add_cylinder(head + Vec3::Y * (r * 0.55), r * 0.95, r * 0.95, r * 0.3, 8, SNOW_WHITE);
-            let cone = Mat4::from_translation(head + Vec3::Y * (r * 0.8))
-                * Mat4::from_rotation_x(0.5);
+            let cone = Mat4::from_translation(head + Vec3::Y * (r * 0.8)) * Mat4::from_rotation_x(0.5);
             mb.add_cylinder_transformed(cone, r * 0.82, 0.0, r * 1.5, 7, col);
             mb.add_icosphere(head + Vec3::new(0.0, r * 2.05, r * 0.75), r * 0.3, 0, SNOW_WHITE);
         }
         Team::Blue => {
             // Bobble beanie
-            mb.add_cylinder(head + Vec3::Y * (r * 0.5), r * 0.98, r * 0.98, r * 0.3, 8, [0.80, 0.90, 1.0]);
-            add_ellipsoid(mb, head + Vec3::Y * (r * 0.78), Vec3::new(r * 0.9, r * 0.7, r * 0.9), 1, |_| col);
+            mb.add_cylinder(
+                head + Vec3::Y * (r * 0.5),
+                r * 0.98,
+                r * 0.98,
+                r * 0.3,
+                8,
+                [0.80, 0.90, 1.0],
+            );
+            add_ellipsoid(
+                mb,
+                head + Vec3::Y * (r * 0.78),
+                Vec3::new(r * 0.9, r * 0.7, r * 0.9),
+                1,
+                |_| col,
+            );
             mb.add_icosphere(head + Vec3::Y * (r * 1.55), r * 0.34, 0, [0.90, 0.96, 1.0]);
         }
     }
@@ -373,11 +375,7 @@ fn add_team_hat(mb: &mut MeshBuilder, head: Vec3, r: f32, team: Team) {
 pub fn build_slider(team: Team) -> MeshData {
     let mut mb = MeshBuilder::new();
     let col = team_color(team);
-    let pale = [
-        0.55 + col[0] * 0.45,
-        0.55 + col[1] * 0.45,
-        0.55 + col[2] * 0.45,
-    ];
+    let pale = [0.55 + col[0] * 0.45, 0.55 + col[1] * 0.45, 0.55 + col[2] * 0.45];
     // Saucer: bold team rim, pale top with a team bullseye so ownership reads from above.
     mb.add_cylinder(Vec3::ZERO, STONE_R * 0.9, STONE_R, 0.05, 14, col);
     mb.add_cylinder(Vec3::Y * 0.05, STONE_R, STONE_R * 0.94, 0.035, 14, col);
@@ -400,11 +398,7 @@ pub fn build_slider(team: Team) -> MeshData {
     }
     // Feet trailing behind
     for side in [-1.0_f32, 1.0] {
-        mb.add_box(
-            Vec3::new(side * 0.07, 0.14, 0.28),
-            Vec3::new(0.07, 0.03, 0.1),
-            BEAK,
-        );
+        mb.add_box(Vec3::new(side * 0.07, 0.14, 0.28), Vec3::new(0.07, 0.03, 0.1), BEAK);
     }
     // Scarf collar + head + hat
     let neck = Mat4::from_translation(Vec3::new(0.0, 0.215, -0.185)) * Mat4::from_rotation_x(-FRAC_PI_2);
@@ -424,11 +418,16 @@ pub fn build_standing_penguin(scarf: [f32; 3], hat: Option<Team>) -> MeshData {
         Vec3::new(0.0, 0.27, 0.0),
         Vec3::new(0.17, 0.25, 0.16),
         1,
-        |d| if d.z < -0.25 && d.y < 0.6 { PENGUIN_BELLY } else { PENGUIN_DARK },
+        |d| {
+            if d.z < -0.25 && d.y < 0.6 {
+                PENGUIN_BELLY
+            } else {
+                PENGUIN_DARK
+            }
+        },
     );
     for side in [-1.0_f32, 1.0] {
-        let m = Mat4::from_translation(Vec3::new(side * 0.17, 0.3, -0.02))
-            * Mat4::from_rotation_z(side * 0.35);
+        let m = Mat4::from_translation(Vec3::new(side * 0.17, 0.3, -0.02)) * Mat4::from_rotation_z(side * 0.35);
         mb.add_box_transformed(m, Vec3::new(0.04, 0.24, 0.1), PENGUIN_DARK);
         mb.add_box(Vec3::new(side * 0.07, 0.02, -0.06), Vec3::new(0.09, 0.04, 0.14), BEAK);
     }
@@ -466,11 +465,9 @@ pub fn build_curler_lunge(team: Team) -> MeshData {
     // Front sliding foot planted flat on the ice.
     mb.add_box(Vec3::new(-0.07, 0.024, -0.10), Vec3::new(0.095, 0.045, 0.16), BEAK);
     // Trailing hack leg & foot stretched sleekly behind.
-    let trail_leg = Mat4::from_translation(Vec3::new(0.07, 0.11, 0.28))
-        * Mat4::from_rotation_x(-1.12);
+    let trail_leg = Mat4::from_translation(Vec3::new(0.07, 0.11, 0.28)) * Mat4::from_rotation_x(-1.12);
     mb.add_box_transformed(trail_leg, Vec3::new(0.085, 0.26, 0.09), PENGUIN_DARK);
-    let trail_foot = Mat4::from_translation(Vec3::new(0.07, 0.036, 0.45))
-        * Mat4::from_rotation_x(-0.22);
+    let trail_foot = Mat4::from_translation(Vec3::new(0.07, 0.036, 0.45)) * Mat4::from_rotation_x(-0.22);
     mb.add_box_transformed(trail_foot, Vec3::new(0.095, 0.042, 0.15), BEAK);
 
     // Right flipper extended forward to push & twist the curling saucer.
@@ -493,9 +490,8 @@ pub fn build_curler_lunge(team: Team) -> MeshData {
     let yaw = (-dir.x).atan2(-dir.z);
     let horiz = (dir.x * dir.x + dir.z * dir.z).sqrt();
     let pitch = dir.y.atan2(horiz);
-    let shaft_xf = Mat4::from_translation((from + to) * 0.5)
-        * Mat4::from_rotation_y(yaw)
-        * Mat4::from_rotation_x(pitch);
+    let shaft_xf =
+        Mat4::from_translation((from + to) * 0.5) * Mat4::from_rotation_y(yaw) * Mat4::from_rotation_x(pitch);
     mb.add_box_transformed(shaft_xf, Vec3::new(0.028, 0.028, len), [0.78, 0.60, 0.36]);
     mb.add_box(Vec3::new(-0.47, 0.036, 0.48), Vec3::new(0.22, 0.06, 0.09), scarf);
     mb.add_box(Vec3::new(-0.47, 0.010, 0.48), Vec3::new(0.20, 0.016, 0.075), SNOW_WHITE);
@@ -522,10 +518,13 @@ pub fn build_broom(team: Team) -> MeshData {
     let to = Vec3::new(0.0, 0.05, -0.52);
     let dir = to - from;
     let len = dir.length();
-    let m = Mat4::from_translation((from + to) * 0.5)
-        * Mat4::from_rotation_x(dir.y.atan2(-dir.z));
+    let m = Mat4::from_translation((from + to) * 0.5) * Mat4::from_rotation_x(dir.y.atan2(-dir.z));
     mb.add_box_transformed(m, Vec3::new(0.03, 0.03, len), [0.78, 0.60, 0.36]);
-    mb.add_box(Vec3::new(0.0, 0.035, -0.54), Vec3::new(0.26, 0.07, 0.1), team_color(team));
+    mb.add_box(
+        Vec3::new(0.0, 0.035, -0.54),
+        Vec3::new(0.26, 0.07, 0.1),
+        team_color(team),
+    );
     mb.add_box(Vec3::new(0.0, 0.008, -0.54), Vec3::new(0.24, 0.016, 0.08), SNOW_WHITE);
     mb.build()
 }
@@ -543,13 +542,11 @@ pub fn build_snowman() -> MeshData {
     }
     for side in [-1.0_f32, 1.0] {
         mb.add_icosphere(Vec3::new(side * 0.085, 0.73, 0.2), 0.036, 0, COAL);
-        let brow = Mat4::from_translation(Vec3::new(side * 0.09, 0.8, 0.205))
-            * Mat4::from_rotation_z(side * -0.55);
+        let brow = Mat4::from_translation(Vec3::new(side * 0.09, 0.8, 0.205)) * Mat4::from_rotation_z(side * -0.55);
         mb.add_box_transformed(brow, Vec3::new(0.12, 0.03, 0.03), COAL);
         mb.add_icosphere(Vec3::new(side * 0.075, 0.585, 0.205), 0.02, 0, COAL);
         // Stick arms planted on hips
-        let arm = Mat4::from_translation(Vec3::new(side * 0.38, 0.4, 0.02))
-            * Mat4::from_rotation_z(side * 0.9);
+        let arm = Mat4::from_translation(Vec3::new(side * 0.38, 0.4, 0.02)) * Mat4::from_rotation_z(side * 0.9);
         mb.add_box_transformed(arm, Vec3::new(0.03, 0.3, 0.03), WOOD_DARK);
     }
     mb.add_icosphere(Vec3::new(0.0, 0.6, 0.22), 0.02, 0, COAL);
@@ -572,7 +569,14 @@ pub fn build_dash() -> MeshData {
 /// Landing ring the size of a stone, for the path preview end marker.
 pub fn build_target_ring() -> MeshData {
     let mut mb = MeshBuilder::new();
-    add_annulus(&mut mb, Vec3::Y * 0.022, STONE_R * 0.72, STONE_R * 1.05, 20, [1.0, 1.0, 1.0]);
+    add_annulus(
+        &mut mb,
+        Vec3::Y * 0.022,
+        STONE_R * 0.72,
+        STONE_R * 1.05,
+        20,
+        [1.0, 1.0, 1.0],
+    );
     add_annulus(&mut mb, Vec3::Y * 0.022, 0.0, STONE_R * 0.2, 8, [1.0, 1.0, 1.0]);
     mb.build()
 }

@@ -75,11 +75,7 @@ pub fn build_chunk(world: &World, cx: i32, cz: i32) -> MeshData {
             let p00 = Vec3::new(x as f32, world.corner_height(x, z), z as f32);
             let p10 = Vec3::new(x as f32 + 1.0, world.corner_height(x + 1, z), z as f32);
             let p01 = Vec3::new(x as f32, world.corner_height(x, z + 1), z as f32 + 1.0);
-            let p11 = Vec3::new(
-                x as f32 + 1.0,
-                world.corner_height(x + 1, z + 1),
-                z as f32 + 1.0,
-            );
+            let p11 = Vec3::new(x as f32 + 1.0, world.corner_height(x + 1, z + 1), z as f32 + 1.0);
             let ground = world.ground(tile);
             let camp = tile.center().distance(centre) < 4.6;
             for (i, (a, b, c)) in [(p00, p11, p10), (p00, p01, p11)].into_iter().enumerate() {
@@ -95,19 +91,19 @@ pub fn build_chunk(world: &World, cx: i32, cz: i32) -> MeshData {
                 mb.push_triangle(a, b, c, color);
             }
 
-            if let Some(node) = world.node_at(tile) {
-                if node.kind == NodeKind::Pine {
-                    let pos = tile.center();
-                    let base = world.point(pos);
-                    // A soft blue pool of shade grounds each tree.
-                    add_shade_disc(&mut mb, world, pos, 0.62);
-                    if node.amount > 0 {
-                        let size = 0.85 + 0.45 * tile_hash(world.seed, tile, 3);
-                        let turn = tile_hash(world.seed, tile, 4) * TAU;
-                        add_pine(&mut mb, base, size, turn);
-                    } else {
-                        add_stump(&mut mb, base);
-                    }
+            if let Some(node) = world.node_at(tile)
+                && node.kind == NodeKind::Pine
+            {
+                let pos = tile.center();
+                let base = world.point(pos);
+                // A soft blue pool of shade grounds each tree.
+                add_shade_disc(&mut mb, world, pos, 0.62);
+                if node.amount > 0 {
+                    let size = 0.85 + 0.45 * tile_hash(world.seed, tile, 3);
+                    let turn = tile_hash(world.seed, tile, 4) * TAU;
+                    add_pine(&mut mb, base, size, turn);
+                } else {
+                    add_stump(&mut mb, base);
                 }
             }
         }
@@ -239,7 +235,11 @@ pub fn build_sleigh() -> MeshData {
     mb.add_box(Vec3::new(0.0, 0.89, -0.56), Vec3::new(2.34, 0.05, 0.11), GOLD);
     mb.add_box(Vec3::new(0.0, 0.89, 0.56), Vec3::new(2.34, 0.05, 0.11), GOLD);
     mb.add_box(Vec3::new(-1.13, 1.27, 0.0), Vec3::new(0.11, 0.05, 1.19), GOLD);
-    mb.add_box(Vec3::new(-0.55, 0.72, 0.0), Vec3::new(0.6, 0.12, 1.0), [0.30, 0.16, 0.10]);
+    mb.add_box(
+        Vec3::new(-0.55, 0.72, 0.0),
+        Vec3::new(0.6, 0.12, 1.0),
+        [0.30, 0.16, 0.10],
+    );
     // The sack, slumped in the back.
     mb.add_icosphere(Vec3::new(0.35, 0.92, 0.0), 0.52, 1, [0.62, 0.20, 0.16]);
     mb.add_icosphere(Vec3::new(0.38, 1.38, 0.02), 0.2, 0, [0.52, 0.16, 0.13]);
@@ -274,7 +274,12 @@ pub fn build_campfire() -> MeshData {
     for i in 0..8 {
         let a = i as f32 / 8.0 * TAU;
         let p = Vec3::new(a.cos() * 0.4, 0.07, a.sin() * 0.4);
-        mb.add_icosphere(p, 0.12, 0, shade([0.45, 0.47, 0.55], 0.85 + 0.3 * ((i * 7) % 5) as f32 / 5.0));
+        mb.add_icosphere(
+            p,
+            0.12,
+            0,
+            shade([0.45, 0.47, 0.55], 0.85 + 0.3 * ((i * 7) % 5) as f32 / 5.0),
+        );
     }
     for i in 0..3 {
         let a = i as f32 / 3.0 * TAU + 0.3;
@@ -334,7 +339,11 @@ fn striped_post(mb: &mut MeshBuilder, base: Vec3, h: f32, r: f32) {
 /// A candy-striped belt tile: runs toward -Z.
 pub fn build_belt() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.78, 0.10, 1.0), [0.20, 0.22, 0.28]);
+    mb.add_box(
+        Vec3::new(0.0, 0.05, 0.0),
+        Vec3::new(0.78, 0.10, 1.0),
+        [0.20, 0.22, 0.28],
+    );
     // Rails.
     for x in [-0.41, 0.41] {
         for i in 0..4 {
@@ -464,11 +473,21 @@ pub fn build_item(item: Item) -> MeshData {
         Item::Wood => {
             let t = Mat4::from_translation(Vec3::new(-0.19, 0.07, 0.0)) * Mat4::from_rotation_z(-FRAC_PI_2);
             mb.add_cylinder_transformed(t, 0.075, 0.075, 0.38, 6, WOOD);
-            mb.add_box(Vec3::new(0.0, 0.07, 0.0), Vec3::new(0.385, 0.09, 0.09), [0.86, 0.70, 0.46]);
+            mb.add_box(
+                Vec3::new(0.0, 0.07, 0.0),
+                Vec3::new(0.385, 0.09, 0.09),
+                [0.86, 0.70, 0.46],
+            );
         }
         Item::Ore => {
             mb.add_icosphere_colored(Vec3::new(0.0, 0.11, 0.0), 0.13, 0, |d| {
-                if d.y > 0.2 { STAR_GLOW } else if d.x > 0.3 { STAR_CYAN } else { STAR_ROCK }
+                if d.y > 0.2 {
+                    STAR_GLOW
+                } else if d.x > 0.3 {
+                    STAR_CYAN
+                } else {
+                    STAR_ROCK
+                }
             });
         }
         Item::Part => {
@@ -499,14 +518,22 @@ pub fn build_elf_body() -> MeshData {
     mb.add_box(Vec3::new(0.1, 0.5, 0.13), Vec3::new(0.07, 0.2, 0.04), RED);
     // Head, ears, nose.
     mb.add_icosphere(Vec3::new(0.0, 0.73, 0.0), 0.155, 1, SKIN);
-    mb.add_box(Vec3::new(0.0, 0.71, -0.16), Vec3::new(0.04, 0.04, 0.05), [0.95, 0.62, 0.52]);
+    mb.add_box(
+        Vec3::new(0.0, 0.71, -0.16),
+        Vec3::new(0.04, 0.04, 0.05),
+        [0.95, 0.62, 0.52],
+    );
     for x in [-1.0f32, 1.0] {
         mb.add_box_transformed(
             Mat4::from_translation(Vec3::new(x * 0.165, 0.75, 0.0)) * Mat4::from_rotation_z(-x * 0.6),
             Vec3::new(0.035, 0.13, 0.06),
             SKIN,
         );
-        mb.add_box(Vec3::new(x * 0.055, 0.755, -0.142), Vec3::new(0.028, 0.035, 0.02), [0.10, 0.10, 0.14]);
+        mb.add_box(
+            Vec3::new(x * 0.055, 0.755, -0.142),
+            Vec3::new(0.028, 0.035, 0.02),
+            [0.10, 0.10, 0.14],
+        );
     }
     // Hat with a bobble that flops backward.
     mb.add_cylinder(Vec3::new(0.0, 0.83, 0.0), 0.16, 0.16, 0.05, 7, CANDY_WHITE);
@@ -519,15 +546,27 @@ pub fn build_elf_body() -> MeshData {
         Vec3::new(0.07, 0.24, 0.08),
         GREEN,
     );
-    mb.add_box(Vec3::new(0.0, 0.44, 0.17), Vec3::new(0.24, 0.26, 0.12), [0.56, 0.36, 0.20]);
+    mb.add_box(
+        Vec3::new(0.0, 0.44, 0.17),
+        Vec3::new(0.24, 0.26, 0.12),
+        [0.56, 0.36, 0.20],
+    );
     mb.build()
 }
 
 /// One leg, hanging from the hip at the origin.
 pub fn build_elf_leg() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, -0.12, 0.0), Vec3::new(0.085, 0.24, 0.09), [0.16, 0.30, 0.22]);
-    mb.add_box(Vec3::new(0.0, -0.235, -0.035), Vec3::new(0.095, 0.06, 0.17), [0.20, 0.13, 0.10]);
+    mb.add_box(
+        Vec3::new(0.0, -0.12, 0.0),
+        Vec3::new(0.085, 0.24, 0.09),
+        [0.16, 0.30, 0.22],
+    );
+    mb.add_box(
+        Vec3::new(0.0, -0.235, -0.035),
+        Vec3::new(0.095, 0.06, 0.17),
+        [0.20, 0.13, 0.10],
+    );
     mb.build()
 }
 

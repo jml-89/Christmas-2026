@@ -514,7 +514,9 @@ impl AlleyId {
 pub enum CurveShape {
     Straight,
     /// Single smooth monotonic sweep from `x = 0.0` at approach to `x = end_x` at the pin deck!
-    SingleSweep { end_x: f32 },
+    SingleSweep {
+        end_x: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

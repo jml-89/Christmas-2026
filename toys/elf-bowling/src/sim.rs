@@ -371,8 +371,7 @@ impl BowlingSim {
     }
 
     pub fn knocked_this_roll(&self) -> u8 {
-        self.standing_at_roll_start
-            .saturating_sub(self.standing_count()) as u8
+        self.standing_at_roll_start.saturating_sub(self.standing_count()) as u8
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -400,10 +399,9 @@ impl BowlingSim {
                 &self.moguls,
                 &mut self.on_ramp_idx,
                 &mut self.ski_launched,
-            ) {
-                if emit_audio {
-                    self.events.push(ev);
-                }
+            ) && emit_audio
+            {
+                self.events.push(ev);
             }
             if emit_audio {
                 self.resolve_ball_hazards();
@@ -423,8 +421,7 @@ impl BowlingSim {
 
         // Ball is considered past the pin deck once it sails off the open back edge into the yonder
         // (or comes to rest after dropping short into the ski-jump chasm)
-        let ball_done = self.ball.pos.z < self.layout.deck_end_z - 1.8
-            || self.ball.vel.length() < 0.30;
+        let ball_done = self.ball.pos.z < self.layout.deck_end_z - 1.8 || self.ball.vel.length() < 0.30;
 
         // Only wait for elves still on/near the pin deck to finish wobbling or settling
         let deck_edge = self.layout.deck_end_z - 1.2;
@@ -501,15 +498,9 @@ impl BowlingSim {
                     }
                 }
                 HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
-                    if let Some(hit_strength) = collide_ball_with_bumper(
-                        &mut self.ball,
-                        hx,
-                        hz,
-                        h.radius,
-                        0.0,
-                        0.88,
-                        4.8,
-                    ) {
+                    if let Some(hit_strength) =
+                        collide_ball_with_bumper(&mut self.ball, hx, hz, h.radius, 0.0, 0.88, 4.8)
+                    {
                         self.events.push(SimEvent::BumperHit {
                             intensity: (hit_strength / 12.0).clamp(0.25, 1.0),
                             pos: Vec3::new(hx, 0.25, hz),
@@ -518,15 +509,9 @@ impl BowlingSim {
                 }
                 HazardKind::MovingGift => {
                     let hvx = h.world_vx(elapsed);
-                    if let Some(hit_strength) = collide_ball_with_bumper(
-                        &mut self.ball,
-                        hx,
-                        hz,
-                        h.radius,
-                        hvx,
-                        0.76,
-                        3.5,
-                    ) {
+                    if let Some(hit_strength) =
+                        collide_ball_with_bumper(&mut self.ball, hx, hz, h.radius, hvx, 0.76, 3.5)
+                    {
                         self.events.push(SimEvent::BumperHit {
                             intensity: (hit_strength / 12.0).clamp(0.25, 1.0),
                             pos: Vec3::new(hx, 0.25, hz),
@@ -573,12 +558,8 @@ impl BowlingSim {
             }
 
             let inv_i_elf = elf.world_inv_inertia();
-            let ang_term_ball = (r_ball.cross(normal) * BALL_INV_INERTIA)
-                .cross(r_ball)
-                .dot(normal);
-            let ang_term_elf = (inv_i_elf * r_elf.cross(normal))
-                .cross(r_elf)
-                .dot(normal);
+            let ang_term_ball = (r_ball.cross(normal) * BALL_INV_INERTIA).cross(r_ball).dot(normal);
+            let ang_term_elf = (inv_i_elf * r_elf.cross(normal)).cross(r_elf).dot(normal);
 
             let restitution = 0.62;
             let denom = inv_mass_sum + ang_term_ball + ang_term_elf;
@@ -589,12 +570,10 @@ impl BowlingSim {
             let t_speed = tangent_vel.length();
             let j_friction = if t_speed > 1e-4 {
                 let t_dir = tangent_vel / t_speed;
-                let t_ang_ball = (r_ball.cross(t_dir) * BALL_INV_INERTIA)
-                    .cross(r_ball)
-                    .dot(t_dir);
+                let t_ang_ball = (r_ball.cross(t_dir) * BALL_INV_INERTIA).cross(r_ball).dot(t_dir);
                 let t_ang_elf = (inv_i_elf * r_elf.cross(t_dir)).cross(r_elf).dot(t_dir);
-                let jt = (-t_speed / (inv_mass_sum + t_ang_ball + t_ang_elf).max(1e-5))
-                    .clamp(-0.28 * j_mag, 0.28 * j_mag);
+                let jt =
+                    (-t_speed / (inv_mass_sum + t_ang_ball + t_ang_elf).max(1e-5)).clamp(-0.28 * j_mag, 0.28 * j_mag);
                 t_dir * jt
             } else {
                 Vec3::ZERO
@@ -693,8 +672,7 @@ impl BowlingSim {
                 let ang_j = (inv_ij * rj.cross(normal)).cross(rj).dot(normal);
 
                 let restitution = 0.68;
-                let j_mag =
-                    -(1.0 + restitution) * vn / (2.0 * ELF_INV_MASS + ang_i + ang_j).max(1e-5);
+                let j_mag = -(1.0 + restitution) * vn / (2.0 * ELF_INV_MASS + ang_i + ang_j).max(1e-5);
                 let j_normal = normal * j_mag;
 
                 let tangent_vel = rel_vel - normal * vn;
@@ -703,8 +681,7 @@ impl BowlingSim {
                     let t_dir = tangent_vel / t_speed;
                     let ti = (inv_ii * ri.cross(t_dir)).cross(ri).dot(t_dir);
                     let tj = (inv_ij * rj.cross(t_dir)).cross(rj).dot(t_dir);
-                    let jt = (-t_speed / (2.0 * ELF_INV_MASS + ti + tj).max(1e-5))
-                        .clamp(-0.22 * j_mag, 0.22 * j_mag);
+                    let jt = (-t_speed / (2.0 * ELF_INV_MASS + ti + tj).max(1e-5)).clamp(-0.22 * j_mag, 0.22 * j_mag);
                     t_dir * jt
                 } else {
                     Vec3::ZERO
@@ -785,8 +762,7 @@ impl BowlingSim {
                         let t_dir = v_horiz / h_speed;
                         let t_ang = (inv_i * r.cross(t_dir)).cross(r).dot(t_dir);
                         let mu = if in_yonder { 0.42 } else { 0.28 };
-                        let jt = (-h_speed / (ELF_INV_MASS + t_ang).max(1e-5))
-                            .clamp(-mu * jn, mu * jn);
+                        let jt = (-h_speed / (ELF_INV_MASS + t_ang).max(1e-5)).clamp(-mu * jn, mu * jn);
                         elf.apply_impulse(t_dir * jt, contact_pt);
                     }
                 }
@@ -838,8 +814,7 @@ impl BowlingSim {
             }
             let up_y = (elf.rot * Vec3::Y).y;
             let cx = layout.center_x(elf.com.z);
-            let off_deck = (elf.com.x - cx).abs() > LANE_HALF_WIDTH + 0.05
-                || elf.com.z < layout.deck_end_z + 0.05;
+            let off_deck = (elf.com.x - cx).abs() > LANE_HALF_WIDTH + 0.05 || elf.com.z < layout.deck_end_z + 0.05;
             if up_y < 0.57 || off_deck {
                 elf.knocked = true;
             }
@@ -848,15 +823,7 @@ impl BowlingSim {
 
     /// Predict the curved trajectory preview using the default pine-lodge profile.
     pub fn predict_preview_points(cmd: ThrowCommand, count: usize) -> Vec<Vec3> {
-        Self::predict_preview_points_for_alley(
-            cmd,
-            count,
-            OilProfile::default(),
-            LaneLayout::default(),
-            &[],
-            &[],
-            &[],
-        )
+        Self::predict_preview_points_for_alley(cmd, count, OilProfile::default(), LaneLayout::default(), &[], &[], &[])
     }
 
     /// Predict 3D trajectory points using exact Skid -> Hook -> Roll physics, curves, ramps,
@@ -911,19 +878,17 @@ impl BowlingSim {
                     let hx = layout.center_x(h.z) + h.offset_x;
                     match h.kind {
                         HazardKind::PeppermintBumper | HazardKind::CrystalBumper => {
-                            let _ = collide_ball_with_bumper(
-                                &mut ball, hx, h.z, h.radius, 0.0, 0.88, 4.8,
-                            );
+                            let _ = collide_ball_with_bumper(&mut ball, hx, h.z, h.radius, 0.0, 0.88, 4.8);
                         }
-                        HazardKind::TurboBoost if !boost_used[i] => {
-                            if (ball.pos.x - hx).abs() < h.radius + BALL_RADIUS * 0.5
+                        HazardKind::TurboBoost
+                            if !boost_used[i]
+                                && (ball.pos.x - hx).abs() < h.radius + BALL_RADIUS * 0.5
                                 && (ball.pos.z - h.z).abs() < h.half_len_z
-                                && ball.grounded
-                            {
-                                boost_used[i] = true;
-                                let dir = Vec3::new(ball.vel.x, 0.0, ball.vel.z).normalize_or_zero();
-                                ball.vel += dir * 3.8;
-                            }
+                                && ball.grounded =>
+                        {
+                            boost_used[i] = true;
+                            let dir = Vec3::new(ball.vel.x, 0.0, ball.vel.z).normalize_or_zero();
+                            ball.vel += dir * 3.8;
                         }
                         _ => {}
                     }
@@ -935,10 +900,7 @@ impl BowlingSim {
                 break;
             }
             // Stop preview if a weak ski jump already dropped onto the deep chasm floor
-            if layout.is_ski_jump()
-                && ball.pos.y <= layout.yonder_floor_y() + BALL_RADIUS + 0.05
-                && ball.grounded
-            {
+            if layout.is_ski_jump() && ball.pos.y <= layout.yonder_floor_y() + BALL_RADIUS + 0.05 && ball.grounded {
                 break;
             }
             if step_counter % stride == 0 {
@@ -1074,25 +1036,28 @@ fn step_ball_physics(
         } else if let Some(prev_idx) = *on_ramp {
             *on_ramp = None;
             ball.grounded = false;
-            if let Some(ramp) = ramps.get(prev_idx) {
-                if ball.pos.z <= ramp.z_end + 0.08 && ball.vel.z < -1.0 {
-                    let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
-                    ball.vel.y = ball.vel.y.max(launch_vy);
-                    emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
-                }
+            if let Some(ramp) = ramps.get(prev_idx)
+                && ball.pos.z <= ramp.z_end + 0.08
+                && ball.vel.z < -1.0
+            {
+                let launch_vy = ((-ball.vel.z) * ramp.slope()).max(1.45);
+                ball.vel.y = ball.vel.y.max(launch_vy);
+                emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
             }
         }
 
         // Detect crossing the Ski Jump takeoff lip into the open-air chasm!
-        if let Some(lip_z) = layout.ski_jump_lip_z() {
-            if !*ski_launched && prev_z >= lip_z && ball.pos.z < lip_z {
-                *ski_launched = true;
-                ball.grounded = false;
-                let lip_slope = (-layout.base_dy_dz(lip_z + 0.02)).max(0.25);
-                let launch_vy = ((-ball.vel.z) * lip_slope).max(1.8);
-                ball.vel.y = ball.vel.y.max(launch_vy);
-                emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
-            }
+        if let Some(lip_z) = layout.ski_jump_lip_z()
+            && !*ski_launched
+            && prev_z >= lip_z
+            && ball.pos.z < lip_z
+        {
+            *ski_launched = true;
+            ball.grounded = false;
+            let lip_slope = (-layout.base_dy_dz(lip_z + 0.02)).max(0.25);
+            let launch_vy = ((-ball.vel.z) * lip_slope).max(1.8);
+            ball.vel.y = ball.vel.y.max(launch_vy);
+            emitted = Some(SimEvent::RampLaunch { pos: ball.pos });
         }
 
         let mut on_yonder = past_deck;
@@ -1102,13 +1067,11 @@ fn step_ball_physics(
             let local_x = ball.pos.x - layout.center_x(ball.pos.z);
             let (surface_y, normal, is_yonder) = if past_deck {
                 (layout.yonder_floor_y(), Vec3::Y, true)
-            } else if let Some((sy, dy_dx, dy_dz)) =
-                layout.sample_surface(ball.pos.x, ball.pos.z, moguls)
-            {
+            } else if let Some((sy, dy_dx, dy_dz)) = layout.sample_surface(ball.pos.x, ball.pos.z, moguls) {
                 // On the Ski Jump, if a short jump already dropped below the elevated landing deck
                 // or flew wide past the landing deck rails, it stays on the deep snowy valley floor!
-                let under_deck = layout.is_ski_jump()
-                    && (ball.pos.y + BALL_RADIUS < sy - 0.25 || local_x.abs() > PIT_HALF_WIDTH);
+                let under_deck =
+                    layout.is_ski_jump() && (ball.pos.y + BALL_RADIUS < sy - 0.25 || local_x.abs() > PIT_HALF_WIDTH);
                 if under_deck {
                     (layout.yonder_floor_y(), Vec3::Y, true)
                 } else {
@@ -1163,15 +1126,13 @@ fn step_ball_physics(
                     let v_slip = v_contact - normal * v_contact.dot(normal);
                     let slip_speed = v_slip.length();
 
-                    let dry_t =
-                        ((oil.oil_end_z - ball.pos.z) / oil.transition_len.max(0.2)).clamp(0.0, 1.0);
+                    let dry_t = ((oil.oil_end_z - ball.pos.z) / oil.transition_len.max(0.2)).clamp(0.0, 1.0);
                     let mu = oil.mu_oil + dry_t * (oil.mu_dry - oil.mu_oil);
 
                     if slip_speed > 0.04 {
                         let normal_force = BALL_MASS * GRAVITY * normal.y.max(0.35);
                         let max_j = mu * normal_force * dt;
-                        let stop_slip_j = slip_speed
-                            / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
+                        let stop_slip_j = slip_speed / (BALL_INV_MASS + BALL_RADIUS * BALL_RADIUS * BALL_INV_INERTIA);
                         let j_mag = max_j.min(stop_slip_j);
                         let j_fric = -(v_slip / slip_speed) * j_mag;
 
@@ -1210,8 +1171,7 @@ fn step_ball_physics(
                 emitted = Some(SimEvent::GutterEntered);
             } else if local_x.abs() > PIT_HALF_WIDTH - BALL_RADIUS {
                 // Keep deflected pin-deck balls inside the deck side rails until they exit the open back
-                ball.pos.x = layout.center_x(ball.pos.z)
-                    + local_x.signum() * (PIT_HALF_WIDTH - BALL_RADIUS);
+                ball.pos.x = layout.center_x(ball.pos.z) + local_x.signum() * (PIT_HALF_WIDTH - BALL_RADIUS);
                 ball.vel.x *= -0.35;
             }
         }

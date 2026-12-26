@@ -240,13 +240,39 @@ pub struct EndResult {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CurlEvent {
-    Thrown { team: Team, power: f32 },
-    Collision { pos: Vec2, intensity: f32, snowman: bool },
-    Out { id: u32, kind: BodyKind, pos: Vec2, vel: Vec2, angle: f32, reason: OutReason },
-    Stopped { id: u32, team: Team, pos: Vec2, tee_distance: f32 },
-    TurnReady { team: Team },
-    EndScored { end: usize, result: EndResult },
-    GameOver { winner: Option<Team> },
+    Thrown {
+        team: Team,
+        power: f32,
+    },
+    Collision {
+        pos: Vec2,
+        intensity: f32,
+        snowman: bool,
+    },
+    Out {
+        id: u32,
+        kind: BodyKind,
+        pos: Vec2,
+        vel: Vec2,
+        angle: f32,
+        reason: OutReason,
+    },
+    Stopped {
+        id: u32,
+        team: Team,
+        pos: Vec2,
+        tee_distance: f32,
+    },
+    TurnReady {
+        team: Team,
+    },
+    EndScored {
+        end: usize,
+        result: EndResult,
+    },
+    GameOver {
+        winner: Option<Team>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,8 +383,7 @@ impl CurlingSim {
         if self.phase != Phase::Sliding {
             return None;
         }
-        self.delivered_body()
-            .filter(|b| b.is_moving() && b.pos.y < BACK_Y)
+        self.delivered_body().filter(|b| b.is_moving() && b.pos.y < BACK_Y)
     }
 
     pub fn drain_events(&mut self) -> Vec<CurlEvent> {
@@ -433,7 +458,10 @@ impl CurlingSim {
         self.auto_sweep_until = shot.sweep_until;
         self.sweep_level = 0.0;
         self.phase = Phase::Sliding;
-        self.emit(CurlEvent::Thrown { team, power: shot.power });
+        self.emit(CurlEvent::Thrown {
+            team,
+            power: shot.power,
+        });
         true
     }
 
@@ -541,15 +569,18 @@ impl CurlingSim {
                 self.bodies[i].omega += vt * 0.5 * wi;
                 self.bodies[j].omega += vt * 0.5 * wj;
 
-                if let Some(id) = self.delivered {
-                    if self.bodies[i].id == id || self.bodies[j].id == id {
-                        self.delivered_touched = true;
-                    }
+                if let Some(id) = self.delivered
+                    && (self.bodies[i].id == id || self.bodies[j].id == id)
+                {
+                    self.delivered_touched = true;
                 }
                 let pos = self.bodies[i].pos + normal * self.bodies[i].radius;
-                let snowman = self.bodies[i].kind == BodyKind::Snowman
-                    || self.bodies[j].kind == BodyKind::Snowman;
-                self.emit(CurlEvent::Collision { pos, intensity: impulse, snowman });
+                let snowman = self.bodies[i].kind == BodyKind::Snowman || self.bodies[j].kind == BodyKind::Snowman;
+                self.emit(CurlEvent::Collision {
+                    pos,
+                    intensity: impulse,
+                    snowman,
+                });
             }
         }
     }
@@ -594,16 +625,16 @@ impl CurlingSim {
                 self.take_out(i, OutReason::Hogged);
             }
         }
-        if let Some(b) = self.delivered_body() {
-            if let Some(team) = b.team() {
-                let ev = CurlEvent::Stopped {
-                    id: b.id,
-                    team,
-                    pos: b.pos,
-                    tee_distance: b.tee_distance(),
-                };
-                self.emit(ev);
-            }
+        if let Some(b) = self.delivered_body()
+            && let Some(team) = b.team()
+        {
+            let ev = CurlEvent::Stopped {
+                id: b.id,
+                team,
+                pos: b.pos,
+                tee_distance: b.tee_distance(),
+            };
+            self.emit(ev);
         }
         self.sweep_level = 0.0;
         self.settle_t = 0.0;
@@ -636,7 +667,10 @@ impl CurlingSim {
         } else if best[1] < best[0] {
             Team::Blue
         } else {
-            return EndResult { winner: None, points: 0 };
+            return EndResult {
+                winner: None,
+                points: 0,
+            };
         };
         let rival_best = best[winner.other().index()];
         let points = self
@@ -644,7 +678,10 @@ impl CurlingSim {
             .iter()
             .filter(|b| b.in_house() && b.team() == Some(winner) && b.tee_distance() < rival_best)
             .count() as u8;
-        EndResult { winner: Some(winner), points }
+        EndResult {
+            winner: Some(winner),
+            points,
+        }
     }
 
     fn score_end(&mut self) {
@@ -724,15 +761,24 @@ impl CurlingSim {
             }
             s.bodies.iter().find(|b| b.id == id && b.in_play).map(|b| b.pos)
         };
-        Some(SweepForecast { coast: rest(false), swept: rest(true) })
+        Some(SweepForecast {
+            coast: rest(false),
+            swept: rest(true),
+        })
     }
 
     /// Unswept path of the delivered stone for `shot`, up to its first touch or stop.
     pub fn predict(&self, shot: Shot) -> Preview {
         let mut s = self.fork();
         let mut points = vec![Vec2::ZERO];
-        if !s.throw(Shot { sweep_until: None, ..shot }) {
-            return Preview { points, outcome: PreviewOutcome::Stops };
+        if !s.throw(Shot {
+            sweep_until: None,
+            ..shot
+        }) {
+            return Preview {
+                points,
+                outcome: PreviewOutcome::Stops,
+            };
         }
         let dt = 1.0 / 60.0;
         let mut outcome = PreviewOutcome::Stops;
@@ -768,7 +814,12 @@ mod tests {
     const DT: f32 = 1.0 / 120.0;
 
     fn shot(aim: f32, power: f32, handle: f32) -> Shot {
-        Shot { aim, power, handle, sweep_until: None }
+        Shot {
+            aim,
+            power,
+            handle,
+            sweep_until: None,
+        }
     }
 
     fn throw_and_rest(sim: &mut CurlingSim, s: Shot) {
@@ -813,7 +864,10 @@ mod tests {
         let mut swept = CurlingSim::new();
         throw_and_rest(
             &mut swept,
-            Shot { sweep_until: Some(99.0), ..shot(0.0, DRAW_POWER, 1.0) },
+            Shot {
+                sweep_until: Some(99.0),
+                ..shot(0.0, DRAW_POWER, 1.0)
+            },
         );
         let swept_stone = last_stone(&swept);
         let gain = swept_stone.pos.y - unswept.pos.y;
@@ -834,7 +888,10 @@ mod tests {
 
         // Sweep the same distance of ice: the swept path must bend less by the tee line.
         let mut swept = CurlingSim::new();
-        assert!(swept.throw(Shot { sweep_until: Some(99.0), ..shot(0.0, DRAW_POWER, 1.0) }));
+        assert!(swept.throw(Shot {
+            sweep_until: Some(99.0),
+            ..shot(0.0, DRAW_POWER, 1.0)
+        }));
         let mut plain = CurlingSim::new();
         assert!(plain.throw(shot(0.0, DRAW_POWER + 0.08, 1.0)));
         let x_at = |sim: &mut CurlingSim, y: f32| {
@@ -850,7 +907,10 @@ mod tests {
         let y_mark = TEE_Y - 2.0;
         let xs = x_at(&mut swept, y_mark);
         let xp = x_at(&mut plain, y_mark);
-        assert!(xs < xp, "sweeping should hold the line straighter: swept {xs} vs plain {xp}");
+        assert!(
+            xs < xp,
+            "sweeping should hold the line straighter: swept {xs} vs plain {xp}"
+        );
     }
 
     #[test]
@@ -875,8 +935,17 @@ mod tests {
     #[test]
     fn swept_ice_stays_slick_for_the_next_stone() {
         let mut sim = CurlingSim::new();
-        throw_and_rest(&mut sim, Shot { sweep_until: Some(10.0), ..shot(0.0, 0.2, 1.0) });
-        assert!(sim.ice.sample(Vec2::new(0.0, 5.0)) > 0.5, "swept lane should remain polished");
+        throw_and_rest(
+            &mut sim,
+            Shot {
+                sweep_until: Some(10.0),
+                ..shot(0.0, 0.2, 1.0)
+            },
+        );
+        assert!(
+            sim.ice.sample(Vec2::new(0.0, 5.0)) > 0.5,
+            "swept lane should remain polished"
+        );
         assert_eq!(sim.ice.sample(Vec2::new(1.8, 5.0)), 0.0);
     }
 
@@ -888,7 +957,10 @@ mod tests {
         let evs = sim.drain_events();
         assert!(evs.iter().any(|e| matches!(
             e,
-            CurlEvent::Out { reason: OutReason::Hogged, .. }
+            CurlEvent::Out {
+                reason: OutReason::Hogged,
+                ..
+            }
         )));
         assert_eq!(sim.current, Team::Blue);
     }
@@ -900,7 +972,10 @@ mod tests {
         assert!(!last_stone(&sim).in_play);
         assert!(sim.drain_events().iter().any(|e| matches!(
             e,
-            CurlEvent::Out { reason: OutReason::BackLine, .. }
+            CurlEvent::Out {
+                reason: OutReason::BackLine,
+                ..
+            }
         )));
     }
 
@@ -924,7 +999,10 @@ mod tests {
         let (_, s) = best.expect("some aim should hit a stone on the button");
         throw_and_rest(&mut sim, s);
         let rival_body = sim.bodies.iter().find(|b| b.id == rival).unwrap();
-        assert!(!rival_body.in_play, "a nose hit at takeout weight should remove the rival");
+        assert!(
+            !rival_body.in_play,
+            "a nose hit at takeout weight should remove the rival"
+        );
         let evs = sim.drain_events();
         assert!(evs.iter().any(|e| matches!(e, CurlEvent::Collision { .. })));
     }
@@ -946,7 +1024,11 @@ mod tests {
         let after: Vec2 = sim.bodies.iter().map(|b| b.vel).sum();
         assert!((before - after).length() < 1e-4);
         let target = &sim.bodies[0];
-        assert!(target.vel.y > 2.7, "target should carry most of the speed, got {}", target.vel.y);
+        assert!(
+            target.vel.y > 2.7,
+            "target should carry most of the speed, got {}",
+            target.vel.y
+        );
     }
 
     #[test]
@@ -956,7 +1038,10 @@ mod tests {
         assert!(!last_stone(&sim).in_play);
         assert!(sim.drain_events().iter().any(|e| matches!(
             e,
-            CurlEvent::Out { reason: OutReason::SideBoard, .. }
+            CurlEvent::Out {
+                reason: OutReason::SideBoard,
+                ..
+            }
         )));
     }
 
@@ -971,7 +1056,10 @@ mod tests {
         place(&mut sim, Team::Red, 0.0, TEE_Y - HOUSE_R - STONE_R - 0.2);
         assert_eq!(
             sim.house_count(),
-            EndResult { winner: Some(Team::Red), points: 2 }
+            EndResult {
+                winner: Some(Team::Red),
+                points: 2
+            }
         );
     }
 
@@ -983,7 +1071,13 @@ mod tests {
             throw_and_rest(&mut sim, shot(0.0, 0.05, 1.0));
         }
         assert_eq!(sim.phase, Phase::EndOver);
-        assert_eq!(sim.ends, vec![EndResult { winner: None, points: 0 }]);
+        assert_eq!(
+            sim.ends,
+            vec![EndResult {
+                winner: None,
+                points: 0
+            }]
+        );
         assert!(sim.next_end());
         assert_eq!(sim.hammer, Team::Blue);
         assert_eq!(sim.current, Team::Red);
@@ -1002,7 +1096,10 @@ mod tests {
                     let before = sim.current;
                     // Red draws to the house, Blue throws everything away.
                     let s = if before == Team::Red {
-                        Shot { sweep_until: Some(16.0), ..shot(-0.03, DRAW_POWER, 1.0) }
+                        Shot {
+                            sweep_until: Some(16.0),
+                            ..shot(-0.03, DRAW_POWER, 1.0)
+                        }
                     } else {
                         shot(0.0, 0.0, 1.0)
                     };
@@ -1057,7 +1154,12 @@ mod tests {
         }
         assert!(sim.is_extra_end());
         // Red draws into the open house; everything else is hogged.
-        let draw = Shot { aim: -0.045, power: DRAW_POWER, handle: 1.0, sweep_until: Some(BACK_Y) };
+        let draw = Shot {
+            aim: -0.045,
+            power: DRAW_POWER,
+            handle: 1.0,
+            sweep_until: Some(BACK_Y),
+        };
         throw_and_rest(&mut sim, draw);
         for _ in 0..7 {
             throw_and_rest(&mut sim, shot(0.0, 0.0, 1.0));
@@ -1078,7 +1180,10 @@ mod tests {
         }
         let f = sim.sweep_forecast().expect("stone is gliding");
         let (coast, swept) = (f.coast.unwrap(), f.swept.unwrap());
-        assert!(swept.y > coast.y + 1.5, "sweeping buys real distance: {coast:?} -> {swept:?}");
+        assert!(
+            swept.y > coast.y + 1.5,
+            "sweeping buys real distance: {coast:?} -> {swept:?}"
+        );
 
         // Leave it alone and it stops on the coast mark...
         let mut idle = sim.clone();
@@ -1108,7 +1213,13 @@ mod tests {
     #[test]
     fn snowman_on_the_button_can_be_evicted() {
         let mut sim = CurlingSim::new();
-        sim.ends = vec![EndResult { winner: None, points: 0 }; 3];
+        sim.ends = vec![
+            EndResult {
+                winner: None,
+                points: 0
+            };
+            3
+        ];
         sim.setup_end();
         let snowman = sim.bodies.iter().find(|b| b.kind == BodyKind::Snowman).unwrap();
         assert!(snowman.tee_distance() < 0.01);

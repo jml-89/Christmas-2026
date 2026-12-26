@@ -17,6 +17,7 @@ pub enum TapResult {
 /// 4-tap arcade timing controller inherited from Elf Bowling 1, now tightened with
 /// stage-scaled meter speed and a wider power range so every tap matters on SMB sky-courses:
 /// 1) Position (lane X) -> 2) Direction (aim angle) -> 3) Spin (hook) -> 4) Power (launch!).
+///
 /// Once launched, a 5th tap triggers the active ball's Mid-Roll Super Power in `Bowling2Sim`.
 #[derive(Clone, Debug)]
 pub struct FourTapMeter {
@@ -101,9 +102,7 @@ impl FourTapMeter {
 
     pub fn normalized_needle(&self) -> f32 {
         match self.stage {
-            TapStage::Position | TapStage::Direction | TapStage::Spin => {
-                self.osc_signed() * 0.5 + 0.5
-            }
+            TapStage::Position | TapStage::Direction | TapStage::Spin => self.osc_signed() * 0.5 + 0.5,
             TapStage::Power => self.osc_unit(),
         }
     }
@@ -169,9 +168,7 @@ impl FourTapMeter {
                 self.locked_spin = self.current_spin();
                 self.stage = TapStage::Power;
                 self.phase = 0.0;
-                TapResult::Locked {
-                    stage: TapStage::Spin,
-                }
+                TapResult::Locked { stage: TapStage::Spin }
             }
             TapStage::Power => {
                 let cmd = self.preview_command();
@@ -211,12 +208,7 @@ mod tests {
             }
         );
         meter.advance(0.5);
-        assert_eq!(
-            meter.tap(),
-            TapResult::Locked {
-                stage: TapStage::Spin
-            }
-        );
+        assert_eq!(meter.tap(), TapResult::Locked { stage: TapStage::Spin });
         meter.advance(0.7);
         match meter.tap() {
             TapResult::Launch(cmd) => {

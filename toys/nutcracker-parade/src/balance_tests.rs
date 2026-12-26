@@ -35,7 +35,12 @@ fn play(seed: u64, drafter: Drafter) -> Outcome {
         guard += 1;
         assert!(guard < 20_000, "seed {seed} never ended (wave {})", run.wave);
     }
-    Outcome { cleared: run.cleared, crowned: run.crowned, hearts_at_crown, lost_on }
+    Outcome {
+        cleared: run.cleared,
+        crowned: run.crowned,
+        hearts_at_crown,
+        lost_on,
+    }
 }
 
 struct Summary {
@@ -71,6 +76,12 @@ fn survey(n: u64, drafter: Drafter) -> Summary {
     }
 }
 
+/// The careful player's 80 parades, which several checks lean on: played once and shared.
+fn planner_survey() -> &'static Summary {
+    static SURVEY: std::sync::OnceLock<Summary> = std::sync::OnceLock::new();
+    SURVEY.get_or_init(|| survey(80, Drafter::Planner))
+}
+
 #[test]
 #[ignore]
 fn balance_report() {
@@ -82,10 +93,14 @@ fn balance_report() {
         ("planner, no reorder".into(), Drafter::NoReorder),
     ];
     for kind in ToyKind::ALL {
-        if std::env::var("FULL").is_ok() { rows.push((format!("without {kind:?}"), Drafter::Without(kind))); }
+        if std::env::var("FULL").is_ok() {
+            rows.push((format!("without {kind:?}"), Drafter::Without(kind)));
+        }
     }
     for kind in ToyKind::ALL {
-        if std::env::var("FULL").is_ok() { rows.push((format!("loves {kind:?}"), Drafter::Loves(kind))); }
+        if std::env::var("FULL").is_ok() {
+            rows.push((format!("loves {kind:?}"), Drafter::Loves(kind)));
+        }
     }
     for (name, drafter) in rows {
         let s = survey(100, drafter);
@@ -104,28 +119,60 @@ fn balance_report() {
 fn thinking_it_through_beats_rules_of_thumb_beats_luck() {
     let random = survey(80, Drafter::Random);
     let casual = survey(80, Drafter::Casual);
-    let planner = survey(80, Drafter::Planner);
+    let planner = planner_survey();
     assert!(random.crown_rate < 0.05, "random tapping crowned {}", random.crown_rate);
-    assert!(casual.mean_cleared > random.mean_cleared + 1.5, "{} vs {}", casual.mean_cleared, random.mean_cleared);
-    assert!(casual.mean_cleared >= 5.0, "rule-of-thumb play only cleared {}", casual.mean_cleared);
-    assert!(planner.crown_rate > casual.crown_rate + 0.2, "planner {} casual {}", planner.crown_rate, casual.crown_rate);
-    assert!(planner.crown_rate >= 0.75, "a careful player should usually topple the King: {}", planner.crown_rate);
+    assert!(
+        casual.mean_cleared > random.mean_cleared + 1.5,
+        "{} vs {}",
+        casual.mean_cleared,
+        random.mean_cleared
+    );
+    assert!(
+        casual.mean_cleared >= 5.0,
+        "rule-of-thumb play only cleared {}",
+        casual.mean_cleared
+    );
+    assert!(
+        planner.crown_rate > casual.crown_rate + 0.2,
+        "planner {} casual {}",
+        planner.crown_rate,
+        casual.crown_rate
+    );
+    assert!(
+        planner.crown_rate >= 0.75,
+        "a careful player should usually topple the King: {}",
+        planner.crown_rate
+    );
     // For rule-of-thumb play the King is neither a wall nor a pushover.
-    assert!((0.05..=0.6).contains(&casual.crown_rate), "casual play crowned {}", casual.crown_rate);
+    assert!(
+        (0.05..=0.6).contains(&casual.crown_rate),
+        "casual play crowned {}",
+        casual.crown_rate
+    );
 }
 
 #[test]
 fn order_and_trinkets_both_matter() {
-    let planner = survey(80, Drafter::Planner);
+    let planner = planner_survey();
     let bare = survey(80, Drafter::NoTrinkets);
     let unsorted = survey(80, Drafter::NoReorder);
-    assert!(bare.mean_cleared < planner.mean_cleared - 0.8, "trinkets: {} vs {}", bare.mean_cleared, planner.mean_cleared);
-    assert!(unsorted.mean_cleared < planner.mean_cleared - 0.8, "order: {} vs {}", unsorted.mean_cleared, planner.mean_cleared);
+    assert!(
+        bare.mean_cleared < planner.mean_cleared - 0.8,
+        "trinkets: {} vs {}",
+        bare.mean_cleared,
+        planner.mean_cleared
+    );
+    assert!(
+        unsorted.mean_cleared < planner.mean_cleared - 0.8,
+        "order: {} vs {}",
+        unsorted.mean_cleared,
+        planner.mean_cleared
+    );
 }
 
 #[test]
 fn the_parade_ramps_up_and_always_ends() {
-    let s = survey(80, Drafter::Planner);
+    let s = planner_survey();
     let early: u32 = s.losses_by_wave[1..=4].iter().sum();
     assert!(early <= 8, "the first waves should be gentle: {:?}", s.losses_by_wave);
     // The endless parade goes on past the King's first return, and does end.
@@ -135,13 +182,52 @@ fn the_parade_ramps_up_and_always_ends() {
 
 #[test]
 fn no_toy_is_mandatory_and_none_is_a_trap() {
-    let base = survey(60, Drafter::Planner).crown_rate;
-    for kind in ToyKind::ALL {
-        let without = survey(60, Drafter::Without(kind)).crown_rate;
-        let loves = survey(60, Drafter::Loves(kind)).crown_rate;
-        assert!(without >= base - 0.3, "the parade cannot do without {kind:?}: {without} vs {base}");
-        assert!(loves >= base - 0.45, "always grabbing {kind:?} sinks the run: {loves} vs {base}");
+    // Two dozen independent surveys: by far the heaviest check here, so spread it over the cores.
+    let drafters: Vec<Drafter> = std::iter::once(Drafter::Planner)
+        .chain(
+            ToyKind::ALL
+                .into_iter()
+                .flat_map(|kind| [Drafter::Without(kind), Drafter::Loves(kind)]),
+        )
+        .collect();
+    let rates = crown_rates_in_parallel(60, &drafters);
+    let base = rates[0];
+    for (kind, pair) in ToyKind::ALL.into_iter().zip(rates[1..].as_chunks::<2>().0) {
+        let [without, loves] = *pair;
+        assert!(
+            without >= base - 0.3,
+            "the parade cannot do without {kind:?}: {without} vs {base}"
+        );
+        assert!(
+            loves >= base - 0.45,
+            "always grabbing {kind:?} sinks the run: {loves} vs {base}"
+        );
     }
+}
+
+/// The crown rate of each drafter over `n` seeds, surveyed on as many threads as there are cores.
+fn crown_rates_in_parallel(n: u64, drafters: &[Drafter]) -> Vec<f32> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
+    let rates = Mutex::new(vec![0.0; drafters.len()]);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(drafters.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&drafter) = drafters.get(i) else { break };
+                    let rate = survey(n, drafter).crown_rate;
+                    rates.lock().unwrap()[i] = rate;
+                }
+            });
+        }
+    });
+    rates.into_inner().unwrap()
 }
 
 /// A line of the size a player would have by `wave`: random toys, grown more than sprawled,
@@ -155,7 +241,9 @@ fn random_line(wave: u32, below: &mut dyn FnMut(usize) -> usize) -> Vec<crate::u
         let w = (p.saturating_sub(3) / 2 + 1).min(wave);
         let kind = pool(w)[below(pool(w).len())];
         let gilded = if w >= 5 && below(8) == 0 { 2 } else { 1 };
-        let same: Vec<usize> = (0..line.len()).filter(|i| line[*i].toy.kind == kind && line[*i].toy.copies < MAX_COPIES).collect();
+        let same: Vec<usize> = (0..line.len())
+            .filter(|i| line[*i].toy.kind == kind && line[*i].toy.copies < MAX_COPIES)
+            .collect();
         if line.len() >= LINE_CAP || (!line.is_empty() && below(100) < 55) {
             let open: Vec<usize> = (0..line.len()).filter(|i| line[*i].toy.copies < MAX_COPIES).collect();
             if let Some(&i) = same.first().or(open.get(below(open.len().max(1)))) {
@@ -203,7 +291,10 @@ fn gauntlet_at(wave: u32, n: u32) -> (f32, [f32; 11]) {
         }
     }
     let base = 100.0 * total as f32 / n as f32;
-    (base, std::array::from_fn(|i| 100.0 * wins[i] as f32 / with[i].max(1) as f32 - base))
+    (
+        base,
+        std::array::from_fn(|i| 100.0 * wins[i] as f32 / with[i].max(1) as f32 - base),
+    )
 }
 
 /// What one more trinket is worth on `wave`: the same random lines, each handed one extra
@@ -238,15 +329,26 @@ fn trinket_worth_at(wave: u32, n: u32) -> (f32, [f32; 8]) {
 fn power_report() {
     use crate::units::Trinket;
     let cells = |names: Vec<String>, values: &[f32]| -> String {
-        names.iter().zip(values).map(|(n, v)| format!("{n:.5}{v:+4.0}")).collect::<Vec<_>>().join(" ")
+        names
+            .iter()
+            .zip(values)
+            .map(|(n, v)| format!("{n:.5}{v:+4.0}"))
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     for wave in 4..=27 {
         let (base, toys) = gauntlet_at(wave, 2000);
-        println!("wave {wave:>2} win {base:>5.1}% | {}", cells(ToyKind::ALL.iter().map(|k| format!("{k:?}")).collect(), &toys));
+        println!(
+            "wave {wave:>2} win {base:>5.1}% | {}",
+            cells(ToyKind::ALL.iter().map(|k| format!("{k:?}")).collect(), &toys)
+        );
     }
     for wave in [7, 9, 10, 12, 14, 15, 17, 19, 20] {
         let (base, gifts) = trinket_worth_at(wave, 400);
-        println!("wave {wave:>2} win {base:>5.1}% | {}", cells(Trinket::ALL.iter().map(|t| format!("{t:?}")).collect(), &gifts));
+        println!(
+            "wave {wave:>2} win {base:>5.1}% | {}",
+            cells(Trinket::ALL.iter().map(|t| format!("{t:?}")).collect(), &gifts)
+        );
     }
 }
 
@@ -266,8 +368,15 @@ fn no_trinket_outshines_the_rest() {
     let worst = worth.iter().cloned().fold(f32::MAX, f32::min);
     assert!(best <= 3.0 * worst, "one trinket is worth three of another: {worth:?}");
     // The Wind-up Key in particular used to be worth every other trinket put together.
-    let others = Trinket::ALL.iter().filter(|t| **t != Trinket::Key).map(|t| worth[t.index()]).fold(f32::MIN, f32::max);
-    assert!(worth[Trinket::Key.index()] <= 1.3 * others, "the Key is the only pick again: {worth:?}");
+    let others = Trinket::ALL
+        .iter()
+        .filter(|t| **t != Trinket::Key)
+        .map(|t| worth[t.index()])
+        .fold(f32::MIN, f32::max);
+    assert!(
+        worth[Trinket::Key.index()] <= 1.3 * others,
+        "the Key is the only pick again: {worth:?}"
+    );
 }
 
 #[test]
@@ -282,8 +391,14 @@ fn no_toy_drags_a_line_down_or_carries_it() {
     }
     for k in ToyKind::ALL {
         let edge = mean[k.index()];
-        assert!(edge > -10.0, "lines with a {k:?} lose far more often ({edge:+.1} points): {mean:?}");
-        assert!(edge < 18.0, "lines with a {k:?} win far more often ({edge:+.1} points): {mean:?}");
+        assert!(
+            edge > -10.0,
+            "lines with a {k:?} lose far more often ({edge:+.1} points): {mean:?}"
+        );
+        assert!(
+            edge < 18.0,
+            "lines with a {k:?} win far more often ({edge:+.1} points): {mean:?}"
+        );
     }
 }
 
@@ -295,14 +410,29 @@ fn the_endless_parade_climbs_steadily() {
     let laps: Vec<&[f32]> = odds.chunks(5).collect();
     for (i, lap) in laps.iter().enumerate() {
         assert!(lap[0] < 97.0, "lap {i} opens with a free wave: {odds:?}");
-        assert!(lap[4] < lap[0], "the King's return is no harder than the wave that opens lap {i}: {odds:?}");
+        assert!(
+            lap[4] < lap[0],
+            "the King's return is no harder than the wave that opens lap {i}: {odds:?}"
+        );
         for pair in lap.windows(2) {
-            assert!(pair[1] < pair[0] + 5.0, "lap {i} gets easier on the way to the King: {odds:?}");
+            assert!(
+                pair[1] < pair[0] + 5.0,
+                "lap {i} gets easier on the way to the King: {odds:?}"
+            );
             assert!(pair[1] > pair[0] - 35.0, "lap {i} has a cliff in it: {odds:?}");
         }
     }
     let mean = |lap: &[f32]| lap.iter().sum::<f32>() / lap.len() as f32;
-    assert!(mean(laps[0]) > mean(laps[1]) + 10.0 && mean(laps[1]) > mean(laps[2]) + 10.0, "{odds:?}");
-    assert!(mean(laps[0]) > 65.0, "the first lap past the King is already a wall: {odds:?}");
-    assert!(mean(laps[2]) < 35.0, "three laps in and the mice are still no threat: {odds:?}");
+    assert!(
+        mean(laps[0]) > mean(laps[1]) + 10.0 && mean(laps[1]) > mean(laps[2]) + 10.0,
+        "{odds:?}"
+    );
+    assert!(
+        mean(laps[0]) > 65.0,
+        "the first lap past the King is already a wall: {odds:?}"
+    );
+    assert!(
+        mean(laps[2]) < 35.0,
+        "three laps in and the mice are still no threat: {odds:?}"
+    );
 }

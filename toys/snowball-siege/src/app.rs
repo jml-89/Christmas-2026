@@ -8,10 +8,9 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
-use web_sys::{
-    Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WebGl2RenderingContext, Window,
-};
+use web_sys::{Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WebGl2RenderingContext, Window};
 
+use crate::ammo::DIVE_SHATTER;
 use crate::camera::{self, CameraBeat, CameraPose, DirectorInput, TrackedShot, ViewMargins};
 use crate::campaign::{Campaign, RecordOutcome};
 use crate::chatter::{BubbleTone, ElfChatterInfo, SiegeChatterDirector, voice_pitch_for};
@@ -21,7 +20,6 @@ use crate::hints::{HintContext, HintDirector, HintId, hint_text};
 use crate::hud::{self, AimMarker, CountUp, ElfHead, Landing, PopupBoard, Rect, ResultsView};
 use crate::prefs::Prefs;
 use crate::scene;
-use crate::ammo::DIVE_SHATTER;
 use crate::scoring::{KoCause, LevelResult};
 use crate::sim::{
     Ability, AmmoKind, CATAPULT_PIVOT, ELF_COM_Y, ElfStance, LaunchCommand, SiegeEvent, SiegePhase, SiegeSim,
@@ -538,9 +536,7 @@ const SPEAKER_OFF: &str = "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"cur
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let body = document.body().ok_or_else(|| "document has no body".to_string())?;
         let touch = detect_touch(&window);
         // Siege-specific HUD skin: hides the shared template's generic widgets (see style.css).
@@ -559,9 +555,7 @@ impl AppState {
             .map_err(|e| format!("append siege-ui failed: {e:?}"))?;
 
         let by_id = |id: &str| -> Result<Element, String> {
-            document
-                .get_element_by_id(id)
-                .ok_or_else(|| format!("missing #{id}"))
+            document.get_element_by_id(id).ok_or_else(|| format!("missing #{id}"))
         };
 
         // Fort button lives in the shared top bar, next to the Arcade link.
@@ -969,9 +963,11 @@ impl AppState {
                 && !b.is_shard
                 && b.material == BlockMaterial::Gingerbread
                 && b.half.x > b.half.y * 1.8
-                && self.sim.elves.iter().any(|e| {
-                    !e.knocked && (e.pos.x - b.pos.x).abs() < b.half.x && b.pos.y - b.half.y > e.pos.y + 0.3
-                })
+                && self
+                    .sim
+                    .elves
+                    .iter()
+                    .any(|e| !e.knocked && (e.pos.x - b.pos.x).abs() < b.half.x && b.pos.y - b.half.y > e.pos.y + 0.3)
         })
     }
 
@@ -980,12 +976,14 @@ impl AppState {
         let blocks = &self.sim.blocks;
         let mut out = vec![false; blocks.len()];
         for b in blocks {
-            if let Some((a, _)) = b.hung_from {
-                if let Some(anchor) = blocks.get(a) {
-                    if anchor.pinned && !anchor.is_static() && anchor.half.x <= 0.16 && anchor.half.y > anchor.half.x * 1.5 {
-                        out[a] = true;
-                    }
-                }
+            if let Some((a, _)) = b.hung_from
+                && let Some(anchor) = blocks.get(a)
+                && anchor.pinned
+                && !anchor.is_static()
+                && anchor.half.x <= 0.16
+                && anchor.half.y > anchor.half.x * 1.5
+            {
+                out[a] = true;
             }
         }
         out
@@ -1019,8 +1017,8 @@ impl AppState {
                     }
                     let (o_lo, o_hi) = (o.pos.y - o.half.y, o.pos.y + o.half.y);
                     if o_lo < top + 0.12 && o_hi > top + 0.12 {
-                        let overlap = (b.pos.x + b.half.x).min(o.pos.x + o.half.x)
-                            - (b.pos.x - b.half.x).max(o.pos.x - o.half.x);
+                        let overlap =
+                            (b.pos.x + b.half.x).min(o.pos.x + o.half.x) - (b.pos.x - b.half.x).max(o.pos.x - o.half.x);
                         covered += overlap.max(0.0);
                     }
                 }
@@ -1065,8 +1063,8 @@ impl AppState {
             return;
         }
         // A retry of the same fort keeps the aim the player had dialled in.
-        let keep_aim = (fort == self.sim.fort && self.sim.shots_fired > 0)
-            .then(|| (self.aim.angle_deg(), self.aim.power()));
+        let keep_aim =
+            (fort == self.sim.fort && self.sim.shots_fired > 0).then(|| (self.aim.angle_deg(), self.aim.power()));
         self.sim.load_fort(fort);
         self.aim = DirectAim::new();
         if let Some((angle, power)) = keep_aim {
@@ -1205,11 +1203,11 @@ impl AppState {
             return;
         }
         if let Some(idx) = act.strip_prefix("fort:") {
-            if self.card == Card::Forts {
-                if let Some(fort) = idx.parse::<usize>().ok().and_then(FortId::from_index) {
-                    self.audio.play_meter_lock(1);
-                    self.select_fort(fort, true);
-                }
+            if self.card == Card::Forts
+                && let Some(fort) = idx.parse::<usize>().ok().and_then(FortId::from_index)
+            {
+                self.audio.play_meter_lock(1);
+                self.select_fort(fort, true);
             }
             return;
         }
@@ -1266,11 +1264,9 @@ impl AppState {
                     self.reset_fort();
                 }
             }
-            "next" | "finish" => {
-                if self.card == Card::Results && !self.card_locked() {
-                    self.audio.play_meter_lock(1);
-                    self.advance_after_win();
-                }
+            "next" | "finish" if self.card == Card::Results && !self.card_locked() => {
+                self.audio.play_meter_lock(1);
+                self.advance_after_win();
             }
             _ => {}
         }
@@ -1441,8 +1437,7 @@ impl AppState {
                 self.aim.cancel_drag();
                 return;
             }
-            self.aim
-                .drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+            self.aim.drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
         }
     }
 
@@ -1454,8 +1449,7 @@ impl AppState {
         if !self.aim.is_dragging() {
             return;
         }
-        self.aim
-            .drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+        self.aim.drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
         if self.sim.phase != SiegePhase::Aiming || self.card != Card::None {
             self.aim.cancel_drag();
             return;
@@ -1545,7 +1539,11 @@ impl AppState {
             "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
                 // Number keys follow the rack as drawn (1 = first slot), whatever kinds it holds.
                 let loadout = self.sim.fort.def().loadout;
-                if let Some(kind) = key.parse::<usize>().ok().and_then(|n| hud::rack_slot_kind(&loadout, n - 1)) {
+                if let Some(kind) = key
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| hud::rack_slot_kind(&loadout, n - 1))
+                {
                     self.select_ammo(kind);
                 }
             }
@@ -1698,7 +1696,11 @@ impl AppState {
             let s = size * self.fx_rng.range_f32(0.7, 1.3);
             self.puffs.push(Puff {
                 pos: Vec3::new(origin.x, origin.y.max(0.1), self.fx_rng.range_f32(-0.35, 0.45)),
-                vel: Vec3::new(ang.cos() * spd, ang.sin() * spd * 0.9 + 0.3, self.fx_rng.range_f32(-0.4, 0.4)),
+                vel: Vec3::new(
+                    ang.cos() * spd,
+                    ang.sin() * spd * 0.9 + 0.3,
+                    self.fx_rng.range_f32(-0.4, 0.4),
+                ),
                 color,
                 size0: s * 0.45,
                 size1: s * 1.5,
@@ -1920,10 +1922,7 @@ impl AppState {
             0.0
         };
         let asked = in_shot
-            && (self.ff_key
-                || self.ff_latch
-                || (settling && self.ff_hold)
-                || self.idle_for > IDLE_FAST_FORWARD_AFTER);
+            && (self.ff_key || self.ff_latch || (settling && self.ff_hold) || self.idle_for > IDLE_FAST_FORWARD_AFTER);
         if settling {
             self.settling_for += raw_dt;
         } else {
@@ -2021,7 +2020,10 @@ impl AppState {
                     && !b.is_static()
                     && (b.fuse_timer.is_some() || (b.awake && b.vel.length_squared() > 0.8 * 0.8))
             })
-            || sim.elves.iter().any(|e| !e.knocked && e.awake && e.vel.length_squared() > 0.8 * 0.8)
+            || sim
+                .elves
+                .iter()
+                .any(|e| !e.knocked && e.awake && e.vel.length_squared() > 0.8 * 0.8)
     }
 
     fn update_aim_prediction(&mut self) {
@@ -2035,7 +2037,8 @@ impl AppState {
                 MIN_ARC_FRACTION,
             );
             self.aim_path.clear();
-            self.aim_path.extend_from_slice(&pred.points[..keep.min(pred.points.len())]);
+            self.aim_path
+                .extend_from_slice(&pred.points[..keep.min(pred.points.len())]);
             self.aim_marker = self
                 .sim
                 .predict_landing(cmd)
@@ -2043,13 +2046,13 @@ impl AppState {
         } else {
             self.aim_path.clear();
             self.aim_marker = None;
-            if self.sim.phase == SiegePhase::InFlight {
-                if let (Some(d), Some(p)) = (
+            if self.sim.phase == SiegePhase::InFlight
+                && let (Some(d), Some(p)) = (
                     self.sim.predict_dive_landing(),
                     self.sim.projectiles.iter().find(|p| p.can_use_ability()),
-                ) {
-                    self.dive_marker = Some((p.pos, d.point));
-                }
+                )
+            {
+                self.dive_marker = Some((p.pos, d.point));
             }
         }
     }
@@ -2071,26 +2074,20 @@ impl AppState {
                 let bomb_armed = self.aim.ammo() == AmmoKind::OrnamentBomb;
                 // Stay quiet while the player is mid-pull or reading a coaching hint.
                 if !self.aim.is_dragging() && self.hints.active().is_none() && self.post_shot_hold <= 0.0 {
-                    self.chatter
-                        .maybe_idle_quip(&chatter_info, wind, dist, bomb_armed);
+                    self.chatter.maybe_idle_quip(&chatter_info, wind, dist, bomb_armed);
                 }
             }
             SiegePhase::InFlight => {
-                if let Some(proj) = self.sim.primary_projectile() {
-                    if proj.active
-                        && !proj.impacted
-                        && proj.pos.x > self.sim.fort_min_x - 8.5
-                        && proj.pos.x < self.sim.fort_max_x + 2.0
-                    {
-                        if let Some(elf_id) = self.chatter.trigger_panic(
-                            &chatter_info,
-                            proj.ammo,
-                            proj.is_fragment,
-                            proj.pos.x,
-                        ) {
-                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
-                        }
-                    }
+                if let Some(proj) = self.sim.primary_projectile()
+                    && proj.active
+                    && !proj.impacted
+                    && proj.pos.x > self.sim.fort_min_x - 8.5
+                    && proj.pos.x < self.sim.fort_max_x + 2.0
+                    && let Some(elf_id) =
+                        self.chatter
+                            .trigger_panic(&chatter_info, proj.ammo, proj.is_fragment, proj.pos.x)
+                {
+                    self.audio.play_elf_panic(voice_pitch_for(elf_id));
                 }
             }
             _ => {}
@@ -2168,9 +2165,7 @@ impl AppState {
                                 }
                             }
                         }
-                        BlockMaterial::FruitcakeStone | BlockMaterial::Bedrock => {
-                            self.audio.play_wood_thump(intensity)
-                        }
+                        BlockMaterial::FruitcakeStone | BlockMaterial::Bedrock => self.audio.play_wood_thump(intensity),
                         BlockMaterial::Ice => self.audio.play_block_crack(intensity, true),
                         _ => self.audio.play_block_crack(intensity, false),
                     }
@@ -2178,7 +2173,13 @@ impl AppState {
                     let count = (style.count / 2).max(3);
                     self.spawn_debris_styled(pos, &style, count, 0.65 + intensity * 0.45);
                     if style.puffs > 0 && intensity > 0.3 {
-                        self.spawn_puffs(pos, style.puffs / 2 + 1, style.palette[style.palette.len() - 1], 0.8, 0.34);
+                        self.spawn_puffs(
+                            pos,
+                            style.puffs / 2 + 1,
+                            style.palette[style.palette.len() - 1],
+                            0.8,
+                            0.34,
+                        );
                     }
                     self.cam_shake = (self.cam_shake + intensity * 0.12).min(0.24);
                 }
@@ -2220,9 +2221,11 @@ impl AppState {
                     }
                 }
                 // A dived Icicle bursting into shards: ice, not fire.
-                SiegeEvent::Explosion { pos, radius, keg: false }
-                    if radius <= DIVE_SHATTER.radius + 0.01 =>
-                {
+                SiegeEvent::Explosion {
+                    pos,
+                    radius,
+                    keg: false,
+                } if radius <= DIVE_SHATTER.radius + 0.01 => {
                     self.shot_shatter = true;
                     self.audio.play_block_crack(1.0, true);
                     self.audio.play_stone_clack(0.8, true);
@@ -2306,7 +2309,9 @@ impl AppState {
                     );
                 }
                 // A hit that hurt but did not knock out: the elf flashes, the HUD head shows it.
-                SiegeEvent::ElfHurt { elf_id, pos, amount, .. } => {
+                SiegeEvent::ElfHurt {
+                    elf_id, pos, amount, ..
+                } => {
                     self.shot_hurt = true;
                     self.shot_hit_fort = true;
                     if let Some(f) = self.elf_flash.get_mut(elf_id) {
@@ -2316,10 +2321,10 @@ impl AppState {
                     self.spawn_sparks(pos, 6, &[[1.0, 0.96, 0.90], [1.0, 0.52, 0.42]], 0.7);
                 }
                 SiegeEvent::ElfWobbled { elf_id, .. } => {
-                    if let Some(elf) = self.sim.elves.get(elf_id) {
-                        if self.chatter.trigger_wobble_shout(elf_id, elf.name) {
-                            self.audio.play_elf_panic(voice_pitch_for(elf_id));
-                        }
+                    if let Some(elf) = self.sim.elves.get(elf_id)
+                        && self.chatter.trigger_wobble_shout(elf_id, elf.name)
+                    {
+                        self.audio.play_elf_panic(voice_pitch_for(elf_id));
                     }
                 }
                 SiegeEvent::ElfKnocked { elf_id, pos, .. } => {
@@ -2638,10 +2643,7 @@ impl AppState {
         } else {
             None
         };
-        let kinds = AmmoKind::ALL
-            .iter()
-            .filter(|k| self.sim.ammo_count(**k) > 0)
-            .count() as u32;
+        let kinds = AmmoKind::ALL.iter().filter(|k| self.sim.ammo_count(**k) > 0).count() as u32;
         let ctx = HintContext {
             phase: self.sim.phase,
             modal_open: self.card != Card::None,
@@ -2670,9 +2672,7 @@ impl AppState {
         let playing = self.card == Card::None;
         let aiming = phase == SiegePhase::Aiming;
 
-        self.ui
-            .fort_btn
-            .set_html(&hud::fort_button_html(def, &self.campaign));
+        self.ui.fort_btn.set_html(&hud::fort_button_html(def, &self.campaign));
 
         let heads: Vec<ElfHead> = self
             .sim
@@ -2694,7 +2694,11 @@ impl AppState {
         self.ui.elves.set_html(&hud::elf_heads_html(&heads));
 
         self.ui.score.set_html(&hud::fmt_num(self.score_count.shown()));
-        self.ui.score.set_class(if self.score_count.is_counting() { "is-counting" } else { "" });
+        self.ui.score.set_class(if self.score_count.is_counting() {
+            "is-counting"
+        } else {
+            ""
+        });
         let best = match self.campaign.best_score(self.sim.fort) {
             Some(b) => format!("BEST {}", hud::fmt_num(b)),
             None => "SCORE".to_string(),
@@ -2722,27 +2726,26 @@ impl AppState {
             selected,
             aiming,
         ));
-        self.ui.rack.set_class(if aiming { "siege-rack" } else { "siege-rack is-idle" });
         self.ui
-            .caption
-            .set_html(&hud::ammo_caption_html(selected, self.touch));
-        self.ui
-            .caption
-            .set_class(if aiming && playing { "siege-caption" } else { "siege-caption is-hidden" });
+            .rack
+            .set_class(if aiming { "siege-rack" } else { "siege-rack is-idle" });
+        self.ui.caption.set_html(&hud::ammo_caption_html(selected, self.touch));
+        self.ui.caption.set_class(if aiming && playing {
+            "siege-caption"
+        } else {
+            "siege-caption is-hidden"
+        });
 
         // Aim read-out: angle, power %, gauge, and what releasing will do.
         let dragging = self.aim.is_dragging();
         let armed = self.aim.drag_armed();
         let power = self.aim.power();
-        self.ui
-            .aim_angle
-            .set_html(&format!("{:.0}&deg;", self.aim.angle_deg()));
+        self.ui.aim_angle.set_html(&format!("{:.0}&deg;", self.aim.angle_deg()));
         self.ui.aim_power.set_html(&format!("{:.0}%", power * 100.0));
         let hue = 190.0 - 170.0 * power;
-        self.ui.aim_fill.set_style(&format!(
-            "width:{:.1}%;background:hsl({hue:.0} 92% 58%)",
-            power * 100.0
-        ));
+        self.ui
+            .aim_fill
+            .set_style(&format!("width:{:.1}%;background:hsl({hue:.0} 92% 58%)", power * 100.0));
         let note = if dragging && armed {
             "release to fire"
         } else if dragging {
@@ -2780,22 +2783,36 @@ impl AppState {
             || self.idle_for > IDLE_FAST_FORWARD_AFTER;
         let (action_html, action_cls) = match (phase, ability) {
             (SiegePhase::InFlight, Some(name)) if playing => (
-                format!("<b>{}</b><small>{}</small>", hud::esc(&name.to_uppercase()), if self.touch { "TAP" } else { "TAP / SPACE" }),
+                format!(
+                    "<b>{}</b><small>{}</small>",
+                    hud::esc(&name.to_uppercase()),
+                    if self.touch { "TAP" } else { "TAP / SPACE" }
+                ),
                 "siege-action is-ability",
             ),
             // SKIP is offered the moment the shot has landed, not seconds later.
-            (SiegePhase::Settling, _) | (SiegePhase::InFlight, None) if playing && (phase == SiegePhase::Settling || self.saw_first_impact) => (
-                "<b>&#9654;&#9654;</b><small>SKIP</small>".to_string(),
-                if fast { "siege-action is-ff is-on" } else { "siege-action is-ff" },
-            ),
+            (SiegePhase::Settling, _) | (SiegePhase::InFlight, None)
+                if playing && (phase == SiegePhase::Settling || self.saw_first_impact) =>
+            {
+                (
+                    "<b>&#9654;&#9654;</b><small>SKIP</small>".to_string(),
+                    if fast {
+                        "siege-action is-ff is-on"
+                    } else {
+                        "siege-action is-ff"
+                    },
+                )
+            }
             _ => (String::new(), "siege-action is-hidden"),
         };
         self.ui.action.set_html(&action_html);
         self.ui.action.set_class(action_cls);
 
-        self.ui
-            .keys
-            .set_class(if aiming && playing && !dragging { "siege-keys" } else { "siege-keys is-hidden" });
+        self.ui.keys.set_class(if aiming && playing && !dragging {
+            "siege-keys"
+        } else {
+            "siege-keys is-hidden"
+        });
         self.ui.root.set_class(if self.is_tall() { "is-tall" } else { "" });
 
         // Coaching hint chip.
@@ -2803,16 +2820,13 @@ impl AppState {
             Some(id) => {
                 let (title, body) = hint_text(id, self.touch, &self.sim.fort.def().loadout);
                 if let Some(r) = self.hint_rect {
-                    self.ui.hint.set_style(&format!(
-                        "left:{:.0}px;top:{:.0}px;width:{:.0}px",
-                        r.x, r.y, r.w
-                    ));
+                    self.ui
+                        .hint
+                        .set_style(&format!("left:{:.0}px;top:{:.0}px;width:{:.0}px", r.x, r.y, r.w));
                 }
-                self.ui.hint.set_html(&format!(
-                    "<b>{}</b><span>{}</span>",
-                    hud::esc(&title),
-                    hud::esc(&body)
-                ));
+                self.ui
+                    .hint
+                    .set_html(&format!("<b>{}</b><span>{}</span>", hud::esc(&title), hud::esc(&body)));
                 self.ui.hint.set_class("siege-hint is-on");
                 self.ui.gesture.set_class(if id == HintId::DragToAim {
                     "siege-gesture is-on"
@@ -2834,16 +2848,15 @@ impl AppState {
             (_, false) => "siege-cards is-open is-modal",
         };
         self.ui.cards.set_class(cards_cls);
-        if self.card == Card::Results {
-            if let Some(el) = self
+        if self.card == Card::Results
+            && let Some(el) = self
                 .window
                 .document()
                 .and_then(|d| d.get_element_by_id("siege-result-score"))
-            {
-                let text = hud::fmt_num(self.result_count.shown());
-                if el.text_content().as_deref() != Some(text.as_str()) {
-                    el.set_text_content(Some(&text));
-                }
+        {
+            let text = hud::fmt_num(self.result_count.shown());
+            if el.text_content().as_deref() != Some(text.as_str()) {
+                el.set_text_content(Some(&text));
             }
         }
     }
@@ -2873,7 +2886,11 @@ impl AppState {
         let safe = Rect::new(6.0, safe_top, (vw - 12.0).max(1.0), (safe_bottom - safe_top).max(1.0));
         // Things anchored on the fort are projected into the inset while it is up.
         let scout = self.scout_rect;
-        let fort_proj = if scout.is_some() { self.scout_view_proj } else { self.view_proj };
+        let fort_proj = if scout.is_some() {
+            self.scout_view_proj
+        } else {
+            self.view_proj
+        };
         let fort_bounds = scout.unwrap_or(safe);
 
         match scout {
@@ -3143,8 +3160,16 @@ impl AppState {
                 Vec3::new(fort_rx + 1.0, 3.8, -2.0),
             ],
             point_col: [
-                [1.10 * (0.35 + 0.65 * sky.stars), 0.80 * (0.35 + 0.65 * sky.stars), 0.44 * (0.35 + 0.65 * sky.stars)],
-                [0.88 * (0.35 + 0.65 * sky.stars), 0.64 * (0.35 + 0.65 * sky.stars), 0.38 * (0.35 + 0.65 * sky.stars)],
+                [
+                    1.10 * (0.35 + 0.65 * sky.stars),
+                    0.80 * (0.35 + 0.65 * sky.stars),
+                    0.44 * (0.35 + 0.65 * sky.stars),
+                ],
+                [
+                    0.88 * (0.35 + 0.65 * sky.stars),
+                    0.64 * (0.35 + 0.65 * sky.stars),
+                    0.38 * (0.35 + 0.65 * sky.stars),
+                ],
                 [0.32 * sky.stars, 0.88 * sky.stars, 0.78 * sky.stars],
                 [0.95 * sky.stars, 0.44 * sky.stars, 0.34 * sky.stars],
             ],
@@ -3214,11 +3239,15 @@ impl AppState {
 
     /// A bright marker with a dark rim at a gameplay-plane point, drawn in front of the scenery.
     fn draw_marker_ring(&self, at: Vec2, radius: f32, tint: [f32; 3], alpha: f32) {
-        let m = |r: f32, z: f32| {
-            Mat4::from_translation(Vec3::new(at.x, at.y, z)) * Mat4::from_scale(Vec3::new(r, r, 1.0))
-        };
-        self.renderer
-            .draw_translucent(&self.marker_ring_mesh, m(radius * 1.18, MARKER_Z - 0.02), [0.02, 0.04, 0.10], 1.0, alpha * 0.75);
+        let m =
+            |r: f32, z: f32| Mat4::from_translation(Vec3::new(at.x, at.y, z)) * Mat4::from_scale(Vec3::new(r, r, 1.0));
+        self.renderer.draw_translucent(
+            &self.marker_ring_mesh,
+            m(radius * 1.18, MARKER_Z - 0.02),
+            [0.02, 0.04, 0.10],
+            1.0,
+            alpha * 0.75,
+        );
         self.renderer
             .draw_translucent(&self.marker_ring_mesh, m(radius, MARKER_Z), tint, 1.0, alpha);
     }
@@ -3277,8 +3306,13 @@ impl AppState {
     /// A dark-rimmed dot (ghost trail, dive guide).
     fn draw_marker_dot(&self, at: Vec2, scale: f32, tint: [f32; 3], alpha: f32) {
         let m = |s: f32, z: f32| Mat4::from_translation(Vec3::new(at.x, at.y, z)) * Mat4::from_scale(Vec3::splat(s));
-        self.renderer
-            .draw_translucent(&self.guides.ghost_dot, m(scale * 1.55, MARKER_Z - 0.2), [0.02, 0.04, 0.10], 1.0, alpha * 0.7);
+        self.renderer.draw_translucent(
+            &self.guides.ghost_dot,
+            m(scale * 1.55, MARKER_Z - 0.2),
+            [0.02, 0.04, 0.10],
+            1.0,
+            alpha * 0.7,
+        );
         self.renderer
             .draw_translucent(&self.guides.ghost_dot, m(scale, MARKER_Z), tint, 1.0, alpha);
     }
@@ -3296,8 +3330,7 @@ impl AppState {
             .draw_mesh(&self.world_mesh, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.24, 0.0);
 
         let pad_w = (self.sim.fort_max_x - self.sim.fort_min_x) + 2.4;
-        let pad_m = Mat4::from_translation(Vec3::new(fort_cx, 0.0, 0.0))
-            * Mat4::from_scale(Vec3::new(pad_w, 1.0, 3.4));
+        let pad_m = Mat4::from_translation(Vec3::new(fort_cx, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(pad_w, 1.0, 3.4));
         self.renderer
             .draw_mesh(&self.fort_pad_mesh, pad_m, [1.0, 1.0, 1.0], 0.22, 0.0);
 
@@ -3322,9 +3355,13 @@ impl AppState {
 
         // Craters where shots and blasts came down.
         for c in &self.craters {
-            let m = Mat4::from_translation(Vec3::new(c.x, 0.0, 0.0))
-                * Mat4::from_scale(Vec3::new(c.radius, 1.0, c.radius));
-            let tint = if c.scorched { [0.42, 0.36, 0.40] } else { [1.0, 1.0, 1.0] };
+            let m =
+                Mat4::from_translation(Vec3::new(c.x, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(c.radius, 1.0, c.radius));
+            let tint = if c.scorched {
+                [0.42, 0.36, 0.40]
+            } else {
+                [1.0, 1.0, 1.0]
+            };
             self.renderer.draw_mesh(&self.crater_mesh, m, tint, 0.05, 0.0);
         }
 
@@ -3441,7 +3478,13 @@ impl AppState {
             let bottom = b.pos.y - b.half.x.min(b.half.y);
             if !b.is_static() && bottom < 1.4 {
                 let r = b.half.x.max(b.half.y).min(1.6);
-                self.blob_shadow(sky, Vec3::new(b.pos.x, bottom.max(0.0), 0.0), r + 0.1, depth * 0.42 + 0.1, 0.55);
+                self.blob_shadow(
+                    sky,
+                    Vec3::new(b.pos.x, bottom.max(0.0), 0.0),
+                    r + 0.1,
+                    depth * 0.42 + 0.1,
+                    0.55,
+                );
             }
             self.renderer.draw_mesh(mesh, m, tint, spec, emissive);
 
@@ -3458,7 +3501,11 @@ impl AppState {
                         .draw_mesh(&self.snowcap_mesh, cm, [1.0, 1.0, 1.0], 0.20, 0.06);
                 }
             } else if b.pinned {
-                match b.hung_from.and_then(|(a, _)| self.sim.blocks.get(a)).filter(|a| !a.destroyed) {
+                match b
+                    .hung_from
+                    .and_then(|(a, _)| self.sim.blocks.get(a))
+                    .filter(|a| !a.destroyed)
+                {
                     // Hung: a knot on top of the weight, right where its rope meets it, plus a
                     // short strand up to the anchor when the anchor is not itself drawn as a rope.
                     Some(anchor) => {
@@ -3499,16 +3546,14 @@ impl AppState {
                                 )
                             };
                             let bm = frame * Mat4::from_translation(off) * Mat4::from_scale(size);
-                            self.renderer
-                                .draw_mesh(&self.iron_mesh, bm, [1.0, 1.0, 1.0], 0.55, 0.0);
+                            self.renderer.draw_mesh(&self.iron_mesh, bm, [1.0, 1.0, 1.0], 0.55, 0.0);
                         }
                     }
                 }
             }
 
             if dmg > 0.28 && !is_keg {
-                self.renderer
-                    .draw_mesh(&self.crack_mesh, m, [1.0, 1.0, 1.0], 0.0, 0.0);
+                self.renderer.draw_mesh(&self.crack_mesh, m, [1.0, 1.0, 1.0], 0.0, 0.0);
             }
         }
 
@@ -3547,7 +3592,11 @@ impl AppState {
             }
             // A hit that hurt flashes the elf white-hot for a moment.
             let flash = (self.elf_flash.get(i).copied().unwrap_or(0.0) / ELF_FLASH_TIME).clamp(0.0, 1.0);
-            let blink = if flash > 0.0 { flash * (0.55 + 0.45 * (t * 46.0).sin().abs()) } else { 0.0 };
+            let blink = if flash > 0.0 {
+                flash * (0.55 + 0.45 * (t * 46.0).sin().abs())
+            } else {
+                0.0
+            };
             self.renderer.draw_mesh(
                 mesh,
                 m,
@@ -3581,9 +3630,8 @@ impl AppState {
 
         // Tumbling captain helmets popped off in combat
         for h in &self.flying_helmets {
-            let hm = Mat4::from_translation(h.pos)
-                * Mat4::from_rotation_z(h.rot_z)
-                * Mat4::from_rotation_x(h.rot_z * 0.5);
+            let hm =
+                Mat4::from_translation(h.pos) * Mat4::from_rotation_z(h.rot_z) * Mat4::from_rotation_x(h.rot_z * 0.5);
             self.blob_shadow(sky, h.pos, 0.2, 0.2, 0.6);
             self.renderer
                 .draw_mesh(&self.helmet_mesh, hm, [1.0, 1.0, 1.0], 0.76, 0.18);
@@ -3606,20 +3654,24 @@ impl AppState {
                 * Mat4::from_rotation_z(rot)
                 * Mat4::from_scale(Vec3::splat(scale));
             // The ball's shadow on the snow is a real aiming cue: it shows how far along it is.
-            self.blob_shadow(sky, Vec3::new(proj.pos.x, 0.0, 0.0), proj.radius * 1.5, proj.radius * 1.3, 1.1);
-            self.renderer
-                .draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.45, emissive);
+            self.blob_shadow(
+                sky,
+                Vec3::new(proj.pos.x, 0.0, 0.0),
+                proj.radius * 1.5,
+                proj.radius * 1.3,
+                1.1,
+            );
+            self.renderer.draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.45, emissive);
         }
 
         // Landing marker for a miss: flag + pulsing ring where it came down.
         if let (Some((_, pos)), SiegePhase::Aiming) = (self.landing, self.sim.phase) {
             let fm = Mat4::from_translation(Vec3::new(pos.x, 0.0, 0.0));
             self.blob_shadow(sky, Vec3::new(pos.x, 0.0, 0.0), 0.3, 0.3, 0.8);
-            self.renderer
-                .draw_mesh(&self.flag_mesh, fm, [1.0, 1.0, 1.0], 0.2, 0.55);
+            self.renderer.draw_mesh(&self.flag_mesh, fm, [1.0, 1.0, 1.0], 0.2, 0.55);
             let pulse_r = 0.8 + 0.25 * (t * 3.2).sin().abs();
-            let rm = Mat4::from_translation(Vec3::new(pos.x, 0.0, 0.0))
-                * Mat4::from_scale(Vec3::new(pulse_r, 1.0, pulse_r));
+            let rm =
+                Mat4::from_translation(Vec3::new(pos.x, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(pulse_r, 1.0, pulse_r));
             self.renderer
                 .draw_mesh(&self.ground_ring_mesh, rm, [1.0, 1.0, 1.0], 0.0, 0.9);
         }
@@ -3665,8 +3717,7 @@ impl AppState {
                 let frac = i as f32 / path_len;
                 self.draw_marker_dot(*pt, 1.25 + 0.25 * frac, sky.ghost, (0.55 + 0.35 * frac) * ghost_fade);
             }
-            if let (Some(hit), false, false) =
-                (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty(), stale)
+            if let (Some(hit), false, false) = (self.sim.first_impact_pos, self.sim.last_flight_path.is_empty(), stale)
             {
                 // "Last shot hit here": a gold X-in-a-ring.
                 self.draw_marker_ring(hit, 0.34, [1.0, 0.80, 0.30], 0.95);
@@ -3676,11 +3727,7 @@ impl AppState {
             let cmd = self.aim.command();
             let path = &self.aim_path;
             // Decimate the 40 Hz path into dashes.
-            let mut pts: Vec<Vec3> = path
-                .iter()
-                .step_by(3)
-                .map(|p| Vec3::new(p.x, p.y, 0.0))
-                .collect();
+            let mut pts: Vec<Vec3> = path.iter().step_by(3).map(|p| Vec3::new(p.x, p.y, 0.0)).collect();
             if let Some(last) = path.last() {
                 let last3 = Vec3::new(last.x, last.y, 0.0);
                 if pts.last().is_none_or(|p| p.distance(last3) > 0.05) {
@@ -3734,16 +3781,10 @@ impl AppState {
                     if alpha > 0.97 {
                         self.renderer
                             .draw_mesh(&self.guides.dash_outer, m, [1.0, 1.0, 1.0], 0.05, 0.50);
-                        self.renderer
-                            .draw_mesh(&self.guides.dash_inner, m, tint, 0.10, 0.96);
+                        self.renderer.draw_mesh(&self.guides.dash_inner, m, tint, 0.10, 0.96);
                     } else {
-                        self.renderer.draw_translucent(
-                            &self.guides.dash_outer,
-                            m,
-                            [1.0, 1.0, 1.0],
-                            0.50,
-                            alpha * 0.9,
-                        );
+                        self.renderer
+                            .draw_translucent(&self.guides.dash_outer, m, [1.0, 1.0, 1.0], 0.50, alpha * 0.9);
                         self.renderer
                             .draw_translucent(&self.guides.dash_inner, m, tint, 0.96, alpha);
                     }
@@ -3761,8 +3802,7 @@ impl AppState {
                         * Mat4::from_scale(Vec3::splat(tip_scale));
                     self.renderer
                         .draw_mesh(&self.guides.tip_outer, tip_m, [1.0, 1.0, 1.0], 0.05, 0.55);
-                    self.renderer
-                        .draw_mesh(&self.guides.tip_inner, tip_m, tint, 0.12, 0.98);
+                    self.renderer.draw_mesh(&self.guides.tip_inner, tip_m, tint, 0.12, 0.98);
                 }
             }
 
@@ -3770,7 +3810,11 @@ impl AppState {
             // only give a rough range get an "about here" bar on the snow under it.
             if let Some(mk) = self.aim_marker.filter(|_| !cancelling) {
                 let pulse = 0.88 + 0.12 * (t * 5.0).sin();
-                let col = if mk.on_fort { [1.0, 0.84, 0.30] } else { [0.50, 0.92, 1.0] };
+                let col = if mk.on_fort {
+                    [1.0, 0.84, 0.30]
+                } else {
+                    [0.50, 0.92, 1.0]
+                };
                 if mk.half_width <= 0.0 {
                     self.draw_marker_ring(mk.pos, 0.40 * pulse * far.min(1.8), col, 0.95);
                 } else {
@@ -3863,8 +3907,8 @@ impl AppState {
             let progress = 1.0 - (ring.ttl / ring.max_ttl).clamp(0.0, 1.0);
             let r = 0.4 + ring.max_radius * progress.sqrt();
             let alpha = (1.0 - progress).powf(1.4) * 0.78;
-            let m = Mat4::from_translation(Vec3::new(ring.pos.x, ring.pos.y, 0.0))
-                * Mat4::from_scale(Vec3::new(r, r, 1.0));
+            let m =
+                Mat4::from_translation(Vec3::new(ring.pos.x, ring.pos.y, 0.0)) * Mat4::from_scale(Vec3::new(r, r, 1.0));
             let tint = if ring.icy { [0.62, 0.90, 1.0] } else { [1.0, 0.78, 0.24] };
             self.renderer
                 .draw_translucent(&self.blast_ring_mesh, m, tint, 0.98, alpha);
@@ -3874,15 +3918,9 @@ impl AppState {
         for p in &self.debris {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
-            self.renderer
-                .draw_mesh(&self.debris_mesh, m, p.color, 0.15, p.emissive);
+            self.renderer.draw_mesh(&self.debris_mesh, m, p.color, 0.15, p.emissive);
         }
 
         // Falling snow
@@ -3918,9 +3956,7 @@ fn bind<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?
@@ -4006,10 +4042,10 @@ pub fn run() -> Result<(), String> {
                 }
                 if wants_down {
                     // Only the primary button / first finger presses HUD controls.
-                    if let Some(pe) = ev.dyn_ref::<PointerEvent>() {
-                        if !pe.is_primary() || pe.button() != 0 {
-                            return;
-                        }
+                    if let Some(pe) = ev.dyn_ref::<PointerEvent>()
+                        && (!pe.is_primary() || pe.button() != 0)
+                    {
+                        return;
                     }
                 }
                 let Some(act) = hit.get_attribute("data-act") else {

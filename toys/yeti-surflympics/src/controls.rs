@@ -8,9 +8,7 @@
 
 use engine::sim::Rng;
 
-use crate::sim::{
-    Action, FLIP_TIME, GRAVITY, MAX_TRICK_SPINS, MotionState, Phase, SKIM_CREST_START, SurfSim,
-};
+use crate::sim::{Action, FLIP_TIME, GRAVITY, MAX_TRICK_SPINS, MotionState, Phase, SKIM_CREST_START, SurfSim};
 
 /// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
 #[derive(Clone, Debug)]
@@ -78,11 +76,7 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             if sim.in_breach_window() && !sim.breach_flip_queued && sim.trick_lockout <= 0.0 {
                 // Skip breach spin if a low Band 0 rail sits immediately ahead of the exit.
                 let low_rail_ahead = sim.rails.iter().any(|r| {
-                    !r.ridden
-                        && r.tier == 0
-                        && r.x0 <= sim.pos.x + 14.0
-                        && r.x1 >= sim.pos.x + 4.0
-                        && r.y0 <= 8.5
+                    !r.ridden && r.tier == 0 && r.x0 <= sim.pos.x + 14.0 && r.x1 >= sim.pos.x + 4.0 && r.y0 <= 8.5
                 });
                 if !low_rail_ahead {
                     return Some(Action::Trick);
@@ -108,9 +102,7 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             if sim.flipping {
                 if let Some((spins, perfect)) = sim.trick_stick_zone() {
                     let rail_soon = !ready_to_bank && rail_along_arc(sim, FLIP_TIME + 0.55);
-                    let can_push_higher = spins < MAX_TRICK_SPINS
-                        && splash_t > FLIP_TIME + 0.65
-                        && !rail_soon;
+                    let can_push_higher = spins < MAX_TRICK_SPINS && splash_t > FLIP_TIME + 0.65 && !rail_soon;
                     if !can_push_higher && (perfect || sim.spin_turns() >= spins as f32 + 0.05) {
                         return Some(Action::Trick);
                     }
@@ -134,8 +126,7 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             if sim.can_snap_skim_now() {
                 let want_skim = sim.time_left > 14.0
                     && sim.consecutive_skims < 2
-                    && (!ready_to_bank
-                        || (sim.consecutive_skims == 0 && sim.combo_mult < 7.5));
+                    && (!ready_to_bank || (sim.consecutive_skims == 0 && sim.combo_mult < 7.5));
                 if want_skim {
                     return Some(Action::Affix);
                 }
@@ -144,10 +135,7 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
 
             // 4. Discretion on Spin & Stick: one fresh, measured trick per arc (wait for Apex
             //    zenith when climbing steeply; never spam stale tricks or start right before a rail).
-            if sim.arc_tricks == 0
-                && sim.trick_lockout <= 0.0
-                && sim.trick_poise <= 0.0
-                && splash_t > FLIP_TIME + 0.55
+            if sim.arc_tricks == 0 && sim.trick_lockout <= 0.0 && sim.trick_poise <= 0.0 && splash_t > FLIP_TIME + 0.55
             {
                 let rail_blocks_spin = !ready_to_bank && rail_along_arc(sim, FLIP_TIME + 0.50);
                 // On tall climbs, wait until approaching Apex so the spin sweeps through Zenith!
@@ -164,10 +152,12 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
                 return Some(Action::Affix);
             }
             // On Band 4 Santa's Starway, throw a flashy mid-rail Star Pop at the u=0.50 crystal.
-            if let Some(r) = sim.current_rail() {
-                if r.tier == 4 && sim.in_rail_star_pop_zone() && sim.rail_progress() >= 0.48 {
-                    return Some(Action::Trick);
-                }
+            if let Some(r) = sim.current_rail()
+                && r.tier == 4
+                && sim.in_rail_star_pop_zone()
+                && sim.rail_progress() >= 0.48
+            {
+                return Some(Action::Trick);
             }
             None
         }
@@ -277,19 +267,14 @@ impl NoisyHumanBot {
                 let want_bank = sim.unbanked_value() >= 14_000 && sim.vel.y < -2.0;
 
                 // Visual cue 1: Star Rail reticle enters near-approach / lock-on sightline (no oracle!).
-                if !want_bank
-                    && sim.phase == Phase::Heat
-                    && sim.affix_lockout <= 0.0
-                    && !sim.is_mid_flip_blocked()
-                {
+                if !want_bank && sim.phase == Phase::Heat && sim.affix_lockout <= 0.0 && !sim.is_mid_flip_blocked() {
                     let lead_x = (sim.vel.x * 0.16).clamp(3.0, 12.0);
                     let tol = sim.rail_capture_tol() + 1.8;
                     let sees_rail = sim.rails.iter().any(|r| {
                         !r.ridden
                             && sim.pos.x + lead_x >= r.x0
                             && sim.pos.x <= r.x1 - 3.5
-                            && (sim.pos.y - r.y_at((sim.pos.x + lead_x).clamp(r.x0, r.x1))).abs()
-                                <= tol
+                            && (sim.pos.y - r.y_at((sim.pos.x + lead_x).clamp(r.x0, r.x1))).abs() <= tol
                     });
                     if sees_rail {
                         self.schedule(Action::Affix);
@@ -445,10 +430,7 @@ pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
                 spam_timer = (spam_timer - DT).max(0.0);
                 if spam_timer > 0.0 {
                     None
-                } else if sim.in_breach_window()
-                    && !sim.breach_flip_queued
-                    && sim.trick_lockout <= 0.0
-                {
+                } else if sim.in_breach_window() && !sim.breach_flip_queued && sim.trick_lockout <= 0.0 {
                     spam_timer = 0.16;
                     Some(Action::Trick)
                 } else if sim.in_air() {
@@ -564,11 +546,35 @@ mod tests {
         }
 
         // 1. Hands-off and spammers must NOT earn any medal, and LeftSpammer sticks zero tricks.
-        assert_eq!(medal_for(hands_off.score), Medal::None, "HandsOff medaled: {}", hands_off.score);
-        assert_eq!(medal_for(left_spam.score), Medal::None, "LeftSpammer medaled: {}", left_spam.score);
-        assert_eq!(left_spam.flips, 0, "LeftSpammer must fumble instead of sticking tricks: {}", left_spam.flips);
-        assert_eq!(medal_for(right_spam.score), Medal::None, "RightSpammer medaled: {}", right_spam.score);
-        assert_eq!(medal_for(both_spam.score), Medal::None, "BothSpammer medaled: {}", both_spam.score);
+        assert_eq!(
+            medal_for(hands_off.score),
+            Medal::None,
+            "HandsOff medaled: {}",
+            hands_off.score
+        );
+        assert_eq!(
+            medal_for(left_spam.score),
+            Medal::None,
+            "LeftSpammer medaled: {}",
+            left_spam.score
+        );
+        assert_eq!(
+            left_spam.flips, 0,
+            "LeftSpammer must fumble instead of sticking tricks: {}",
+            left_spam.flips
+        );
+        assert_eq!(
+            medal_for(right_spam.score),
+            Medal::None,
+            "RightSpammer medaled: {}",
+            right_spam.score
+        );
+        assert_eq!(
+            medal_for(both_spam.score),
+            Medal::None,
+            "BothSpammer medaled: {}",
+            both_spam.score
+        );
 
         // 2. Micro-skim looper cannot farm high medals or beat real play.
         assert_eq!(
@@ -625,8 +631,16 @@ mod tests {
             skilled.taps,
             skilled.taps_per_sec
         );
-        assert!(skilled.rails >= 4, "Skilled should actively ride Star Rails: {}", skilled.rails);
-        assert!(skilled.skims >= 2, "Skilled should actively Water Skim: {}", skilled.skims);
+        assert!(
+            skilled.rails >= 4,
+            "Skilled should actively ride Star Rails: {}",
+            skilled.rails
+        );
+        assert!(
+            skilled.skims >= 2,
+            "Skilled should actively Water Skim: {}",
+            skilled.skims
+        );
     }
 
     #[test]
@@ -647,10 +661,18 @@ mod tests {
                 cautious.score,
                 medal_for(cautious.score),
             );
-            assert!(medal_for(skilled.score) >= Medal::Gold, "seed {seed} scored {}", skilled.score);
+            assert!(
+                medal_for(skilled.score) >= Medal::Gold,
+                "seed {seed} scored {}",
+                skilled.score
+            );
             assert!(skilled.clean >= 4, "seed {seed} clean banks {}", skilled.clean);
             assert!(skilled.score > cautious.score * 2, "seed {seed} separation failed");
-            assert!(skilled.taps_per_sec < 1.8, "seed {seed} taps/s {:.2}", skilled.taps_per_sec);
+            assert!(
+                skilled.taps_per_sec < 1.8,
+                "seed {seed} taps/s {:.2}",
+                skilled.taps_per_sec
+            );
         }
     }
 

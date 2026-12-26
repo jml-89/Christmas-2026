@@ -19,10 +19,7 @@ pub const GIFT_DEPTH: f32 = 1.1;
 fn squashed_sphere(mb: &mut MeshBuilder, center: Vec3, scale: Vec3, color: [f32; 3]) {
     let mut s = MeshBuilder::new();
     s.add_icosphere(Vec3::ZERO, 1.0, 1, color);
-    mb.add_mesh(
-        &s.build(),
-        Mat4::from_translation(center) * Mat4::from_scale(scale),
-    );
+    mb.add_mesh(&s.build(), Mat4::from_translation(center) * Mat4::from_scale(scale));
 }
 
 fn pine(mb: &mut MeshBuilder, base: Vec3, height: f32) {
@@ -62,17 +59,33 @@ fn reindeer(mb: &mut MeshBuilder, at: Vec3, red_nose: bool) {
     let fur = [0.52, 0.36, 0.22];
     let dark = [0.30, 0.20, 0.13];
     let t = Mat4::from_translation(at);
-    mb.add_box_transformed(t * Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)), Vec3::new(1.2, 0.55, 0.5), fur);
+    mb.add_box_transformed(
+        t * Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+        Vec3::new(1.2, 0.55, 0.5),
+        fur,
+    );
     for (x, z) in [(-0.45, -0.17), (-0.45, 0.17), (0.45, -0.17), (0.45, 0.17)] {
-        mb.add_box_transformed(t * Mat4::from_translation(Vec3::new(x, 0.38, z)), Vec3::new(0.14, 0.76, 0.14), dark);
+        mb.add_box_transformed(
+            t * Mat4::from_translation(Vec3::new(x, 0.38, z)),
+            Vec3::new(0.14, 0.76, 0.14),
+            dark,
+        );
     }
     mb.add_box_transformed(
         t * Mat4::from_translation(Vec3::new(0.62, 1.38, 0.0)) * Mat4::from_rotation_z(-0.5),
         Vec3::new(0.26, 0.6, 0.28),
         fur,
     );
-    mb.add_box_transformed(t * Mat4::from_translation(Vec3::new(0.92, 1.66, 0.0)), Vec3::new(0.5, 0.3, 0.32), fur);
-    let nose = if red_nose { [1.0, 0.12, 0.10] } else { [0.12, 0.10, 0.10] };
+    mb.add_box_transformed(
+        t * Mat4::from_translation(Vec3::new(0.92, 1.66, 0.0)),
+        Vec3::new(0.5, 0.3, 0.32),
+        fur,
+    );
+    let nose = if red_nose {
+        [1.0, 0.12, 0.10]
+    } else {
+        [0.12, 0.10, 0.10]
+    };
     mb.add_icosphere(at + Vec3::new(1.2, 1.64, 0.0), 0.09, 0, nose);
     for z in [-0.12_f32, 0.12] {
         mb.add_box_transformed(
@@ -86,9 +99,17 @@ fn reindeer(mb: &mut MeshBuilder, at: Vec3, red_nose: bool) {
             [0.80, 0.72, 0.56],
         );
     }
-    mb.add_box_transformed(t * Mat4::from_translation(Vec3::new(-0.66, 1.16, 0.0)), Vec3::new(0.14, 0.2, 0.16), WHITE);
+    mb.add_box_transformed(
+        t * Mat4::from_translation(Vec3::new(-0.66, 1.16, 0.0)),
+        Vec3::new(0.14, 0.2, 0.16),
+        WHITE,
+    );
     // Harness
-    mb.add_box_transformed(t * Mat4::from_translation(Vec3::new(0.2, 1.0, 0.0)), Vec3::new(0.12, 0.6, 0.54), RED);
+    mb.add_box_transformed(
+        t * Mat4::from_translation(Vec3::new(0.2, 1.0, 0.0)),
+        Vec3::new(0.12, 0.6, 0.54),
+        RED,
+    );
     mb.add_icosphere(at + Vec3::new(0.2, 0.68, 0.0), 0.07, 0, GOLD);
 }
 
@@ -138,9 +159,17 @@ pub fn build_world() -> MeshData {
         SNOW,
     );
     mb.add_box(Vec3::new(wx, 3.6, wz), Vec3::new(4.6, 1.2, 3.9), [0.58, 0.26, 0.20]);
-    mb.add_box(Vec3::new(wx + 1.4, 5.2, wz), Vec3::new(0.8, 1.6, 0.8), [0.42, 0.20, 0.18]);
+    mb.add_box(
+        Vec3::new(wx + 1.4, 5.2, wz),
+        Vec3::new(0.8, 1.6, 0.8),
+        [0.42, 0.20, 0.18],
+    );
     mb.add_box(Vec3::new(wx + 1.4, 6.05, wz), Vec3::new(1.0, 0.2, 1.0), SNOW);
-    mb.add_box(Vec3::new(wx, 1.0, wz + 2.02), Vec3::new(1.1, 2.0, 0.1), [0.22, 0.42, 0.30]);
+    mb.add_box(
+        Vec3::new(wx, 1.0, wz + 2.02),
+        Vec3::new(1.1, 2.0, 0.1),
+        [0.22, 0.42, 0.30],
+    );
 
     // Candy-cane fence posts and a stockpile of waiting parcels
     for i in 0..9 {
@@ -194,13 +223,20 @@ pub fn build_sleigh() -> MeshData {
     let depth = 2.0;
     // Cargo bed
     mb.add_box(Vec3::new(0.0, -0.13, 0.0), Vec3::new(DECK_HALF * 2.0, 0.26, depth), RED);
-    mb.add_box(Vec3::new(0.0, -0.06, 0.0), Vec3::new(DECK_HALF * 2.0 + 0.1, 0.07, depth + 0.1), GOLD);
-    mb.add_box(Vec3::new(0.0, -0.42, 0.0), Vec3::new(DECK_HALF * 1.7, 0.36, depth * 0.86), [0.60, 0.08, 0.12]);
+    mb.add_box(
+        Vec3::new(0.0, -0.06, 0.0),
+        Vec3::new(DECK_HALF * 2.0 + 0.1, 0.07, depth + 0.1),
+        GOLD,
+    );
+    mb.add_box(
+        Vec3::new(0.0, -0.42, 0.0),
+        Vec3::new(DECK_HALF * 1.7, 0.36, depth * 0.86),
+        [0.60, 0.08, 0.12],
+    );
     // Curled prow and tail (below deck level so they never block a gift)
     for (sx, len) in [(1.0_f32, 0.9_f32), (-1.0, 0.6)] {
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(sx * (DECK_HALF + 0.22), -0.36, 0.0))
-                * Mat4::from_rotation_z(sx * 0.9),
+            Mat4::from_translation(Vec3::new(sx * (DECK_HALF + 0.22), -0.36, 0.0)) * Mat4::from_rotation_z(sx * 0.9),
             Vec3::new(len, 0.2, depth * 0.86),
             RED,
         );
@@ -209,15 +245,25 @@ pub fn build_sleigh() -> MeshData {
     // Runners
     let runner_y = -DECK_Y + 0.16;
     for z in [-0.78_f32, 0.78] {
-        mb.add_box(Vec3::new(0.0, runner_y, z), Vec3::new(DECK_HALF * 2.2, 0.12, 0.14), GOLD);
+        mb.add_box(
+            Vec3::new(0.0, runner_y, z),
+            Vec3::new(DECK_HALF * 2.2, 0.12, 0.14),
+            GOLD,
+        );
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(DECK_HALF * 1.1 + 0.3, runner_y + 0.28, z))
-                * Mat4::from_rotation_z(0.85),
+            Mat4::from_translation(Vec3::new(DECK_HALF * 1.1 + 0.3, runner_y + 0.28, z)) * Mat4::from_rotation_z(0.85),
             Vec3::new(0.9, 0.12, 0.14),
             GOLD,
         );
         for x in [-1.6_f32, 0.0, 1.6] {
-            mb.add_cylinder(Vec3::new(x, runner_y, z), 0.06, 0.06, -runner_y - 0.5, 6, [0.72, 0.56, 0.2]);
+            mb.add_cylinder(
+                Vec3::new(x, runner_y, z),
+                0.06,
+                0.06,
+                -runner_y - 0.5,
+                6,
+                [0.72, 0.56, 0.2],
+            );
         }
     }
     // Suspension springs (purely decorative)
@@ -243,8 +289,7 @@ fn ribbon_box(mb: &mut MeshBuilder, w: f32, h: f32, body: [f32; 3], ribbon: [f32
     mb.add_box(Vec3::ZERO, Vec3::new(w + 0.03, h + 0.03, d * 0.18), ribbon);
     for s in [-1.0_f32, 1.0] {
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(s * 0.13, h * 0.5 + 0.08, 0.0))
-                * Mat4::from_rotation_z(s * 0.6),
+            Mat4::from_translation(Vec3::new(s * 0.13, h * 0.5 + 0.08, 0.0)) * Mat4::from_rotation_z(s * 0.6),
             Vec3::new(0.26, 0.12, 0.16),
             ribbon,
         );
@@ -261,8 +306,16 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
         GiftKind::LongBox => ribbon_box(&mut mb, w, h, [0.16, 0.62, 0.36], [0.97, 0.94, 0.86]),
         GiftKind::TallBox => ribbon_box(&mut mb, w, h, [0.20, 0.44, 0.88], [0.98, 0.56, 0.72]),
         GiftKind::Fruitcake => {
-            mb.add_box(Vec3::new(0.0, -0.04, 0.0), Vec3::new(w, h - 0.08, d * 0.8), [0.42, 0.24, 0.12]);
-            mb.add_box(Vec3::new(0.0, h * 0.5 - 0.06, 0.0), Vec3::new(w * 0.96, 0.12, d * 0.76), [0.98, 0.96, 0.9]);
+            mb.add_box(
+                Vec3::new(0.0, -0.04, 0.0),
+                Vec3::new(w, h - 0.08, d * 0.8),
+                [0.42, 0.24, 0.12],
+            );
+            mb.add_box(
+                Vec3::new(0.0, h * 0.5 - 0.06, 0.0),
+                Vec3::new(w * 0.96, 0.12, d * 0.76),
+                [0.98, 0.96, 0.9],
+            );
             let dots = [[0.9, 0.12, 0.2], [0.2, 0.7, 0.3], [1.0, 0.76, 0.2]];
             for i in 0..7 {
                 let x = -w * 0.4 + w * 0.8 * (i as f32 / 6.0);
@@ -285,8 +338,7 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
             mb.add_cylinder(Vec3::new(0.0, 0.45, 0.0), 0.2, 0.2, 0.22, 8, [0.1, 0.1, 0.12]);
             mb.add_cylinder(Vec3::new(0.0, 0.47, 0.0), 0.21, 0.21, 0.06, 8, RED);
             mb.add_cylinder_transformed(
-                Mat4::from_translation(Vec3::new(0.0, 0.22, head_r * 0.9))
-                    * Mat4::from_rotation_x(FRAC_PI_2),
+                Mat4::from_translation(Vec3::new(0.0, 0.22, head_r * 0.9)) * Mat4::from_rotation_x(FRAC_PI_2),
                 0.06,
                 0.0,
                 0.26,
@@ -294,7 +346,11 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
                 [1.0, 0.5, 0.1],
             );
             for s in [-1.0_f32, 1.0] {
-                mb.add_box(Vec3::new(s * 0.11, 0.3, head_r * 0.88), Vec3::splat(0.06), [0.08, 0.08, 0.1]);
+                mb.add_box(
+                    Vec3::new(s * 0.11, 0.3, head_r * 0.88),
+                    Vec3::splat(0.06),
+                    [0.08, 0.08, 0.1],
+                );
             }
             mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.3, 0.33, 0.1, 8, [0.2, 0.62, 0.4]);
             for i in 0..2 {
@@ -307,10 +363,13 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
         }
         GiftKind::IceBlock => {
             mb.add_box(Vec3::ZERO, Vec3::new(w, h, d), [0.62, 0.86, 1.0]);
-            mb.add_box(Vec3::new(0.0, 0.0, 0.0), Vec3::new(w * 0.6, h * 0.6, d + 0.02), [0.80, 0.95, 1.0]);
+            mb.add_box(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(w * 0.6, h * 0.6, d + 0.02),
+                [0.80, 0.95, 1.0],
+            );
             mb.add_box_transformed(
-                Mat4::from_translation(Vec3::new(-w * 0.2, h * 0.12, d * 0.5 + 0.02))
-                    * Mat4::from_rotation_z(0.7),
+                Mat4::from_translation(Vec3::new(-w * 0.2, h * 0.12, d * 0.5 + 0.02)) * Mat4::from_rotation_z(0.7),
                 Vec3::new(0.34, 0.05, 0.02),
                 WHITE,
             );
@@ -321,10 +380,18 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
             let plank = [0.52, 0.34, 0.18];
             mb.add_box(Vec3::ZERO, Vec3::new(w, h, d), wood);
             for sx in [-1.0_f32, 1.0] {
-                mb.add_box(Vec3::new(sx * (w * 0.5 - 0.07), 0.0, 0.0), Vec3::new(0.14, h + 0.04, d + 0.04), plank);
+                mb.add_box(
+                    Vec3::new(sx * (w * 0.5 - 0.07), 0.0, 0.0),
+                    Vec3::new(0.14, h + 0.04, d + 0.04),
+                    plank,
+                );
             }
             for sy in [-1.0_f32, 1.0] {
-                mb.add_box(Vec3::new(0.0, sy * (h * 0.5 - 0.07), 0.0), Vec3::new(w + 0.04, 0.14, d + 0.04), plank);
+                mb.add_box(
+                    Vec3::new(0.0, sy * (h * 0.5 - 0.07), 0.0),
+                    Vec3::new(w + 0.04, 0.14, d + 0.04),
+                    plank,
+                );
             }
             mb.add_box_transformed(
                 Mat4::from_translation(Vec3::new(0.0, 0.0, d * 0.5 + 0.01)) * Mat4::from_rotation_z(0.62),
@@ -341,10 +408,18 @@ pub fn build_gift(kind: GiftKind) -> MeshData {
                 Vec3::new(w * 0.5, h * 0.42, d * 0.5),
                 cloth,
             );
-            mb.add_box(Vec3::new(0.0, -h * 0.5 + 0.09, 0.0), Vec3::new(w * 0.8, 0.18, d * 0.8), cloth);
+            mb.add_box(
+                Vec3::new(0.0, -h * 0.5 + 0.09, 0.0),
+                Vec3::new(w * 0.8, 0.18, d * 0.8),
+                cloth,
+            );
             mb.add_cylinder(Vec3::new(0.0, h * 0.36, 0.0), 0.16, 0.24, 0.2, 8, [0.74, 0.2, 0.2]);
             mb.add_cylinder(Vec3::new(0.0, h * 0.30, 0.0), 0.19, 0.19, 0.07, 8, GOLD);
-            mb.add_box(Vec3::new(0.0, -h * 0.1, d * 0.5 - 0.02), Vec3::new(0.34, 0.3, 0.06), WHITE);
+            mb.add_box(
+                Vec3::new(0.0, -h * 0.1, d * 0.5 - 0.02),
+                Vec3::new(0.34, 0.3, 0.06),
+                WHITE,
+            );
         }
     }
     mb.build()
@@ -423,7 +498,11 @@ pub struct GuideMeshes {
 /// Dark-rimmed drop-line dashes and a landing marker.
 pub fn build_guides() -> GuideMeshes {
     let mut dash_outer = MeshBuilder::new();
-    dash_outer.add_box(Vec3::new(0.0, 0.0, -0.04), Vec3::new(1.0, 0.18, 0.04), [0.02, 0.03, 0.08]);
+    dash_outer.add_box(
+        Vec3::new(0.0, 0.0, -0.04),
+        Vec3::new(1.0, 0.18, 0.04),
+        [0.02, 0.03, 0.08],
+    );
     let mut dash_inner = MeshBuilder::new();
     dash_inner.add_box(Vec3::ZERO, Vec3::new(0.86, 0.09, 0.06), [1.0, 1.0, 1.0]);
 
@@ -432,8 +511,7 @@ pub fn build_guides() -> GuideMeshes {
         for i in 0..n {
             let a = (i as f32 / n as f32) * TAU;
             mb.add_box_transformed(
-                Mat4::from_translation(Vec3::new(a.cos() * r, a.sin() * r, z))
-                    * Mat4::from_rotation_z(a + FRAC_PI_2),
+                Mat4::from_translation(Vec3::new(a.cos() * r, a.sin() * r, z)) * Mat4::from_rotation_z(a + FRAC_PI_2),
                 Vec3::new(r * 0.56, w, 0.05),
                 col,
             );

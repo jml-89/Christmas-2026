@@ -264,12 +264,7 @@ impl World {
         let mut buildable = vec![false; (MAP * MAP) as usize];
         for z in 0..MAP {
             for x in 0..MAP {
-                let hs = [
-                    corner(x, z),
-                    corner(x + 1, z),
-                    corner(x, z + 1),
-                    corner(x + 1, z + 1),
-                ];
+                let hs = [corner(x, z), corner(x + 1, z), corner(x, z + 1), corner(x + 1, z + 1)];
                 let lo = hs.iter().cloned().fold(f32::MAX, f32::min);
                 let hi = hs.iter().cloned().fold(f32::MIN, f32::max);
                 let t = Tile::new(x, z);
@@ -403,8 +398,7 @@ impl World {
                     }
                 }
             }
-            w.ground[c.idx()] == Ground::Snow
-                && w.deposits.iter().all(|d| d.dist(c) >= 11.0)
+            w.ground[c.idx()] == Ground::Snow && w.deposits.iter().all(|d| d.dist(c) >= 11.0)
         };
 
         let mut site = None;
@@ -547,10 +541,11 @@ impl World {
         let mut n = 0;
         for dz in -HARVEST_REACH..=HARVEST_REACH {
             for dx in -HARVEST_REACH..=HARVEST_REACH {
-                if let Some(node) = self.node_at(tile.offset(dx, dz)) {
-                    if node.kind == kind && (kind == NodeKind::Pine || node.amount > 0) {
-                        n += 1;
-                    }
+                if let Some(node) = self.node_at(tile.offset(dx, dz))
+                    && node.kind == kind
+                    && (kind == NodeKind::Pine || node.amount > 0)
+                {
+                    n += 1;
                 }
             }
         }
