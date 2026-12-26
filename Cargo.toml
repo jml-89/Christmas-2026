@@ -15,6 +15,7 @@ members = [
     "toys/gift-chute",
     "toys/nutcracker-parade",
     "toys/yeti-surflympics",
+    "toys/twelve-nights",
 ]
 
 [workspace.package]
@@ -76,6 +77,10 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.elf-bowling-2]
+opt-level = 2
+
+# Twelve Nights plays whole nights with a bot as ordinary tests.
+[profile.dev.package.twelve-nights]
 opt-level = 2
 
 [profile.dev.package.glam]
