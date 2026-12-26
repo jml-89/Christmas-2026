@@ -13,9 +13,10 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
 use crate::sim::{
-    Action, Entry, GRAVITY, JumpReport, LANDMARKS, MEDAL_SCORES, Medal, MotionState, Phase,
-    RAIL_EARLY_LAUNCH_U, RAIL_GRACE, RAIL_LIP_U, RAIL_POP_GRACE, SKIM_CREST_END, SKIM_CREST_START,
-    SKIM_GRACE, SKIM_TIME_WINDOW, SurfEvent, SurfSim, TapOutcome, medal_for,
+    Action, Entry, GRAVITY, JumpReport, LANDMARKS, MAX_TRICK_SPINS, MEDAL_SCORES, Medal,
+    MotionState, Phase, RAIL_EARLY_LAUNCH_U, RAIL_GRACE, RAIL_LIP_U, RAIL_POP_GRACE,
+    SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent,
+    SurfSim, TapOutcome, medal_for,
 };
 
 const BEST_KEY: &str = "yeti-surflympics-best";
@@ -616,7 +617,7 @@ impl AppState {
                     save_u32(&self.window, RUNS_KEY, self.heats);
                     self.push_popup(
                         Vec2::new(2.0, 3.5),
-                        "PADDLE OUT!<small>Left: Trick • Right: Star Rails &amp; Skim</small>"
+                        "PADDLE OUT!<small>Left: Spin &amp; Stick • Right: Star Rails &amp; Skim</small>"
                             .to_string(),
                         "score-pop tone-big",
                         PopupKind::Milestone,
@@ -635,35 +636,187 @@ impl AppState {
                     self.flash = self.flash.max(0.75);
                     self.push_popup(
                         pos + Vec2::Y * 2.5,
-                        "BREACH FLIP!<small>+120</small>".to_string(),
+                        "BREACH SPIN!<small>+90 • stick on gold</small>".to_string(),
                         "score-pop tone-big",
                         PopupKind::Flip,
                         0.9,
                     );
                 }
-                SurfEvent::Flip { count } => {
-                    let step = count.min(12) as f32;
-                    let f = 520.0 * 2.0_f32.powf(step / 12.0);
-                    self.audio.play_note(1, f, f * 1.45, 0.0, 0.12, 0.09);
-                    self.flash = self.flash.max(0.6);
-                    self.squash_v += 2.0;
-                    let p = self.sim.pos;
-                    let col = combo_color(self.sim.combo_mult);
+                SurfEvent::TrickStart { pos, apex } => {
+                    self.squash_v -= 2.2;
+                    if apex {
+                        self.audio.play_note(1, 580.0, 780.0, 0.0, 0.10, 0.07);
+                        self.spawn_sparks(
+                            Vec3::new(pos.x, pos.y, 0.0),
+                            8,
+                            &RAIL_SPARKS,
+                            4.5,
+                            Vec3::ZERO,
+                            1.5,
+                            Fx::Drop,
+                        );
+                    }
+                }
+                SurfEvent::TrickStick {
+                    pos,
+                    spins,
+                    perfect,
+                    apex,
+                    stale,
+                    points,
+                } => {
+                    let name = match spins {
+                        1 => "360°",
+                        2 => "720° CORK",
+                        _ => "1080° RODEO",
+                    };
+                    if stale {
+                        self.audio.play_note(0, 380.0, 440.0, 0.0, 0.10, 0.06);
+                        self.flash = self.flash.max(0.25);
+                        self.squash_v += 1.5;
+                    } else {
+                        let base = 520.0 + (spins.saturating_sub(1)) as f32 * 150.0;
+                        self.audio.play_note(1, base, base * 1.48, 0.0, 0.14, 0.10);
+                        if perfect || apex || spins >= 2 {
+                            self.audio
+                                .play_chimney_chime(spins + u32::from(apex) + 1, perfect || spins >= 3);
+                        }
+                        self.flash = self.flash.max(if spins >= 2 || apex { 1.0 } else { 0.72 });
+                        self.squash_v += 2.5 + spins as f32 * 1.1;
+                    }
+                    let col = if apex || perfect {
+                        RAIL_LIP_GOLD
+                    } else {
+                        combo_color(self.sim.combo_mult)
+                    };
+                    let spark_count = if stale {
+                        5
+                    } else {
+                        (8 + spins as usize * 6 + if apex { 6 } else { 0 }).min(30)
+                    };
                     self.spawn_sparks(
-                        Vec3::new(p.x, p.y, 0.0),
-                        8,
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        spark_count,
                         &[col, [1.0, 1.0, 1.0]],
-                        5.0,
+                        5.2 + spins as f32 * 1.4,
                         Vec3::ZERO,
-                        2.0,
+                        2.5,
+                        Fx::Drop,
+                    );
+                    let (html, class, ttl) = if stale {
+                        (
+                            format!("STALE {name}<small>+{points} • hit a rail to refresh</small>"),
+                            "score-pop",
+                            0.75,
+                        )
+                    } else if apex && perfect {
+                        (
+                            format!(
+                                "APEX {name}!<small>PERFECT! +{points} • ×{:.1}</small>",
+                                self.sim.combo_mult
+                            ),
+                            "score-pop tone-big",
+                            1.15,
+                        )
+                    } else if apex {
+                        (
+                            format!(
+                                "APEX {name}!<small>+{points} • ×{:.1}</small>",
+                                self.sim.combo_mult
+                            ),
+                            "score-pop tone-big",
+                            1.05,
+                        )
+                    } else if perfect {
+                        (
+                            format!(
+                                "PERFECT {name}!<small>+{points} • ×{:.1}</small>",
+                                self.sim.combo_mult
+                            ),
+                            "score-pop tone-big",
+                            1.0,
+                        )
+                    } else {
+                        (
+                            format!("{name} STICK!<small>+{points}</small>"),
+                            if spins >= 2 {
+                                "score-pop tone-big"
+                            } else {
+                                "score-pop"
+                            },
+                            0.85,
+                        )
+                    };
+                    self.push_popup(pos + Vec2::Y * 2.4, html, class, PopupKind::Flip, ttl);
+                }
+                SurfEvent::TrickFumble { pos } => {
+                    self.audio.play_note(0, 210.0, 130.0, 0.0, 0.14, 0.08);
+                    self.cam_shake = self.cam_shake.max(0.10);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        8,
+                        &[[1.0, 0.35, 0.30], [1.0, 0.72, 0.30]],
+                        4.5,
+                        Vec3::ZERO,
+                        5.0,
                         Fx::Drop,
                     );
                     self.push_popup(
-                        p + Vec2::Y * 2.2,
-                        format!("FLIP ×{count}"),
-                        "score-pop",
+                        pos + Vec2::Y * 2.1,
+                        "FUMBLE!<small>stick on gold ring</small>".to_string(),
+                        "score-pop tone-miss",
                         PopupKind::Flip,
-                        0.55,
+                        0.8,
+                    );
+                }
+                SurfEvent::TrickOverspin { pos } => {
+                    self.audio.play_note(0, 260.0, 115.0, 0.0, 0.18, 0.09);
+                    self.cam_shake = self.cam_shake.max(0.14);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        10,
+                        &[[1.0, 0.35, 0.30], [1.0, 0.80, 0.35]],
+                        5.5,
+                        Vec3::ZERO,
+                        6.0,
+                        Fx::Drop,
+                    );
+                    self.push_popup(
+                        pos + Vec2::Y * 2.2,
+                        "OVER-SPIN!<small>stick by 1080°</small>".to_string(),
+                        "score-pop tone-miss",
+                        PopupKind::Flip,
+                        0.9,
+                    );
+                }
+                SurfEvent::TrickWhiff { pos } => {
+                    self.audio.play_note(0, 230.0, 155.0, 0.0, 0.12, 0.06);
+                    self.push_popup(
+                        pos + Vec2::Y * 1.8,
+                        "TOO EARLY<small>wait for surface</small>".to_string(),
+                        "score-pop tone-miss",
+                        PopupKind::Flip,
+                        0.65,
+                    );
+                }
+                SurfEvent::TrickLockout { pos } => {
+                    self.audio.play_note(0, 170.0, 110.0, 0.0, 0.15, 0.08);
+                    self.cam_shake = self.cam_shake.max(0.09);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        6,
+                        &[[1.0, 0.35, 0.30]],
+                        4.0,
+                        Vec3::ZERO,
+                        4.0,
+                        Fx::Drop,
+                    );
+                    self.push_popup(
+                        pos + Vec2::Y * 2.0,
+                        "STUMBLE!<small>don't mash trick</small>".to_string(),
+                        "score-pop tone-miss",
+                        PopupKind::Flip,
+                        0.7,
                     );
                 }
                 SurfEvent::RailSnap {
@@ -700,26 +853,38 @@ impl AppState {
                         1.0,
                     );
                 }
-                SurfEvent::RailPopFlip { pos, points } => {
+                SurfEvent::RailPopFlip {
+                    pos,
+                    star_pop,
+                    points,
+                } => {
                     self.audio.play_ramp_launch();
-                    self.flash = 0.9;
-                    self.squash_v += 5.0;
+                    if star_pop {
+                        self.audio.play_chimney_chime(4, true);
+                    }
+                    self.flash = if star_pop { 1.0 } else { 0.8 };
+                    self.squash_v += if star_pop { 5.8 } else { 4.2 };
                     self.spawn_sparks(
                         Vec3::new(pos.x, pos.y, 0.0),
-                        16,
+                        if star_pop { 22 } else { 12 },
                         &RAIL_SPARKS,
-                        7.0,
-                        Vec3::new(0.0, 4.0, 0.0),
+                        if star_pop { 8.2 } else { 6.0 },
+                        Vec3::new(0.0, 4.5, 0.0),
                         5.0,
                         Fx::Drop,
                     );
+                    let title = if star_pop { "STAR POP!" } else { "RAIL POP" };
                     self.push_popup(
                         pos + Vec2::Y * 2.8,
                         format!(
-                            "RAIL POP!<small>+{points} • ×{:.1}</small>",
+                            "{title}<small>+{points} • ×{:.1} • stick gold</small>",
                             self.sim.combo_mult
                         ),
-                        "score-pop tone-big",
+                        if star_pop {
+                            "score-pop tone-big"
+                        } else {
+                            "score-pop"
+                        },
                         PopupKind::Rail,
                         1.0,
                     );
@@ -790,7 +955,7 @@ impl AppState {
                     );
                     self.push_popup(
                         pos + Vec2::Y * 2.2,
-                        "CLANK!<small>mid-flip</small>".to_string(),
+                        "CLANK!<small>stick spin first</small>".to_string(),
                         "score-pop tone-miss",
                         PopupKind::AffixErr,
                         0.85,
@@ -844,17 +1009,23 @@ impl AppState {
                             GRAVITY_FX * 0.7,
                             Fx::Drop,
                         );
-                        let title = if with_flip {
-                            "CREST POP FLIP!"
+                        let (title, sub) = if with_flip {
+                            (
+                                "CREST SPIN!",
+                                format!("+{points} • ×{:.1} • stick gold!", self.sim.combo_mult),
+                            )
                         } else {
-                            "CREST LAUNCH!"
+                            (
+                                "CREST LAUNCH!",
+                                format!(
+                                    "+{points} • {speed:.0} m/s • ×{:.1}",
+                                    self.sim.combo_mult
+                                ),
+                            )
                         };
                         self.push_popup(
                             pos + Vec2::Y * 3.2,
-                            format!(
-                                "{title}<small>+{points} • {speed:.0} m/s • ×{:.1}</small>",
-                                self.sim.combo_mult
-                            ),
+                            format!("{title}<small>{sub}</small>"),
                             "score-pop tone-big",
                             PopupKind::Skim,
                             1.25,
@@ -862,7 +1033,7 @@ impl AppState {
                     } else {
                         self.audio.play_note(0, 340.0, 560.0, 0.0, 0.16, 0.07);
                         self.squash_v += 3.0;
-                        let title = if with_flip { "WAVE FLIP" } else { "WAVE POP" };
+                        let title = if with_flip { "WAVE SPIN" } else { "WAVE POP" };
                         self.push_popup(
                             pos + Vec2::Y * 2.4,
                             format!("{title}<small>early pop</small>"),
@@ -1090,12 +1261,14 @@ impl AppState {
                 None => String::new(),
             }
         };
-        let tip = if sim.total_rails == 0 {
+        let tip = if sim.total_tricks == 0 {
+            "<div class=\"result-tip\">Tip: tap Left in the air to start a spin, then tap Left again on the gold ring to stick it!</div>"
+        } else if sim.total_rails == 0 {
             "<div class=\"result-tip\">Tip: tap Right as you approach a glowing Star Rail to lock on and multiply your bank!</div>"
         } else if sim.total_skims == 0 {
             "<div class=\"result-tip\">Tip: tap Right right above the waves to Water Skim, then pop in the gold Crest zone!</div>"
         } else if sim.flops * 3 > sim.jumps.max(1) {
-            "<div class=\"result-tip\">Tip: finish flips before splashing down, and dive cleanly to bank big combos!</div>"
+            "<div class=\"result-tip\">Tip: stick your spins on gold before splashing down, and dive cleanly to bank big combos!</div>"
         } else {
             ""
         };
@@ -1103,12 +1276,12 @@ impl AppState {
         el.set_inner_html(&format!(
             "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
              <div class=\"result-score\">{}</div>{best_line}{next}\
-             <div>highest {:.0} m • {} flips • {} rails • {} skims</div>\
+             <div>highest {:.0} m • {} tricks • {} rails • {} skims</div>\
              <div>best bank {} • {landmarks}/{} sky landmarks • {}/{} clean dives</div>\
              {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
             fmt_n(sim.score),
             sim.max_apex,
-            sim.total_flips,
+            sim.total_tricks,
             sim.total_rails,
             sim.total_skims,
             fmt_n(sim.best_bank),
@@ -1124,6 +1297,9 @@ impl AppState {
             return "";
         }
         match sim.motion {
+            MotionState::Air if sim.trick_stick_zone().is_some() => {
+                "Gold ring! Tap LEFT to STICK IT!"
+            }
             MotionState::Air if sim.can_snap_rail_now().is_some() => {
                 "Tap RIGHT to lock onto the Star Rail!"
             }
@@ -1134,10 +1310,12 @@ impl AppState {
                 "Gold lip! Tap RIGHT for Super Lip Launch!"
             }
             MotionState::Skim if sim.in_skim_crest_zone() => {
-                "Gold crest! Tap RIGHT or LEFT to launch!"
+                "Gold crest! Tap RIGHT for max boost — or LEFT to spin!"
             }
-            MotionState::Air if sim.total_flips == 0 && sim.air_time > 0.2 => {
-                "Tap LEFT for a 360° flip!"
+            MotionState::Air
+                if sim.total_tricks == 0 && !sim.flipping && sim.air_time > 0.2 =>
+            {
+                "Tap LEFT to spin, then tap LEFT on gold to stick!"
             }
             _ => "",
         }
@@ -1181,7 +1359,7 @@ impl AppState {
         let pos = sim.pos;
         let heading = sim.heading;
 
-        // Distinct yeti poses per state: Water, Flip, Affix Stance, Lockout Stumble, Rail, Skim.
+        // Distinct yeti poses per state: Water, Spin/Gold-Ready, Stomp Poise, Affix Stance, Lockout Stumble, Rail, Skim.
         let (lean_target, squash_target) = if !running {
             (0.0, 0.0)
         } else {
@@ -1191,10 +1369,16 @@ impl AppState {
                 MotionState::Skim => (-0.48, -0.12),
                 MotionState::Air => {
                     if sim.flipping {
-                        (-0.55, -0.26)
+                        if sim.trick_stick_zone().is_some() {
+                            (-0.22, -0.08)
+                        } else {
+                            (-0.58, -0.28)
+                        }
+                    } else if sim.trick_poise > 0.0 {
+                        (0.18, 0.24)
                     } else if sim.affix_window > 0.0 {
                         (0.28, 0.20)
-                    } else if sim.affix_lockout > 0.0 {
+                    } else if sim.affix_lockout > 0.0 || sim.trick_lockout > 0.0 {
                         ((self.time * 28.0).sin() * 0.45, -0.05)
                     } else {
                         (0.08, 0.0)
@@ -1259,7 +1443,11 @@ impl AppState {
                 MotionState::Air => {
                     self.trail_timer = 0.028;
                     if sim.flipping || sim.combo_mult > 1.2 {
-                        let col = combo_color(sim.combo_mult);
+                        let col = if sim.trick_stick_zone().is_some() {
+                            RAIL_LIP_GOLD
+                        } else {
+                            combo_color(sim.combo_mult)
+                        };
                         self.spawn_sparks(at, 1, &[col], 0.9, Vec3::ZERO, 1.0, Fx::Drop);
                     }
                 }
@@ -1329,41 +1517,72 @@ impl AppState {
 
         let left = match sim.motion {
             MotionState::Water => {
-                if sim.in_breach_window() {
+                if sim.trick_lockout > 0.0 {
+                    ("LOCKED<small>wait for surface</small>".to_string(), "is-locked")
+                } else if sim.in_breach_window() {
                     if sim.breach_flip_queued {
-                        ("BREACH!<small>flip armed</small>".to_string(), "is-gold")
+                        ("BREACH!<small>spin armed</small>".to_string(), "is-gold")
                     } else {
-                        ("BREACH FLIP!<small>tap on exit</small>".to_string(), "is-cyan")
+                        ("BREACH SPIN!<small>tap on exit</small>".to_string(), "is-cyan")
                     }
                 } else {
-                    ("TRICK<small>auto-carving…</small>".to_string(), "is-dim")
+                    ("TRICK<small>wait for breach…</small>".to_string(), "is-dim")
                 }
             }
             MotionState::Air => {
-                if !sim.flipping {
-                    ("FLIP ⟲<small>tap for 360°</small>".to_string(), "is-air")
-                } else if sim.queued_flip {
-                    ("CHAINED!<small>+1 flip queued</small>".to_string(), "is-gold")
-                } else if sim.flip_angle >= TAU * 0.55 {
-                    ("FLIP +1<small>tap to chain</small>".to_string(), "is-cyan")
+                if sim.flipping {
+                    let danger = sim.time_to_splash() < 0.44
+                        || sim.spin_turns() >= MAX_TRICK_SPINS as f32 + 0.08;
+                    if let Some((spins, _)) = sim.trick_stick_zone() {
+                        let deg = spins * 360;
+                        if danger {
+                            (
+                                format!("STICK {deg}°!<small>splash danger!</small>"),
+                                "is-danger",
+                            )
+                        } else {
+                            (
+                                format!("STICK {deg}°!<small>tap now!</small>"),
+                                "is-gold",
+                            )
+                        }
+                    } else if danger {
+                        ("DANGER!<small>wait for gold!</small>".to_string(), "is-danger")
+                    } else {
+                        let deg = sim.next_spin_target() * 360;
+                        (
+                            format!("SPIN {deg}°…<small>wait for gold</small>"),
+                            "is-cyan",
+                        )
+                    }
+                } else if sim.trick_lockout > 0.0 {
+                    ("FUMBLED<small>recovering…</small>".to_string(), "is-locked")
+                } else if sim.trick_poise > 0.0 {
+                    ("STOMPED!<small>clean poise</small>".to_string(), "is-cyan")
+                } else if sim.can_claim_apex() && sim.arc_tricks == 0 {
+                    ("APEX SPIN!<small>tap for +35% trick</small>".to_string(), "is-gold")
+                } else if sim.arc_tricks >= 2 {
+                    ("STALE<small>hit rail to refresh</small>".to_string(), "is-dim")
                 } else {
-                    ("SPINNING…<small>wait to chain</small>".to_string(), "is-air")
+                    ("SPIN ⟲<small>tap, stick on gold</small>".to_string(), "is-air")
                 }
             }
             MotionState::Rail { .. } => {
                 if sim.rail_time < RAIL_POP_GRACE {
                     ("GRINDING…<small>hold steady</small>".to_string(), "is-dim")
+                } else if sim.in_rail_star_pop_zone() {
+                    ("STAR POP!<small>high lift + spin</small>".to_string(), "is-cyan")
                 } else {
-                    ("RAIL POP!<small>pop + flip</small>".to_string(), "is-cyan")
+                    ("RAIL POP<small>wait for star crystal</small>".to_string(), "is-air")
                 }
             }
             MotionState::Skim => {
                 if sim.skim_time < SKIM_GRACE {
                     ("SKIMMING…<small>hold steady</small>".to_string(), "is-dim")
                 } else if sim.in_skim_crest_zone() {
-                    ("CREST FLIP!<small>super boost + flip</small>".to_string(), "is-gold")
+                    ("CREST SPIN!<small>style boost + spin</small>".to_string(), "is-gold")
                 } else {
-                    ("WAVE FLIP<small>safe pop + flip</small>".to_string(), "is-air")
+                    ("WAVE SPIN<small>wait for gold crest</small>".to_string(), "is-air")
                 }
             }
         };
@@ -1384,7 +1603,7 @@ impl AppState {
                 } else if sim.can_snap_rail_now().is_some() {
                     ("STAR RAIL!<small>tap to lock on!</small>".to_string(), "is-gold")
                 } else if sim.is_mid_flip_blocked() && sim.rail_in_capture_range().is_some() {
-                    ("MID-FLIP!<small>finish flip first</small>".to_string(), "is-danger")
+                    ("MID-SPIN!<small>stick spin first</small>".to_string(), "is-danger")
                 } else if sim.can_snap_skim_now() {
                     ("SKIM NOW!<small>tap to skim wave!</small>".to_string(), "is-cyan")
                 } else if sim.affix_window > 0.0 {
@@ -1411,7 +1630,7 @@ impl AppState {
                 } else if sim.skim_time >= max_t - 0.16 {
                     ("POP NOW!<small>edge catch!</small>".to_string(), "is-danger")
                 } else if sim.in_skim_crest_zone() {
-                    ("CREST POP!<small>tap for super boost!</small>".to_string(), "is-gold")
+                    ("CREST LAUNCH!<small>max boost!</small>".to_string(), "is-gold")
                 } else {
                     ("WAVE POP<small>wait for gold crest</small>".to_string(), "is-air")
                 }
@@ -1426,7 +1645,7 @@ impl AppState {
 
         let pins = match self.best {
             Some(b) => format!("Best: {} • {}", fmt_n(b), medal_label(medal_for(b)).0),
-            None => "Best: — • Left: Trick • Right: Star Rails & Skim".to_string(),
+            None => "Best: — • Left: Spin & Stick • Right: Star Rails & Skim".to_string(),
         };
         Self::set_html(&self.hud.pins, &mut self.last_pins, pins);
 
@@ -1567,7 +1786,7 @@ impl AppState {
 
         let status = match sim.phase {
             Phase::Ready => {
-                "Auto-carves rightward • Left: Flips & Pops • Right: Star Rails & Wave Skim. Tap to start!"
+                "Auto-carves rightward • Left: Spin & Stick on Gold • Right: Star Rails & Wave Skim. Tap to start!"
                     .to_string()
             }
             Phase::Heat => String::new(),
@@ -2012,13 +2231,17 @@ impl AppState {
                     .draw_mesh(&self.rail_seg_mesh, m, col, 0.25, glow);
             }
 
-            // Star-crystal anchor posts & pulsing golden lip beacon (z = -0.22 aligned with rail).
+            // Star-crystal anchor posts, mid-rail Star Pop crystal, and pulsing golden lip beacon.
+            let star_pop_ready = is_active && self.sim.in_rail_star_pop_zone();
             for (u, is_lip_beacon) in [(0.0_f32, false), (0.5, false), (RAIL_LIP_U, false), (1.0, true)]
             {
                 let sx = rail.x0 + rail.len() * u;
                 let sy = rail.y_at(sx);
+                let is_mid_star = (u - 0.5).abs() < 0.01;
                 let scale = if is_lip_beacon {
                     (1.25 + 0.22 * lip_pulse) * grow.clamp(1.0, 2.1)
+                } else if is_mid_star && star_pop_ready {
+                    (1.20 + 0.20 * lip_pulse) * grow.clamp(1.0, 2.1)
                 } else {
                     0.75 * grow.clamp(1.0, 1.9)
                 };
@@ -2028,10 +2251,16 @@ impl AppState {
                         RAIL_LIP_GOLD[1] * dim,
                         RAIL_LIP_GOLD[2] * dim,
                     ]
+                } else if is_mid_star && star_pop_ready {
+                    lerp3([0.38, 1.0, 0.96], RAIL_LIP_GOLD, 0.45 + 0.35 * lip_pulse)
                 } else {
                     [tier_col[0] * dim, tier_col[1] * dim, tier_col[2] * dim]
                 };
-                let spin = t * if is_lip_beacon { 2.8 } else { 1.2 } + u * 3.0;
+                let spin = t * if is_lip_beacon || (is_mid_star && star_pop_ready) {
+                    3.0
+                } else {
+                    1.2
+                } + u * 3.0;
                 let m = Mat4::from_translation(w(sx, sy, -0.22))
                     * Mat4::from_rotation_z(spin)
                     * Mat4::from_scale(Vec3::splat(scale));
@@ -2040,7 +2269,11 @@ impl AppState {
                     m,
                     col,
                     0.1,
-                    if is_lip_beacon { 0.98 * dim } else { 0.84 * dim },
+                    if is_lip_beacon || (is_mid_star && star_pop_ready) {
+                        0.98 * dim
+                    } else {
+                        0.84 * dim
+                    },
                 );
             }
 
@@ -2119,7 +2352,9 @@ impl AppState {
             * Mat4::from_rotation_z(self.lean * 0.55)
             * Mat4::from_scale(Vec3::new(wide, tall, wide) * YETI_SCALE);
         let glow = 0.42 + 0.3 * self.flash;
-        let yeti_tint = if self.sim.affix_lockout > 0.0 && motion == MotionState::Air {
+        let yeti_tint = if (self.sim.affix_lockout > 0.0 || self.sim.trick_lockout > 0.0)
+            && motion == MotionState::Air
+        {
             lerp3(white, [1.0, 0.45, 0.40], 0.35)
         } else {
             lerp3(white, c_col, 0.3 * self.flash)
@@ -2316,16 +2551,83 @@ impl AppState {
                 .draw_translucent(&self.ring_mesh, m, col, 1.0, alpha);
         }
 
-        // Yeti air halos: Flip halo, Affix Stance ring, Lockout Stumble warning ring.
+        // Underwater Breach Spin cue ring on y = 0.10 when rising into the breach window.
+        if running && motion == MotionState::Water && self.sim.in_breach_window() {
+            let t_exit = (-yeti.y / vel.y.max(1.0)).clamp(0.0, 0.35);
+            let bx = yeti.x + vel.x * t_exit;
+            let armed = self.sim.breach_flip_queued;
+            let pulse = 1.0 + 0.14 * (t * 16.0).sin();
+            let col = if armed {
+                RAIL_LIP_GOLD
+            } else {
+                [0.36, 0.98, 1.0]
+            };
+            let s = (if armed { 2.4 } else { 2.1 }) * ret_grow * pulse;
+            let m = Mat4::from_translation(w(bx, 0.10, 2.7))
+                * Mat4::from_scale(Vec3::new(s, s * 0.28, 1.0));
+            self.renderer
+                .draw_translucent(&self.ring_mesh, m, col, 1.0, if armed { 0.92 } else { 0.72 });
+        }
+
+        // Yeti air halos: Spin & Stick timing ring (Cyan -> Gold + Reticle -> Danger),
+        // Apex Zenith halo, Affix Stance reticle, and Lockout warning ring.
         if running && motion == MotionState::Air {
-            if self.sim.affix_window > 0.0 {
+            if self.sim.flipping {
+                let danger = self.sim.time_to_splash() < 0.44
+                    || self.sim.spin_turns() >= MAX_TRICK_SPINS as f32 + 0.08;
+                if let Some((_spins, perfect)) = self.sim.trick_stick_zone() {
+                    // Gold Stick window! Crisp pulsing ring + 4-corner stick reticle.
+                    let pulse = 1.0 + 0.14 * (t * 22.0).sin();
+                    let col = if danger && (t * 26.0).sin() > 0.0 {
+                        [1.0, 0.36, 0.26]
+                    } else {
+                        RAIL_LIP_GOLD
+                    };
+                    let ring_s = (if perfect { 2.35 } else { 2.15 }) * grow * pulse;
+                    let rm = Mat4::from_translation(w(yeti.x, yeti.y, 0.35))
+                        * Mat4::from_scale(Vec3::splat(ring_s));
+                    self.renderer.draw_translucent(
+                        &self.ring_mesh,
+                        rm,
+                        col,
+                        1.0,
+                        if perfect { 0.95 } else { 0.80 },
+                    );
+                    let ret_s = (if perfect { 1.65 } else { 1.48 }) * ret_grow * pulse;
+                    let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.50))
+                        * Mat4::from_rotation_z(heading)
+                        * Mat4::from_scale(Vec3::splat(ret_s));
+                    self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.95);
+                } else {
+                    // Building spin: contracting cyan ring tightening toward the Gold Stick beat!
+                    let frac = self.sim.spin_turns().fract();
+                    let progress = (frac / (1.0 - STICK_EARLY_TOL)).clamp(0.0, 1.0);
+                    let ring_s = (3.15 - 1.25 * progress) * grow;
+                    let col = if danger {
+                        [1.0, 0.32, 0.26]
+                    } else {
+                        [0.42, 0.96, 1.0]
+                    };
+                    let rm = Mat4::from_translation(w(yeti.x, yeti.y, 0.32))
+                        * Mat4::from_rotation_z(heading)
+                        * Mat4::from_scale(Vec3::splat(ring_s));
+                    self.renderer.draw_translucent(
+                        &self.ring_mesh,
+                        rm,
+                        col,
+                        1.0,
+                        0.40 + 0.32 * progress,
+                    );
+                }
+            } else if self.sim.affix_window > 0.0 {
                 let s = 1.75 * ret_grow;
                 let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.35))
                     * Mat4::from_rotation_z(t * 5.0)
                     * Mat4::from_scale(Vec3::splat(s));
                 self.renderer
                     .draw_overlay(&self.reticle_mesh, m, [0.55, 1.0, 0.92], 0.9);
-            } else if self.sim.affix_lockout > 0.0 {
+            } else if self.sim.affix_lockout > 0.0 || self.sim.trick_lockout > 0.0 {
+                let lock = self.sim.affix_lockout.max(self.sim.trick_lockout);
                 let s = 2.2 * grow;
                 let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.35))
                     * Mat4::from_scale(Vec3::splat(s));
@@ -2334,14 +2636,30 @@ impl AppState {
                     m,
                     [1.0, 0.32, 0.28],
                     1.0,
-                    0.45 * (self.sim.affix_lockout / 0.55).clamp(0.2, 1.0),
+                    0.48 * (lock / 0.55).clamp(0.2, 1.0),
                 );
-            } else if self.sim.flipping || self.flash > 0.05 {
+            } else if self.sim.can_claim_apex()
+                && self.sim.arc_tricks == 0
+                && self.sim.trick_poise <= 0.0
+            {
+                // Weightless Apex Zenith halo: soft pulsing gold-aqua ring inviting an Apex Spin!
+                let p = 0.5 + 0.5 * (t * 8.0).sin();
+                let s = (2.55 + 0.32 * p) * grow;
+                let col = lerp3([0.45, 0.96, 1.0], RAIL_LIP_GOLD, 0.55 + 0.35 * p);
+                let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.30))
+                    * Mat4::from_scale(Vec3::splat(s));
+                self.renderer
+                    .draw_translucent(&self.ring_mesh, m, col, 1.0, 0.36 + 0.24 * p);
+            } else if self.sim.trick_poise > 0.0 || self.flash > 0.05 {
                 let s = (2.3 + 0.5 * self.flash) * grow;
                 let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.3))
                     * Mat4::from_rotation_z(heading)
                     * Mat4::from_scale(Vec3::splat(s));
-                let a = if self.sim.flipping { 0.38 } else { 0.5 * self.flash };
+                let a = if self.sim.trick_poise > 0.0 {
+                    0.46
+                } else {
+                    0.5 * self.flash
+                };
                 self.renderer
                     .draw_translucent(&self.ring_mesh, m, c_col, 1.0, a);
             }
