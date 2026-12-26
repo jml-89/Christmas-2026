@@ -500,8 +500,8 @@ impl World {
         tile.in_bounds() && self.buildable[tile.idx()]
     }
 
-    /// Belts cope with slopes and lake ice; only bare rock stops them.
-    pub fn belt_ground(&self, tile: Tile) -> bool {
+    /// Trampolines cope with slopes and lake ice; only bare rock stops them.
+    pub fn trampoline_ground(&self, tile: Tile) -> bool {
         tile.in_bounds()
             && self.ground[tile.idx()] != Ground::Rock
             && tile.center().distance(self.centre()) < WALK_RADIUS
@@ -519,21 +519,30 @@ impl World {
         self.node_id_at(tile).map(|id| &self.nodes[id as usize])
     }
 
-    /// The fullest node of `kind` a machine standing on `tile` can reach.
-    pub fn best_node_in_reach(&self, tile: Tile, kind: NodeKind) -> Option<u16> {
-        let mut best: Option<(u8, u16)> = None;
+    /// The fullest node of `kind` a toybox standing on `tile` can reach, optionally
+    /// preferring a different node from `avoid` so paired toys spread out.
+    pub fn best_node_in_reach_excluding(&self, tile: Tile, kind: NodeKind, avoid: Option<u16>) -> Option<u16> {
+        let mut best: Option<(bool, u8, u16)> = None;
         for dz in -HARVEST_REACH..=HARVEST_REACH {
             for dx in -HARVEST_REACH..=HARVEST_REACH {
                 let Some(id) = self.node_id_at(tile.offset(dx, dz)) else {
                     continue;
                 };
                 let n = &self.nodes[id as usize];
-                if n.kind == kind && n.amount > 0 && best.is_none_or(|(a, _)| n.amount > a) {
-                    best = Some((n.amount, id));
+                if n.kind == kind && n.amount > 0 {
+                    let fresh = avoid != Some(id);
+                    if best.is_none_or(|(bf, ba, _)| (fresh, n.amount) > (bf, ba)) {
+                        best = Some((fresh, n.amount, id));
+                    }
                 }
             }
         }
-        best.map(|(_, id)| id)
+        best.map(|(_, _, id)| id)
+    }
+
+    /// The fullest node of `kind` a toybox standing on `tile` can reach.
+    pub fn best_node_in_reach(&self, tile: Tile, kind: NodeKind) -> Option<u16> {
+        self.best_node_in_reach_excluding(tile, kind, None)
     }
 
     /// How many nodes of `kind` (standing or not) a machine on `tile` would reach.

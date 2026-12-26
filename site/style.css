@@ -5713,8 +5713,9 @@ body {
 }
 
 .tn-tool b {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .tn-tool small {
@@ -5774,11 +5775,11 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.3);
 }
 
-.tn-sw-0 { background: repeating-linear-gradient(135deg, #d6202a 0 5px, #faf7f2 5px 10px); }
-.tn-sw-1 { background: linear-gradient(#2a9452 0 38%, #a87342 38%); }
+.tn-sw-0 { background: radial-gradient(circle at 50% 50%, #ffd36b 0 18%, #2ec770 19% 56%, #d6202a 57% 78%, #faf7f2 79%); border-radius: 50%; }
+.tn-sw-1 { background: linear-gradient(#1b1c24 0 32%, #ffd36b 32% 42%, #d6202a 42% 84%, #2a9452 84%); }
 .tn-sw-2 { background: radial-gradient(circle at 50% 38%, #ffd36b 0 24%, #ff7a1a 25% 46%, #40444f 47%); }
-.tn-sw-3 { background: linear-gradient(#d6202a 0 20%, #faf7f2 20% 40%, #a87342 40%); }
-.tn-sw-4 { background: linear-gradient(135deg, #3a6bc7 0 50%, #ffcc47 50%); }
+.tn-sw-3 { background: linear-gradient(#d6202a 0 22%, #faf7f2 22% 40%, #a86b38 40%); }
+.tn-sw-4 { background: linear-gradient(135deg, #3a6bc7 0 52%, #ffd36b 52%); }
 
 /* Status line sits above the build bar */
 .toy-twelve .toy-bottom-hud {
