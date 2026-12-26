@@ -75,12 +75,12 @@ fn scan(sim: &SleighSim, plan: &Plan, horizon: f32) -> Option<f32> {
     while t <= horizon {
         let mut c = sim.clone();
         c.crane_phase += omega * t;
-        if let Some(p) = c.predict_drop() {
-            if let (PreviewOutcome::Rest(perfect), Some((lx, ly))) = (p.outcome, p.landing) {
-                let s = rate(sim, plan, kind, lx, ly, perfect);
-                if best.is_none_or(|(_, b)| s > b) {
-                    best = Some((t, s));
-                }
+        if let Some(p) = c.predict_drop()
+            && let (PreviewOutcome::Rest(perfect), Some((lx, ly))) = (p.outcome, p.landing)
+        {
+            let s = rate(sim, plan, kind, lx, ly, perfect);
+            if best.is_none_or(|(_, b)| s > b) {
+                best = Some((t, s));
             }
         }
         t += 0.04;
@@ -103,7 +103,7 @@ pub fn play(mode: Mode, orders: Orders, seed: u64, plan: &Plan, jitter: f32) -> 
     let mut target: Option<f32> = None;
     let mut steps = 0u32;
     while sim.phase != Phase::Finished && steps < 120 * 900 {
-        if sim.phase == Phase::Playing && sim.held.is_some() && steps % 4 == 0 {
+        if sim.phase == Phase::Playing && sim.held.is_some() && steps.is_multiple_of(4) {
             match target {
                 None => {
                     let settled = sim.tilt_vel.abs() < 0.05
@@ -156,7 +156,11 @@ pub fn average(mode: Mode, orders: Orders, plan: &Plan, seeds: u64, jitter: f32)
 #[ignore = "prints the plan x orders payoff matrix; slow"]
 fn payoff_matrix() {
     let seeds = 24;
+    let only = std::env::var("LAB_MODE").ok();
     for mode in Mode::ALL {
+        if only.as_ref().is_some_and(|m| *m != format!("{mode:?}")) {
+            continue;
+        }
         println!("\n== {mode:?} ==");
         print!("{:34}", "orders");
         for p in PLANS {
@@ -180,4 +184,40 @@ fn payoff_matrix() {
             }
         }
     }
+}
+
+/// The point of the night's orders: the yard moves first, and the plan that answers it best
+/// changes with what it committed to. Each claim is a clear margin over 24 seeded runs with
+/// human-ish timing error, so a rebalance that flattens the pivot fails here.
+#[test]
+fn the_best_plan_depends_on_the_orders() {
+    let beats = |mode: Mode, orders: Orders, winner: &Plan, loser: &Plan, margin: f32| {
+        let w = average(mode, orders, winner, 24, 0.06).score;
+        let l = average(mode, orders, loser, 24, 0.06).score;
+        assert!(
+            w > l * margin,
+            "{mode:?} {orders:?}: {} scored {w:.0}, {} scored {l:.0}",
+            winner.name,
+            loser.name
+        );
+    };
+    let plain = Orders::PLAIN;
+    let windy = Orders { prevailing: 1.0, ..plain };
+    let sack = Orders { sack_x: Some(1.6), ..plain };
+    let tall_sack_downwind = Orders { sack_x: Some(1.6), prevailing: 1.0, bounty: Bounty::TallOrder };
+    let bulk = Orders { bounty: Bounty::BulkOrder, ..plain };
+
+    // Empty sleigh, swapping gusts: one proud tower in the middle.
+    beats(Mode::Classic, plain, &TOWER, &COLUMNS, 1.08);
+    // Gusts from one side only: the same tower, shifted upwind.
+    beats(Mode::Classic, windy, &UPWIND, &TOWER, 1.08);
+    // Sack aboard: low columns that keep the load trimmed beat any tower.
+    beats(Mode::Classic, sack, &COLUMNS, &TOWER, 1.12);
+    // ...unless height pays triple and the wind leans the sack's way: tower on the far side.
+    beats(Mode::Classic, tall_sack_downwind, &AWAY, &COLUMNS, 1.06);
+    // Paid per gift, a tower stops being worth its risk.
+    beats(Mode::Classic, bulk, &COLUMNS, &TOWER, 1.02);
+    // Heavy Haul pivots too.
+    beats(Mode::HeavyHaul, Orders { bounty: Bounty::TallOrder, ..plain }, &TOWER, &COLUMNS, 1.06);
+    beats(Mode::HeavyHaul, sack, &COLUMNS, &TOWER, 1.12);
 }

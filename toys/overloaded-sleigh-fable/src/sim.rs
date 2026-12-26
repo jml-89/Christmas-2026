@@ -404,9 +404,13 @@ impl SleighSim {
 
     /// A fresh run whose orders are drawn from `seed`.
     pub fn with_rolled_orders(mode: Mode, seed: u64) -> Self {
-        let mut rng = Rng::new(seed ^ 0x0BDE_25);
+        // Scramble first: xorshift's opening draws barely move for small or similar seeds.
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let mut rng = Rng::new(z ^ (z >> 31));
         let orders = Orders::roll(&mut rng);
-        Self::with_orders(mode, seed, orders)
+        Self::with_orders(mode, z, orders)
     }
 
     pub fn with_orders(mode: Mode, seed: u64, orders: Orders) -> Self {
@@ -568,8 +572,8 @@ impl SleighSim {
             Mode::Classic if self.landed < 5 => 0.0,
             Mode::Classic => (0.8 + 0.12 * n).min(3.2),
             Mode::Blizzard => (2.0 + 0.12 * n).min(4.6),
-            Mode::HeavyHaul if self.landed < 10 => 0.0,
-            Mode::HeavyHaul => (0.6 + 0.08 * n).min(2.6),
+            Mode::HeavyHaul if self.landed < 4 => 0.0,
+            Mode::HeavyHaul => (1.4 + 0.1 * n).min(3.0),
         }
     }
 
@@ -1317,6 +1321,95 @@ mod tests {
             assert!(sim.best_height > 5.0, "{mode:?} only reached {}", sim.best_height);
             assert_eq!(sim.phase, Phase::Finished, "{mode:?} never collapsed");
         }
+    }
+
+    #[test]
+    fn the_hook_lets_go_by_itself_so_waiting_is_not_free() {
+        let mut sim = SleighSim::new(Mode::Classic);
+        // The first gift waits for the player to read the orders.
+        run(&mut sim, 30.0);
+        assert!(sim.held.is_some() && sim.grip_fraction().is_none());
+        assert!(sim.drop_gift());
+        sim.drain_events();
+        // After that an idle player is dragged along until the run ends.
+        run(&mut sim, 1.0);
+        assert!(sim.grip_fraction().is_some());
+        let limit = sim.grip_time();
+        run(&mut sim, limit + 0.1);
+        assert!(sim.drain_events().contains(&SleighEvent::Slipped));
+        run(&mut sim, 400.0);
+        assert_eq!(sim.phase, Phase::Finished, "an idle run must end");
+    }
+
+    #[test]
+    fn a_preloaded_sack_leans_the_sleigh_and_is_part_of_the_pile() {
+        let orders = Orders { sack_x: Some(-1.6), ..Orders::PLAIN };
+        let mut sim = SleighSim::with_orders(Mode::Classic, 7, orders);
+        assert_eq!(sim.stacked_count(), 1);
+        let start = sim.tilt;
+        assert!(start < -0.05, "tilt {start}");
+        run(&mut sim, 3.0);
+        assert!((sim.tilt - start).abs() < 0.01, "starts already settled");
+        assert_eq!((sim.landed, sim.score), (0, 0), "the sack scores nothing");
+        // Gifts can be stacked on it like on anything else.
+        drop_at(&mut sim, GiftKind::Present, -1.6);
+        assert!((sim.gifts[1].ly - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn prevailing_orders_fix_the_gust_direction() {
+        for dir in [-1.0_f32, 1.0] {
+            let orders = Orders { prevailing: dir, ..Orders::PLAIN };
+            let mut sim = SleighSim::with_orders(Mode::Blizzard, 7, orders);
+            let mut warned = 0;
+            for _ in 0..(45.0 / DT) as usize {
+                sim.step(DT);
+                if let Some(w) = sim.gust_warning() {
+                    assert_eq!(w, dir);
+                    warned += 1;
+                }
+                if sim.wind().abs() > 1.0 {
+                    assert_eq!(sim.wind().signum(), dir);
+                }
+            }
+            assert!(warned > 0);
+        }
+    }
+
+    #[test]
+    fn bounties_change_what_a_landing_pays() {
+        let pay = |bounty: Bounty| {
+            let mut sim = SleighSim::with_orders(Mode::Classic, 7, Orders { bounty, ..Orders::PLAIN });
+            drop_at(&mut sim, GiftKind::Crate, 0.0);
+            drop_at(&mut sim, GiftKind::Present, 0.0);
+            sim.score
+        };
+        // Crate on deck (140) + present perched 1.3 m up, perfectly (100 + height + combo).
+        assert_eq!(pay(Bounty::Standard), 140 + 100 + 20 + 50);
+        assert_eq!(pay(Bounty::TallOrder), 140 + 100 + 60 + 50);
+        assert_eq!(pay(Bounty::BulkOrder), 140 + 80 + 100 + 80 + 50);
+        assert_eq!(pay(Bounty::Showpiece), 140 + 100 + 20 + 100);
+    }
+
+    #[test]
+    fn rolled_orders_vary_but_repeat_for_a_seed() {
+        let a = SleighSim::with_rolled_orders(Mode::Classic, 42).orders;
+        assert_eq!(a, SleighSim::with_rolled_orders(Mode::Classic, 42).orders);
+        let mut sacks = 0;
+        let mut winds = [0; 3];
+        let mut bounties = [0; 4];
+        for seed in 1..=200u64 {
+            let o = SleighSim::with_rolled_orders(Mode::Classic, seed * 7717).orders;
+            if let Some(x) = o.sack_x {
+                sacks += 1;
+                assert!((1.2..=1.75).contains(&x.abs()));
+            }
+            winds[(o.prevailing + 1.0) as usize] += 1;
+            bounties[Bounty::ALL.iter().position(|b| *b == o.bounty).unwrap()] += 1;
+        }
+        assert!((60..=160).contains(&sacks), "sacks {sacks}");
+        assert!(winds.iter().all(|&n| n > 30), "{winds:?}");
+        assert!(bounties.iter().all(|&n| n > 20), "{bounties:?}");
     }
 
     #[test]

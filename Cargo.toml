@@ -71,6 +71,10 @@ opt-level = 2
 [profile.dev.package.gift-chute]
 opt-level = 2
 
+# Overloaded Sleigh's balance lab plays hundreds of whole runs with plan-following bots.
+[profile.dev.package.overloaded-sleigh-fable]
+opt-level = 2
+
 [profile.dev.package.elf-bowling-2]
 opt-level = 2
 

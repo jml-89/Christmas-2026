@@ -590,8 +590,7 @@ impl AppState {
                     None => String::new(),
                 };
                 format!(
-                    "{grip}{wind_str} • Spills {spills} • {:.1} m • {} pts • Next: {}",
-                    self.sim.stack_height(),
+                    "{grip}{wind_str} • Spills {spills} • {} pts • Next: {}",
                     self.sim.score,
                     self.sim.next_kind.spec().name,
                 )
