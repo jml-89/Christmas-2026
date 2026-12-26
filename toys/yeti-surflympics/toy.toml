@@ -1,0 +1,8 @@
+slug = "yeti-surflympics"
+crate = "yeti-surflympics"
+title = "Yeti Surflympics"
+tagline = "Two minutes of freestyle on a polar sea: duck-dive the board, carve back up, breach, throw flips and come down nose-first. Every clean entry makes the next jump bigger — past the clouds, the northern lights and the Moon. Nothing to hold down: it is all taps, with three tap-bar control schemes to try."
+badge = "WebGL2 • Tap-Bar Freestyle • 3 Control Schemes"
+accent = "#35d6c8"
+controls_hint = "Tap the bars (or ← → / A D / Space) • C or 1-3: switch controls • R Restart • M Mute"
+order = 12

@@ -15,6 +15,7 @@ members = [
     "toys/silent-night",
     "toys/gift-chute",
     "toys/nutcracker-parade",
+    "toys/yeti-surflympics",
 ]
 
 [workspace.package]
