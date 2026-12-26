@@ -100,7 +100,10 @@ impl Kind {
     }
 
     pub fn rotatable(self) -> bool {
-        matches!(self, Kind::Plank | Kind::Trampoline | Kind::Conveyor | Kind::Fan | Kind::JackBox)
+        matches!(
+            self,
+            Kind::Plank | Kind::Trampoline | Kind::Conveyor | Kind::Fan | Kind::JackBox
+        )
     }
 
     pub fn flippable(self) -> bool {
@@ -124,7 +127,12 @@ pub struct Part {
 
 impl Part {
     pub const fn new(kind: Kind, x: f32, y: f32) -> Part {
-        Part { kind, pos: Vec2::new(x, y), rot: 0, flip: false }
+        Part {
+            kind,
+            pos: Vec2::new(x, y),
+            rot: 0,
+            flip: false,
+        }
     }
 
     pub const fn rot(mut self, steps: i32) -> Part {
@@ -230,14 +238,30 @@ pub struct Actor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// Two things knocked together at `speed`.
-    Thud { pos: Vec2, speed: f32, soft: bool },
-    Bounce { pos: Vec2, speed: f32 },
+    Thud {
+        pos: Vec2,
+        speed: f32,
+        soft: bool,
+    },
+    Bounce {
+        pos: Vec2,
+        speed: f32,
+    },
     /// The jack-in-the-box at part index `part` went off.
-    Jack { part: usize, pos: Vec2 },
-    Bell { index: usize },
-    Shatter { pos: Vec2 },
+    Jack {
+        part: usize,
+        pos: Vec2,
+    },
+    Bell {
+        index: usize,
+    },
+    Shatter {
+        pos: Vec2,
+    },
     /// Cargo `index` dropped into the sack.
-    Sacked { index: usize },
+    Sacked {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,10 +325,26 @@ impl Machine {
         // The frame: floor, side walls and ceiling, just outside the board.
         let (w, h) = (BOARD_W, BOARD_H);
         let frame = vec![
-            Shape::new(Geom::rect(Vec2::new(w * 0.5, -0.5), Vec2::new(w * 0.5 + 1.0, 0.5), Rot::IDENTITY)),
-            Shape::new(Geom::rect(Vec2::new(w * 0.5, h + 0.5), Vec2::new(w * 0.5 + 1.0, 0.5), Rot::IDENTITY)),
-            Shape::new(Geom::rect(Vec2::new(-0.5, h * 0.5), Vec2::new(0.5, h * 0.5), Rot::IDENTITY)),
-            Shape::new(Geom::rect(Vec2::new(w + 0.5, h * 0.5), Vec2::new(0.5, h * 0.5), Rot::IDENTITY)),
+            Shape::new(Geom::rect(
+                Vec2::new(w * 0.5, -0.5),
+                Vec2::new(w * 0.5 + 1.0, 0.5),
+                Rot::IDENTITY,
+            )),
+            Shape::new(Geom::rect(
+                Vec2::new(w * 0.5, h + 0.5),
+                Vec2::new(w * 0.5 + 1.0, 0.5),
+                Rot::IDENTITY,
+            )),
+            Shape::new(Geom::rect(
+                Vec2::new(-0.5, h * 0.5),
+                Vec2::new(0.5, h * 0.5),
+                Rot::IDENTITY,
+            )),
+            Shape::new(Geom::rect(
+                Vec2::new(w + 0.5, h * 0.5),
+                Vec2::new(0.5, h * 0.5),
+                Rot::IDENTITY,
+            )),
         ];
         m.push(Body::fixed(Vec2::ZERO, 0.0, frame), Role::Frame, None, 0.0, 0.0);
 
@@ -322,9 +362,21 @@ impl Machine {
         let cloth = |geom| Shape::new(geom).friction(0.9).restitution(0.0).tag(TAG_SOFT);
         let outer = SACK_INNER_HALF + 0.05;
         let sack = vec![
-            cloth(Geom::rect(Vec2::new(-outer, SACK_HEIGHT * 0.5), Vec2::new(0.05, SACK_HEIGHT * 0.5), Rot::IDENTITY)),
-            cloth(Geom::rect(Vec2::new(outer, SACK_HEIGHT * 0.5), Vec2::new(0.05, SACK_HEIGHT * 0.5), Rot::IDENTITY)),
-            cloth(Geom::rect(Vec2::new(0.0, 0.05), Vec2::new(outer + 0.05, 0.05), Rot::IDENTITY)),
+            cloth(Geom::rect(
+                Vec2::new(-outer, SACK_HEIGHT * 0.5),
+                Vec2::new(0.05, SACK_HEIGHT * 0.5),
+                Rot::IDENTITY,
+            )),
+            cloth(Geom::rect(
+                Vec2::new(outer, SACK_HEIGHT * 0.5),
+                Vec2::new(0.05, SACK_HEIGHT * 0.5),
+                Rot::IDENTITY,
+            )),
+            cloth(Geom::rect(
+                Vec2::new(0.0, 0.05),
+                Vec2::new(outer + 0.05, 0.05),
+                Rot::IDENTITY,
+            )),
         ];
         m.push(Body::fixed(m.sack, 0.0, sack), Role::Sack, None, 0.0, 0.0);
 
@@ -336,17 +388,40 @@ impl Machine {
             let pos = Vec2::new(*x, *y);
             let (body, reach, sail) = match kind {
                 CargoKind::Present => (
-                    Body::dynamic(pos, 0.0, vec![Shape::new(Geom::circle(Vec2::ZERO, 0.25)).friction(0.35).restitution(0.25)], 1.0),
+                    Body::dynamic(
+                        pos,
+                        0.0,
+                        vec![
+                            Shape::new(Geom::circle(Vec2::ZERO, 0.25))
+                                .friction(0.35)
+                                .restitution(0.25),
+                        ],
+                        1.0,
+                    ),
                     0.25,
                     1.0,
                 ),
                 CargoKind::Parcel => (
-                    Body::dynamic(pos, 0.0, vec![Shape::new(rect(0.24, 0.24)).friction(0.45).restitution(0.1)], 1.0),
+                    Body::dynamic(
+                        pos,
+                        0.0,
+                        vec![Shape::new(rect(0.24, 0.24)).friction(0.45).restitution(0.1)],
+                        1.0,
+                    ),
                     0.24,
                     0.8,
                 ),
                 CargoKind::Bauble => (
-                    Body::dynamic(pos, 0.0, vec![Shape::new(Geom::circle(Vec2::ZERO, 0.22)).friction(0.6).restitution(0.3)], 0.6),
+                    Body::dynamic(
+                        pos,
+                        0.0,
+                        vec![
+                            Shape::new(Geom::circle(Vec2::ZERO, 0.22))
+                                .friction(0.6)
+                                .restitution(0.3),
+                        ],
+                        0.6,
+                    ),
                     0.22,
                     1.6,
                 ),
@@ -359,7 +434,13 @@ impl Machine {
 
     fn push(&mut self, body: Body, role: Role, part: Option<usize>, reach: f32, sail: f32) -> usize {
         let id = self.world.add(body);
-        self.actors.push(Actor { body: id, role, part, reach, sail });
+        self.actors.push(Actor {
+            body: id,
+            role,
+            part,
+            reach,
+            sail,
+        });
         id
     }
 
@@ -370,11 +451,19 @@ impl Machine {
         let some = Some(index);
         match part.kind {
             Kind::Plank => {
-                let body = Body::fixed(pos, angle, vec![Shape::new(rect(1.0, 0.08)).friction(0.6).restitution(0.15)]);
+                let body = Body::fixed(
+                    pos,
+                    angle,
+                    vec![Shape::new(rect(1.0, 0.08)).friction(0.6).restitution(0.15)],
+                );
                 self.push(body, role, some, 0.0, 0.0);
             }
             Kind::Peg => {
-                let body = Body::fixed(pos, 0.0, vec![Shape::new(Geom::circle(Vec2::ZERO, 0.15)).restitution(0.3)]);
+                let body = Body::fixed(
+                    pos,
+                    0.0,
+                    vec![Shape::new(Geom::circle(Vec2::ZERO, 0.15)).restitution(0.3)],
+                );
                 self.push(body, role, some, 0.0, 0.0);
             }
             Kind::Trampoline => {
@@ -396,7 +485,11 @@ impl Machine {
                 self.push(body, role, some, 0.0, 0.0);
             }
             Kind::JackBox => {
-                let body = Body::fixed(pos, angle, vec![Shape::new(rect(0.3, 0.3)).restitution(0.0).tag(TAG_JACK)]);
+                let body = Body::fixed(
+                    pos,
+                    angle,
+                    vec![Shape::new(rect(0.3, 0.3)).restitution(0.0).tag(TAG_JACK)],
+                );
                 self.push(body, role, some, 0.0, 0.0);
             }
             Kind::Seesaw => {
@@ -414,14 +507,25 @@ impl Machine {
                 plank.group = group;
                 plank.ang_damp = 0.6;
                 let plank_id = self.push(plank, Role::SeesawPlank, some, 0.5, 0.2);
-                self.world.hinges.push(Hinge::new(base_id, plank_id, Vec2::ZERO, Vec2::ZERO, Some((-SEESAW_TILT, SEESAW_TILT))));
+                self.world.hinges.push(Hinge::new(
+                    base_id,
+                    plank_id,
+                    Vec2::ZERO,
+                    Vec2::ZERO,
+                    Some((-SEESAW_TILT, SEESAW_TILT)),
+                ));
             }
             Kind::Snowball => {
-                let shape = Shape::new(Geom::circle(Vec2::ZERO, 0.3)).friction(0.6).restitution(0.05);
+                let shape = Shape::new(Geom::circle(Vec2::ZERO, 0.3))
+                    .friction(0.6)
+                    .restitution(0.05);
                 self.push(Body::dynamic(pos, 0.0, vec![shape], 3.0), role, some, 0.3, 0.35);
             }
             Kind::Balloon => {
-                let shape = Shape::new(Geom::circle(Vec2::ZERO, 0.34)).friction(0.4).restitution(0.4).tag(TAG_SOFT);
+                let shape = Shape::new(Geom::circle(Vec2::ZERO, 0.34))
+                    .friction(0.4)
+                    .restitution(0.4)
+                    .tag(TAG_SOFT);
                 let mut body = Body::dynamic(pos, 0.0, vec![shape], 0.4);
                 body.gravity_scale = -0.9;
                 body.lin_damp = 1.2;
@@ -502,7 +606,10 @@ impl Machine {
                     continue;
                 }
                 // Walls and other fixtures shelter whatever is behind them.
-                if self.world.fixed_between(mouth, self.world.bodies[other.body].pos, fan.body) {
+                if self
+                    .world
+                    .fixed_between(mouth, self.world.bodies[other.body].pos, fan.body)
+                {
                     continue;
                 }
                 let push = FAN_PUSH * other.sail * (1.0 - along / FAN_REACH);
@@ -559,9 +666,16 @@ impl Machine {
             }
             if t.approach > 1.2 {
                 if tags & TAG_BOUNCY != 0 {
-                    self.events.push(Event::Bounce { pos: t.point, speed: t.approach });
+                    self.events.push(Event::Bounce {
+                        pos: t.point,
+                        speed: t.approach,
+                    });
                 } else {
-                    self.events.push(Event::Thud { pos: t.point, speed: t.approach, soft: tags & TAG_SOFT != 0 });
+                    self.events.push(Event::Thud {
+                        pos: t.point,
+                        speed: t.approach,
+                        soft: tags & TAG_SOFT != 0,
+                    });
                 }
             }
             if t.approach > BAUBLE_BREAK_SPEED && tags & TAG_SOFT == 0 {
@@ -569,7 +683,9 @@ impl Machine {
                     if let Role::Cargo(c) = self.actors[id].role {
                         if self.cargo_kinds[c] == CargoKind::Bauble && self.world.bodies[id].alive {
                             self.world.bodies[id].alive = false;
-                            self.events.push(Event::Shatter { pos: self.world.bodies[id].pos });
+                            self.events.push(Event::Shatter {
+                                pos: self.world.bodies[id].pos,
+                            });
                             self.outcome = Some(Outcome::Broken);
                         }
                     }
@@ -643,7 +759,9 @@ pub fn stars(level: &Level, machine: &Machine) -> u8 {
 pub fn nearest_free(level: &Level, placed: &[Part], part: Part, radius: f32) -> Option<Part> {
     let base = part.snapped();
     let steps = (radius / SNAP).round() as i32;
-    let mut offsets: Vec<(i32, i32)> = (-steps..=steps).flat_map(|x| (-steps..=steps).map(move |y| (x, y))).collect();
+    let mut offsets: Vec<(i32, i32)> = (-steps..=steps)
+        .flat_map(|x| (-steps..=steps).map(move |y| (x, y)))
+        .collect();
     offsets.sort_by_key(|(x, y)| (x * x + y * y, *y, *x));
     let mut layout = placed.to_vec();
     layout.push(base);
@@ -739,7 +857,10 @@ mod tests {
     fn a_fan_blows_a_present_along_a_shelf_but_not_from_behind() {
         let l = level(&[(CargoKind::Present, 2.0, 3.35)], &[]);
         let shelf = Part::new(Kind::Plank, 2.5, 3.0);
-        let mut ahead = Machine::new(&l, &[shelf, Part::new(Kind::Plank, 4.5, 3.0), Part::new(Kind::Fan, 0.75, 3.5)]);
+        let mut ahead = Machine::new(
+            &l,
+            &[shelf, Part::new(Kind::Plank, 4.5, 3.0), Part::new(Kind::Fan, 0.75, 3.5)],
+        );
         run(&mut ahead, 1.0);
         assert!(cargo(&ahead).pos.x > 3.0, "blown to {}", cargo(&ahead).pos.x);
         let mut behind = Machine::new(&l, &[shelf, Part::new(Kind::Fan, 3.25, 3.5)]);
@@ -748,7 +869,11 @@ mod tests {
         // A fan under the shelf is blocked by it.
         let mut below = Machine::new(&l, &[shelf, Part::new(Kind::Fan, 2.0, 1.5).rot(6)]);
         run(&mut below, 1.0);
-        assert!((cargo(&below).pos - Vec2::new(2.0, 3.33)).length() < 0.05, "moved to {:?}", cargo(&below).pos);
+        assert!(
+            (cargo(&below).pos - Vec2::new(2.0, 3.33)).length() < 0.05,
+            "moved to {:?}",
+            cargo(&below).pos
+        );
     }
 
     #[test]
@@ -768,7 +893,11 @@ mod tests {
 
         let mut tilted = Machine::new(&l, &[Part::new(Kind::JackBox, 2.0, 1.0).rot(-2)]);
         run(&mut tilted, 1.2);
-        assert!(cargo(&tilted).pos.x > 4.0, "tilted box sent it to {}", cargo(&tilted).pos.x);
+        assert!(
+            cargo(&tilted).pos.x > 4.0,
+            "tilted box sent it to {}",
+            cargo(&tilted).pos.x
+        );
     }
 
     #[test]
@@ -778,7 +907,11 @@ mod tests {
         let mut idle = Machine::new(&l, &[seesaw]);
         assert!(!idle.conflicts().iter().any(|c| *c));
         run(&mut idle, 2.0);
-        assert!(cargo(&idle).pos.y < 0.6 && (cargo(&idle).pos.x - 3.8).abs() < 0.4, "rider wandered to {:?}", cargo(&idle).pos);
+        assert!(
+            cargo(&idle).pos.y < 0.6 && (cargo(&idle).pos.x - 3.8).abs() < 0.4,
+            "rider wandered to {:?}",
+            cargo(&idle).pos
+        );
 
         let mut m = Machine::new(&l, &[seesaw, Part::new(Kind::Snowball, 2.0, 6.0)]);
         let mut peak: f32 = 0.0;
@@ -847,7 +980,10 @@ mod tests {
         let l = level(&[(CargoKind::Present, 2.0, 5.0)], &[]);
         let on_cargo = Part::new(Kind::Plank, 2.0, 5.0);
         assert!(Machine::new(&l, &[on_cargo]).conflicts()[0]);
-        let crossed = [Part::new(Kind::Plank, 5.0, 3.0), Part::new(Kind::Plank, 5.0, 3.0).rot(6)];
+        let crossed = [
+            Part::new(Kind::Plank, 5.0, 3.0),
+            Part::new(Kind::Plank, 5.0, 3.0).rot(6),
+        ];
         assert_eq!(Machine::new(&l, &crossed).conflicts(), vec![true, true]);
         let apart = [Part::new(Kind::Plank, 5.0, 3.0), Part::new(Kind::Plank, 5.0, 3.25)];
         assert_eq!(Machine::new(&l, &apart).conflicts(), vec![false, false]);
@@ -874,7 +1010,11 @@ mod tests {
         let play = || {
             let mut m = Machine::new(&l, &parts);
             run(&mut m, 6.0);
-            m.world.bodies.iter().map(|b| (b.pos.x.to_bits(), b.pos.y.to_bits(), b.rot.s.to_bits())).collect::<Vec<_>>()
+            m.world
+                .bodies
+                .iter()
+                .map(|b| (b.pos.x.to_bits(), b.pos.y.to_bits(), b.rot.s.to_bits()))
+                .collect::<Vec<_>>()
         };
         assert_eq!(play(), play());
     }

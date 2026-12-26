@@ -11,10 +11,7 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
 use crate::scene;
-use crate::sim::{
-    DECK_Y, GiftKind, GiftState, MAX_TILT, Mode, PIVOT, Phase, PreviewOutcome, SleighEvent,
-    SleighSim,
-};
+use crate::sim::{DECK_Y, GiftKind, GiftState, MAX_TILT, Mode, PIVOT, Phase, PreviewOutcome, SleighEvent, SleighSim};
 
 struct SnowParticle {
     pos: Vec3,
@@ -115,9 +112,7 @@ struct AppState {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -447,8 +442,7 @@ impl AppState {
                 SleighEvent::Finished { score } => {
                     self.finished_at_ms = now_ms;
                     let idx = self.sim.mode as usize;
-                    self.new_best =
-                        score > 0 && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
+                    self.new_best = score > 0 && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best_scores[idx] = Some(score);
                         save_best(&self.window, self.sim.mode, score);
@@ -575,7 +569,13 @@ impl AppState {
                 } else if w.abs() < 0.3 {
                     "Wind: calm".to_string()
                 } else {
-                    let n = if w.abs() > 2.6 { 3 } else if w.abs() > 1.2 { 2 } else { 1 };
+                    let n = if w.abs() > 2.6 {
+                        3
+                    } else if w.abs() > 1.2 {
+                        2
+                    } else {
+                        1
+                    };
                     let arrow = if w > 0.0 { "→" } else { "←" };
                     format!("Wind: {}", arrow.repeat(n))
                 };
@@ -720,17 +720,11 @@ impl AppState {
         self.renderer
             .draw_mesh(&self.world_mesh, Mat4::IDENTITY, white, 0.22, 0.0);
         let twinkle = 0.9 + 0.1 * (t * 2.2).sin();
-        self.renderer.draw_mesh(
-            &self.sky_mesh,
-            Mat4::IDENTITY,
-            [twinkle, twinkle, twinkle],
-            0.0,
-            1.0,
-        );
+        self.renderer
+            .draw_mesh(&self.sky_mesh, Mat4::IDENTITY, [twinkle, twinkle, twinkle], 0.0, 1.0);
 
         // The sleigh rocks about its deck pivot (positive tilt dips the +x side).
-        let sleigh = Mat4::from_translation(Vec3::new(PIVOT.x, PIVOT.y, 0.0))
-            * Mat4::from_rotation_z(-tilt);
+        let sleigh = Mat4::from_translation(Vec3::new(PIVOT.x, PIVOT.y, 0.0)) * Mat4::from_rotation_z(-tilt);
         self.renderer.draw_shadow(&self.sleigh_mesh, sleigh, 0.24);
         let strain = (tilt.abs() / MAX_TILT).clamp(0.0, 1.0);
         self.renderer.draw_mesh(
@@ -748,12 +742,7 @@ impl AppState {
             let (pos, angle, tint, emissive) = match g.state {
                 GiftState::Resting => (g.pos, g.angle, white, 0.10),
                 GiftState::Falling => (g.pos, g.angle, white, 0.22),
-                GiftState::Lost => (
-                    Vec2::new(g.pos.x, g.pos.y - 0.12),
-                    g.angle,
-                    [0.62, 0.68, 0.82],
-                    0.0,
-                ),
+                GiftState::Lost => (Vec2::new(g.pos.x, g.pos.y - 0.12), g.angle, [0.62, 0.68, 0.82], 0.0),
             };
             let m = Mat4::from_translation(Vec3::new(pos.x, pos.y, z)) * Mat4::from_rotation_z(angle);
             if g.state != GiftState::Resting && pos.y < 4.0 {
@@ -765,29 +754,22 @@ impl AppState {
 
         // Candy-cane gantry crane
         let rail_y = hook_y + 2.3;
-        let rail = Mat4::from_translation(Vec3::new(0.0, rail_y + 0.3, 0.0))
-            * Mat4::from_scale(Vec3::new(30.0, 1.0, 1.0));
+        let rail =
+            Mat4::from_translation(Vec3::new(0.0, rail_y + 0.3, 0.0)) * Mat4::from_scale(Vec3::new(30.0, 1.0, 1.0));
         self.renderer.draw_mesh(&self.rail_mesh, rail, white, 0.5, 0.12);
         let trolley = Mat4::from_translation(Vec3::new(hook_x, rail_y, 0.0));
-        self.renderer
-            .draw_mesh(&self.trolley_mesh, trolley, white, 0.4, 0.1);
+        self.renderer.draw_mesh(&self.trolley_mesh, trolley, white, 0.4, 0.1);
         let hook_origin = Vec3::new(hook_x, hook_y - 0.14, 0.0);
         let cable = Mat4::from_translation(hook_origin + Vec3::new(-0.2, 0.7, 0.0))
             * Mat4::from_scale(Vec3::new(1.0, rail_y - hook_origin.y - 0.7, 1.0));
         self.renderer.draw_mesh(&self.cable_mesh, cable, white, 0.3, 0.1);
-        self.renderer.draw_mesh(
-            &self.hook_mesh,
-            Mat4::from_translation(hook_origin),
-            white,
-            0.6,
-            0.12,
-        );
+        self.renderer
+            .draw_mesh(&self.hook_mesh, Mat4::from_translation(hook_origin), white, 0.6, 0.12);
         if let Some((kind, pos)) = self.sim.held_pos() {
             // The gift starts to wriggle loose as the hook's grip runs out.
             let slip = self.sim.grip_fraction().map_or(0.0, |f| (1.0 - f * 4.0).max(0.0));
             let sway = -self.sim.crane_vx() * 0.02 + (t * 38.0).sin() * 0.16 * slip;
-            let m = Mat4::from_translation(Vec3::new(pos.x, pos.y, 0.0))
-                * Mat4::from_rotation_z(sway);
+            let m = Mat4::from_translation(Vec3::new(pos.x, pos.y, 0.0)) * Mat4::from_rotation_z(sway);
             self.renderer
                 .draw_mesh(&self.gift_meshes[kind_index(kind)], m, white, 0.4, 0.2);
         }
@@ -796,12 +778,7 @@ impl AppState {
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
             self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.8);
         }
@@ -810,8 +787,7 @@ impl AppState {
         let streak = Vec3::new(1.0 + wind.abs() * 0.9, 1.0, 1.0);
         for flake in &self.snow {
             let m = Mat4::from_translation(flake.pos) * Mat4::from_scale(streak);
-            self.renderer
-                .draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
+            self.renderer.draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
         }
 
         // Drop line: predicted fall + landing marker (green = it'll stay, gold = perfect,
@@ -838,10 +814,8 @@ impl AppState {
                 let m = Mat4::from_translation(Vec3::new(mid.x, mid.y, 0.7))
                     * Mat4::from_rotation_z(delta.y.atan2(delta.x))
                     * Mat4::from_scale(Vec3::new(len.min(0.5), 1.0, 1.0));
-                self.renderer
-                    .draw_overlay(&self.guides.dash_outer, m, white, 0.5);
-                self.renderer
-                    .draw_overlay(&self.guides.dash_inner, m, tint, 0.98);
+                self.renderer.draw_overlay(&self.guides.dash_outer, m, white, 0.5);
+                self.renderer.draw_overlay(&self.guides.dash_inner, m, tint, 0.98);
             }
             if let (Some(end), Some(kind)) = (pts.last(), self.sim.held) {
                 let good = matches!(preview.outcome, PreviewOutcome::Rest(_));
@@ -850,15 +824,10 @@ impl AppState {
                 } else {
                     1.0 + 0.08 * (t * 6.0).sin()
                 };
-                let m = Mat4::from_translation(Vec3::new(
-                    end.x,
-                    end.y - kind.spec().h * 0.5,
-                    0.7,
-                )) * Mat4::from_scale(Vec3::splat(s));
-                self.renderer
-                    .draw_overlay(&self.guides.target_outer, m, white, 0.5);
-                self.renderer
-                    .draw_overlay(&self.guides.target_inner, m, tint, 0.98);
+                let m = Mat4::from_translation(Vec3::new(end.x, end.y - kind.spec().h * 0.5, 0.7))
+                    * Mat4::from_scale(Vec3::splat(s));
+                self.renderer.draw_overlay(&self.guides.target_outer, m, white, 0.5);
+                self.renderer.draw_overlay(&self.guides.target_inner, m, tint, 0.98);
             }
         }
 
@@ -883,9 +852,7 @@ fn save_best(window: &Window, mode: Mode, score: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

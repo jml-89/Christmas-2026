@@ -10,22 +10,86 @@ pub struct ElfProfile {
 }
 
 pub const ELF_CAST: [ElfProfile; 16] = [
-    ElfProfile { name: "Tinsel",   voice_pitch:  0.15, idle_style: 0 },
-    ElfProfile { name: "Pip",      voice_pitch:  0.42, idle_style: 1 },
-    ElfProfile { name: "Bramble",  voice_pitch: -0.25, idle_style: 2 },
-    ElfProfile { name: "Jingle",   voice_pitch:  0.30, idle_style: 0 },
-    ElfProfile { name: "Nutmeg",   voice_pitch:  0.05, idle_style: 1 },
-    ElfProfile { name: "Sprout",   voice_pitch:  0.50, idle_style: 2 },
-    ElfProfile { name: "Crumb",    voice_pitch: -0.30, idle_style: 0 },
-    ElfProfile { name: "Twinkle",  voice_pitch:  0.35, idle_style: 1 },
-    ElfProfile { name: "Biscuit",  voice_pitch: -0.10, idle_style: 2 },
-    ElfProfile { name: "Fizz",     voice_pitch:  0.48, idle_style: 0 },
-    ElfProfile { name: "Sparky",   voice_pitch:  0.28, idle_style: 1 },
-    ElfProfile { name: "Clove",    voice_pitch: -0.18, idle_style: 2 },
-    ElfProfile { name: "Mittens",  voice_pitch:  0.22, idle_style: 0 },
-    ElfProfile { name: "Figgy",    voice_pitch: -0.22, idle_style: 1 },
-    ElfProfile { name: "Gingers",  voice_pitch:  0.36, idle_style: 2 },
-    ElfProfile { name: "Kingpin",  voice_pitch: -0.42, idle_style: 0 },
+    ElfProfile {
+        name: "Tinsel",
+        voice_pitch: 0.15,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Pip",
+        voice_pitch: 0.42,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Bramble",
+        voice_pitch: -0.25,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Jingle",
+        voice_pitch: 0.30,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Nutmeg",
+        voice_pitch: 0.05,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Sprout",
+        voice_pitch: 0.50,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Crumb",
+        voice_pitch: -0.30,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Twinkle",
+        voice_pitch: 0.35,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Biscuit",
+        voice_pitch: -0.10,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Fizz",
+        voice_pitch: 0.48,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Sparky",
+        voice_pitch: 0.28,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Clove",
+        voice_pitch: -0.18,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Mittens",
+        voice_pitch: 0.22,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Figgy",
+        voice_pitch: -0.22,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Gingers",
+        voice_pitch: 0.36,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Kingpin",
+        voice_pitch: -0.42,
+        idle_style: 0,
+    },
 ];
 
 pub fn profile_for(elf_id: usize, kind: ElfKind) -> ElfProfile {
@@ -251,14 +315,7 @@ impl ChatterDirector {
         Some((elf_id, kind))
     }
 
-    fn push_bubble(
-        &mut self,
-        elf_id: usize,
-        kind: ElfKind,
-        text: &'static str,
-        tone: BubbleTone,
-        ttl: f32,
-    ) {
+    fn push_bubble(&mut self, elf_id: usize, kind: ElfKind, text: &'static str, tone: BubbleTone, ttl: f32) {
         self.bubbles.retain(|b| b.elf_id != elf_id);
         if self.bubbles.len() >= 2 {
             self.bubbles.remove(0);

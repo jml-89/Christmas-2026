@@ -506,15 +506,7 @@ impl Builder {
     /// A weight on a rope: an ice rope of `rope_len` tied at `ceiling_y`, and a `w`×`h` block of
     /// `m` hanging from it. Cut the rope and the weight drops.
     /// Returns the weight's index.
-    fn hang(
-        &mut self,
-        x: f32,
-        ceiling_y: f32,
-        rope_len: f32,
-        w: f32,
-        h: f32,
-        m: BlockMaterial,
-    ) -> usize {
+    fn hang(&mut self, x: f32, ceiling_y: f32, rope_len: f32, w: f32, h: f32, m: BlockMaterial) -> usize {
         let rope = self.fixed(x, ceiling_y - rope_len, 0.2, rope_len, BlockMaterial::Ice);
         let top = ceiling_y - rope_len;
         self.push(BlockSpec::new(x, top - h * 0.5, w, h, m).hung_from(rope))
@@ -526,14 +518,7 @@ impl Builder {
         let r = self.blocks[ramp];
         let (sin, cos) = r.angle.sin_cos();
         let up = 0.5 * (r.h + h) + 0.004;
-        BlockSpec::new(
-            r.x + cos * along - sin * up,
-            r.y + sin * along + cos * up,
-            w,
-            h,
-            m,
-        )
-        .tilted(r.angle)
+        BlockSpec::new(r.x + cos * along - sin * up, r.y + sin * along + cos * up, w, h, m).tilted(r.angle)
     }
 
     /// Mark block `idx` as part of the fort's highlighted gimmick.

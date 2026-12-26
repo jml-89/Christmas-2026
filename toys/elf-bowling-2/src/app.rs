@@ -14,9 +14,7 @@ use crate::controls::{FourTapMeter, TapResult, TapStage};
 use crate::personality::{BubbleTone, ChatterDirector, profile_for};
 use crate::rules::{GameMode, RollReport, RunPhase, RunState};
 use crate::scene::{self, LEFT_SHOULDER, RIGHT_SHOULDER};
-use crate::sim::{
-    AimPreviewEnd, BALL_RADIUS, BALL_START_Z, Bowling2Sim, ElfKind, ElfPin, Phase, SimEvent,
-};
+use crate::sim::{AimPreviewEnd, BALL_RADIUS, BALL_START_Z, Bowling2Sim, ElfKind, ElfPin, Phase, SimEvent};
 use crate::stages::{HazardKind, StageId};
 
 struct SnowParticle {
@@ -175,9 +173,7 @@ struct AppState {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         if let Some(body) = document.body() {
             body.set_class_name(&format!("{} toy-eb2", body.class_name()));
         }
@@ -424,11 +420,7 @@ impl AppState {
     fn snap_camera_to_stage(&mut self) {
         let layout = self.sim.layout;
         self.cam_pos = Vec3::new(0.0, 2.20, 5.30);
-        self.cam_target = Vec3::new(
-            layout.pin_deck_x() * 0.25,
-            layout.deck_y() * 0.35 - 0.35,
-            -3.50,
-        );
+        self.cam_target = Vec3::new(layout.pin_deck_x() * 0.25, layout.deck_y() * 0.35 - 0.35, -3.50);
     }
 
     fn handle_primary_tap(&mut self, now_ms: f64) {
@@ -661,8 +653,7 @@ impl AppState {
         };
 
         if self.sim.phase == Phase::Aiming && self.run.phase == RunPhase::Playing {
-            self.meter
-                .advance_with_speed(dt, self.run.meter_speed_mult());
+            self.meter.advance_with_speed(dt, self.run.meter_speed_mult());
             self.sim.set_start_x(self.meter.current_x());
         }
 
@@ -698,9 +689,11 @@ impl AppState {
             self.chatter.maybe_idle_quip(&standing);
         } else if self.sim.phase == Phase::Rolling {
             let head_z = self.sim.layout.head_pin_z;
-            let approaching = self.sim.balls.iter().any(|b| {
-                !b.in_gutter && !b.fell_out && b.pos.z < head_z + 3.6 && b.pos.z > head_z - 0.8
-            });
+            let approaching = self
+                .sim
+                .balls
+                .iter()
+                .any(|b| !b.in_gutter && !b.fell_out && b.pos.z < head_z + 3.6 && b.pos.z > head_z - 0.8);
             if approaching {
                 if let Some((eid, ekind)) = self.chatter.trigger_panic(&standing) {
                     self.audio.play_elf_panic(profile_for(eid, ekind).voice_pitch);
@@ -780,30 +773,28 @@ impl AppState {
                     self.audio.play_ramp_launch();
                     self.spawn_burst(pos, [1.0, 0.52, 0.78], 14, 5.5);
                 }
-                SimEvent::PowerTriggered { kind, pos, .. } => {
-                    match kind {
-                        BallKind::TripleSplit => {
-                            self.audio.play_chimney_chime(5, true);
-                            self.spawn_shockwave(pos, 1.5, [0.28, 0.88, 1.0], 0.36);
-                            self.spawn_burst(pos, [0.32, 0.90, 1.0], 22, 6.5);
-                        }
-                        BallKind::Avalanche => {
-                            self.audio.play_avalanche();
-                            self.hitstop_timer = 0.04;
-                            self.cam_shake = self.cam_shake.max(0.20);
-                        }
-                        BallKind::CrackerBomb => {
-                            self.audio.play_explosion();
-                            self.hitstop_timer = 0.05;
-                            self.cam_shake = self.cam_shake.max(0.24);
-                        }
-                        BallKind::StarPinball => {
-                            self.audio.play_boost_whoosh();
-                            self.spawn_shockwave(pos, 1.3, [1.0, 0.88, 0.28], 0.32);
-                            self.spawn_burst(pos, [1.0, 0.88, 0.28], 20, 6.2);
-                        }
+                SimEvent::PowerTriggered { kind, pos, .. } => match kind {
+                    BallKind::TripleSplit => {
+                        self.audio.play_chimney_chime(5, true);
+                        self.spawn_shockwave(pos, 1.5, [0.28, 0.88, 1.0], 0.36);
+                        self.spawn_burst(pos, [0.32, 0.90, 1.0], 22, 6.5);
                     }
-                }
+                    BallKind::Avalanche => {
+                        self.audio.play_avalanche();
+                        self.hitstop_timer = 0.04;
+                        self.cam_shake = self.cam_shake.max(0.20);
+                    }
+                    BallKind::CrackerBomb => {
+                        self.audio.play_explosion();
+                        self.hitstop_timer = 0.05;
+                        self.cam_shake = self.cam_shake.max(0.24);
+                    }
+                    BallKind::StarPinball => {
+                        self.audio.play_boost_whoosh();
+                        self.spawn_shockwave(pos, 1.3, [1.0, 0.88, 0.28], 0.32);
+                        self.spawn_burst(pos, [1.0, 0.88, 0.28], 20, 6.2);
+                    }
+                },
                 SimEvent::CrackerExploded { pos, radius } => {
                     self.audio.play_explosion();
                     self.spawn_shockwave(pos, radius, [1.0, 0.44, 0.20], 0.40);
@@ -1009,11 +1000,7 @@ impl AppState {
             Phase::Aiming => {
                 let bx = self.sim.primary_ball().map(|b| b.pos.x).unwrap_or(0.0);
                 let pos = Vec3::new(bx * 0.36, 2.20, 5.30);
-                let tgt = Vec3::new(
-                    deck_x * 0.25 + bx * 0.16,
-                    deck_y * 0.35 - 0.35,
-                    -3.50,
-                );
+                let tgt = Vec3::new(deck_x * 0.25 + bx * 0.16, deck_y * 0.35 - 0.35, -3.50);
                 (pos, tgt)
             }
             Phase::Rolling => {
@@ -1072,7 +1059,11 @@ impl AppState {
         }
 
         let aspect = (cw as f32) / (ch.max(1) as f32);
-        let fov = if aspect < 0.85 { 56.0_f32.to_radians() } else { 47.0_f32.to_radians() };
+        let fov = if aspect < 0.85 {
+            56.0_f32.to_radians()
+        } else {
+            47.0_f32.to_radians()
+        };
         let shake_offset = if self.cam_shake > 0.001 {
             let t = self.sim.elapsed * 55.0;
             Vec3::new(t.sin(), (t * 1.37).cos(), 0.0) * self.cam_shake
@@ -1089,9 +1080,12 @@ impl AppState {
             .begin_frame_env(cw as i32, ch as i32, &env, view_proj, eye);
 
         let bundle = &self.stage_bundles[self.sim.stage as usize];
-        self.renderer.draw_mesh(&bundle.world, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.24, 0.0);
-        self.renderer.draw_mesh(&bundle.lights, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.0, 0.95);
-        self.renderer.draw_translucent(&bundle.aurora, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.95, 0.34);
+        self.renderer
+            .draw_mesh(&bundle.world, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.24, 0.0);
+        self.renderer
+            .draw_mesh(&bundle.lights, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.0, 0.95);
+        self.renderer
+            .draw_translucent(&bundle.aurora, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.95, 0.34);
 
         // Draw Tactical Partial Bank Rails (only where the stage actually has bank-shot walls!)
         if let Some(rails) = &bundle.rails {
@@ -1103,17 +1097,13 @@ impl AppState {
         let layout = self.sim.layout;
         let elapsed = self.sim.elapsed;
         let h_clock = self.sim.hazard_clock();
-        if let (Some(seesaw_mesh), Some((z_start, z_end, slope))) =
-            (&bundle.seesaw, layout.seesaw_state(h_clock))
-        {
+        if let (Some(seesaw_mesh), Some((z_start, z_end, slope))) = (&bundle.seesaw, layout.seesaw_state(h_clock)) {
             let z_mid = 0.5 * (z_start + z_end);
             let cx = layout.center_x(z_mid);
             let by = layout.base_elevation(z_mid).0;
             let tilt_angle = slope.atan();
-            let m = Mat4::from_translation(Vec3::new(cx, by, z_mid))
-                * Mat4::from_rotation_z(tilt_angle);
-            self.renderer
-                .draw_mesh(seesaw_mesh, m, [1.0, 1.0, 1.0], 0.28, 0.05);
+            let m = Mat4::from_translation(Vec3::new(cx, by, z_mid)) * Mat4::from_rotation_z(tilt_angle);
+            self.renderer.draw_mesh(seesaw_mesh, m, [1.0, 1.0, 1.0], 0.28, 0.05);
         }
 
         // Draw Animated Crosswind Streaks across Wind Zones so players can visually read gusts!
@@ -1130,99 +1120,54 @@ impl AppState {
                 let x = cx + phase * dir_sign;
                 let y = by + 0.24 + (i % 3) as f32 * 0.14;
                 let alpha = (1.0 - (phase.abs() / 1.35)).clamp(0.24, 0.78);
-                let m = Mat4::from_translation(Vec3::new(x, y, z))
-                    * Mat4::from_scale(Vec3::new(dir_sign, 1.0, 1.0));
-                self.renderer.draw_translucent(
-                    &self.hazard_meshes.wind_streak,
-                    m,
-                    [0.72, 0.96, 1.0],
-                    0.95,
-                    alpha,
-                );
+                let m = Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::new(dir_sign, 1.0, 1.0));
+                self.renderer
+                    .draw_translucent(&self.hazard_meshes.wind_streak, m, [0.72, 0.96, 1.0], 0.95, alpha);
             }
         }
 
         // Draw Interactive Hazards (Bumpers, Orbiters, Gifts, Sliding Gates, Boosts, Spring Pads)
         for h in &self.sim.hazards {
             let (hx, hz) = h.world_pos_xz(&layout, h_clock);
-            let hy = layout
-                .sample_surface_at(hx, hz, &self.sim.moguls, h_clock)
-                .0;
+            let hy = layout.sample_surface_at(hx, hz, &self.sim.moguls, h_clock).0;
             let pos = Vec3::new(hx, hy, hz);
             match h.kind {
                 HazardKind::PeppermintBumper => {
                     let m = Mat4::from_translation(pos) * Mat4::from_rotation_y(elapsed * 1.4);
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.peppermint_bumper,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.38,
-                        0.05,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.peppermint_bumper, m, [1.0, 1.0, 1.0], 0.38, 0.05);
                 }
                 HazardKind::CrystalBumper => {
                     let m = Mat4::from_translation(pos) * Mat4::from_rotation_y(elapsed * 0.9);
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.crystal_bumper,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.65,
-                        0.16,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.crystal_bumper, m, [1.0, 1.0, 1.0], 0.65, 0.16);
                 }
                 HazardKind::OrbitBumper => {
                     let m = Mat4::from_translation(pos) * Mat4::from_rotation_y(elapsed * 3.2);
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.orbit_bumper,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.45,
-                        0.22,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.orbit_bumper, m, [1.0, 1.0, 1.0], 0.45, 0.22);
                 }
                 HazardKind::MovingGift => {
                     let bob = (elapsed * 4.0).sin().abs() * 0.04;
                     let m = Mat4::from_translation(pos + Vec3::new(0.0, bob, 0.0));
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.moving_gift,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.25,
-                        0.05,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.moving_gift, m, [1.0, 1.0, 1.0], 0.25, 0.05);
                 }
                 HazardKind::SlidingGate => {
-                    let m = Mat4::from_translation(pos)
-                        * Mat4::from_scale(Vec3::new(h.radius, 1.0, 1.0));
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.sliding_gate,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.30,
-                        0.14,
-                    );
+                    let m = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(h.radius, 1.0, 1.0));
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.sliding_gate, m, [1.0, 1.0, 1.0], 0.30, 0.14);
                 }
                 HazardKind::TurboBoost => {
                     let m = Mat4::from_translation(pos);
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.turbo_boost,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.20,
-                        0.52,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.turbo_boost, m, [1.0, 1.0, 1.0], 0.20, 0.52);
                 }
                 HazardKind::SpringPad => {
                     let pulse = 1.0 + (elapsed * 7.0).sin() * 0.08;
-                    let m = Mat4::from_translation(pos)
-                        * Mat4::from_scale(Vec3::new(1.0, pulse, 1.0));
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.spring_pad,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.35,
-                        0.30,
-                    );
+                    let m = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(1.0, pulse, 1.0));
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.spring_pad, m, [1.0, 1.0, 1.0], 0.35, 0.30);
                 }
             }
         }
@@ -1238,9 +1183,8 @@ impl AppState {
                 let yaw = dir.x.atan2(dir.z);
                 // Tilt each dash along the path so it lies on slopes and ramps and follows jumps.
                 let pitch = dir.y.atan2(Vec3::new(dir.x, 0.0, dir.z).length());
-                let xform = Mat4::from_translation(pair[0])
-                    * Mat4::from_rotation_y(yaw)
-                    * Mat4::from_rotation_x(-pitch);
+                let xform =
+                    Mat4::from_translation(pair[0]) * Mat4::from_rotation_y(yaw) * Mat4::from_rotation_x(-pitch);
                 self.renderer
                     .draw_mesh(&self.aim_guides.dash_outer, xform, white, 0.0, 0.25);
                 self.renderer
@@ -1281,11 +1225,8 @@ impl AppState {
             && self.sim.balls.iter().any(|b| {
                 !b.in_gutter && !b.fell_out && b.pos.z < layout.head_pin_z + 4.2 && b.pos.z > layout.deck_end_z
             });
-        let taunt_mode = self.sim.phase == Phase::Result
-            && self
-                .last_report
-                .as_ref()
-                .is_some_and(|r| r.is_gutter || r.is_fall_out);
+        let taunt_mode =
+            self.sim.phase == Phase::Result && self.last_report.as_ref().is_some_and(|r| r.is_gutter || r.is_fall_out);
 
         for elf in &self.sim.elves {
             if elf.removed {
@@ -1328,19 +1269,22 @@ impl AppState {
 
             self.renderer.draw_mesh(&mesh.body, body_mat, tint, 0.20, emissive);
             self.renderer.draw_mesh(&mesh.left_arm, left_mat, tint, 0.18, emissive);
-            self.renderer.draw_mesh(&mesh.right_arm, right_mat, tint, 0.18, emissive);
+            self.renderer
+                .draw_mesh(&mesh.right_arm, right_mat, tint, 0.18, emissive);
 
             // Detachable Golden Crown on the Giant Kingpin while his armor is intact!
             if elf.kind == ElfKind::Kingpin && elf.armor > 0 {
                 let crown_mat = body_mat * Mat4::from_translation(Vec3::new(0.0, 0.635 * scale, 0.0));
-                self.renderer.draw_mesh(&self.kingpin_crown_mesh, crown_mat, [1.0, 1.0, 1.0], 0.72, 0.24);
+                self.renderer
+                    .draw_mesh(&self.kingpin_crown_mesh, crown_mat, [1.0, 1.0, 1.0], 0.72, 0.24);
             }
         }
 
         // Popped flying Kingpin Crown!
         if let Some(crown) = &self.flying_crown {
             let m = Mat4::from_rotation_translation(crown.rot, crown.pos);
-            self.renderer.draw_mesh(&self.kingpin_crown_mesh, m, [1.0, 1.0, 1.0], 0.75, 0.35);
+            self.renderer
+                .draw_mesh(&self.kingpin_crown_mesh, m, [1.0, 1.0, 1.0], 0.75, 0.35);
         }
 
         // Draw ALL Live Bowling Balls (supports 1 to 7 simultaneous rigid-body balls + dynamic Avalanche scaling!)
@@ -1367,15 +1311,15 @@ impl AppState {
             let radius = 0.25 + sw.max_radius * (1.0 - (1.0 - t) * (1.0 - t));
             let alpha = (1.0 - t) * 0.78;
             let m = Mat4::from_translation(sw.pos) * Mat4::from_scale(Vec3::new(radius, 1.0, radius));
-            self.renderer.draw_translucent(&self.shockwave_mesh, m, sw.color, 0.95, alpha);
+            self.renderer
+                .draw_translucent(&self.shockwave_mesh, m, sw.color, 0.95, alpha);
         }
 
         // Draw Sparks & Falling Snow
         for p in &self.fx {
             let life = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * life;
-            let rot = Quat::from_rotation_y(elapsed * 8.0 + p.spin_phase)
-                * Quat::from_rotation_x(elapsed * 6.0);
+            let rot = Quat::from_rotation_y(elapsed * 8.0 + p.spin_phase) * Quat::from_rotation_x(elapsed * 6.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
             self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.0, 0.92);
         }
@@ -1402,7 +1346,9 @@ impl AppState {
 
         let mut html = String::new();
         for b in self.chatter.bubbles() {
-            let Some(elf) = self.sim.elves.get(b.elf_id) else { continue };
+            let Some(elf) = self.sim.elves.get(b.elf_id) else {
+                continue;
+            };
             if elf.removed {
                 continue;
             }
@@ -1572,10 +1518,7 @@ impl AppState {
                 "Round {} • {} • Score {} • Best {}",
                 self.run.round, hearts_str, self.run.score, best_str
             ),
-            GameMode::Practice(_) => format!(
-                "Rack {} • Score {} • Best {}",
-                self.run.round, self.run.score, best_str
-            ),
+            GameMode::Practice(_) => format!("Rack {} • Score {} • Best {}", self.run.round, self.run.score, best_str),
         };
         if force || pins_text != self.last_hud_pins {
             if let Some(el) = &self.hud.pins {
@@ -1590,11 +1533,7 @@ impl AppState {
         let knocked_total = self.sim.knocked_count();
         let req_clears = self.run.required_clears();
         let kingpin_up = self.sim.kingpin_standing();
-        let saves_left = self
-            .sim
-            .primary_ball()
-            .map(|b| b.edge_saves_left)
-            .unwrap_or(0);
+        let saves_left = self.sim.primary_ball().map(|b| b.edge_saves_left).unwrap_or(0);
 
         let mut board_html = String::with_capacity(820);
         board_html.push_str("<div class=\"eb2-strip\">");
@@ -1607,11 +1546,7 @@ impl AppState {
         if req_clears > 0 {
             let boss_req = self.run.mode == GameMode::Championship && self.run.round >= 6;
             let met = knocked_total >= req_clears && (!boss_req || !kingpin_up);
-            let q_cls = if met {
-                "eb2-quota-pill is-met"
-            } else {
-                "eb2-quota-pill"
-            };
+            let q_cls = if met { "eb2-quota-pill is-met" } else { "eb2-quota-pill" };
             let boss_suffix = if boss_req { " + 👑" } else { "" };
             board_html.push_str(&format!(
                 "<span class=\"{q_cls}\">Quota {knocked_total}/{req_clears}{boss_suffix}</span>"
@@ -1658,16 +1593,11 @@ impl AppState {
                 } else {
                     ("", if r == 6 { "👑" } else { "" })
                 };
-                board_html.push_str(&format!(
-                    "<span class=\"eb2-rpip {cls}\">R{r} {mark}</span>"
-                ));
+                board_html.push_str(&format!("<span class=\"eb2-rpip {cls}\">R{r} {mark}</span>"));
             }
             board_html.push_str("</div>");
         } else {
-            board_html.push_str(&format!(
-                "<div class=\"eb2-stage-sub\">{}</div>",
-                stage.subtitle()
-            ));
+            board_html.push_str(&format!("<div class=\"eb2-stage-sub\">{}</div>", stage.subtitle()));
         }
 
         if self.run.perks.total_perks() > 0 {
@@ -1680,10 +1610,7 @@ impl AppState {
                         count
                     ));
                 } else {
-                    board_html.push_str(&format!(
-                        "<span class=\"eb2-perk-chip\">{}</span>",
-                        p.badge()
-                    ));
+                    board_html.push_str(&format!("<span class=\"eb2-perk-chip\">{}</span>", p.badge()));
                 }
             }
             board_html.push_str("</div>");
@@ -1742,9 +1669,15 @@ impl AppState {
                     TapStage::Spin => ("HOOK L", "FLAT", "HOOK R"),
                     TapStage::Power => ("SOFT", "STRONG", "MAX PWR"),
                 };
-                if let Some(el) = &self.hud.meter_left { el.set_text_content(Some(l)); }
-                if let Some(el) = &self.hud.meter_center { el.set_text_content(Some(c)); }
-                if let Some(el) = &self.hud.meter_right { el.set_text_content(Some(r)); }
+                if let Some(el) = &self.hud.meter_left {
+                    el.set_text_content(Some(l));
+                }
+                if let Some(el) = &self.hud.meter_center {
+                    el.set_text_content(Some(c));
+                }
+                if let Some(el) = &self.hud.meter_right {
+                    el.set_text_content(Some(r));
+                }
                 self.last_meter_stage = Some(stage_now);
             }
             if let Some(needle) = &self.hud.meter_needle {
@@ -1772,10 +1705,7 @@ impl AppState {
                 }
                 Phase::Rolling => {
                     if power_ready {
-                        format!(
-                            "⚡ TAP / SPACE NOW — {} ⚡",
-                            self.sim.selected_ball.power_verb()
-                        )
+                        format!("⚡ TAP / SPACE NOW — {} ⚡", self.sim.selected_ball.power_verb())
                     } else if self.sim.power_used {
                         format!("{} UNLEASHED! Watch the chaos!", self.sim.selected_ball.power_verb())
                     } else {
@@ -1809,10 +1739,7 @@ impl AppState {
                         } else {
                             "Tap for next roll!"
                         };
-                        format!(
-                            "{} +{} pts{} — {}",
-                            headline, rep.points_earned, callout_str, next_hint
-                        )
+                        format!("{} +{} pts{} — {}", headline, rep.points_earned, callout_str, next_hint)
                     } else {
                         "Tap to continue!".to_string()
                     }
@@ -1959,12 +1886,7 @@ fn build_hud_refs(document: &Document) -> HudRefs {
         meter_left: get_el("meter-left"),
         meter_center: get_el("meter-center"),
         meter_right: get_el("meter-right"),
-        steps: [
-            get_el("step-0"),
-            get_el("step-1"),
-            get_el("step-2"),
-            get_el("step-3"),
-        ],
+        steps: [get_el("step-0"), get_el("step-1"), get_el("step-2"), get_el("step-3")],
         mute_btn: get_el("btn-mute"),
         ball_rack,
         ball_btns,
@@ -1976,13 +1898,7 @@ fn build_hud_refs(document: &Document) -> HudRefs {
     }
 }
 
-fn elf_body_matrix(
-    elf: &ElfPin,
-    elapsed: f32,
-    mood: ElfMood,
-    ball_pos: Vec3,
-    ball_rolling: bool,
-) -> Mat4 {
+fn elf_body_matrix(elf: &ElfPin, elapsed: f32, mood: ElfMood, ball_pos: Vec3, ball_rolling: bool) -> Mat4 {
     if !elf.hit && !elf.knocked {
         let base = elf.boots_pos();
         let look_yaw = if ball_rolling && ball_pos.z > elf.com.z {
@@ -2054,10 +1970,7 @@ fn elf_arm_rotations(elf: &ElfPin, elapsed: f32, mood: ElfMood) -> (Quat, Quat) 
             } else if elf.kind == ElfKind::Kingpin {
                 // Regal imperious wave!
                 let w = (elapsed * 3.8).sin() * 0.25;
-                (
-                    Quat::from_rotation_z(-0.55),
-                    Quat::from_rotation_z(2.15 + w),
-                )
+                (Quat::from_rotation_z(-0.55), Quat::from_rotation_z(2.15 + w))
             } else {
                 let wave = (elapsed * 5.0 + elf.idle_phase).sin() * 0.30;
                 (
@@ -2075,10 +1988,7 @@ fn elf_arm_rotations(elf: &ElfPin, elapsed: f32, mood: ElfMood) -> (Quat, Quat) 
         }
         ElfMood::Taunt => {
             let jack = ((elapsed * 8.8 + elf.idle_phase).sin() * 0.5 + 0.5) * 1.9;
-            (
-                Quat::from_rotation_z(-0.65 - jack),
-                Quat::from_rotation_z(0.65 + jack),
-            )
+            (Quat::from_rotation_z(-0.65 - jack), Quat::from_rotation_z(0.65 + jack))
         }
     }
 }
@@ -2097,9 +2007,7 @@ fn save_best_score(window: &Window, mode: GameMode, score: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?
@@ -2152,7 +2060,9 @@ pub fn run() -> Result<(), String> {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
         let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el { let _ = el.blur(); }
+            if let Some(el) = &btn_el {
+                let _ = el.blur();
+            }
             st.borrow_mut().cycle_mode();
         });
         btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
@@ -2164,7 +2074,9 @@ pub fn run() -> Result<(), String> {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
         let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el { let _ = el.blur(); }
+            if let Some(el) = &btn_el {
+                let _ = el.blur();
+            }
             let mode = st.borrow().run.mode;
             st.borrow_mut().start_new_run(mode);
         });
@@ -2177,7 +2089,9 @@ pub fn run() -> Result<(), String> {
         let st = Rc::clone(&state);
         let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
         let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el { let _ = el.blur(); }
+            if let Some(el) = &btn_el {
+                let _ = el.blur();
+            }
             st.borrow_mut().toggle_mute();
         });
         btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
@@ -2192,7 +2106,9 @@ pub fn run() -> Result<(), String> {
             let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
             let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
                 ev.stop_propagation();
-                if let Some(el) = &btn_el { let _ = el.blur(); }
+                if let Some(el) = &btn_el {
+                    let _ = el.blur();
+                }
                 st.borrow_mut().select_ball(kind);
             });
             btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())

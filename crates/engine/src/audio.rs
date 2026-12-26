@@ -1,6 +1,4 @@
-use web_sys::{
-    AudioBuffer, AudioContext, BiquadFilterNode, BiquadFilterType, GainNode, OscillatorType,
-};
+use web_sys::{AudioBuffer, AudioContext, BiquadFilterNode, BiquadFilterType, GainNode, OscillatorType};
 
 #[derive(Clone, Copy, Debug)]
 pub enum FanfareKind {
@@ -148,15 +146,7 @@ impl SynthAudio {
         if with_yelp && intensity > 0.24 && (now - self.last_yelp_time) > 0.11 {
             self.last_yelp_time = now;
             let base = 660.0 + pitch_jitter.abs() * 380.0;
-            play_tone(
-                ctx,
-                OscillatorType::Sine,
-                base,
-                base * 1.52,
-                now + 0.01,
-                0.13,
-                0.11,
-            );
+            play_tone(ctx, OscillatorType::Sine, base, base * 1.52, now + 0.01, 0.13, 0.11);
             play_tone(
                 ctx,
                 OscillatorType::Triangle,
@@ -265,7 +255,15 @@ impl SynthAudio {
         let amp = (0.09 + intensity.clamp(0.0, 1.0) * 0.20).min(0.28);
         if icy {
             play_tone(ctx, OscillatorType::Sine, 1520.0, 2240.0, now, 0.09, amp * 0.65);
-            play_tone(ctx, OscillatorType::Triangle, 1180.0, 680.0, now + 0.02, 0.10, amp * 0.55);
+            play_tone(
+                ctx,
+                OscillatorType::Triangle,
+                1180.0,
+                680.0,
+                now + 0.02,
+                0.10,
+                amp * 0.55,
+            );
             if let Some(buf) = &self.noise_buf {
                 play_noise_burst(ctx, buf, 3400.0, 3.2, now, 0.11, amp * 0.75);
             }
@@ -441,14 +439,7 @@ impl SynthAudio {
 
     /// Satisfying cargo thud scaled by mass (`heavy` fruitcakes thump deep; `bouncy` snowmen boing),
     /// plus a climbing festive glockenspiel chime on Dead Center drops and Clutch Saves.
-    pub fn play_stack_land(
-        &mut self,
-        mass_norm: f32,
-        perfect: bool,
-        clutch: bool,
-        bouncy: bool,
-        streak: u32,
-    ) {
+    pub fn play_stack_land(&mut self, mass_norm: f32, perfect: bool, clutch: bool, bouncy: bool, streak: u32) {
         if self.muted {
             return;
         }
@@ -459,7 +450,15 @@ impl SynthAudio {
         let amp = 0.14 + m * 0.16;
 
         // Weighty landing thump
-        play_tone(ctx, OscillatorType::Sine, base_freq, 38.0, now, 0.15 + m as f64 * 0.08, amp);
+        play_tone(
+            ctx,
+            OscillatorType::Sine,
+            base_freq,
+            38.0,
+            now,
+            0.15 + m as f64 * 0.08,
+            amp,
+        );
         if let Some(buf) = &self.noise_buf {
             play_noise_burst(ctx, buf, 420.0 - m * 180.0, 1.3, now, 0.09, amp * 0.55);
         }
@@ -508,7 +507,15 @@ impl SynthAudio {
         let now = ctx.current_time();
         let s = strength.clamp(0.2, 1.0);
         play_noise_burst(ctx, buf, 780.0 + s * 620.0, 1.8, now, 0.45, 0.05 + s * 0.06);
-        play_tone(ctx, OscillatorType::Sine, 280.0 + s * 140.0, 420.0 + s * 160.0, now, 0.40, 0.03 * s);
+        play_tone(
+            ctx,
+            OscillatorType::Sine,
+            280.0 + s * 140.0,
+            420.0 + s * 160.0,
+            now,
+            0.40,
+            0.03 * s,
+        );
     }
 
     /// Dramatic slow-motion timber crash + sleigh-bell tumble when the overloaded stack collapses!
@@ -651,7 +658,15 @@ impl SynthAudio {
             2 => OscillatorType::Sawtooth,
             _ => OscillatorType::Square,
         };
-        play_tone(ctx, osc, start_freq, end_freq, ctx.current_time() + delay.max(0.0), duration, gain);
+        play_tone(
+            ctx,
+            osc,
+            start_freq,
+            end_freq,
+            ctx.current_time() + delay.max(0.0),
+            duration,
+            gain,
+        );
     }
 
     /// Generic building block: one band-passed noise burst, starting `delay` seconds from now.
@@ -661,7 +676,15 @@ impl SynthAudio {
         }
         let Some(ctx) = &self.ctx else { return };
         if let Some(buf) = &self.noise_buf {
-            play_noise_burst(ctx, buf, center_freq, q, ctx.current_time() + delay.max(0.0), duration, gain);
+            play_noise_burst(
+                ctx,
+                buf,
+                center_freq,
+                q,
+                ctx.current_time() + delay.max(0.0),
+                duration,
+                gain,
+            );
         }
     }
 
@@ -735,9 +758,7 @@ fn play_tone(
     }
 
     let _ = gain.gain().set_value_at_time(0.0001, start_time);
-    let _ = gain
-        .gain()
-        .linear_ramp_to_value_at_time(peak_gain, start_time + 0.01);
+    let _ = gain.gain().linear_ramp_to_value_at_time(peak_gain, start_time + 0.01);
     let _ = gain
         .gain()
         .exponential_ramp_to_value_at_time(0.0001, start_time + duration);
@@ -796,10 +817,7 @@ fn create_noise_buffer(ctx: &AudioContext) -> Option<AudioBuffer> {
     Some(buf)
 }
 
-fn create_roll_loop(
-    ctx: &AudioContext,
-    buf: Option<&AudioBuffer>,
-) -> Option<(GainNode, BiquadFilterNode)> {
+fn create_roll_loop(ctx: &AudioContext, buf: Option<&AudioBuffer>) -> Option<(GainNode, BiquadFilterNode)> {
     let buf = buf?;
     let src = ctx.create_buffer_source().ok()?;
     let filter = ctx.create_biquad_filter().ok()?;

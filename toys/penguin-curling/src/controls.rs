@@ -165,8 +165,7 @@ impl DeliveryCeremony {
                     pre_release: true,
                 })
             } else {
-                let u = ((a.t - DELIVERY_PUSH_END) / (DELIVERY_RELEASE_T - DELIVERY_PUSH_END))
-                    .clamp(0.0, 1.0);
+                let u = ((a.t - DELIVERY_PUSH_END) / (DELIVERY_RELEASE_T - DELIVERY_PUSH_END)).clamp(0.0, 1.0);
                 // Smooth acceleration from hack push-off to brisk release speed at y = 0.
                 let glide = u * u * (1.6 - 0.6 * u);
                 let stone_d = start_stone_d * (1.0 - glide);
@@ -190,8 +189,7 @@ impl DeliveryCeremony {
                 })
             }
         } else {
-            let u = ((a.t - DELIVERY_RELEASE_T) / (DELIVERY_FOLLOW_END - DELIVERY_RELEASE_T))
-                .clamp(0.0, 1.0);
+            let u = ((a.t - DELIVERY_RELEASE_T) / (DELIVERY_FOLLOW_END - DELIVERY_RELEASE_T)).clamp(0.0, 1.0);
             let coast = 1.0 - (1.0 - u) * (1.0 - u);
             let start_y = -(READY_THROWER_GAP - 0.06);
             let end_y = 0.45 + a.shot.power.clamp(0.0, 1.0) * 0.55;
@@ -352,8 +350,7 @@ mod tests {
             handle: -1.0,
             sweep_until: None,
         };
-        let (ready_thrower, ready_stone, ready_angle) =
-            hack_ready_pose(shot.aim, shot.power, shot.handle);
+        let (ready_thrower, ready_stone, ready_angle) = hack_ready_pose(shot.aim, shot.power, shot.handle);
 
         let mut ceremony = DeliveryCeremony::new();
         ceremony.start(Team::Red, shot);

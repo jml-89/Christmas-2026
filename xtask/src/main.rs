@@ -72,11 +72,9 @@ fn build_site(args: &[String]) -> Result<(), String> {
     }
 
     if out_path.exists() {
-        fs::remove_dir_all(&out_path)
-            .map_err(|e| format!("failed to clean {}: {e}", out_path.display()))?;
+        fs::remove_dir_all(&out_path).map_err(|e| format!("failed to clean {}: {e}", out_path.display()))?;
     }
-    fs::create_dir_all(&out_path)
-        .map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
+    fs::create_dir_all(&out_path).map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
 
     // Copy shared static assets
     let site_dir = root.join("site");
@@ -86,14 +84,13 @@ fn build_site(args: &[String]) -> Result<(), String> {
     }
 
     // Add .nojekyll so GitHub Pages serves everything cleanly
-    fs::write(out_path.join(".nojekyll"), "")
-        .map_err(|e| format!("failed to write .nojekyll: {e}"))?;
+    fs::write(out_path.join(".nojekyll"), "").map_err(|e| format!("failed to write .nojekyll: {e}"))?;
 
     let wasm_bindgen = find_wasm_bindgen()?;
-    let toy_template = fs::read_to_string(site_dir.join("toy.html"))
-        .map_err(|e| format!("failed to read site/toy.html: {e}"))?;
-    let hub_template = fs::read_to_string(site_dir.join("hub.html"))
-        .map_err(|e| format!("failed to read site/hub.html: {e}"))?;
+    let toy_template =
+        fs::read_to_string(site_dir.join("toy.html")).map_err(|e| format!("failed to read site/toy.html: {e}"))?;
+    let hub_template =
+        fs::read_to_string(site_dir.join("hub.html")).map_err(|e| format!("failed to read site/hub.html: {e}"))?;
 
     let mut cards_html = String::new();
     for toy in &toys {
@@ -115,8 +112,7 @@ fn build_site(args: &[String]) -> Result<(), String> {
     }
 
     let hub_html = hub_template.replace("{{TOY_CARDS}}", &cards_html);
-    fs::write(out_path.join("index.html"), hub_html)
-        .map_err(|e| format!("failed to write dist/index.html: {e}"))?;
+    fs::write(out_path.join("index.html"), hub_html).map_err(|e| format!("failed to write dist/index.html: {e}"))?;
 
     println!("Site generated at {}", out_path.display());
     Ok(())
@@ -167,8 +163,7 @@ fn build_toy_wasm(
     }
 
     let pkg_dir = out_path.join(&toy.slug).join("pkg");
-    fs::create_dir_all(&pkg_dir)
-        .map_err(|e| format!("failed to create {}: {e}", pkg_dir.display()))?;
+    fs::create_dir_all(&pkg_dir).map_err(|e| format!("failed to create {}: {e}", pkg_dir.display()))?;
 
     let status = Command::new(wasm_bindgen)
         .current_dir(root)
@@ -188,8 +183,7 @@ fn build_toy_wasm(
 }
 
 fn discover_toys(toys_dir: &Path) -> Result<Vec<ToyManifest>, String> {
-    let entries = fs::read_dir(toys_dir)
-        .map_err(|e| format!("failed to read {}: {e}", toys_dir.display()))?;
+    let entries = fs::read_dir(toys_dir).map_err(|e| format!("failed to read {}: {e}", toys_dir.display()))?;
 
     let mut toys = Vec::new();
     for entry in entries {
@@ -231,14 +225,8 @@ fn parse_toy_manifest(content: &str, default_slug: &str) -> Result<ToyManifest, 
         kv.insert(key, value);
     }
 
-    let slug = kv
-        .get("slug")
-        .cloned()
-        .unwrap_or_else(|| default_slug.to_string());
-    let crate_name = kv
-        .get("crate")
-        .cloned()
-        .unwrap_or_else(|| slug.clone());
+    let slug = kv.get("slug").cloned().unwrap_or_else(|| default_slug.to_string());
+    let crate_name = kv.get("crate").cloned().unwrap_or_else(|| slug.clone());
     let title = kv
         .get("title")
         .cloned()
@@ -247,22 +235,13 @@ fn parse_toy_manifest(content: &str, default_slug: &str) -> Result<ToyManifest, 
         .get("tagline")
         .cloned()
         .unwrap_or_else(|| "Interactive WebGL2 holiday toy.".to_string());
-    let badge = kv
-        .get("badge")
-        .cloned()
-        .unwrap_or_else(|| "WebGL2 • Rust".to_string());
-    let accent = kv
-        .get("accent")
-        .cloned()
-        .unwrap_or_else(|| "#e63946".to_string());
+    let badge = kv.get("badge").cloned().unwrap_or_else(|| "WebGL2 • Rust".to_string());
+    let accent = kv.get("accent").cloned().unwrap_or_else(|| "#e63946".to_string());
     let controls_hint = kv
         .get("controls_hint")
         .cloned()
         .unwrap_or_else(|| "Click or drag to play".to_string());
-    let order = kv
-        .get("order")
-        .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(100);
+    let order = kv.get("order").and_then(|v| v.parse::<u32>().ok()).unwrap_or(100);
 
     Ok(ToyManifest {
         slug,
@@ -338,8 +317,5 @@ fn find_wasm_bindgen() -> Result<PathBuf, String> {
         }
     }
 
-    Err(
-        "wasm-bindgen CLI not found on PATH or in ~/.cargo/bin. Install wasm-bindgen-cli 0.2.130."
-            .to_string(),
-    )
+    Err("wasm-bindgen CLI not found on PATH or in ~/.cargo/bin. Install wasm-bindgen-cli 0.2.130.".to_string())
 }

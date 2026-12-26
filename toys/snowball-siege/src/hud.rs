@@ -8,7 +8,7 @@ use glam::Vec2;
 
 use crate::ammo::{AmmoKind, Loadout};
 use crate::campaign::{Campaign, RecordOutcome};
-use crate::forts::{ElfKind, FortDef, FortId, FORTS};
+use crate::forts::{ElfKind, FORTS, FortDef, FortId};
 use crate::scoring::{Challenge, LevelResult, UNUSED_SHOT_BONUS};
 
 /// `12345` -> `12,345`.
@@ -233,7 +233,9 @@ pub fn ammo_icon_svg(kind: AmmoKind) -> &'static str {
             "<svg viewBox=\"0 0 40 40\" aria-hidden=\"true\"><path d=\"M6 30 L30 6 L35 11 Z\" fill=\"#72d6ff\"/><path d=\"M6 30 L30 6 L32 8 Z\" fill=\"#d6f4ff\"/><path d=\"M27 9l5 5\" stroke=\"#fff\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>"
         }
         #[allow(unreachable_patterns)]
-        _ => "<svg viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"13\" fill=\"#dfe8f5\"/></svg>",
+        _ => {
+            "<svg viewBox=\"0 0 40 40\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"13\" fill=\"#dfe8f5\"/></svg>"
+        }
     }
 }
 
@@ -391,7 +393,11 @@ pub fn rack_slot_kind(issued: &Loadout, n: usize) -> Option<AmmoKind> {
 /// Caption above the rack for the selected kind: name, what its tap does.
 pub fn ammo_caption_html(selected: AmmoKind, touch: bool) -> String {
     let spec = selected.spec();
-    let how = if touch { "tap in flight" } else { "tap / Space in flight" };
+    let how = if touch {
+        "tap in flight"
+    } else {
+        "tap / Space in flight"
+    };
     format!(
         "<b>{}</b><span>{how}: <em>{}</em></span><small>{}</small>",
         esc(spec.name),
@@ -490,7 +496,11 @@ pub fn intro_card_html(def: &FortDef, campaign: &Campaign, touch: bool) -> Strin
         loadout = loadout_html(&def.loadout),
         par = esc(&par_text(def.par_shots as u32)),
         third = esc(&third_star_text(def.par_shots as u32, def.challenge)),
-        tap = if touch { "Tap to start" } else { "Click or press Space to start" },
+        tap = if touch {
+            "Tap to start"
+        } else {
+            "Click or press Space to start"
+        },
     )
 }
 
@@ -553,9 +563,7 @@ pub fn results_card_html(v: &ResultsView) -> String {
             "<li><span>Elves knocked out</span><b>{down} / {}</b></li>",
             v.elves_total
         ));
-        rows.push_str(&format!(
-            "<li><span>Shots fired</span><b>{shots}</b></li>"
-        ));
+        rows.push_str(&format!("<li><span>Shots fired</span><b>{shots}</b></li>"));
         if r.stats.best_multi_ko >= 2 {
             rows.push_str(&format!(
                 "<li><span>Best multi-KO</span><b>\u{00d7}{}</b></li>",
@@ -588,14 +596,16 @@ pub fn results_card_html(v: &ResultsView) -> String {
     };
 
     let primary = if !r.victory {
-        "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"retry\">\u{21bb} Try again</button>".to_string()
+        "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"retry\">\u{21bb} Try again</button>"
+            .to_string()
     } else if let Some(next) = v.next {
         format!(
             "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"next\" title=\"{}\">Next fort \u{25b8}</button>",
             esc(next.name)
         )
     } else if v.is_last_fort {
-        "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"finish\">Finish \u{25b8}</button>".to_string()
+        "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"finish\">Finish \u{25b8}</button>"
+            .to_string()
     } else {
         "<button type=\"button\" class=\"siege-btn is-primary\" data-act=\"forts\">Forts \u{25b8}</button>".to_string()
     };
@@ -724,7 +734,10 @@ pub fn campaign_complete_html(campaign: &Campaign) -> String {
             "<li><span>{}</span><span class=\"siege-fort-stars\">{}</span><b>{}</b></li>",
             esc(def.name),
             star_row(campaign.best_stars(def.id), false),
-            campaign.best_score(def.id).map(fmt_num).unwrap_or_else(|| "\u{2014}".to_string())
+            campaign
+                .best_score(def.id)
+                .map(fmt_num)
+                .unwrap_or_else(|| "\u{2014}".to_string())
         ));
     }
     let verdict = if stars >= max {
@@ -903,7 +916,8 @@ impl PopupBoard {
             p.since_bump += dt;
             p.pos.y += dt * 0.5;
         }
-        self.pops.retain(|p| p.since_bump < if p.pts == 0 { POPUP_LIFE * 0.7 } else { POPUP_LIFE });
+        self.pops
+            .retain(|p| p.since_bump < if p.pts == 0 { POPUP_LIFE * 0.7 } else { POPUP_LIFE });
     }
 }
 
@@ -927,7 +941,10 @@ impl Rect {
     }
 
     pub fn overlaps(&self, o: &Rect, pad: f32) -> bool {
-        self.x < o.x + o.w + pad && o.x < self.x + self.w + pad && self.y < o.y + o.h + pad && o.y < self.y + self.h + pad
+        self.x < o.x + o.w + pad
+            && o.x < self.x + self.w + pad
+            && self.y < o.y + o.h + pad
+            && o.y < self.y + self.h + pad
     }
 
     pub fn bottom_centre(&self) -> (f32, f32) {
@@ -997,7 +1014,11 @@ impl AimMarker {
     pub fn from_hint(point: Vec2, spread: f32, hits_fort: bool) -> Self {
         let spread = if spread.is_finite() { spread.max(0.0) } else { 0.0 };
         Self {
-            pos: if spread > 0.0 { Vec2::new(point.x, point.y.max(0.0)) } else { point },
+            pos: if spread > 0.0 {
+                Vec2::new(point.x, point.y.max(0.0))
+            } else {
+                point
+            },
             half_width: spread,
             on_fort: hits_fort,
         }
@@ -1045,7 +1066,14 @@ mod tests {
 
     #[test]
     fn wind_is_an_arrow_and_bars_never_a_raw_number() {
-        assert_eq!(wind_view(0.0), WindView { dir: 0, bars: 0, label: "CALM" });
+        assert_eq!(
+            wind_view(0.0),
+            WindView {
+                dir: 0,
+                bars: 0,
+                label: "CALM"
+            }
+        );
         assert_eq!(wind_view(-0.05).bars, 0);
         let head = wind_view(-0.8);
         assert_eq!((head.dir, head.bars, head.label), (-1, 2, "HEADWIND"));
@@ -1123,9 +1151,30 @@ mod tests {
     #[test]
     fn elf_heads_cross_off_and_big_garrisons_collapse() {
         let heads = [
-            ElfHead { kind: ElfKind::Scout, knocked: false, helmet: false, hp_frac: 1.0, down: false, flash: false },
-            ElfHead { kind: ElfKind::ArmoredCaptain, knocked: false, helmet: true, hp_frac: 1.0, down: false, flash: false },
-            ElfHead { kind: ElfKind::Scout, knocked: true, helmet: false, hp_frac: 0.0, down: false, flash: false },
+            ElfHead {
+                kind: ElfKind::Scout,
+                knocked: false,
+                helmet: false,
+                hp_frac: 1.0,
+                down: false,
+                flash: false,
+            },
+            ElfHead {
+                kind: ElfKind::ArmoredCaptain,
+                knocked: false,
+                helmet: true,
+                hp_frac: 1.0,
+                down: false,
+                flash: false,
+            },
+            ElfHead {
+                kind: ElfKind::Scout,
+                knocked: true,
+                helmet: false,
+                hp_frac: 0.0,
+                down: false,
+                flash: false,
+            },
         ];
         let html = elf_heads_html(&heads);
         assert_eq!(html.matches("class=\"siege-elf").count(), 3);
@@ -1133,13 +1182,25 @@ mod tests {
         assert_eq!(html.matches("has-helmet").count(), 1);
         assert!(!html.contains("is-hurt") && !html.contains("<u"));
         // A captain who lost the helmet and half her health, flat on her back, just hit.
-        let hurt = [ElfHead { kind: ElfKind::ArmoredCaptain, knocked: false, helmet: false, hp_frac: 0.4, down: true, flash: true }];
+        let hurt = [ElfHead {
+            kind: ElfKind::ArmoredCaptain,
+            knocked: false,
+            helmet: false,
+            hp_frac: 0.4,
+            down: true,
+            flash: true,
+        }];
         let html = elf_heads_html(&hurt);
         for cls in ["lost-helmet", "is-hurt", "is-badly", "is-down", "is-flash", "width:40%"] {
             assert!(html.contains(cls), "{cls}: {html}");
         }
         assert!(!html.contains("has-helmet"));
-        let bruised = [ElfHead { hp_frac: 0.8, down: false, flash: false, ..hurt[0] }];
+        let bruised = [ElfHead {
+            hp_frac: 0.8,
+            down: false,
+            flash: false,
+            ..hurt[0]
+        }];
         let html = elf_heads_html(&bruised);
         assert!(html.contains("is-hurt") && !html.contains("is-badly"));
         let many = vec![heads[0]; 14];
@@ -1261,9 +1322,17 @@ mod tests {
     fn rack_keys_follow_the_rack_with_no_gaps() {
         for def in FORTS.iter() {
             let html = ammo_rack_html(&def.loadout, &def.loadout, AmmoKind::Snowball, true);
-            let issued: Vec<AmmoKind> = AmmoKind::ALL.iter().copied().filter(|k| def.loadout.count(*k) > 0).collect();
+            let issued: Vec<AmmoKind> = AmmoKind::ALL
+                .iter()
+                .copied()
+                .filter(|k| def.loadout.count(*k) > 0)
+                .collect();
             for (i, kind) in issued.iter().enumerate() {
-                assert!(html.contains(&format!("siege-ammo-key\">{}</span>", i + 1)), "{}", def.name);
+                assert!(
+                    html.contains(&format!("siege-ammo-key\">{}</span>", i + 1)),
+                    "{}",
+                    def.name
+                );
                 assert_eq!(rack_slot_kind(&def.loadout, i), Some(*kind));
             }
             assert!(!html.contains(&format!("siege-ammo-key\">{}</span>", issued.len() + 1)));
@@ -1309,8 +1378,19 @@ mod tests {
         b.add(Vec2::new(2.0, 6.0), 0, "Dive");
         assert_eq!(b.popups().len(), POPUP_SLOTS);
         assert!(b.popups().iter().any(|p| p.tag == "Dive"));
-        assert!(b.popups().iter().filter(|p| p.pts > 0).count() >= 1, "the score popup is kept");
-        let single = Popup { pos: Vec2::ZERO, pts: 80, tag: "OUCH!", hits: 2, age: 0.0, since_bump: 0.0, slot: 0 };
+        assert!(
+            b.popups().iter().filter(|p| p.pts > 0).count() >= 1,
+            "the score popup is kept"
+        );
+        let single = Popup {
+            pos: Vec2::ZERO,
+            pts: 80,
+            tag: "OUCH!",
+            hits: 2,
+            age: 0.0,
+            since_bump: 0.0,
+            slot: 0,
+        };
         assert_eq!(single.label(), "OUCH! \u{00b7} 2 HITS");
     }
 
@@ -1353,7 +1433,10 @@ mod tests {
         let fuzzy = AimMarker::from_hint(Vec2::new(20.0, 3.0), 0.5, false);
         assert_eq!(fuzzy.span(), (19.5, 20.5));
         assert_eq!(fuzzy.half_width, 0.5);
-        assert_eq!(AimMarker::from_hint(Vec2::new(1.0, -0.2), f32::NAN, false).half_width, 0.0);
+        assert_eq!(
+            AimMarker::from_hint(Vec2::new(1.0, -0.2), f32::NAN, false).half_width,
+            0.0
+        );
         // 60%-information forts still show the arc to 80% (well past the apex at 50%).
         assert_eq!(arc_visible_points(100, 0.6, 0.8), 80);
         assert_eq!(arc_visible_points(100, 1.0, 0.8), 100);

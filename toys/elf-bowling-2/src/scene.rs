@@ -6,8 +6,7 @@ use glam::{Mat4, Vec3};
 use crate::balls::BallKind;
 use crate::sim::{BALL_RADIUS, ElfKind, GUTTER_CENTER_X, LANE_HALF_WIDTH, PIT_HALF_WIDTH};
 use crate::stages::{
-    CrossSection, LaneLayout, LaneRamp, MogulBump, RailSegment, StageId, SurfaceZone,
-    SurfaceZoneKind, TrackGap,
+    CrossSection, LaneLayout, LaneRamp, MogulBump, RailSegment, StageId, SurfaceZone, SurfaceZoneKind, TrackGap,
 };
 
 const SNOW_WHITE: [f32; 3] = [0.92, 0.96, 1.0];
@@ -294,9 +293,7 @@ fn build_lane_world(
 
         // Check if this slice is right at a chasm brink for high-visibility caution striping!
         let near_chasm_brink = gaps.iter().any(|g| match *g {
-            TrackGap::FullChasm { z_start, z_end } => {
-                (z_mid - z_start).abs() < 0.32 || (z_mid - z_end).abs() < 0.32
-            }
+            TrackGap::FullChasm { z_start, z_end } => (z_mid - z_start).abs() < 0.32 || (z_mid - z_end).abs() < 0.32,
             _ => false,
         });
 
@@ -358,8 +355,7 @@ fn build_lane_world(
                 if (ix + iz) % 2 == 0 { BLACK_ICE } else { BLACK_ICE_SHEEN }
             } else if zone == Some(SurfaceZoneKind::DeepSnow) {
                 if (ix + iz) % 2 == 0 { DEEP_SNOW } else { SNOW_BLUE }
-            } else if is_deck && matches!(decor, DecorStyle::Citadel) && ix >= 2 && ix + 2 < x_strips
-            {
+            } else if is_deck && matches!(decor, DecorStyle::Citadel) && ix >= 2 && ix + 2 < x_strips {
                 if (ix + iz) % 2 == 0 {
                     [0.76, 0.14, 0.22]
                 } else {
@@ -531,12 +527,7 @@ fn build_lane_world(
                 CANDY_RED
             },
         );
-        mb.add_icosphere(
-            Vec3::new(pillar_x, deck_y + 2.62, arch_z),
-            0.22,
-            1,
-            GOLD_BRIGHT,
-        );
+        mb.add_icosphere(Vec3::new(pillar_x, deck_y + 2.62, arch_z), 0.22, 1, GOLD_BRIGHT);
     }
     mb.add_box(
         Vec3::new(deck_x, deck_y + 2.52, arch_z),
@@ -568,14 +559,7 @@ fn build_lane_world(
                 let h = (top_y - valley_y).max(0.4);
                 let hw = layout.half_width_at(pz);
                 for side in [-1.0_f32, 1.0_f32] {
-                    mb.add_cylinder(
-                        Vec3::new(cx + side * (hw * 0.72), valley_y, pz),
-                        0.16,
-                        0.12,
-                        h,
-                        6,
-                        trim,
-                    );
+                    mb.add_cylinder(Vec3::new(cx + side * (hw * 0.72), valley_y, pz), 0.16, 0.12, h, 6, trim);
                 }
             }
         }
@@ -584,11 +568,7 @@ fn build_lane_world(
             let px = cx + side * (PIT_HALF_WIDTH + 1.55 + ((idx % 2) as f32) * 0.65);
             match decor {
                 DecorStyle::Workshop => {
-                    add_pine_tree(
-                        &mut mb,
-                        Vec3::new(px, py, pz),
-                        1.0 + (idx % 2) as f32 * 0.28,
-                    );
+                    add_pine_tree(&mut mb, Vec3::new(px, py, pz), 1.0 + (idx % 2) as f32 * 0.28);
                     let gx = cx + side * (PIT_HALF_WIDTH + 0.55);
                     let gift_col = if (idx + (side > 0.0) as usize) % 2 == 0 {
                         CANDY_RED
@@ -634,19 +614,8 @@ fn build_lane_world(
                     );
                     let top_y = layout.base_elevation(pz).0;
                     let fx = cx + side * (layout.half_width_at(pz) + 0.32);
-                    let flag_col = if idx % 2 == 0 {
-                        CANDY_RED
-                    } else {
-                        ELECTRIC_BLUE
-                    };
-                    mb.add_cylinder(
-                        Vec3::new(fx, top_y - 0.08, pz),
-                        0.032,
-                        0.032,
-                        1.15,
-                        5,
-                        CANDY_WHITE,
-                    );
+                    let flag_col = if idx % 2 == 0 { CANDY_RED } else { ELECTRIC_BLUE };
+                    mb.add_cylinder(Vec3::new(fx, top_y - 0.08, pz), 0.032, 0.032, 1.15, 5, CANDY_WHITE);
                     mb.add_box(
                         Vec3::new(fx + side * 0.20, top_y + 0.96, pz),
                         Vec3::new(0.38, 0.24, 0.04),
@@ -668,14 +637,7 @@ fn build_lane_world(
         (0.0_f32, layout.deck_end_z - 15.5, 6.8_f32, 9.2_f32),
         (9.5_f32, layout.deck_end_z - 12.0, 5.8_f32, 7.8_f32),
     ] {
-        mb.add_cylinder(
-            Vec3::new(mx, valley_y, mz),
-            rad,
-            0.0,
-            h,
-            5,
-            [0.22, 0.32, 0.50],
-        );
+        mb.add_cylinder(Vec3::new(mx, valley_y, mz), rad, 0.0, h, 5, [0.22, 0.32, 0.50]);
         mb.add_cylinder(
             Vec3::new(mx, valley_y + h * 0.62, mz),
             rad * 0.39,
@@ -781,11 +743,7 @@ fn build_seesaw_mesh(layout: &LaneLayout) -> Option<MeshData> {
     }
 
     // Thick underside slab & golden central seesaw pivot axle!
-    mb.add_box(
-        Vec3::new(0.0, -0.10, 0.0),
-        Vec3::new(hw * 2.0, 0.18, len),
-        CANDY_RED,
-    );
+    mb.add_box(Vec3::new(0.0, -0.10, 0.0), Vec3::new(hw * 2.0, 0.18, len), CANDY_RED);
     mb.add_box(
         Vec3::new(0.0, -0.22, 0.0),
         Vec3::new(0.18, 0.14, len + 0.16),
@@ -796,11 +754,7 @@ fn build_seesaw_mesh(layout: &LaneLayout) -> Option<MeshData> {
 }
 
 /// Tactical partial candy-cane bumper rails built ONLY along each stage's `RailSegment`s!
-pub fn build_tactical_rails_mesh(
-    layout: &LaneLayout,
-    moguls: &[MogulBump],
-    segments: &[RailSegment],
-) -> MeshData {
+pub fn build_tactical_rails_mesh(layout: &LaneLayout, moguls: &[MogulBump], segments: &[RailSegment]) -> MeshData {
     let mut mb = MeshBuilder::new();
     for seg in segments {
         let segs = 12usize;
@@ -833,9 +787,7 @@ pub fn build_tactical_rails_mesh(
                 let len = diff.length().max(0.05);
                 let yaw = diff.x.atan2(diff.z);
                 let pitch = (-diff.y).atan2((diff.x * diff.x + diff.z * diff.z).sqrt().max(1e-4));
-                let xform = Mat4::from_translation(mid)
-                    * Mat4::from_rotation_y(yaw)
-                    * Mat4::from_rotation_x(pitch);
+                let xform = Mat4::from_translation(mid) * Mat4::from_rotation_y(yaw) * Mat4::from_rotation_x(pitch);
                 mb.add_box_transformed(xform, Vec3::new(0.11, 0.20, len + 0.03), col);
             }
         }
@@ -844,14 +796,7 @@ pub fn build_tactical_rails_mesh(
 }
 
 fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
-    mb.add_cylinder(
-        base,
-        0.12 * scale,
-        0.09 * scale,
-        0.55 * scale,
-        5,
-        WOOD_DARK,
-    );
+    mb.add_cylinder(base, 0.12 * scale, 0.09 * scale, 0.55 * scale, 5, WOOD_DARK);
     mb.add_cylinder(
         base + Vec3::new(0.0, 0.45 * scale, 0.0),
         0.72 * scale,
@@ -878,12 +823,7 @@ fn add_pine_tree(mb: &mut MeshBuilder, base: Vec3, scale: f32) {
     );
 }
 
-fn build_string_lights(
-    layout: &LaneLayout,
-    gaps: &[TrackGap],
-    col_a: [f32; 3],
-    col_b: [f32; 3],
-) -> MeshData {
+fn build_string_lights(layout: &LaneLayout, gaps: &[TrackGap], col_a: [f32; 3], col_b: [f32; 3]) -> MeshData {
     let mut mb = MeshBuilder::new();
     let count = 13;
     for i in 0..count {
@@ -963,11 +903,7 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
             for i in 0..3 {
                 let a = (i as f32 / 3.0) * TAU;
                 mb.add_icosphere(
-                    Vec3::new(
-                        a.cos() * BALL_RADIUS * 0.95,
-                        0.0,
-                        a.sin() * BALL_RADIUS * 0.95,
-                    ),
+                    Vec3::new(a.cos() * BALL_RADIUS * 0.95, 0.0, a.sin() * BALL_RADIUS * 0.95),
                     0.042,
                     0,
                     CRYSTAL_GLOW,
@@ -988,12 +924,7 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                 Vec3::new(0.2, 0.9, -0.3),
                 Vec3::new(-0.3, -0.8, -0.5),
             ] {
-                mb.add_icosphere(
-                    dir.normalize() * (BALL_RADIUS * 0.86),
-                    0.048,
-                    0,
-                    CANDY_WHITE,
-                );
+                mb.add_icosphere(dir.normalize() * (BALL_RADIUS * 0.86), 0.048, 0, CANDY_WHITE);
             }
         }
         BallKind::CrackerBomb => {
@@ -1007,20 +938,8 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     [0.16, 0.14, 0.20]
                 }
             });
-            mb.add_cylinder(
-                Vec3::new(0.0, BALL_RADIUS * 0.88, 0.0),
-                0.055,
-                0.045,
-                0.045,
-                6,
-                GOLD,
-            );
-            mb.add_icosphere(
-                Vec3::new(0.0, BALL_RADIUS * 1.24, 0.0),
-                0.045,
-                0,
-                [1.0, 0.72, 0.16],
-            );
+            mb.add_cylinder(Vec3::new(0.0, BALL_RADIUS * 0.88, 0.0), 0.055, 0.045, 0.045, 6, GOLD);
+            mb.add_icosphere(Vec3::new(0.0, BALL_RADIUS * 1.24, 0.0), 0.045, 0, [1.0, 0.72, 0.16]);
         }
         BallKind::StarPinball => {
             mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
@@ -1030,14 +949,7 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                     [0.94, 0.62, 0.12]
                 }
             });
-            for axis in [
-                Vec3::X,
-                Vec3::NEG_X,
-                Vec3::Y,
-                Vec3::NEG_Y,
-                Vec3::Z,
-                Vec3::NEG_Z,
-            ] {
+            for axis in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
                 mb.add_icosphere(axis * (BALL_RADIUS * 0.94), 0.036, 0, CANDY_WHITE);
             }
         }
@@ -1050,43 +962,13 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
     let scale = kind.visual_scale();
     let (tunic, hat, scarf, sleeve) = match kind {
         ElfKind::Regular => match variant % 3 {
-            0 => (
-                [0.14, 0.62, 0.34],
-                [0.14, 0.62, 0.34],
-                CANDY_RED,
-                [0.14, 0.62, 0.34],
-            ),
-            1 => (
-                [0.84, 0.16, 0.22],
-                [0.84, 0.16, 0.22],
-                CANDY_WHITE,
-                [0.84, 0.16, 0.22],
-            ),
-            _ => (
-                [0.20, 0.56, 0.86],
-                [0.20, 0.56, 0.86],
-                GOLD,
-                [0.20, 0.56, 0.86],
-            ),
+            0 => ([0.14, 0.62, 0.34], [0.14, 0.62, 0.34], CANDY_RED, [0.14, 0.62, 0.34]),
+            1 => ([0.84, 0.16, 0.22], [0.84, 0.16, 0.22], CANDY_WHITE, [0.84, 0.16, 0.22]),
+            _ => ([0.20, 0.56, 0.86], [0.20, 0.56, 0.86], GOLD, [0.20, 0.56, 0.86]),
         },
-        ElfKind::Dodger => (
-            [0.12, 0.76, 0.64],
-            [0.10, 0.68, 0.86],
-            GOLD_BRIGHT,
-            [0.12, 0.76, 0.64],
-        ),
-        ElfKind::Heavy => (
-            [0.92, 0.94, 0.96],
-            CANDY_WHITE,
-            CANDY_RED,
-            [0.86, 0.20, 0.24],
-        ),
-        ElfKind::Cracker => (
-            [0.92, 0.22, 0.18],
-            GOLD_BRIGHT,
-            GOLD_BRIGHT,
-            [0.92, 0.22, 0.18],
-        ),
+        ElfKind::Dodger => ([0.12, 0.76, 0.64], [0.10, 0.68, 0.86], GOLD_BRIGHT, [0.12, 0.76, 0.64]),
+        ElfKind::Heavy => ([0.92, 0.94, 0.96], CANDY_WHITE, CANDY_RED, [0.86, 0.20, 0.24]),
+        ElfKind::Cracker => ([0.92, 0.22, 0.18], GOLD_BRIGHT, GOLD_BRIGHT, [0.92, 0.22, 0.18]),
         ElfKind::Kingpin => (ROYAL_PURPLE, GOLD_BRIGHT, CANDY_RED, ROYAL_PURPLE),
     };
 
@@ -1170,8 +1052,8 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
 
     // Pointy elf ears
     for side in [-1.0_f32, 1.0_f32] {
-        let ear_xform = Mat4::from_translation(Vec3::new(side * 0.096, 0.54, -0.005) * scale)
-            * Mat4::from_rotation_z(side * -1.25);
+        let ear_xform =
+            Mat4::from_translation(Vec3::new(side * 0.096, 0.54, -0.005) * scale) * Mat4::from_rotation_z(side * -1.25);
         body.add_cylinder_transformed(ear_xform, 0.028 * scale, 0.0, 0.088 * scale, 4, SKIN);
     }
 
@@ -1238,12 +1120,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
                 8,
                 CANDY_WHITE,
             );
-            body.add_icosphere(
-                Vec3::new(0.0, 0.72, 0.0) * scale,
-                0.125 * scale,
-                1,
-                CANDY_WHITE,
-            );
+            body.add_icosphere(Vec3::new(0.0, 0.72, 0.0) * scale, 0.125 * scale, 1, CANDY_WHITE);
             body.add_box(
                 Vec3::new(0.0, 0.31, 0.17) * scale,
                 Vec3::new(0.24, 0.14, 0.11) * scale,
@@ -1254,18 +1131,8 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
                 Vec3::new(0.25, 0.032, 0.12) * scale,
                 FROSTING,
             );
-            body.add_icosphere(
-                Vec3::new(-0.05, 0.41, 0.18) * scale,
-                0.024 * scale,
-                0,
-                CANDY_RED,
-            );
-            body.add_icosphere(
-                Vec3::new(0.05, 0.41, 0.18) * scale,
-                0.024 * scale,
-                0,
-                PINE_MID,
-            );
+            body.add_icosphere(Vec3::new(-0.05, 0.41, 0.18) * scale, 0.024 * scale, 0, CANDY_RED);
+            body.add_icosphere(Vec3::new(0.05, 0.41, 0.18) * scale, 0.024 * scale, 0, PINE_MID);
         }
         ElfKind::Cracker => {
             body.add_cylinder(
@@ -1277,14 +1144,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
                 CANDY_RED,
             );
             let hat_xform = Mat4::from_translation(Vec3::new(0.0, 0.64, 0.0) * scale);
-            body.add_cylinder_transformed(
-                hat_xform,
-                0.092 * scale,
-                0.0,
-                0.22 * scale,
-                6,
-                GOLD_BRIGHT,
-            );
+            body.add_cylinder_transformed(hat_xform, 0.092 * scale, 0.0, 0.22 * scale, 6, GOLD_BRIGHT);
             body.add_cylinder(
                 Vec3::new(0.0, 0.24, -0.13) * scale,
                 0.075 * scale,
@@ -1301,12 +1161,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
                 7,
                 GOLD_BRIGHT,
             );
-            body.add_icosphere(
-                Vec3::new(0.0, 0.63, -0.13) * scale,
-                0.052 * scale,
-                0,
-                [1.0, 0.78, 0.18],
-            );
+            body.add_icosphere(Vec3::new(0.0, 0.63, -0.13) * scale, 0.052 * scale, 0, [1.0, 0.78, 0.18]);
         }
         ElfKind::Kingpin => {
             body.add_cylinder(
@@ -1317,12 +1172,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
                 8,
                 CANDY_WHITE,
             );
-            body.add_icosphere(
-                Vec3::new(0.0, 0.47, 0.075) * scale,
-                0.078 * scale,
-                0,
-                CANDY_WHITE,
-            );
+            body.add_icosphere(Vec3::new(0.0, 0.47, 0.075) * scale, 0.078 * scale, 0, CANDY_WHITE);
             body.add_box(
                 Vec3::new(0.0, 0.27, -0.12) * scale,
                 Vec3::new(0.28, 0.36, 0.045) * scale,
@@ -1343,12 +1193,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
         let mut arm = MeshBuilder::new();
         let xform = Mat4::from_translation(Vec3::new(side * 0.02, -0.075, 0.0) * scale);
         arm.add_box_transformed(xform, Vec3::new(0.056, 0.15, 0.056) * scale, sleeve);
-        arm.add_icosphere(
-            Vec3::new(side * 0.02, -0.155, 0.0) * scale,
-            0.040 * scale,
-            0,
-            scarf,
-        );
+        arm.add_icosphere(Vec3::new(side * 0.02, -0.155, 0.0) * scale, 0.040 * scale, 0, scarf);
         arm.build()
     };
 
@@ -1367,14 +1212,7 @@ pub fn build_kingpin_crown() -> MeshData {
         let a = (i as f32 / 5.0) * TAU;
         let px = a.cos() * 0.105 * s;
         let pz = a.sin() * 0.105 * s;
-        mb.add_cylinder(
-            Vec3::new(px, 0.06 * s, pz),
-            0.032 * s,
-            0.0,
-            0.095 * s,
-            4,
-            GOLD_BRIGHT,
-        );
+        mb.add_cylinder(Vec3::new(px, 0.06 * s, pz), 0.032 * s, 0.0, 0.095 * s, 4, GOLD_BRIGHT);
         mb.add_icosphere(Vec3::new(px, 0.16 * s, pz), 0.022 * s, 0, CANDY_RED);
     }
     mb.build()
@@ -1421,17 +1259,9 @@ pub fn build_sliding_gate_mesh() -> MeshData {
     for i in 0..segs {
         let cx = -1.0 + (i as f32 + 0.5) * seg_w;
         let col = if i % 2 == 0 { CANDY_RED } else { WARN_AMBER };
-        mb.add_box(
-            Vec3::new(cx, 0.20, 0.0),
-            Vec3::new(seg_w, 0.36, 0.28),
-            col,
-        );
+        mb.add_box(Vec3::new(cx, 0.20, 0.0), Vec3::new(seg_w, 0.36, 0.28), col);
     }
-    mb.add_box(
-        Vec3::new(0.0, 0.40, 0.0),
-        Vec3::new(2.02, 0.06, 0.30),
-        CANDY_WHITE,
-    );
+    mb.add_box(Vec3::new(0.0, 0.40, 0.0), Vec3::new(2.02, 0.06, 0.30), CANDY_WHITE);
     mb.build()
 }
 
@@ -1506,23 +1336,12 @@ pub fn build_aim_guide_meshes() -> AimGuideMeshes {
     let mut dash_outer = MeshBuilder::new();
     dash_outer.add_box(Vec3::ZERO, Vec3::new(0.085, 0.014, 0.24), [0.06, 0.10, 0.18]);
     let mut dash_inner = MeshBuilder::new();
-    dash_inner.add_box(
-        Vec3::new(0.0, 0.005, 0.0),
-        Vec3::new(0.056, 0.016, 0.20),
-        GOLD_BRIGHT,
-    );
+    dash_inner.add_box(Vec3::new(0.0, 0.005, 0.0), Vec3::new(0.056, 0.016, 0.20), GOLD_BRIGHT);
 
     let mut target_outer = MeshBuilder::new();
     target_outer.add_cylinder(Vec3::ZERO, 0.18, 0.18, 0.016, 14, [0.06, 0.10, 0.18]);
     let mut target_inner = MeshBuilder::new();
-    target_inner.add_cylinder(
-        Vec3::new(0.0, 0.006, 0.0),
-        0.13,
-        0.13,
-        0.018,
-        14,
-        GOLD_BRIGHT,
-    );
+    target_inner.add_cylinder(Vec3::new(0.0, 0.006, 0.0), 0.13, 0.13, 0.018, 14, GOLD_BRIGHT);
 
     // Lost-throw marker: a flat X where the ball gutters, falls off or is turned back.
     let mut miss_outer = MeshBuilder::new();

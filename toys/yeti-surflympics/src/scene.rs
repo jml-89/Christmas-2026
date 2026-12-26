@@ -70,8 +70,7 @@ pub fn build_yeti() -> MeshData {
     mb.add_box(Vec3::new(0.22, 1.41, 0.0), Vec3::new(0.34, 0.05, 0.56), INK);
     // Stubby horns and a Santa hat blown back by the wind.
     for z in [-0.2_f32, 0.2] {
-        let m = Mat4::from_translation(Vec3::new(0.08, 1.58, z))
-            * Mat4::from_rotation_x(z.signum() * 0.5);
+        let m = Mat4::from_translation(Vec3::new(0.08, 1.58, z)) * Mat4::from_rotation_x(z.signum() * 0.5);
         mb.add_cylinder_transformed(m, 0.07, 0.0, 0.22, 5, [0.84, 0.78, 0.64]);
     }
     let hat = Mat4::from_translation(Vec3::new(0.06, 1.62, 0.0)) * Mat4::from_rotation_z(0.9);
@@ -80,10 +79,18 @@ pub fn build_yeti() -> MeshData {
     mb.add_icosphere(hat.transform_point3(Vec3::new(0.0, 0.52, 0.0)), 0.08, 0, WHITE);
     // Arms flung out for balance, one throwing a shaka.
     let fore = Mat4::from_translation(Vec3::new(0.34, 0.98, 0.30)) * Mat4::from_rotation_z(-0.5);
-    mb.add_box_transformed(fore * Mat4::from_translation(Vec3::X * 0.28), Vec3::new(0.62, 0.18, 0.18), FUR_ICE);
+    mb.add_box_transformed(
+        fore * Mat4::from_translation(Vec3::X * 0.28),
+        Vec3::new(0.62, 0.18, 0.18),
+        FUR_ICE,
+    );
     mb.add_icosphere(fore.transform_point3(Vec3::new(0.64, 0.0, 0.0)), 0.13, 0, SKIN);
     let aft = Mat4::from_translation(Vec3::new(-0.30, 1.02, -0.30)) * Mat4::from_rotation_z(0.55);
-    mb.add_box_transformed(aft * Mat4::from_translation(Vec3::X * -0.28), Vec3::new(0.62, 0.18, 0.18), FUR_SHADE);
+    mb.add_box_transformed(
+        aft * Mat4::from_translation(Vec3::X * -0.28),
+        Vec3::new(0.62, 0.18, 0.18),
+        FUR_SHADE,
+    );
     let hand = aft.transform_point3(Vec3::new(-0.64, 0.0, 0.0));
     mb.add_icosphere(hand, 0.13, 0, SKIN);
     mb.add_box(hand + Vec3::new(-0.06, 0.16, 0.0), Vec3::new(0.06, 0.2, 0.06), SKIN);
@@ -113,7 +120,11 @@ pub fn build_board() -> MeshData {
     mb.add_box(Vec3::new(0.0, 0.005, 0.0), Vec3::new(2.5, 0.02, 0.10), GOLD);
     // Fin.
     let fin = Mat4::from_translation(Vec3::new(-0.95, -t, 0.0)) * Mat4::from_rotation_z(0.5);
-    mb.add_box_transformed(fin * Mat4::from_translation(Vec3::Y * -0.16), Vec3::new(0.26, 0.36, 0.05), GOLD);
+    mb.add_box_transformed(
+        fin * Mat4::from_translation(Vec3::Y * -0.16),
+        Vec3::new(0.26, 0.36, 0.05),
+        GOLD,
+    );
     mb.build()
 }
 
@@ -219,7 +230,14 @@ pub fn build_icebergs() -> MeshData {
         let r = 4.0 + rng.next() * 5.0;
         let z = -22.0 - rng.next() * 5.0;
         mb.add_cylinder(Vec3::new(x, -1.0, z), r, r * 0.25, h, 5, ICE_DEEP);
-        mb.add_cylinder(Vec3::new(x + r * 0.2, -1.0 + h * 0.55, z + 0.5), r * 0.55, 0.0, h * 0.7, 5, WHITE);
+        mb.add_cylinder(
+            Vec3::new(x + r * 0.2, -1.0 + h * 0.55, z + 0.5),
+            r * 0.55,
+            0.0,
+            h * 0.7,
+            5,
+            WHITE,
+        );
         mb.add_cylinder(Vec3::new(x - r * 0.7, -1.0, z + 1.0), r * 0.6, 0.0, h * 0.5, 4, ICE);
     }
     mb.build()
@@ -250,7 +268,11 @@ pub fn build_penguin() -> MeshData {
     );
     for x in [-0.09_f32, 0.09] {
         mb.add_box(Vec3::new(x, 1.02, 0.23), Vec3::splat(0.05), WHITE);
-        mb.add_box(Vec3::new(x * 2.0, 0.03, 0.14), Vec3::new(0.16, 0.06, 0.26), [1.0, 0.62, 0.15]);
+        mb.add_box(
+            Vec3::new(x * 2.0, 0.03, 0.14),
+            Vec3::new(0.16, 0.06, 0.26),
+            [1.0, 0.62, 0.15],
+        );
     }
     for x in [-0.42_f32, 0.42] {
         let m = Mat4::from_translation(Vec3::new(x, 0.62, 0.0)) * Mat4::from_rotation_z(x.signum() * 0.5);
@@ -262,7 +284,13 @@ pub fn build_penguin() -> MeshData {
 /// Low-poly cloud puff, roughly 6 m across.
 pub fn build_cloud() -> MeshData {
     let mut mb = MeshBuilder::new();
-    for (x, y, r) in [(0.0_f32, 0.0_f32, 1.5_f32), (-1.7, -0.2, 1.1), (1.8, -0.1, 1.2), (0.6, 0.7, 1.0), (-0.7, 0.5, 0.9)] {
+    for (x, y, r) in [
+        (0.0_f32, 0.0_f32, 1.5_f32),
+        (-1.7, -0.2, 1.1),
+        (1.8, -0.1, 1.2),
+        (0.6, 0.7, 1.0),
+        (-0.7, 0.5, 0.9),
+    ] {
         mb.add_icosphere(Vec3::new(x, y, 0.0), r, 1, [0.80, 0.86, 1.0]);
     }
     mb.build()
@@ -325,9 +353,18 @@ pub fn build_moon() -> MeshData {
     let mut mb = MeshBuilder::new();
     let mut rng = Lcg(0x0000_C0DE);
     mb.add_icosphere_colored(Vec3::ZERO, 1.0, 2, |_| {
-        if rng.next() > 0.8 { [0.86, 0.84, 0.74] } else { [1.0, 0.97, 0.86] }
+        if rng.next() > 0.8 {
+            [0.86, 0.84, 0.74]
+        } else {
+            [1.0, 0.97, 0.86]
+        }
     });
-    for (x, y, r) in [(0.3_f32, 0.35_f32, 0.2_f32), (-0.4, -0.1, 0.26), (0.15, -0.5, 0.16), (-0.2, 0.55, 0.12)] {
+    for (x, y, r) in [
+        (0.3_f32, 0.35_f32, 0.2_f32),
+        (-0.4, -0.1, 0.26),
+        (0.15, -0.5, 0.16),
+        (-0.2, 0.55, 0.12),
+    ] {
         let z = (1.0 - x * x - y * y).max(0.0).sqrt();
         mb.add_icosphere(Vec3::new(x, y, z) * 0.93, r, 1, [0.80, 0.78, 0.70]);
     }
@@ -353,13 +390,29 @@ pub fn build_sleigh() -> MeshData {
         let x = 3.2 + k as f32 * 2.1;
         let y = 0.5 + k as f32 * 0.25;
         mb.add_box(Vec3::new(x, y, 0.0), Vec3::new(1.1, 0.5, 0.42), [0.52, 0.34, 0.18]);
-        mb.add_box(Vec3::new(x + 0.6, y + 0.45, 0.0), Vec3::new(0.3, 0.5, 0.3), [0.52, 0.34, 0.18]);
-        mb.add_box(Vec3::new(x + 0.85, y + 0.62, 0.0), Vec3::new(0.3, 0.2, 0.24), [0.60, 0.42, 0.24]);
+        mb.add_box(
+            Vec3::new(x + 0.6, y + 0.45, 0.0),
+            Vec3::new(0.3, 0.5, 0.3),
+            [0.52, 0.34, 0.18],
+        );
+        mb.add_box(
+            Vec3::new(x + 0.85, y + 0.62, 0.0),
+            Vec3::new(0.3, 0.2, 0.24),
+            [0.60, 0.42, 0.24],
+        );
         for (dx, dz) in [(-0.4_f32, -0.14_f32), (0.4, 0.14)] {
-            mb.add_box(Vec3::new(x + dx, y - 0.5, dz), Vec3::new(0.12, 0.6, 0.12), [0.36, 0.22, 0.12]);
+            mb.add_box(
+                Vec3::new(x + dx, y - 0.5, dz),
+                Vec3::new(0.12, 0.6, 0.12),
+                [0.36, 0.22, 0.12],
+            );
         }
         for z in [-0.12_f32, 0.12] {
-            mb.add_box(Vec3::new(x + 0.6, y + 0.95, z), Vec3::new(0.06, 0.5, 0.06), [0.84, 0.78, 0.64]);
+            mb.add_box(
+                Vec3::new(x + 0.6, y + 0.95, z),
+                Vec3::new(0.06, 0.5, 0.06),
+                [0.84, 0.78, 0.64],
+            );
         }
         mb.add_box(Vec3::new(x - 1.0, y - 0.05, 0.0), Vec3::new(1.0, 0.04, 0.04), GOLD);
         if k == 2 {
@@ -376,8 +429,18 @@ pub fn build_fish(body: [f32; 3]) -> MeshData {
     let mut sphere = MeshBuilder::new();
     sphere.add_icosphere(Vec3::ZERO, 0.5, 0, body);
     mb.add_mesh(&sphere.build(), m);
-    mb.push_triangle(Vec3::new(-0.4, 0.0, 0.0), Vec3::new(-0.8, -0.3, 0.0), Vec3::new(-0.8, 0.3, 0.0), body);
-    mb.push_triangle(Vec3::new(-0.4, 0.0, 0.0), Vec3::new(-0.8, 0.3, 0.0), Vec3::new(-0.8, -0.3, 0.0), body);
+    mb.push_triangle(
+        Vec3::new(-0.4, 0.0, 0.0),
+        Vec3::new(-0.8, -0.3, 0.0),
+        Vec3::new(-0.8, 0.3, 0.0),
+        body,
+    );
+    mb.push_triangle(
+        Vec3::new(-0.4, 0.0, 0.0),
+        Vec3::new(-0.8, 0.3, 0.0),
+        Vec3::new(-0.8, -0.3, 0.0),
+        body,
+    );
     mb.add_box(Vec3::new(0.3, 0.06, 0.15), Vec3::splat(0.07), INK);
     mb.build()
 }
@@ -403,7 +466,11 @@ pub fn build_rail_segment() -> MeshData {
     // Bright gleaming top grind edge.
     mb.add_box(Vec3::new(0.5, 0.14, 0.0), Vec3::new(1.06, 0.09, 0.22), [1.0, 1.0, 1.0]);
     // Faceted ice-crystal underside keel for silhouette depth.
-    mb.add_box(Vec3::new(0.5, -0.15, 0.0), Vec3::new(1.00, 0.10, 0.16), [0.76, 0.86, 1.0]);
+    mb.add_box(
+        Vec3::new(0.5, -0.15, 0.0),
+        Vec3::new(1.00, 0.10, 0.16),
+        [0.76, 0.86, 1.0],
+    );
     mb.build()
 }
 

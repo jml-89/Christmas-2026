@@ -67,13 +67,7 @@ pub enum Kind {
 
 impl Kind {
     /// What the player can build, in build-bar order.
-    pub const BUILDABLE: [Kind; 5] = [
-        Kind::Belt,
-        Kind::Cutter,
-        Kind::Brazier,
-        Kind::Bench,
-        Kind::Drill,
-    ];
+    pub const BUILDABLE: [Kind; 5] = [Kind::Belt, Kind::Cutter, Kind::Brazier, Kind::Bench, Kind::Drill];
 
     /// `(wood, ore)` to build one.
     pub fn cost(self) -> (u32, u32) {
@@ -183,10 +177,7 @@ impl Structure {
     /// Centre of the structure's footprint.
     pub fn centre(&self) -> Vec2 {
         let (w, d) = self.kind.footprint();
-        Vec2::new(
-            self.tile.x as f32 + w as f32 * 0.5,
-            self.tile.z as f32 + d as f32 * 0.5,
-        )
+        Vec2::new(self.tile.x as f32 + w as f32 * 0.5, self.tile.z as f32 + d as f32 * 0.5)
     }
 
     pub fn output_item(&self) -> Option<Item> {
@@ -245,22 +236,52 @@ impl BuildError {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    Chop { tile: Tile },
-    Mine { tile: Tile },
+    Chop {
+        tile: Tile,
+    },
+    Mine {
+        tile: Tile,
+    },
     /// A node's look changed (felled, regrown, or a boulder chipped smaller).
-    NodeChanged { tile: Tile },
+    NodeChanged {
+        tile: Tile,
+    },
     /// The player put an item into a structure.
-    Gave { tile: Tile, item: Item },
+    Gave {
+        tile: Tile,
+        item: Item,
+    },
     /// The player took an item out of a structure.
-    Took { tile: Tile, item: Item },
-    Built { tile: Tile, kind: Kind },
-    Removed { tile: Tile, kind: Kind },
+    Took {
+        tile: Tile,
+        item: Item,
+    },
+    Built {
+        tile: Tile,
+        kind: Kind,
+    },
+    Removed {
+        tile: Tile,
+        kind: Kind,
+    },
     /// A machine harvested or crafted something.
-    Produced { tile: Tile, item: Item },
-    Delivered { total: u32, by_hand: bool },
-    PocketsFull { item: Item },
-    FireLow { tile: Tile },
-    FireOut { tile: Tile },
+    Produced {
+        tile: Tile,
+        item: Item,
+    },
+    Delivered {
+        total: u32,
+        by_hand: bool,
+    },
+    PocketsFull {
+        item: Item,
+    },
+    FireLow {
+        tile: Tile,
+    },
+    FireOut {
+        tile: Tile,
+    },
     Blackout,
     Won,
     Lost,
@@ -463,9 +484,7 @@ impl Sim {
     }
 
     pub fn is_warm(&self, pos: Vec2) -> bool {
-        self.heat
-            .iter()
-            .any(|(c, r)| c.distance_squared(pos) <= r * r)
+        self.heat.iter().any(|(c, r)| c.distance_squared(pos) <= r * r)
     }
 
     /// Distance to the nearest warm spot (0 if already warm) and the source to head for.
@@ -885,10 +904,7 @@ impl Sim {
                     };
                     s.since_output += dt;
                     if crafted {
-                        self.events.push(Event::Produced {
-                            tile,
-                            item: Item::Part,
-                        });
+                        self.events.push(Event::Produced { tile, item: Item::Part });
                     }
                     self.push_output(id, tile, dir, Item::Part);
                 }
@@ -908,9 +924,7 @@ impl Sim {
     }
 
     fn push_output(&mut self, id: usize, tile: Tile, dir: Dir, item: Item) {
-        if self.structures[id].as_ref().is_some_and(|s| s.out > 0)
-            && self.give(tile.step(dir), item, dir.opposite())
-        {
+        if self.structures[id].as_ref().is_some_and(|s| s.out > 0) && self.give(tile.step(dir), item, dir.opposite()) {
             self.structures[id].as_mut().unwrap().out -= 1;
         }
     }
@@ -1097,10 +1111,7 @@ impl Sim {
                     continue;
                 }
                 // No squeezing diagonally between two obstacles.
-                if dx != 0
-                    && dz != 0
-                    && (self.nav_blocked(t.offset(dx, 0)) || self.nav_blocked(t.offset(0, dz)))
-                {
+                if dx != 0 && dz != 0 && (self.nav_blocked(t.offset(dx, 0)) || self.nav_blocked(t.offset(0, dz))) {
                     continue;
                 }
                 let ng = g + step + if self.nav_slow(n) { 18 } else { 0 };
@@ -1312,10 +1323,7 @@ impl Sim {
             Kind::Campfire | Kind::Brazier => {
                 (p.wood > 0 && s.fuel <= FUEL_CAP - 1.0).then_some(Move::Give(Item::Wood))
             }
-            Kind::Cutter | Kind::Drill => s
-                .output_item()
-                .filter(|_| s.out > 0)
-                .map(Move::Take),
+            Kind::Cutter | Kind::Drill => s.output_item().filter(|_| s.out > 0).map(Move::Take),
             Kind::Bench => {
                 if s.out > 0 && p.room(Item::Part) {
                     Some(Move::Take(Item::Part))

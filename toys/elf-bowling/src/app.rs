@@ -135,9 +135,7 @@ struct AppState {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -156,12 +154,7 @@ impl AppState {
             meter_left: get_el("meter-left"),
             meter_center: get_el("meter-center"),
             meter_right: get_el("meter-right"),
-            steps: [
-                get_el("step-0"),
-                get_el("step-1"),
-                get_el("step-2"),
-                get_el("step-3"),
-            ],
+            steps: [get_el("step-0"), get_el("step-1"), get_el("step-2"), get_el("step-3")],
             mute_btn: get_el("btn-mute"),
         };
 
@@ -309,10 +302,7 @@ impl AppState {
             btn.set_text_content(Some(&format!("Alley: {} ▸", self.alley.name())));
             let _ = btn.set_attribute(
                 "title",
-                &format!(
-                    "{} — Click or press 1-6 to switch alley",
-                    self.alley.subtitle()
-                ),
+                &format!("{} — Click or press 1-6 to switch alley", self.alley.subtitle()),
             );
         }
     }
@@ -365,10 +355,7 @@ impl AppState {
                 if self.scoreboard.is_game_over() {
                     self.new_game();
                 } else {
-                    let full_rack = self
-                        .last_outcome
-                        .map(|o| o.needs_full_rack)
-                        .unwrap_or(true);
+                    let full_rack = self.last_outcome.map(|o| o.needs_full_rack).unwrap_or(true);
                     self.sim.prepare_next_roll(full_rack);
                     self.meter.reset();
                     self.chatter.clear();
@@ -511,17 +498,13 @@ impl AppState {
 
         self.chatter.tick(raw_dt);
         let standing_ids = self.standing_elf_ids();
-        let panic_z = self.sim.layout.head_pin_z
-            + if self.sim.layout.is_ski_jump() { 9.5 } else { 6.5 };
+        let panic_z = self.sim.layout.head_pin_z + if self.sim.layout.is_ski_jump() { 9.5 } else { 6.5 };
         match self.sim.phase {
             Phase::Aiming => {
                 self.chatter.maybe_idle_quip(&standing_ids);
             }
             Phase::Rolling => {
-                if !self.sim.ball.in_gutter
-                    && self.sim.ball.pos.z < panic_z
-                    && self.sim.impacts == 0
-                {
+                if !self.sim.ball.in_gutter && self.sim.ball.pos.z < panic_z && self.sim.impacts == 0 {
                     if let Some(elf_id) = self.chatter.trigger_panic(&standing_ids) {
                         self.audio.play_elf_panic(profile_for(elf_id).voice_pitch);
                     }
@@ -598,8 +581,7 @@ impl AppState {
                 let trail_col = self.alley.visuals().trail_color;
                 if self.fx.len() < 190 {
                     self.fx.push(FxParticle {
-                        pos: self.sim.ball.pos
-                            + Vec3::new(self.fx_rng.range_f32(-0.07, 0.07), -0.08, 0.12),
+                        pos: self.sim.ball.pos + Vec3::new(self.fx_rng.range_f32(-0.07, 0.07), -0.08, 0.12),
                         vel: Vec3::new(
                             self.fx_rng.range_f32(-0.35, 0.35),
                             self.fx_rng.range_f32(0.25, 0.85),
@@ -626,9 +608,7 @@ impl AppState {
             if outcome.game_over {
                 let final_score = self.scoreboard.current_total();
                 let idx = self.alley as usize;
-                let is_new_best = self.best_scores[idx]
-                    .map(|b| final_score > b)
-                    .unwrap_or(true);
+                let is_new_best = self.best_scores[idx].map(|b| final_score > b).unwrap_or(true);
                 if is_new_best {
                     self.best_scores[idx] = Some(final_score);
                     save_best_score(&self.window, self.alley, final_score);
@@ -726,8 +706,8 @@ impl AppState {
                 if is_ski_jump {
                     let over_chasm = layout.base_y(bz).is_none();
                     let side_sweep = if over_chasm { 2.25 } else { 0.0 };
-                    let follow_z = (bz + if over_chasm { 5.2 } else { 4.1 })
-                        .clamp(layout.head_pin_z + 4.8, BALL_START_Z + 4.2);
+                    let follow_z =
+                        (bz + if over_chasm { 5.2 } else { 4.1 }).clamp(layout.head_pin_z + 4.8, BALL_START_Z + 4.2);
                     let follow_y = (by + 2.35).max(deck_y + 2.15);
                     (
                         Vec3::new(self.sim.ball.pos.x * 0.55 + side_sweep, follow_y, follow_z),
@@ -753,8 +733,7 @@ impl AppState {
                     let follow_z = (bz + 3.7).clamp(layout.head_pin_z + 4.5, BALL_START_Z + 4.0);
                     let follow_x = self.sim.ball.pos.x * 0.62;
                     let air_lift = (by - 0.165).max(0.0) * 0.45;
-                    let follow_y =
-                        2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45 + air_lift;
+                    let follow_y = 2.25 + ((BALL_START_Z - bz) / lane_len).clamp(0.0, 1.0) * 0.45 + air_lift;
                     (
                         Vec3::new(follow_x, follow_y, follow_z),
                         Vec3::new(
@@ -766,11 +745,7 @@ impl AppState {
                 }
             }
             Phase::Result => (
-                Vec3::new(
-                    deck_x + 0.70 * (t * 0.45).sin(),
-                    deck_y + 2.48,
-                    layout.head_pin_z + 4.8,
-                ),
+                Vec3::new(deck_x + 0.70 * (t * 0.45).sin(), deck_y + 2.48, layout.head_pin_z + 4.8),
                 Vec3::new(deck_x, deck_y + 0.38, layout.head_pin_z - 2.2),
             ),
         };
@@ -801,11 +776,7 @@ impl AppState {
                 f.number
             ));
             for slot in f.slots.iter().take(f.slot_count) {
-                let mark_cls = if slot == "X" || slot == "/" {
-                    " is-mark"
-                } else {
-                    ""
-                };
+                let mark_cls = if slot == "X" || slot == "/" { " is-mark" } else { "" };
                 let text = if slot.is_empty() { "&nbsp;" } else { slot.as_str() };
                 html.push_str(&format!(r#"<span class="sb-slot{mark_cls}">{text}</span>"#));
             }
@@ -831,14 +802,9 @@ impl AppState {
     fn sync_hud(&mut self) {
         let frame = self.scoreboard.current_frame();
         let best = self.best_scores[self.alley as usize];
-        let best_str = best
-            .map(|b| format!("{b}"))
-            .unwrap_or_else(|| "—".to_string());
+        let best_str = best.map(|b| format!("{b}")).unwrap_or_else(|| "—".to_string());
         let pins_text = if self.scoreboard.is_game_over() {
-            format!(
-                "Final: {} • Best: {best_str}",
-                self.scoreboard.current_total()
-            )
+            format!("Final: {} • Best: {best_str}", self.scoreboard.current_total())
         } else {
             format!("Frame {frame}/10 • Best: {best_str}")
         };
@@ -918,10 +884,7 @@ impl AppState {
             Phase::Aiming => {
                 let cmd = self.meter.preview_command();
                 match self.meter.stage() {
-                    TapStage::Position => format!(
-                        "{} • Tap or Space (1/4) to lock position",
-                        self.alley.name()
-                    ),
+                    TapStage::Position => format!("{} • Tap or Space (1/4) to lock position", self.alley.name()),
                     TapStage::Direction => {
                         let deg = cmd.aim_angle.to_degrees();
                         let dir_str = if deg.abs() < 0.8 {
@@ -1073,9 +1036,7 @@ impl AppState {
                 }
             }
             Phase::Result => {
-                if self.sim.ball.in_gutter
-                    || self.last_outcome.map(|o| o.is_gutter).unwrap_or(false)
-                {
+                if self.sim.ball.in_gutter || self.last_outcome.map(|o| o.is_gutter).unwrap_or(false) {
                     ElfMood::Taunt
                 } else {
                     ElfMood::Idle
@@ -1110,8 +1071,7 @@ impl AppState {
         let cam_target = self.cam_target + shake_offset * 0.35;
 
         let aspect = (target_w as f32) / (target_h.max(1) as f32);
-        let proj =
-            glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 130.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 130.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1159,11 +1119,7 @@ impl AppState {
             0.94,
         );
 
-        let aurora_sway = Mat4::from_translation(Vec3::new(
-            (t * 0.35).sin() * 0.8,
-            (t * 0.5).cos() * 0.25,
-            0.0,
-        ));
+        let aurora_sway = Mat4::from_translation(Vec3::new((t * 0.35).sin() * 0.8, (t * 0.5).cos() * 0.25, 0.0));
         self.renderer.draw_translucent(
             &bundle.aurora,
             aurora_sway,
@@ -1183,8 +1139,7 @@ impl AppState {
                 &self.hazard_meshes.side_ramp
             };
             self.renderer.draw_shadow(mesh, model, 0.0);
-            self.renderer
-                .draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.36, 0.08);
+            self.renderer.draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.36, 0.08);
         }
 
         // Draw interactive lane hazards (bumpers, sliding gift blocker, glowing turbo boost pads!)
@@ -1198,17 +1153,11 @@ impl AppState {
                         .draw_shadow(&self.hazard_meshes.peppermint_bumper, model, hy);
                     let pulse = 1.0 + 0.03 * (t * 4.0 + h.z).sin();
                     let m = model * Mat4::from_scale(Vec3::new(pulse, 1.0, pulse));
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.peppermint_bumper,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.45,
-                        0.08,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.peppermint_bumper, m, [1.0, 1.0, 1.0], 0.45, 0.08);
                 }
                 HazardKind::CrystalBumper => {
-                    self.renderer
-                        .draw_shadow(&self.hazard_meshes.crystal_bumper, model, hy);
+                    self.renderer.draw_shadow(&self.hazard_meshes.crystal_bumper, model, hy);
                     let spin = Mat4::from_rotation_y(t * 0.8 + h.z);
                     self.renderer.draw_mesh(
                         &self.hazard_meshes.crystal_bumper,
@@ -1219,25 +1168,14 @@ impl AppState {
                     );
                 }
                 HazardKind::MovingGift => {
+                    self.renderer.draw_shadow(&self.hazard_meshes.moving_gift, model, hy);
                     self.renderer
-                        .draw_shadow(&self.hazard_meshes.moving_gift, model, hy);
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.moving_gift,
-                        model,
-                        [1.0, 1.0, 1.0],
-                        0.28,
-                        0.05,
-                    );
+                        .draw_mesh(&self.hazard_meshes.moving_gift, model, [1.0, 1.0, 1.0], 0.28, 0.05);
                 }
                 HazardKind::TurboBoost => {
                     let glow = 0.82 + 0.18 * (t * 6.5).sin();
-                    self.renderer.draw_mesh(
-                        &self.hazard_meshes.turbo_boost,
-                        model,
-                        [glow, 1.0, 1.0],
-                        0.3,
-                        0.82,
-                    );
+                    self.renderer
+                        .draw_mesh(&self.hazard_meshes.turbo_boost, model, [glow, 1.0, 1.0], 0.3, 0.82);
                 }
             }
         }
@@ -1257,12 +1195,9 @@ impl AppState {
             self.renderer.draw_shadow(&arch.body, body_mat, ground_y);
         }
         let ball_model = Mat4::from_rotation_translation(self.sim.ball.rot, self.sim.ball.pos);
-        let on_steep_slope =
-            layout.base_dy_dz(self.sim.ball.pos.z).abs() > 0.08 && self.sim.ball.grounded;
+        let on_steep_slope = layout.base_dy_dz(self.sim.ball.pos.z).abs() > 0.08 && self.sim.ball.grounded;
         if !self.sim.ball.in_gutter && !on_steep_slope {
-            let ground_y = self
-                .sim
-                .surface_y_for_shadow(self.sim.ball.pos.x, self.sim.ball.pos.z);
+            let ground_y = self.sim.surface_y_for_shadow(self.sim.ball.pos.x, self.sim.ball.pos.z);
             self.renderer.draw_shadow(&bundle.ball, ball_model, ground_y);
         }
 
@@ -1339,18 +1274,10 @@ impl AppState {
                     // Gently widen distant dashes so perspective never makes them disappear on 18m-24m hills!
                     let dist_boost = 1.0 + (idx as f32 * 0.022).min(0.55);
                     let dash_len = (seg_len * 0.72).max(0.18);
-                    let m = Mat4::from_scale_rotation_translation(
-                        Vec3::new(dist_boost, dist_boost, dash_len),
-                        rot,
-                        mid,
-                    );
-                    self.renderer.draw_mesh(
-                        &self.aim_guides.dash_outer,
-                        m,
-                        [1.0, 1.0, 1.0],
-                        0.05,
-                        0.55,
-                    );
+                    let m =
+                        Mat4::from_scale_rotation_translation(Vec3::new(dist_boost, dist_boost, dash_len), rot, mid);
+                    self.renderer
+                        .draw_mesh(&self.aim_guides.dash_outer, m, [1.0, 1.0, 1.0], 0.05, 0.55);
                     self.renderer
                         .draw_mesh(&self.aim_guides.dash_inner, m, tint, 0.12, 0.98);
                 }
@@ -1363,15 +1290,9 @@ impl AppState {
                     continue;
                 }
                 let dist_boost = 1.0 + (idx as f32 * 0.018).min(0.45);
-                let bead_m =
-                    Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(dist_boost));
-                self.renderer.draw_mesh(
-                    &self.aim_guides.bead_outer,
-                    bead_m,
-                    [1.0, 1.0, 1.0],
-                    0.05,
-                    0.55,
-                );
+                let bead_m = Mat4::from_translation(*pt) * Mat4::from_scale(Vec3::splat(dist_boost));
+                self.renderer
+                    .draw_mesh(&self.aim_guides.bead_outer, bead_m, [1.0, 1.0, 1.0], 0.05, 0.55);
                 self.renderer
                     .draw_mesh(&self.aim_guides.bead_inner, bead_m, tint, 0.12, 0.98);
             }
@@ -1380,15 +1301,9 @@ impl AppState {
             if let Some(&end_pt) = pts.last() {
                 let pulse = 1.04 + 0.09 * (t * 6.5).sin();
                 let dist_scale = (1.0 + (pts.len() as f32 * 0.015).min(0.42)) * pulse;
-                let target_m =
-                    Mat4::from_translation(end_pt) * Mat4::from_scale(Vec3::splat(dist_scale));
-                self.renderer.draw_mesh(
-                    &self.aim_guides.target_outer,
-                    target_m,
-                    [1.0, 1.0, 1.0],
-                    0.05,
-                    0.55,
-                );
+                let target_m = Mat4::from_translation(end_pt) * Mat4::from_scale(Vec3::splat(dist_scale));
+                self.renderer
+                    .draw_mesh(&self.aim_guides.target_outer, target_m, [1.0, 1.0, 1.0], 0.05, 0.55);
                 self.renderer
                     .draw_mesh(&self.aim_guides.target_inner, target_m, tint, 0.12, 0.98);
             }
@@ -1397,15 +1312,9 @@ impl AppState {
         for p in &self.fx {
             let life_frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.35 + 0.65 * life_frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 6.0 + p.spin_phase,
-                t * 4.5 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 6.0 + p.spin_phase, t * 4.5 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
-            self.renderer
-                .draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.92);
+            self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.92);
         }
 
         for flake in &self.snow {
@@ -1418,13 +1327,7 @@ impl AppState {
     }
 }
 
-fn elf_body_matrix(
-    elf: &crate::sim::ElfPin,
-    elapsed: f32,
-    mood: ElfMood,
-    ball_pos: Vec3,
-    ball_rolling: bool,
-) -> Mat4 {
+fn elf_body_matrix(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood, ball_pos: Vec3, ball_rolling: bool) -> Mat4 {
     if !elf.hit && !elf.knocked {
         let base = elf.boots_pos();
         let style = profile_for(elf.id).idle_style;
@@ -1507,10 +1410,7 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
             }
             _ => {
                 let b = (elapsed * 4.4 + elf.idle_phase).sin().abs() * 0.45;
-                (
-                    Quat::from_rotation_z(-0.75 - b),
-                    Quat::from_rotation_z(0.75 + b),
-                )
+                (Quat::from_rotation_z(-0.75 - b), Quat::from_rotation_z(0.75 + b))
             }
         },
         ElfMood::Panic => {
@@ -1522,10 +1422,7 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
         }
         ElfMood::Taunt => {
             let jack = ((elapsed * 8.8 + elf.idle_phase).sin() * 0.5 + 0.5) * 1.9;
-            (
-                Quat::from_rotation_z(-0.65 - jack),
-                Quat::from_rotation_z(0.65 + jack),
-            )
+            (Quat::from_rotation_z(-0.65 - jack), Quat::from_rotation_z(0.65 + jack))
         }
     }
 }
@@ -1544,9 +1441,7 @@ fn save_best_score(window: &Window, alley: AlleyId, score: u16) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

@@ -42,10 +42,18 @@ fn main() {
         BOARD_H * s
     );
     for i in 0..=(BOARD_W as i32) {
-        svg += &format!(r##"<line x1="{0}" y1="0" x2="{0}" y2="{1}" stroke="#2a3a4e"/><text x="{0}" y="12" fill="#789" font-size="11">{i}</text>"##, i as f32 * s, BOARD_H * s);
+        svg += &format!(
+            r##"<line x1="{0}" y1="0" x2="{0}" y2="{1}" stroke="#2a3a4e"/><text x="{0}" y="12" fill="#789" font-size="11">{i}</text>"##,
+            i as f32 * s,
+            BOARD_H * s
+        );
     }
     for i in 0..=(BOARD_H as i32) {
-        svg += &format!(r##"<line x1="0" y1="{0}" x2="{1}" y2="{0}" stroke="#2a3a4e"/><text x="2" y="{0}" fill="#789" font-size="11">{i}</text>"##, y(i as f32), BOARD_W * s);
+        svg += &format!(
+            r##"<line x1="0" y1="{0}" x2="{1}" y2="{0}" stroke="#2a3a4e"/><text x="2" y="{0}" fill="#789" font-size="11">{i}</text>"##,
+            y(i as f32),
+            BOARD_W * s
+        );
     }
     let draw = |m: &Machine, svg: &mut String, opacity: f32, only_moving: bool| {
         for a in &m.actors {
@@ -72,11 +80,23 @@ fn main() {
                         let e = b.world_point(*center + Vec2::X * *radius);
                         *svg += &format!(
                             r##"<circle cx="{}" cy="{}" r="{}" fill="{color}" fill-opacity="{opacity}"/><line x1="{}" y1="{}" x2="{}" y2="{}" stroke="#000" stroke-opacity="{opacity}"/>"##,
-                            c.x * s, y(c.y), radius * s, c.x * s, y(c.y), e.x * s, y(e.y)
+                            c.x * s,
+                            y(c.y),
+                            radius * s,
+                            c.x * s,
+                            y(c.y),
+                            e.x * s,
+                            y(e.y)
                         );
                     }
                     gift_chute::phys::Geom::Poly { verts, .. } => {
-                        let pts: String = verts.iter().map(|v| { let p = b.world_point(*v); format!("{},{} ", p.x * s, y(p.y)) }).collect();
+                        let pts: String = verts
+                            .iter()
+                            .map(|v| {
+                                let p = b.world_point(*v);
+                                format!("{},{} ", p.x * s, y(p.y))
+                            })
+                            .collect();
                         *svg += &format!(r##"<polygon points="{pts}" fill="{color}" fill-opacity="{opacity}"/>"##);
                     }
                 }
@@ -85,7 +105,12 @@ fn main() {
     };
     draw(&m, &mut svg, 1.0, false);
     for b in &m.bells {
-        svg += &format!(r##"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="#ffd040" stroke-width="3"/>"##, b.x * s, y(b.y), 0.2 * s);
+        svg += &format!(
+            r##"<circle cx="{}" cy="{}" r="{}" fill="none" stroke="#ffd040" stroke-width="3"/>"##,
+            b.x * s,
+            y(b.y),
+            0.2 * s
+        );
     }
     let mut step = 0;
     let mut log = Vec::new();
@@ -105,9 +130,21 @@ fn main() {
     draw(&m, &mut svg, 0.9, true);
     svg += "</svg>";
     std::fs::write(&out, svg).unwrap();
-    println!("level {n} '{}': {:?} at {:.2}s, bells {}/{}, parts {}, stars {}, conflicts {:?}", level.name, m.outcome.unwrap(), m.time, m.bells_rung(), m.bells.len(), parts.len(), stars(level, &m), conflicts.iter().skip(m.fixed_count).collect::<Vec<_>>());
+    println!(
+        "level {n} '{}': {:?} at {:.2}s, bells {}/{}, parts {}, stars {}, conflicts {:?}",
+        level.name,
+        m.outcome.unwrap(),
+        m.time,
+        m.bells_rung(),
+        m.bells.len(),
+        parts.len(),
+        stars(level, &m),
+        conflicts.iter().skip(m.fixed_count).collect::<Vec<_>>()
+    );
     for id in &m.cargo_bodies {
         println!("  cargo ends at {:?}", m.world.bodies[*id].pos);
     }
-    for l in log { println!("  {l}"); }
+    for l in log {
+        println!("  {l}");
+    }
 }

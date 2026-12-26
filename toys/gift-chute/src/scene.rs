@@ -8,7 +8,9 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use engine::mesh::{MeshBuilder, MeshData};
 use glam::{Mat4, Vec2, Vec3};
 
-use crate::machine::{BOARD_H, BOARD_W, CargoKind, FAN_HALF_WIDTH, FAN_REACH, Kind, Level, SACK_HEIGHT, SACK_INNER_HALF};
+use crate::machine::{
+    BOARD_H, BOARD_W, CargoKind, FAN_HALF_WIDTH, FAN_REACH, Kind, Level, SACK_HEIGHT, SACK_INNER_HALF,
+};
 
 /// How far parts stick out of the wall.
 pub const DEPTH: f32 = 0.5;
@@ -33,7 +35,11 @@ fn at(x: f32, y: f32, z: f32) -> Vec3 {
 
 /// A box lying in the x/y plane, turned by `angle` about z.
 fn slab(mb: &mut MeshBuilder, center: Vec3, size: Vec3, angle: f32, color: [f32; 3]) {
-    mb.add_box_transformed(Mat4::from_translation(center) * Mat4::from_rotation_z(angle), size, color);
+    mb.add_box_transformed(
+        Mat4::from_translation(center) * Mat4::from_rotation_z(angle),
+        size,
+        color,
+    );
 }
 
 /// A cylinder whose axis points out of the wall.
@@ -46,14 +52,22 @@ fn striped_bar(mb: &mut MeshBuilder, half_len: f32, thickness: f32, stripes: usi
     let step = half_len * 2.0 / stripes as f32;
     for i in 0..stripes {
         let x = -half_len + step * (i as f32 + 0.5);
-        mb.add_box(at(x, 0.0, DEPTH * 0.5), Vec3::new(step, thickness, DEPTH), if i % 2 == 0 { a } else { b });
+        mb.add_box(
+            at(x, 0.0, DEPTH * 0.5),
+            Vec3::new(step, thickness, DEPTH),
+            if i % 2 == 0 { a } else { b },
+        );
     }
 }
 
 /// The moving plank of a seesaw, hinged at its origin.
 pub fn build_seesaw_plank() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(at(0.0, 0.0, DEPTH * 0.5), Vec3::new(2.4, 0.12, DEPTH), [0.80, 0.60, 0.34]);
+    mb.add_box(
+        at(0.0, 0.0, DEPTH * 0.5),
+        Vec3::new(2.4, 0.12, DEPTH),
+        [0.80, 0.60, 0.34],
+    );
     for x in [-1.15, 1.15] {
         mb.add_box(at(x, 0.14, DEPTH * 0.5), Vec3::new(0.1, 0.28, DEPTH), CANDY_RED);
     }
@@ -65,7 +79,9 @@ pub fn build_seesaw_plank() -> MeshData {
 pub fn build_fan_blades() -> MeshData {
     let mut mb = MeshBuilder::new();
     for i in 0..3 {
-        let m = Mat4::from_rotation_x(i as f32 * TAU / 3.0) * Mat4::from_translation(at(0.0, 0.16, 0.0)) * Mat4::from_rotation_y(0.5);
+        let m = Mat4::from_rotation_x(i as f32 * TAU / 3.0)
+            * Mat4::from_translation(at(0.0, 0.16, 0.0))
+            * Mat4::from_rotation_y(0.5);
         mb.add_box_transformed(m, Vec3::new(0.03, 0.3, 0.14), CANDY_WHITE);
     }
     mb.add_icosphere(Vec3::ZERO, 0.07, 0, GOLD);
@@ -133,7 +149,11 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
             let dir = if flip { -1.0 } else { 1.0 };
             for x0 in [-0.5, -0.1, 0.3] {
                 let x = (x0 + 0.1) * dir;
-                let (a, b, c) = (at(x - 0.1 * dir, -0.09, DEPTH + 0.01), at(x + 0.1 * dir, 0.0, DEPTH + 0.01), at(x - 0.1 * dir, 0.09, DEPTH + 0.01));
+                let (a, b, c) = (
+                    at(x - 0.1 * dir, -0.09, DEPTH + 0.01),
+                    at(x + 0.1 * dir, 0.0, DEPTH + 0.01),
+                    at(x - 0.1 * dir, 0.09, DEPTH + 0.01),
+                );
                 if flip {
                     mb.push_triangle(a, c, b, [0.45, 1.0, 0.55]);
                 } else {
@@ -145,14 +165,30 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
             mb.add_box(at(-0.12, 0.0, z), Vec3::new(0.36, 0.7, DEPTH), [0.16, 0.42, 0.62]);
             mb.add_box(at(0.19, 0.31, z), Vec3::new(0.22, 0.08, DEPTH), STEEL);
             mb.add_box(at(0.19, -0.31, z), Vec3::new(0.22, 0.08, DEPTH), STEEL);
-            mb.push_triangle(at(-0.2, -0.14, DEPTH + 0.01), at(0.0, 0.0, DEPTH + 0.01), at(-0.2, 0.14, DEPTH + 0.01), GOLD);
+            mb.push_triangle(
+                at(-0.2, -0.14, DEPTH + 0.01),
+                at(0.0, 0.0, DEPTH + 0.01),
+                at(-0.2, 0.14, DEPTH + 0.01),
+                GOLD,
+            );
         }
         Kind::JackBox => {
             mb.add_box(at(0.0, -0.02, z), Vec3::new(0.6, 0.56, DEPTH), [0.20, 0.36, 0.78]);
             mb.add_box(at(0.0, 0.27, z), Vec3::new(0.64, 0.06, DEPTH + 0.04), GOLD);
-            slab(&mut mb, at(0.0, -0.1, DEPTH + 0.01), Vec3::new(0.2, 0.2, 0.02), FRAC_PI_4, GOLD);
+            slab(
+                &mut mb,
+                at(0.0, -0.1, DEPTH + 0.01),
+                Vec3::new(0.2, 0.2, 0.02),
+                FRAC_PI_4,
+                GOLD,
+            );
             // An arrow on the face shows which way it punches.
-            mb.push_triangle(at(-0.13, 0.08, DEPTH + 0.025), at(0.13, 0.08, DEPTH + 0.025), at(0.0, 0.24, DEPTH + 0.025), CANDY_WHITE);
+            mb.push_triangle(
+                at(-0.13, 0.08, DEPTH + 0.025),
+                at(0.13, 0.08, DEPTH + 0.025),
+                at(0.0, 0.24, DEPTH + 0.025),
+                CANDY_WHITE,
+            );
             // The crank.
             mb.add_box(at(0.0, -0.33, z), Vec3::new(0.3, 0.05, 0.1), STEEL);
         }
@@ -164,10 +200,22 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
             mb.push_quad(c, c + front, b + front, b, [0.10, 0.44, 0.24]);
         }
         Kind::Snowball => {
-            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.3, 2, |d| if (d.x * 7.0).sin() * (d.y * 5.0).cos() > 0.55 { [0.80, 0.88, 0.98] } else { [0.96, 0.98, 1.0] });
+            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.3, 2, |d| {
+                if (d.x * 7.0).sin() * (d.y * 5.0).cos() > 0.55 {
+                    [0.80, 0.88, 0.98]
+                } else {
+                    [0.96, 0.98, 1.0]
+                }
+            });
         }
         Kind::Balloon => {
-            mb.add_icosphere_colored(at(0.0, 0.02, z), 0.34, 2, |d| if d.x + d.y > 1.0 { [1.0, 0.72, 0.76] } else { [0.95, 0.22, 0.36] });
+            mb.add_icosphere_colored(at(0.0, 0.02, z), 0.34, 2, |d| {
+                if d.x + d.y > 1.0 {
+                    [1.0, 0.72, 0.76]
+                } else {
+                    [0.95, 0.22, 0.36]
+                }
+            });
             mb.add_cylinder(at(0.0, -0.4, z), 0.07, 0.02, 0.08, 6, [0.75, 0.14, 0.24]);
             mb.add_box(at(0.0, -0.58, z), Vec3::new(0.02, 0.34, 0.02), CANDY_WHITE);
         }
@@ -184,10 +232,21 @@ pub fn build_part(kind: Kind, flip: bool) -> MeshData {
         Kind::Crate => {
             mb.add_box(at(0.0, 0.0, z), Vec3::splat(0.58).with_z(DEPTH * 0.9), WOOD);
             let front = DEPTH * 0.95;
-            for (x, y, w, h) in [(0.0, 0.26, 0.6, 0.08), (0.0, -0.26, 0.6, 0.08), (-0.26, 0.0, 0.08, 0.6), (0.26, 0.0, 0.08, 0.6)] {
+            for (x, y, w, h) in [
+                (0.0, 0.26, 0.6, 0.08),
+                (0.0, -0.26, 0.6, 0.08),
+                (-0.26, 0.0, 0.08, 0.6),
+                (0.26, 0.0, 0.08, 0.6),
+            ] {
                 mb.add_box(at(x, y, front), Vec3::new(w, h, 0.04), WOOD_DARK);
             }
-            slab(&mut mb, at(0.0, 0.0, front), Vec3::new(0.66, 0.07, 0.03), FRAC_PI_4, WOOD_DARK);
+            slab(
+                &mut mb,
+                at(0.0, 0.0, front),
+                Vec3::new(0.66, 0.07, 0.03),
+                FRAC_PI_4,
+                WOOD_DARK,
+            );
         }
     }
     mb.build()
@@ -215,7 +274,13 @@ pub fn build_cargo(kind: CargoKind) -> MeshData {
     let z = DEPTH * 0.5;
     match kind {
         CargoKind::Present => {
-            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.25, 2, |d| if d.x.abs() < 0.2 || d.y.abs() < 0.2 { GOLD } else { [0.86, 0.13, 0.20] });
+            mb.add_icosphere_colored(at(0.0, 0.0, z), 0.25, 2, |d| {
+                if d.x.abs() < 0.2 || d.y.abs() < 0.2 {
+                    GOLD
+                } else {
+                    [0.86, 0.13, 0.20]
+                }
+            });
             mb.add_icosphere(at(0.0, 0.0, z + 0.25), 0.06, 0, GOLD);
         }
         CargoKind::Parcel => {
@@ -280,7 +345,13 @@ pub fn build_trail(points: &[Vec2]) -> MeshData {
     for p in points {
         let r = 0.06;
         let c = at(p.x, p.y, z);
-        mb.push_quad(c + at(-r, 0.0, 0.0), c + at(0.0, -r, 0.0), c + at(r, 0.0, 0.0), c + at(0.0, r, 0.0), WHITE);
+        mb.push_quad(
+            c + at(-r, 0.0, 0.0),
+            c + at(0.0, -r, 0.0),
+            c + at(r, 0.0, 0.0),
+            c + at(0.0, r, 0.0),
+            WHITE,
+        );
     }
     mb.build()
 }
@@ -297,7 +368,11 @@ impl TrayLayout {
     pub fn new(kinds: usize) -> Self {
         let slots = kinds + 1;
         let slot_w = ((BOARD_W + 0.5) / slots as f32).min(1.5);
-        Self { slot_w, left: BOARD_W * 0.5 - slot_w * slots as f32 * 0.5, slots }
+        Self {
+            slot_w,
+            left: BOARD_W * 0.5 - slot_w * slots as f32 * 0.5,
+            slots,
+        }
     }
 
     pub fn center(&self, slot: usize) -> Vec2 {
@@ -316,7 +391,9 @@ impl TrayLayout {
     /// Scale to draw a part at so it fits its slot.
     pub fn icon_scale(&self, kind: Kind) -> f32 {
         let half = part_half_extents(kind);
-        ((self.slot_w - 0.3) / (half.x * 2.0)).min((TRAY_H - 0.55) / (half.y * 2.0)).min(1.0)
+        ((self.slot_w - 0.3) / (half.x * 2.0))
+            .min((TRAY_H - 0.55) / (half.y * 2.0))
+            .min(1.0)
     }
 }
 
@@ -326,14 +403,22 @@ pub fn build_level(level: &Level, tray: &TrayLayout) -> MeshData {
     let (w, h) = (BOARD_W, BOARD_H);
 
     // Workshop wall, the wooden frame and the pegboard itself.
-    mb.add_box(at(w * 0.5, h * 0.5 - 1.5, -0.6), Vec3::new(60.0, 44.0, 0.2), [0.09, 0.14, 0.22]);
+    mb.add_box(
+        at(w * 0.5, h * 0.5 - 1.5, -0.6),
+        Vec3::new(60.0, 44.0, 0.2),
+        [0.09, 0.14, 0.22],
+    );
     mb.add_box(at(w * 0.5, h * 0.5, -0.22), Vec3::new(w + 0.5, h + 0.5, 0.3), WOOD_DARK);
     mb.add_box(at(w * 0.5, h * 0.5, -0.08), Vec3::new(w, h, 0.06), [0.17, 0.29, 0.38]);
     // Peg holes on the half-unit, brighter on the whole unit, so distances are easy to judge.
     for iy in 1..(h * 2.0) as i32 {
         for ix in 1..(w * 2.0) as i32 {
             let whole = ix % 2 == 0 && iy % 2 == 0;
-            let (s, c) = if whole { (0.07, [0.27, 0.42, 0.52]) } else { (0.04, [0.21, 0.34, 0.44]) };
+            let (s, c) = if whole {
+                (0.07, [0.27, 0.42, 0.52])
+            } else {
+                (0.04, [0.21, 0.34, 0.44])
+            };
             mb.add_box(at(ix as f32 * 0.5, iy as f32 * 0.5, -0.045), Vec3::new(s, s, 0.02), c);
         }
     }
@@ -346,10 +431,18 @@ pub fn build_level(level: &Level, tray: &TrayLayout) -> MeshData {
         // A darker border on the front face.
         let t = 0.06_f32.min(wall.w * 0.25).min(wall.h * 0.25);
         let front = DEPTH + 0.005;
-        mb.add_box(at(c.x, wall.y + wall.h - t * 0.5, front), Vec3::new(wall.w, t, 0.02), WOOD_DARK);
+        mb.add_box(
+            at(c.x, wall.y + wall.h - t * 0.5, front),
+            Vec3::new(wall.w, t, 0.02),
+            WOOD_DARK,
+        );
         mb.add_box(at(c.x, wall.y + t * 0.5, front), Vec3::new(wall.w, t, 0.02), WOOD_DARK);
         mb.add_box(at(wall.x + t * 0.5, c.y, front), Vec3::new(t, wall.h, 0.02), WOOD_DARK);
-        mb.add_box(at(wall.x + wall.w - t * 0.5, c.y, front), Vec3::new(t, wall.h, 0.02), WOOD_DARK);
+        mb.add_box(
+            at(wall.x + wall.w - t * 0.5, c.y, front),
+            Vec3::new(t, wall.h, 0.02),
+            WOOD_DARK,
+        );
     }
 
     // Santa's sack: red cloth with a white cuff and a gold tag.
@@ -357,11 +450,27 @@ pub fn build_level(level: &Level, tray: &TrayLayout) -> MeshData {
     let outer = SACK_INNER_HALF + 0.05;
     let cloth = [0.72, 0.12, 0.16];
     for side in [-1.0, 1.0] {
-        mb.add_box(at(sx + side * outer, sy + SACK_HEIGHT * 0.5, DEPTH * 0.5), Vec3::new(0.1, SACK_HEIGHT, DEPTH + 0.1), cloth);
-        mb.add_box(at(sx + side * outer, sy + SACK_HEIGHT - 0.06, DEPTH * 0.5), Vec3::new(0.16, 0.14, DEPTH + 0.16), CANDY_WHITE);
+        mb.add_box(
+            at(sx + side * outer, sy + SACK_HEIGHT * 0.5, DEPTH * 0.5),
+            Vec3::new(0.1, SACK_HEIGHT, DEPTH + 0.1),
+            cloth,
+        );
+        mb.add_box(
+            at(sx + side * outer, sy + SACK_HEIGHT - 0.06, DEPTH * 0.5),
+            Vec3::new(0.16, 0.14, DEPTH + 0.16),
+            CANDY_WHITE,
+        );
     }
-    mb.add_box(at(sx, sy + 0.05, DEPTH * 0.5), Vec3::new(outer * 2.0 + 0.1, 0.1, DEPTH + 0.1), cloth);
-    mb.add_box(at(sx, sy + SACK_HEIGHT * 0.5, 0.01), Vec3::new(outer * 2.0, SACK_HEIGHT, 0.02), [0.40, 0.07, 0.10]);
+    mb.add_box(
+        at(sx, sy + 0.05, DEPTH * 0.5),
+        Vec3::new(outer * 2.0 + 0.1, 0.1, DEPTH + 0.1),
+        cloth,
+    );
+    mb.add_box(
+        at(sx, sy + SACK_HEIGHT * 0.5, 0.01),
+        Vec3::new(outer * 2.0, SACK_HEIGHT, 0.02),
+        [0.40, 0.07, 0.10],
+    );
     let tag = at(sx, sy + 0.34, 0.03);
     slab(&mut mb, tag, Vec3::new(0.26, 0.26, 0.02), FRAC_PI_4, GOLD);
     slab(&mut mb, tag, Vec3::new(0.26, 0.26, 0.02), 0.0, GOLD);
@@ -369,7 +478,11 @@ pub fn build_level(level: &Level, tray: &TrayLayout) -> MeshData {
     // Tray plates.
     for slot in 0..tray.slots {
         let c = tray.center(slot);
-        mb.add_box(at(c.x, c.y, -0.1), Vec3::new(tray.slot_w - 0.12, TRAY_H - 0.1, 0.16), [0.15, 0.22, 0.31]);
+        mb.add_box(
+            at(c.x, c.y, -0.1),
+            Vec3::new(tray.slot_w - 0.12, TRAY_H - 0.1, 0.16),
+            [0.15, 0.22, 0.31],
+        );
     }
     mb.build()
 }

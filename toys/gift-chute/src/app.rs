@@ -68,8 +68,13 @@ enum Phase {
     Build,
     Running,
     /// The run ended without a delivery; the wreckage stays on screen until the next tap.
-    Done { outcome: Outcome },
-    Won { at_ms: f64, stars: u8 },
+    Done {
+        outcome: Outcome,
+    },
+    Won {
+        at_ms: f64,
+        stars: u8,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -190,7 +195,11 @@ fn tinted(base: [f32; 3], k: f32) -> [f32; 3] {
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
         let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| document.get_element_by_id(id).and_then(|e| e.dyn_into::<HtmlElement>().ok());
+        let get_el = |id: &str| {
+            document
+                .get_element_by_id(id)
+                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+        };
         let hud = HudRefs {
             pins: get_el("hud-pins"),
             status: get_el("hud-status"),
@@ -247,7 +256,10 @@ impl AppState {
         let level = &LEVELS[level_idx];
         let tray = TrayLayout::new(level.tray.len());
         let level_mesh = up(scene::build_level(level, &tray))?;
-        let best_stars = LEVELS.iter().map(|l| load_number(&window, &l.storage_key()).min(3) as u8).collect();
+        let best_stars = LEVELS
+            .iter()
+            .map(|l| load_number(&window, &l.storage_key()).min(3) as u8)
+            .collect();
         let placed = if demo { level.solution.to_vec() } else { Vec::new() };
         let preview = Machine::new(level, &placed);
 
@@ -277,7 +289,12 @@ impl AppState {
             peek: false,
             demo,
             narrow: false,
-            view: View { view_proj: Mat4::IDENTITY, inv: Mat4::IDENTITY, css_w: 1.0, css_h: 1.0 },
+            view: View {
+                view_proj: Mat4::IDENTITY,
+                inv: Mat4::IDENTITY,
+                css_w: 1.0,
+                css_h: 1.0,
+            },
             cam_pos: Vec3::ZERO,
             time: 0.0,
             step_debt: 0.0,
@@ -406,7 +423,12 @@ impl AppState {
             return;
         }
         if self.phase == Phase::Build && self.player_conflict() {
-            self.push_popup(Vec3::new(BOARD_W * 0.5, BOARD_H * 0.5, DEPTH), "Red parts overlap".to_string(), "score-pop tone-miss", 1.8);
+            self.push_popup(
+                Vec3::new(BOARD_W * 0.5, BOARD_H * 0.5, DEPTH),
+                "Red parts overlap".to_string(),
+                "score-pop tone-miss",
+                1.8,
+            );
             self.audio.play_stone_clack(0.4, true);
             return;
         }
@@ -451,7 +473,12 @@ impl AppState {
     // ----- Building -----
 
     fn stock_of(&self, kind: Kind) -> usize {
-        let total = self.level.tray.iter().find(|(k, _)| *k == kind).map_or(0, |(_, n)| *n as usize);
+        let total = self
+            .level
+            .tray
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map_or(0, |(_, n)| *n as usize);
         total.saturating_sub(self.placed.iter().filter(|p| p.kind == kind).count())
     }
 
@@ -488,7 +515,9 @@ impl AppState {
     /// The buttons that apply to the selected part. They sit in a fixed row under the tray so
     /// they never move under a finger or cover the board.
     fn action_buttons(&self) -> Vec<(Action, Vec2)> {
-        let Some(part) = self.selected.and_then(|i| self.placed.get(i)) else { return Vec::new() };
+        let Some(part) = self.selected.and_then(|i| self.placed.get(i)) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         if part.kind.rotatable() {
             out.push((Action::TurnLeft, Vec2::new(ACTION_XS[0], ACTION_Y)));
@@ -503,7 +532,9 @@ impl AppState {
 
     fn act(&mut self, action: Action) {
         let Some(idx) = self.selected else { return };
-        let Some(mut part) = self.placed.get(idx).copied() else { return };
+        let Some(mut part) = self.placed.get(idx).copied() else {
+            return;
+        };
         match action {
             Action::TurnLeft | Action::TurnRight => {
                 if !part.kind.rotatable() {
@@ -582,8 +613,10 @@ impl AppState {
             Phase::Build => {}
         }
 
-        if let Some((action, _)) =
-            self.action_buttons().into_iter().find(|(_, c)| (*c - world).length() < BUTTON_RADIUS + 0.08)
+        if let Some((action, _)) = self
+            .action_buttons()
+            .into_iter()
+            .find(|(_, c)| (*c - world).length() < BUTTON_RADIUS + 0.08)
         {
             if action != Action::Remove {
                 self.held = Some((ev.pointer_id(), action, self.time + HOLD_DELAY));
@@ -597,7 +630,12 @@ impl AppState {
             let kind = self.level.tray[slot].0;
             if self.stock_of(kind) == 0 {
                 let c = self.tray.center(slot);
-                self.push_popup(Vec3::new(c.x, c.y + 0.5, DEPTH), "None left".to_string(), "score-pop tone-miss", 1.0);
+                self.push_popup(
+                    Vec3::new(c.x, c.y + 0.5, DEPTH),
+                    "None left".to_string(),
+                    "score-pop tone-miss",
+                    1.0,
+                );
                 self.audio.play_stone_clack(0.3, true);
                 return;
             }
@@ -607,7 +645,16 @@ impl AppState {
             self.placed.push(Part::new(kind, world.x, world.y));
             let idx = self.placed.len() - 1;
             self.selected = Some(idx);
-            self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: true, over_tray: true, pointer_id: ev.pointer_id(), touch });
+            self.drag = Some(Drag {
+                idx,
+                offset,
+                start_client: client,
+                moved: false,
+                from_tray: true,
+                over_tray: true,
+                pointer_id: ev.pointer_id(),
+                touch,
+            });
             self.rebuild();
             self.audio.play_meter_lock(1);
             let _ = self.canvas.set_pointer_capture(ev.pointer_id());
@@ -618,13 +665,27 @@ impl AppState {
                 self.selected = Some(idx);
                 let offset = self.placed[idx].pos - world;
                 let touch = ev.pointer_type() != "mouse";
-                self.drag = Some(Drag { idx, offset, start_client: client, moved: false, from_tray: false, over_tray: false, pointer_id: ev.pointer_id(), touch });
+                self.drag = Some(Drag {
+                    idx,
+                    offset,
+                    start_client: client,
+                    moved: false,
+                    from_tray: false,
+                    over_tray: false,
+                    pointer_id: ev.pointer_id(),
+                    touch,
+                });
                 self.audio.play_meter_lock(1);
                 let _ = self.canvas.set_pointer_capture(ev.pointer_id());
             }
             Some(Err(())) => {
                 self.selected = None;
-                self.push_popup(world.extend(DEPTH), "That one is bolted down".to_string(), "score-pop tone-miss", 1.0);
+                self.push_popup(
+                    world.extend(DEPTH),
+                    "That one is bolted down".to_string(),
+                    "score-pop tone-miss",
+                    1.0,
+                );
                 self.audio.play_stone_clack(0.3, true);
             }
             None => self.selected = None,
@@ -704,7 +765,11 @@ impl AppState {
 
     fn on_wheel(&mut self, ev: &WheelEvent) {
         if self.phase == Phase::Build && self.selected.is_some() {
-            self.act(if ev.delta_y() < 0.0 { Action::TurnLeft } else { Action::TurnRight });
+            self.act(if ev.delta_y() < 0.0 {
+                Action::TurnLeft
+            } else {
+                Action::TurnRight
+            });
         }
     }
 
@@ -715,7 +780,12 @@ impl AppState {
         self.demo = false;
         let building = self.phase == Phase::Build;
         let key = ev.key();
-        if ev.repeat() && !matches!(key.as_str(), "q" | "e" | "Q" | "E" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") {
+        if ev.repeat()
+            && !matches!(
+                key.as_str(),
+                "q" | "e" | "Q" | "E" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+            )
+        {
             return;
         }
         match key.as_str() {
@@ -801,7 +871,13 @@ impl AppState {
         if self.popups.len() >= 6 {
             self.popups.remove(0);
         }
-        self.popups.push(Popup { pos, html, class, ttl, max_ttl: ttl });
+        self.popups.push(Popup {
+            pos,
+            html,
+            class,
+            ttl,
+            max_ttl: ttl,
+        });
     }
 
     fn fire_event(&mut self, ev: Event, rung: usize) {
@@ -836,7 +912,12 @@ impl AppState {
             Event::Shatter { pos } => {
                 self.audio.play_block_crack(1.0, true);
                 self.spawn_sparks(pos.extend(DEPTH), 26, &SHARDS, 4.0, 1.6);
-                self.push_popup(pos.extend(DEPTH) + Vec3::Y * 0.5, "SMASH!".to_string(), "score-pop tone-big", 1.6);
+                self.push_popup(
+                    pos.extend(DEPTH) + Vec3::Y * 0.5,
+                    "SMASH!".to_string(),
+                    "score-pop tone-big",
+                    1.6,
+                );
             }
             Event::Sacked { .. } => {
                 self.audio.play_gift_drop();
@@ -857,7 +938,11 @@ impl AppState {
                 *best = stars;
                 save_number(&self.window, &self.level.storage_key(), stars as usize);
             }
-            self.audio.play_fanfare(if stars == 3 { FanfareKind::Strike } else { FanfareKind::Spare });
+            self.audio.play_fanfare(if stars == 3 {
+                FanfareKind::Strike
+            } else {
+                FanfareKind::Spare
+            });
             let s = self.level.sack;
             self.spawn_sparks(Vec3::new(s.0, s.1 + 1.0, DEPTH), 50, &CONFETTI, 5.0, 2.4);
             self.show_results(stars, new_best);
@@ -868,7 +953,11 @@ impl AppState {
                 self.audio.play_elf_panic(0.4);
                 let s = self.level.sack;
                 let (got, all) = (run.in_sack.iter().filter(|b| **b).count(), run.in_sack.len());
-                let word = if got == 0 { "Still empty!".to_string() } else { format!("{got} of {all}!") };
+                let word = if got == 0 {
+                    "Still empty!".to_string()
+                } else {
+                    format!("{got} of {all}!")
+                };
                 self.push_popup(Vec3::new(s.0, s.1 + 1.4, DEPTH), word, "score-pop tone-big", 1.8);
             }
             self.phase = Phase::Done { outcome };
@@ -876,8 +965,12 @@ impl AppState {
     }
 
     fn show_results(&self, stars: u8, new_best: bool) {
-        let (Some(el), Some(run)) = (&self.hud.results, &self.run) else { return };
-        let star_str: String = (0..3).map(|i| if i < stars { '\u{2605}' } else { '\u{2606}' }).collect();
+        let (Some(el), Some(run)) = (&self.hud.results, &self.run) else {
+            return;
+        };
+        let star_str: String = (0..3)
+            .map(|i| if i < stars { '\u{2605}' } else { '\u{2606}' })
+            .collect();
         let used = self.placed.len();
         let bells = run.bells.len();
         let bell_line = if bells == 0 {
@@ -885,22 +978,36 @@ impl AppState {
         } else if run.bells_rung() == bells {
             "<div>Every bell rung \u{2713}</div>".to_string()
         } else {
-            format!("<div>Bells {}/{bells} \u{2014} ring them all for a star</div>", run.bells_rung())
+            format!(
+                "<div>Bells {}/{bells} \u{2014} ring them all for a star</div>",
+                run.bells_rung()
+            )
         };
         let par = self.level.par as usize;
         let par_line = if used <= par {
-            format!("<div>{used} part{} \u{2014} on par \u{2713}</div>", if used == 1 { "" } else { "s" })
+            format!(
+                "<div>{used} part{} \u{2014} on par \u{2713}</div>",
+                if used == 1 { "" } else { "s" }
+            )
         } else {
             format!("<div>{used} parts \u{2014} par is {par}</div>")
         };
-        let best_line = if new_best { "<div class=\"result-new\">New best!</div>" } else { "" };
+        let best_line = if new_best {
+            "<div class=\"result-new\">New best!</div>"
+        } else {
+            ""
+        };
         let last = self.level_idx + 1 == LEVELS.len();
         el.set_inner_html(&format!(
             "<div class=\"result-card\"><div class=\"result-stars\">{star_str}</div>\
              <div class=\"result-score\">{} delivered!</div>{bell_line}{par_line}{best_line}\
              <div>{}</div></div>",
             self.level.name,
-            if last { "NEXT starts again from the top \u{2022} tap elsewhere to keep tinkering" } else { "NEXT for the next level \u{2022} tap elsewhere to keep tinkering" },
+            if last {
+                "NEXT starts again from the top \u{2022} tap elsewhere to keep tinkering"
+            } else {
+                "NEXT for the next level \u{2022} tap elsewhere to keep tinkering"
+            },
         ));
     }
 
@@ -952,7 +1059,11 @@ impl AppState {
                     }
                     grew = self.trail.len() > before;
                 }
-                let fastest = run.cargo_bodies.iter().map(|id| run.world.bodies[*id].vel.length()).fold(0.0, f32::max);
+                let fastest = run
+                    .cargo_bodies
+                    .iter()
+                    .map(|id| run.world.bodies[*id].vel.length())
+                    .fold(0.0, f32::max);
                 self.audio.set_roll_rumble((fastest / 8.0).min(1.0), fastest > 0.5);
             }
             if grew {
@@ -970,7 +1081,11 @@ impl AppState {
         }
         if let Phase::Won { .. } = self.phase {
             if self.fx_rng.next_f32() < dt * 3.0 {
-                let p = Vec3::new(self.fx_rng.range_f32(0.5, BOARD_W - 0.5), self.fx_rng.range_f32(0.4, 1.0) * BOARD_H, DEPTH);
+                let p = Vec3::new(
+                    self.fx_rng.range_f32(0.5, BOARD_W - 0.5),
+                    self.fx_rng.range_f32(0.4, 1.0) * BOARD_H,
+                    DEPTH,
+                );
                 self.spawn_sparks(p, 14, &CONFETTI, 3.6, 1.2);
             }
         }
@@ -996,7 +1111,12 @@ impl AppState {
         let level = self.level;
         let best = self.best_stars[self.level_idx];
         let stars: String = (0..3).map(|i| if i < best { '\u{2605}' } else { '\u{2606}' }).collect();
-        let pins = format!("{} \u{2022} {stars} \u{2022} Parts {} (par {})", level.name, self.placed.len(), level.par);
+        let pins = format!(
+            "{} \u{2022} {stars} \u{2022} Parts {} (par {})",
+            level.name,
+            self.placed.len(),
+            level.par
+        );
         if pins != self.last_hud_pins {
             if let Some(el) = &self.hud.pins {
                 el.set_text_content(Some(&pins));
@@ -1021,7 +1141,10 @@ impl AppState {
             }
             Phase::Running => "Tap anywhere to stop and rebuild".to_string(),
             Phase::Done { outcome } => {
-                let got = self.run.as_ref().map_or(0, |r| r.in_sack.iter().filter(|b| **b).count());
+                let got = self
+                    .run
+                    .as_ref()
+                    .map_or(0, |r| r.in_sack.iter().filter(|b| **b).count());
                 let what = match outcome {
                     Outcome::Broken => "The bauble hit something hard too fast and smashed!",
                     Outcome::TimedOut => "Still going, but no delivery.",
@@ -1056,14 +1179,20 @@ impl AppState {
             return None;
         }
         let ndc = clip.truncate() / clip.w;
-        Some(Vec2::new((ndc.x * 0.5 + 0.5) * self.view.css_w, (1.0 - (ndc.y * 0.5 + 0.5)) * self.view.css_h))
+        Some(Vec2::new(
+            (ndc.x * 0.5 + 0.5) * self.view.css_w,
+            (1.0 - (ndc.y * 0.5 + 0.5)) * self.view.css_h,
+        ))
     }
 
     /// Tray counts, button captions and floating popups, as HTML laid over the canvas.
     fn sync_labels(&mut self) {
         let Some(layer) = &self.hud.popups else { return };
         let mut html = String::new();
-        let px_per_unit = self.project(Vec3::ZERO).zip(self.project(Vec3::X)).map_or(40.0, |(a, b)| (b.x - a.x).abs());
+        let px_per_unit = self
+            .project(Vec3::ZERO)
+            .zip(self.project(Vec3::X))
+            .map_or(40.0, |(a, b)| (b.x - a.x).abs());
         let font = (px_per_unit * 0.3).clamp(11.0, 22.0);
         let label = |html: &mut String, at: Vec3, text: &str, size: f32, color: &str| {
             if let Some(p) = self.project(at) {
@@ -1078,7 +1207,13 @@ impl AppState {
             let c = self.tray.center(slot);
             let stock = self.stock_of(*kind);
             let color = if stock == 0 { "#7f8ea8" } else { "#fff6d8" };
-            label(&mut html, Vec3::new(c.x, c.y - TRAY_H * 0.5 + 0.22, 0.2), &format!("&times;{stock}"), font, color);
+            label(
+                &mut html,
+                Vec3::new(c.x, c.y - TRAY_H * 0.5 + 0.22, 0.2),
+                &format!("&times;{stock}"),
+                font,
+                color,
+            );
         }
         let go = self.tray.center(self.tray.slots - 1);
         let caption = match self.phase {
@@ -1093,7 +1228,13 @@ impl AppState {
         label(
             &mut html,
             Vec3::new(BOARD_W * 0.5, BOARD_H + 0.02, DEPTH),
-            &format!("{} {stars} &bull; {} part{} (par {})", self.level.name, self.placed.len(), if self.placed.len() == 1 { "" } else { "s" }, self.level.par),
+            &format!(
+                "{} {stars} &bull; {} part{} (par {})",
+                self.level.name,
+                self.placed.len(),
+                if self.placed.len() == 1 { "" } else { "s" },
+                self.level.par
+            ),
             font * 0.85,
             "#ffe9a8",
         );
@@ -1111,7 +1252,9 @@ impl AppState {
 
         for p in &self.popups {
             let age = p.max_ttl - p.ttl;
-            let Some(px) = self.project(p.pos + Vec3::Y * (age * 0.5)) else { continue };
+            let Some(px) = self.project(p.pos + Vec3::Y * (age * 0.5)) else {
+                continue;
+            };
             let x = px.x.clamp(90.0, (self.view.css_w - 90.0).max(90.0));
             let y = px.y.clamp(70.0, (self.view.css_h - 60.0).max(70.0));
             let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
@@ -1148,7 +1291,12 @@ impl AppState {
         let proj = glam::camera::rh::proj::opengl::perspective(FOV_Y, aspect, 0.5, dist + 40.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, Vec3::new(center.x, center.y, plane_z), Vec3::Y);
         let view_proj = proj * view;
-        self.view = View { view_proj, inv: view_proj.inverse(), css_w, css_h };
+        self.view = View {
+            view_proj,
+            inv: view_proj.inverse(),
+            css_w,
+            css_h,
+        };
         self.cam_pos = cam_pos;
     }
 
@@ -1163,8 +1311,15 @@ impl AppState {
             let model = pose(body.pos, body.rot.angle());
             let player_idx = actor.part.and_then(|p| p.checked_sub(m.fixed_count));
             let locked = actor.part.is_some() && player_idx.is_none();
-            let clash = building && actor.part.is_some_and(|p| self.conflicts.get(p).copied().unwrap_or(false));
-            let away = building && self.drag.as_ref().is_some_and(|d| d.moved && d.over_tray && Some(d.idx) == player_idx);
+            let clash = building
+                && actor
+                    .part
+                    .is_some_and(|p| self.conflicts.get(p).copied().unwrap_or(false));
+            let away = building
+                && self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.moved && d.over_tray && Some(d.idx) == player_idx);
             let tint = if away {
                 [0.45, 0.48, 0.55]
             } else if clash && !locked {
@@ -1188,20 +1343,32 @@ impl AppState {
                     r.draw_mesh(&self.meshes.parts[kind.index()][flip], model, tint, 0.35, glow);
                     if locked && !kind.is_loose() {
                         // A steel bolt marks the level's own fixtures.
-                        let bolt = model * Mat4::from_translation(Vec3::Z * (DEPTH * 0.72)) * Mat4::from_scale(Vec3::new(0.4, 0.4, 0.3));
-                        r.draw_mesh(&self.meshes.parts[Kind::Peg.index()][0], bolt, [0.55, 0.60, 0.68], 0.8, 0.0);
+                        let bolt = model
+                            * Mat4::from_translation(Vec3::Z * (DEPTH * 0.72))
+                            * Mat4::from_scale(Vec3::new(0.4, 0.4, 0.3));
+                        r.draw_mesh(
+                            &self.meshes.parts[Kind::Peg.index()][0],
+                            bolt,
+                            [0.55, 0.60, 0.68],
+                            0.8,
+                            0.0,
+                        );
                     }
                     match kind {
                         Kind::Fan => {
                             let spin = if building { t * 2.0 } else { t * 26.0 };
-                            let blades = model * Mat4::from_translation(Vec3::new(0.2, 0.0, DEPTH * 0.5)) * Mat4::from_rotation_x(spin);
+                            let blades = model
+                                * Mat4::from_translation(Vec3::new(0.2, 0.0, DEPTH * 0.5))
+                                * Mat4::from_rotation_x(spin);
                             r.draw_mesh(&self.meshes.fan_blades, blades, WHITE, 0.5, 0.0);
                         }
                         Kind::JackBox => {
                             let age = actor.part.map_or(10.0, |p| m.jack_age[p]);
                             if age < 0.45 {
                                 let k = (age / 0.08).min(1.0) * (1.0 - ((age - 0.3) / 0.15).clamp(0.0, 1.0));
-                                let head = model * Mat4::from_translation(Vec3::new(0.0, 0.3, 0.0)) * Mat4::from_scale(Vec3::new(1.0, k.max(0.05), 1.0));
+                                let head = model
+                                    * Mat4::from_translation(Vec3::new(0.0, 0.3, 0.0))
+                                    * Mat4::from_scale(Vec3::new(1.0, k.max(0.05), 1.0));
                                 r.draw_mesh(&self.meshes.jack_head, head, WHITE, 0.4, 0.1);
                             }
                         }
@@ -1215,7 +1382,13 @@ impl AppState {
             if actor.role == Role::Part(Kind::Fan) {
                 let body = &m.world.bodies[actor.body];
                 let alpha = if building { 0.10 } else { 0.10 + 0.05 * (t * 17.0).sin() };
-                r.draw_translucent(&self.meshes.fan_stream, pose(body.pos, body.rot.angle()), [0.7, 0.9, 1.0], 0.9, alpha);
+                r.draw_translucent(
+                    &self.meshes.fan_stream,
+                    pose(body.pos, body.rot.angle()),
+                    [0.7, 0.9, 1.0],
+                    0.9,
+                    alpha,
+                );
             }
         }
     }
@@ -1236,7 +1409,11 @@ impl AppState {
         let building = self.phase == Phase::Build;
         let machine = self.run.as_ref().unwrap_or(&self.preview);
         let sack = Vec3::new(self.level.sack.0, self.level.sack.1 + 0.6, 1.6);
-        let lead = machine.cargo_bodies.first().map(|id| machine.world.bodies[*id].pos).unwrap_or(Vec2::ZERO);
+        let lead = machine
+            .cargo_bodies
+            .first()
+            .map(|id| machine.world.bodies[*id].pos)
+            .unwrap_or(Vec2::ZERO);
 
         let mut env = LightingEnv {
             clear_color: [0.05, 0.08, 0.14],
@@ -1254,7 +1431,13 @@ impl AppState {
         env.point_col[1] = [0.5, 0.42, 0.3];
         env.point_pos[2] = Vec3::new(BOARD_W * 0.5, TRAY_Y + 0.4, 2.2);
         env.point_col[2] = [0.42, 0.40, 0.48];
-        self.renderer.begin_frame_env(target_w as i32, target_h as i32, &env, self.view.view_proj, self.cam_pos);
+        self.renderer.begin_frame_env(
+            target_w as i32,
+            target_h as i32,
+            &env,
+            self.view.view_proj,
+            self.cam_pos,
+        );
         let r = &self.renderer;
         r.draw_mesh(&self.level_mesh, Mat4::IDENTITY, WHITE, 0.15, 0.0);
 
@@ -1276,7 +1459,11 @@ impl AppState {
             let s = self.tray.icon_scale(*kind);
             let lift = if *kind == Kind::Seesaw { 0.25 * s } else { 0.0 };
             let m = Mat4::from_translation(Vec3::new(c.x, c.y + 0.12 + lift, 0.0)) * Mat4::from_scale(Vec3::splat(s));
-            let tint = if self.stock_of(*kind) == 0 { [0.34, 0.36, 0.42] } else { WHITE };
+            let tint = if self.stock_of(*kind) == 0 {
+                [0.34, 0.36, 0.42]
+            } else {
+                WHITE
+            };
             r.draw_mesh(&self.meshes.parts[kind.index()][0], m, tint, 0.3, 0.0);
             if *kind == Kind::Seesaw {
                 r.draw_mesh(&self.meshes.seesaw_plank, m, tint, 0.3, 0.0);
@@ -1291,12 +1478,19 @@ impl AppState {
         let size = (self.tray.slot_w - 0.2).min(TRAY_H - 0.2);
         let press = 1.0 - 0.6 * self.button_press;
         let idle = if building { 1.0 + 0.03 * (t * 3.0).sin() } else { 1.0 };
-        let gm = Mat4::from_translation(Vec3::new(go.x, go.y, -0.02)) * Mat4::from_scale(Vec3::new(size * idle, size * idle, press));
+        let gm = Mat4::from_translation(Vec3::new(go.x, go.y, -0.02))
+            * Mat4::from_scale(Vec3::new(size * idle, size * idle, press));
         r.draw_mesh(&self.meshes.button, gm, go_tint, 0.6, 0.25);
 
         // Breadcrumbs from this run, or the last one.
         if let Some(trail) = &self.trail_mesh {
-            r.draw_translucent(trail, Mat4::IDENTITY, [1.0, 0.72, 0.35], 1.0, if building { 0.8 } else { 0.5 });
+            r.draw_translucent(
+                trail,
+                Mat4::IDENTITY,
+                [1.0, 0.72, 0.35],
+                1.0,
+                if building { 0.8 } else { 0.5 },
+            );
         }
         if building {
             // Ghosts of one known solution.
@@ -1304,10 +1498,26 @@ impl AppState {
                 for part in self.level.solution {
                     let m = pose(part.pos, part.angle());
                     let pulse = 0.28 + 0.12 * (t * 4.0).sin();
-                    r.draw_translucent(&self.meshes.parts[part.kind.index()][part.flip as usize], m, [0.6, 1.0, 0.8], 0.6, pulse);
+                    r.draw_translucent(
+                        &self.meshes.parts[part.kind.index()][part.flip as usize],
+                        m,
+                        [0.6, 1.0, 0.8],
+                        0.6,
+                        pulse,
+                    );
                     if part.kind == Kind::Seesaw {
-                        let tilt = if part.flip { machine::SEESAW_TILT } else { -machine::SEESAW_TILT };
-                        r.draw_translucent(&self.meshes.seesaw_plank, pose(part.pos, tilt), [0.6, 1.0, 0.8], 0.6, pulse);
+                        let tilt = if part.flip {
+                            machine::SEESAW_TILT
+                        } else {
+                            -machine::SEESAW_TILT
+                        };
+                        r.draw_translucent(
+                            &self.meshes.seesaw_plank,
+                            pose(part.pos, tilt),
+                            [0.6, 1.0, 0.8],
+                            0.6,
+                            pulse,
+                        );
                     }
                 }
             }
@@ -1320,10 +1530,18 @@ impl AppState {
                     * Mat4::from_scale(Vec3::new(half.x * 2.0, half.y * 2.0, 1.0));
                 r.draw_mesh(&self.meshes.frame, m, tinted(GOLD, pulse), 0.0, 0.9);
                 for (action, c) in self.action_buttons() {
-                    let color = if action == Action::Remove { [0.80, 0.22, 0.24] } else { [0.18, 0.42, 0.74] };
+                    let color = if action == Action::Remove {
+                        [0.80, 0.22, 0.24]
+                    } else {
+                        [0.18, 0.42, 0.74]
+                    };
                     let down = self.held.is_some_and(|h| h.1 == action);
                     let bm = Mat4::from_translation(Vec3::new(c.x, c.y, -0.02))
-                        * Mat4::from_scale(Vec3::new(BUTTON_RADIUS * 1.9, BUTTON_RADIUS * 1.9, if down { 0.4 } else { 1.0 }));
+                        * Mat4::from_scale(Vec3::new(
+                            BUTTON_RADIUS * 1.9,
+                            BUTTON_RADIUS * 1.9,
+                            if down { 0.4 } else { 1.0 },
+                        ));
                     r.draw_mesh(&self.meshes.button, bm, color, 0.5, 0.25);
                 }
             }
@@ -1348,7 +1566,9 @@ thread_local! {
 pub fn debug_client_pos(x: f32, y: f32) -> Vec<f32> {
     STATE.with(|s| {
         let s = s.borrow();
-        let Some(state) = s.as_ref().and_then(|st| st.try_borrow().ok()) else { return Vec::new() };
+        let Some(state) = s.as_ref().and_then(|st| st.try_borrow().ok()) else {
+            return Vec::new();
+        };
         let rect = state.canvas.get_bounding_client_rect();
         state
             .project(Vec3::new(x, y, DEPTH * 0.5))
@@ -1361,7 +1581,9 @@ pub fn debug_client_pos(x: f32, y: f32) -> Vec<f32> {
 pub fn debug_state() -> String {
     STATE.with(|s| {
         let s = s.borrow();
-        let Some(state) = s.as_ref().and_then(|st| st.try_borrow().ok()) else { return String::new() };
+        let Some(state) = s.as_ref().and_then(|st| st.try_borrow().ok()) else {
+            return String::new();
+        };
         let phase = match state.phase {
             Phase::Build => "build".to_string(),
             Phase::Running => "running".to_string(),
@@ -1371,7 +1593,16 @@ pub fn debug_state() -> String {
         let parts: Vec<String> = state
             .placed
             .iter()
-            .map(|p| format!("{} {} {} {}{}", p.kind.name(), p.pos.x, p.pos.y, p.rot, if p.flip { " f" } else { "" }))
+            .map(|p| {
+                format!(
+                    "{} {} {} {}{}",
+                    p.kind.name(),
+                    p.pos.x,
+                    p.pos.y,
+                    p.rot,
+                    if p.flip { " f" } else { "" }
+                )
+            })
             .collect();
         let tray: Vec<String> = state
             .level
@@ -1461,7 +1692,11 @@ pub fn run() -> Result<(), String> {
         let opts = web_sys::AddEventListenerOptions::new();
         opts.set_passive(false);
         canvas
-            .add_event_listener_with_callback_and_add_event_listener_options("wheel", cb.as_ref().unchecked_ref(), &opts)
+            .add_event_listener_with_callback_and_add_event_listener_options(
+                "wheel",
+                cb.as_ref().unchecked_ref(),
+                &opts,
+            )
             .map_err(|e| format!("wheel bind failed: {e:?}"))?;
         cb.forget();
     }
@@ -1506,7 +1741,10 @@ pub fn run() -> Result<(), String> {
     };
     // The shared shell has one level button; add a back arrow and a hint button beside it.
     if let Some(next) = document.get_element_by_id("btn-alley") {
-        for (id, text, title, before) in [("btn-prev", "\u{25c2}", "Previous level (P)", true), ("btn-hint", "?", "Hint: show one way to do it (H)", false)] {
+        for (id, text, title, before) in [
+            ("btn-prev", "\u{25c2}", "Previous level (P)", true),
+            ("btn-hint", "?", "Hint: show one way to do it (H)", false),
+        ] {
             if let Ok(el) = document.create_element("button") {
                 el.set_id(id);
                 el.set_class_name("pill-btn");
@@ -1517,7 +1755,11 @@ pub fn run() -> Result<(), String> {
             }
         }
     }
-    let narrow = window.inner_width().ok().and_then(|w| w.as_f64()).is_some_and(|w| w < 560.0);
+    let narrow = window
+        .inner_width()
+        .ok()
+        .and_then(|w| w.as_f64())
+        .is_some_and(|w| w < 560.0);
     if narrow {
         if let Ok(Some(back)) = document.query_selector(".toy-topbar-left a.pill-btn") {
             back.set_text_content(Some("\u{2190}"));

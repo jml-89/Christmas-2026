@@ -15,9 +15,8 @@ use crate::controls::{DeliveryCeremony, MeterStage, ThrowMeter, hack_ready_pose}
 use crate::flow::{MatchFlow, Mode};
 use crate::scene::{self, team_color, to_world};
 use crate::sim::{
-    BACK_Y, BodyKind, CurlEvent, CurlingSim, EndResult, HOG_Y, HOUSE_R, ICE_COLS, ICE_ROWS,
-    IceSheet, OutReason, Phase, PreviewOutcome, REGULATION_ENDS, SHEET_HALF_W, STONES_PER_TEAM,
-    STONE_R, Shot, TEE_Y, Team,
+    BACK_Y, BodyKind, CurlEvent, CurlingSim, EndResult, HOG_Y, HOUSE_R, ICE_COLS, ICE_ROWS, IceSheet, OutReason, Phase,
+    PreviewOutcome, REGULATION_ENDS, SHEET_HALF_W, STONE_R, STONES_PER_TEAM, Shot, TEE_Y, Team,
 };
 
 const MODE_KEY: &str = "penguin-curling.mode";
@@ -165,12 +164,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn create_overlay_div(
-    document: &web_sys::Document,
-    id: &str,
-    class: &str,
-    hidden: bool,
-) -> Option<HtmlElement> {
+fn create_overlay_div(document: &web_sys::Document, id: &str, class: &str, hidden: bool) -> Option<HtmlElement> {
     if let Some(existing) = document
         .get_element_by_id(id)
         .and_then(|e| e.dyn_into::<HtmlElement>().ok())
@@ -189,9 +183,7 @@ fn create_overlay_div(
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -220,10 +212,7 @@ impl AppState {
                         let _ = btn.set_attribute("type", "button");
                         let _ = btn.set_attribute("aria-label", "Toggle House View");
                         let _ = btn.set_attribute("aria-pressed", "false");
-                        let _ = btn.set_attribute(
-                            "title",
-                            "Peek at House / Back to Hack (V or right-click)",
-                        );
+                        let _ = btn.set_attribute("title", "Peek at House / Back to Hack (V or right-click)");
                         btn.set_inner_html(
                             "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" \
                              stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
@@ -274,8 +263,7 @@ impl AppState {
             let _ = el.set_attribute("aria-modal", "true");
             let _ = el.set_attribute("aria-label", "Choose Curling Mode");
         }
-        let handoff =
-            create_overlay_div(&document, "curling-handoff", "curling-handoff-wrap", true);
+        let handoff = create_overlay_div(&document, "curling-handoff", "curling-handoff-wrap", true);
         if let Some(el) = &handoff {
             let _ = el.set_attribute("role", "dialog");
             let _ = el.set_attribute("aria-label", "Pass the screen");
@@ -315,19 +303,10 @@ impl AppState {
                 up(scene::build_curler_lunge(Team::Blue))?,
             ],
             standing: [
-                up(scene::build_standing_penguin(
-                    team_color(Team::Red),
-                    Some(Team::Red),
-                ))?,
-                up(scene::build_standing_penguin(
-                    team_color(Team::Blue),
-                    Some(Team::Blue),
-                ))?,
+                up(scene::build_standing_penguin(team_color(Team::Red), Some(Team::Red)))?,
+                up(scene::build_standing_penguin(team_color(Team::Blue), Some(Team::Blue)))?,
             ],
-            brooms: [
-                up(scene::build_broom(Team::Red))?,
-                up(scene::build_broom(Team::Blue))?,
-            ],
+            brooms: [up(scene::build_broom(Team::Red))?, up(scene::build_broom(Team::Blue))?],
             snowman: up(scene::build_snowman())?,
             dash: up(scene::build_dash())?,
             ring: up(scene::build_target_ring())?,
@@ -416,10 +395,7 @@ impl AppState {
     }
 
     fn now_ms(&self) -> f64 {
-        self.window
-            .performance()
-            .map(|p| p.now())
-            .unwrap_or(0.0)
+        self.window.performance().map(|p| p.now()).unwrap_or(0.0)
     }
 
     fn is_cpu(&self, team: Team) -> bool {
@@ -583,10 +559,7 @@ impl AppState {
         self.cheer[team.index()] = 1.6;
         let col = team_color(team);
         let palette = [col, [1.0, 0.98, 0.92], [1.0, 0.86, 0.36]];
-        let burst_pos = to_world(Vec2::new(
-            if team == Team::Red { -0.9 } else { 0.9 },
-            TEE_Y - 3.6,
-        )) + Vec3::Y * 0.45;
+        let burst_pos = to_world(Vec2::new(if team == Team::Red { -0.9 } else { 0.9 }, TEE_Y - 3.6)) + Vec3::Y * 0.45;
         self.spawn_sparks(burst_pos, 18, &palette, 3.2, 2.2, 7.5);
         true
     }
@@ -613,8 +586,7 @@ impl AppState {
                 match self.meter.tap() {
                     None => {
                         self.audio.play_meter_lock(1);
-                        let (_, stone_pos, _) =
-                            hack_ready_pose(self.meter.aim(), 0.0, self.meter.handle);
+                        let (_, stone_pos, _) = hack_ready_pose(self.meter.aim(), 0.0, self.meter.handle);
                         let col = team_color(self.sim.current);
                         self.spawn_sparks(
                             to_world(stone_pos) + Vec3::Y * 0.16,
@@ -793,9 +765,8 @@ impl AppState {
             match ev {
                 CurlEvent::Thrown { team, power } => {
                     self.audio.play_boost_whoosh();
-                    self.audio.play_penguin_squawk(
-                        if team == Team::Red { 0.0 } else { -4.0 } + power * 5.0,
-                    );
+                    self.audio
+                        .play_penguin_squawk(if team == Team::Red { 0.0 } else { -4.0 } + power * 5.0);
                     self.sweep_strokes = 0;
                 }
                 CurlEvent::Collision {
@@ -807,16 +778,11 @@ impl AppState {
                     self.audio.play_stone_clack(k, snowman);
                     let p = to_world(pos) + Vec3::Y * 0.15;
                     let n = 4 + (k * 14.0) as usize;
-                    let palette: &[[f32; 3]] = if snowman {
-                        &[[1.0, 1.0, 1.0]]
-                    } else {
-                        &ICE_CHIPS
-                    };
+                    let palette: &[[f32; 3]] = if snowman { &[[1.0, 1.0, 1.0]] } else { &ICE_CHIPS };
                     self.spawn_sparks(p, n, palette, 1.2 + k * 3.0, 0.6 + k, 8.0);
                     if k > 0.45 {
                         self.cam_shake = (self.cam_shake + 0.05 + k * 0.06).min(0.14);
-                        self.audio
-                            .play_penguin_squawk(self.fx_rng.range_f32(2.0, 8.0));
+                        self.audio.play_penguin_squawk(self.fx_rng.range_f32(2.0, 8.0));
                     }
                 }
                 CurlEvent::Out {
@@ -869,15 +835,9 @@ impl AppState {
                         } else {
                             ("In the house", "score-pop tone-miss")
                         };
-                        self.push_popup(
-                            to_world(pos) + Vec3::Y * 0.7,
-                            text.to_string(),
-                            class,
-                            1.4,
-                        );
+                        self.push_popup(to_world(pos) + Vec3::Y * 0.7, text.to_string(), class, 1.4);
                         let streak = (3.0 - tee_distance * 2.0).clamp(0.0, 4.0) as u32;
-                        self.audio
-                            .play_chimney_chime(streak, tee_distance < 0.3);
+                        self.audio.play_chimney_chime(streak, tee_distance < 0.3);
                         if tee_distance < 0.3 {
                             self.cheer[team.index()] = 1.6;
                         }
@@ -888,12 +848,9 @@ impl AppState {
                     if self.mode.is_two_player() && self.flow.has_started {
                         let is_new_end = self.sim.stones_left == [STONES_PER_TEAM; 2];
                         self.flow.trigger_handoff(&self.sim, is_new_end, now_ms);
-                        let is_hammer_final = self.sim.stones_left[0] as u16
-                            + self.sim.stones_left[1] as u16
-                            == 1
+                        let is_hammer_final = self.sim.stones_left[0] as u16 + self.sim.stones_left[1] as u16 == 1
                             && self.sim.hammer == team;
-                        self.audio
-                            .play_turn_handoff(team == Team::Blue, is_hammer_final);
+                        self.audio.play_turn_handoff(team == Team::Blue, is_hammer_final);
                         self.cheer[team.index()] = self.cheer[team.index()].max(1.3);
                     }
                 }
@@ -996,14 +953,7 @@ impl AppState {
             let ceremony_step = self.ceremony.update(raw_dt);
             if ceremony_step.push_off {
                 self.audio.play_wood_thump(0.32);
-                self.spawn_sparks(
-                    Vec3::new(0.0, 0.06, 1.15),
-                    10,
-                    &ICE_CHIPS,
-                    1.6,
-                    0.75,
-                    7.5,
-                );
+                self.spawn_sparks(Vec3::new(0.0, 0.06, 1.15), 10, &ICE_CHIPS, 1.6, 0.75, 7.5);
             }
             if let Some(shot) = ceremony_step.release {
                 let team = self.sim.current;
@@ -1029,8 +979,7 @@ impl AppState {
             let glide = self.sim.sweepable().map(|b| (b.vel.length(), b.team()));
             match glide {
                 Some((speed, team)) => {
-                    self.audio
-                        .set_roll_rumble((speed / 7.0).clamp(0.0, 1.0), true);
+                    self.audio.set_roll_rumble((speed / 7.0).clamp(0.0, 1.0), true);
                     let cpu = team.is_some_and(|t| self.is_cpu(t));
                     if cpu && self.sim.sweep_level > 0.6 {
                         self.scrub_clock += raw_dt;
@@ -1101,16 +1050,8 @@ impl AppState {
 
         let solo_selected = !self.mode.is_two_player();
         let multi_selected = self.mode.is_two_player();
-        let rookie_last = if self.mode == Mode::CpuRookie {
-            " is-last"
-        } else {
-            ""
-        };
-        let champ_last = if self.mode == Mode::CpuChampion {
-            " is-last"
-        } else {
-            ""
-        };
+        let rookie_last = if self.mode == Mode::CpuRookie { " is-last" } else { "" };
+        let champ_last = if self.mode == Mode::CpuChampion { " is-last" } else { "" };
 
         let series_html = if two_p_rec[0] + two_p_rec[1] + two_p_rec[2] > 0 {
             format!(
@@ -1187,11 +1128,7 @@ impl AppState {
 
     fn handoff_html(&self, now_ms: f64) -> Option<String> {
         let card = self.flow.handoff.as_ref()?;
-        let team_cls = if card.team == Team::Red {
-            "is-red"
-        } else {
-            "is-blue"
-        };
+        let team_cls = if card.team == Team::Red { "is-red" } else { "is-blue" };
         let team_col = TEAM_CSS[card.team.index()];
         let thrown_before = card.stone_number.saturating_sub(1) as usize;
         let remaining = (card.total_stones as usize).saturating_sub(thrown_before);
@@ -1455,9 +1392,7 @@ impl AppState {
 
         // Sync viewport team rim glow (2-player hot-seat).
         let active_2p = self.active_2p_team();
-        let sweeping_2p = active_2p.is_some()
-            && self.sim.sweepable().is_some()
-            && self.sim.sweep_level > 0.15;
+        let sweeping_2p = active_2p.is_some() && self.sim.sweepable().is_some() && self.sim.sweep_level > 0.15;
         let rim_class = match (active_2p, sweeping_2p) {
             (Some(Team::Red), true) => "curling-rim is-red is-sweeping",
             (Some(Team::Red), false) => "curling-rim is-red",
@@ -1582,9 +1517,7 @@ impl AppState {
             }
         } else {
             match sim.phase {
-                Phase::Aiming if self.is_cpu(sim.current) => {
-                    "The CPU skip is reading the ice…".to_string()
-                }
+                Phase::Aiming if self.is_cpu(sim.current) => "The CPU skip is reading the ice…".to_string(),
                 Phase::Aiming => {
                     let stone = STONES_PER_TEAM - sim.stones_left[sim.current.index()] + 1;
                     let hammer_tag = if self.mode.is_two_player() && sim.hammer == sim.current {
@@ -1606,30 +1539,24 @@ impl AppState {
                         MeterStage::Weight => format!("{lead} • Tap to release!"),
                     }
                 }
-                Phase::Sliding | Phase::Settling => {
-                    match sim.sweepable().and_then(|b| b.team()) {
-                        Some(t) if self.is_cpu(t) => "CPU stone on its way…".to_string(),
-                        Some(t) => {
-                            let n = (sim.sweep_level * 5.0).ceil() as usize;
-                            let call = if self.compact {
-                                "TAP TO SWEEP!"
-                            } else {
-                                "TAP TO SWEEP — stretch it to the pale ring!"
-                            };
-                            let prefix = if self.mode.is_two_player() {
-                                format!("{} — {call}", t.name().to_uppercase())
-                            } else {
-                                call.to_string()
-                            };
-                            format!(
-                                "{prefix}  {}{}",
-                                "▰".repeat(n.min(5)),
-                                "▱".repeat(5 - n.min(5))
-                            )
-                        }
-                        None => "Settling the house…".to_string(),
+                Phase::Sliding | Phase::Settling => match sim.sweepable().and_then(|b| b.team()) {
+                    Some(t) if self.is_cpu(t) => "CPU stone on its way…".to_string(),
+                    Some(t) => {
+                        let n = (sim.sweep_level * 5.0).ceil() as usize;
+                        let call = if self.compact {
+                            "TAP TO SWEEP!"
+                        } else {
+                            "TAP TO SWEEP — stretch it to the pale ring!"
+                        };
+                        let prefix = if self.mode.is_two_player() {
+                            format!("{} — {call}", t.name().to_uppercase())
+                        } else {
+                            call.to_string()
+                        };
+                        format!("{prefix}  {}{}", "▰".repeat(n.min(5)), "▱".repeat(5 - n.min(5)))
                     }
-                }
+                    None => "Settling the house…".to_string(),
+                },
                 Phase::EndOver => {
                     let scored = match sim.ends.last() {
                         Some(EndResult {
@@ -1638,10 +1565,7 @@ impl AppState {
                         }) => {
                             let label = self.team_label(*t);
                             let verb = if label == "You" { "score" } else { "scores" };
-                            format!(
-                                "{label} {verb} {points} • {} gets Hammer",
-                                self.team_label(sim.hammer)
-                            )
+                            format!("{label} {verb} {points} • {} gets Hammer", self.team_label(sim.hammer))
                         }
                         _ => format!("Blank end • {} keeps Hammer", self.team_label(sim.hammer)),
                     };
@@ -1718,14 +1642,12 @@ impl AppState {
             Some(Team::Blue) if matches!(self.sim.phase, Phase::Aiming) => 0.55,
             _ => 0.0,
         };
-        let house_pos =
-            Vec3::new(side_lean, 7.6, -7.6).lerp(Vec3::new(side_lean * 0.65, 14.5, -1.5), portrait);
+        let house_pos = Vec3::new(side_lean, 7.6, -7.6).lerp(Vec3::new(side_lean * 0.65, 14.5, -1.5), portrait);
         let house_tgt = Vec3::new(0.0, 0.0, -18.4).lerp(Vec3::new(0.0, 0.0, -17.2), portrait);
         if self.flow.is_handoff_active() {
             // Frame the house comfortably in the upper half above the handoff card.
             return (
-                Vec3::new(side_lean * 1.15, 8.4, -8.4)
-                    .lerp(Vec3::new(side_lean * 0.7, 14.2, -2.2), portrait),
+                Vec3::new(side_lean * 1.15, 8.4, -8.4).lerp(Vec3::new(side_lean * 0.7, 14.2, -2.2), portrait),
                 Vec3::new(0.0, -0.35, -18.6).lerp(Vec3::new(0.0, -0.5, -17.5), portrait),
             );
         }
@@ -1750,13 +1672,8 @@ impl AppState {
                 }
                 // Behind-the-hack view: frames the entire poised curler, hack & saucer cleanly
                 // above the compact bottom controls with the full sheet and house ahead.
-                let aim_lean = if self.human_aiming() {
-                    self.meter.aim()
-                } else {
-                    0.0
-                };
-                let weight_lift = if self.human_aiming() && self.meter.stage() == MeterStage::Weight
-                {
+                let aim_lean = if self.human_aiming() { self.meter.aim() } else { 0.0 };
+                let weight_lift = if self.human_aiming() && self.meter.stage() == MeterStage::Weight {
                     1.0
                 } else {
                     0.0
@@ -1779,11 +1696,7 @@ impl AppState {
                 Some(b) => {
                     let w = to_world(b.pos);
                     let blend = smoothstep(6.5, 14.0, b.pos.y);
-                    let pos = Vec3::new(
-                        w.x * 0.5,
-                        2.55 + portrait * 1.5,
-                        w.z + 4.4 + portrait * 1.9,
-                    );
+                    let pos = Vec3::new(w.x * 0.5, 2.55 + portrait * 1.5, w.z + 4.4 + portrait * 1.9);
                     let tgt = Vec3::new(w.x * 0.7, 0.12, w.z - 4.4);
                     (pos.lerp(house_pos, blend), tgt.lerp(house_tgt, blend))
                 }
@@ -1841,12 +1754,7 @@ impl AppState {
         };
         let cam_pos = self.cam_pos + shake;
         let cam_target = self.cam_target + shake * 0.4;
-        let proj = glam::camera::rh::proj::opengl::perspective(
-            50.0_f32.to_radians(),
-            aspect,
-            0.3,
-            190.0,
-        );
+        let proj = glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.3, 190.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1869,14 +1777,8 @@ impl AppState {
             (Vec3::new(0.0, 2.3, 0.9), tint)
         } else {
             match active_2p {
-                Some(Team::Red) => (
-                    Vec3::new(-1.8, 2.6, -(TEE_Y - 1.5)),
-                    [0.95, 0.34, 0.38],
-                ),
-                Some(Team::Blue) => (
-                    Vec3::new(1.8, 2.6, -(TEE_Y - 1.5)),
-                    [0.30, 0.62, 1.0],
-                ),
+                Some(Team::Red) => (Vec3::new(-1.8, 2.6, -(TEE_Y - 1.5)), [0.95, 0.34, 0.38]),
+                Some(Team::Blue) => (Vec3::new(1.8, 2.6, -(TEE_Y - 1.5)), [0.30, 0.62, 1.0]),
                 None => (Vec3::new(0.0, 2.4, -(TEE_Y + 3.0)), [0.60, 0.42, 0.24]),
             }
         };
@@ -1923,11 +1825,8 @@ impl AppState {
             let f = i as f32 / 29.0;
             let wave = (f * 9.0 + t * 0.35).sin();
             let height = 13.0 + 6.0 * (f * 5.0 - t * 0.22).sin() + 3.0 * wave;
-            let base = Mat4::from_translation(Vec3::new(
-                -52.0 + f * 104.0,
-                9.0 + 2.5 * wave,
-                -80.0 + 2.0 * wave,
-            )) * Mat4::from_scale(Vec3::new(3.7, height, 1.0));
+            let base = Mat4::from_translation(Vec3::new(-52.0 + f * 104.0, 9.0 + 2.5 * wave, -80.0 + 2.0 * wave))
+                * Mat4::from_scale(Vec3::new(3.7, height, 1.0));
             let tint = [
                 0.20 + 0.45 * smoothstep(0.5, 1.0, f),
                 0.95 - 0.35 * smoothstep(0.5, 1.0, f),
@@ -1970,8 +1869,7 @@ impl AppState {
         };
         r.draw_translucent(
             &m.glow,
-            Mat4::from_translation(tee + Vec3::Y * 0.03)
-                * Mat4::from_scale(Vec3::splat(HOUSE_R * 1.22)),
+            Mat4::from_translation(tee + Vec3::Y * 0.03) * Mat4::from_scale(Vec3::splat(HOUSE_R * 1.22)),
             halo_tint,
             1.0,
             halo_alpha,
@@ -1990,11 +1888,8 @@ impl AppState {
                 let y = TEE_Y - 4.9 + k as f32 * 1.45;
                 let phase = t * (7.0 + ti as f32) + k as f32 * 1.9;
                 let hop = phase.sin().abs() * (turn_hype + 0.32 * self.cheer[ti].min(1.0));
-                let model = Mat4::from_translation(Vec3::new(
-                    side * (SHEET_HALF_W + 1.0),
-                    0.08 + hop,
-                    -y,
-                )) * Mat4::from_rotation_y(side * FRAC_PI_2 + 0.25 * (phase * 0.5).sin());
+                let model = Mat4::from_translation(Vec3::new(side * (SHEET_HALF_W + 1.0), 0.08 + hop, -y))
+                    * Mat4::from_rotation_y(side * FRAC_PI_2 + 0.25 * (phase * 0.5).sin());
                 r.draw_mesh(&m.standing[ti], model, white, 0.25, emissive);
             }
         }
@@ -2027,9 +1922,8 @@ impl AppState {
             } else {
                 (t * 3.0).sin().abs() * 0.02
             };
-            let skip_base = Mat4::from_translation(
-                to_world(Vec2::new(skip_x, BACK_Y + 0.72)) + Vec3::Y * skip_hop,
-            ) * Mat4::from_rotation_y(std::f32::consts::PI);
+            let skip_base = Mat4::from_translation(to_world(Vec2::new(skip_x, BACK_Y + 0.72)) + Vec3::Y * skip_hop)
+                * Mat4::from_rotation_y(std::f32::consts::PI);
             let skip_mesh = &m.standing[skip_team.index()];
             r.draw_shadow(skip_mesh, skip_base, 0.0);
             r.draw_mesh(skip_mesh, skip_base, white, 0.25, 0.08);
@@ -2048,21 +1942,14 @@ impl AppState {
             match b.kind {
                 BodyKind::Stone(team) => {
                     let speed = b.vel.length();
-                    let wobble = Mat4::from_rotation_z(
-                        (t * 9.0 + b.id as f32).sin() * 0.05 * speed.min(1.0),
-                    );
+                    let wobble = Mat4::from_rotation_z((t * 9.0 + b.id as f32).sin() * 0.05 * speed.min(1.0));
                     let model = Self::body_model(b.pos, b.angle) * wobble;
                     let mesh = &m.sliders[team.index()];
                     r.draw_shadow(mesh, model, 0.0);
                     // Stones currently counting get a gentle pulse of team glow.
-                    let counting = shot_team.winner == Some(team)
-                        && b.in_house()
-                        && !matches!(self.sim.phase, Phase::Sliding);
-                    let emissive = if counting {
-                        0.16 + 0.10 * glow_pulse
-                    } else {
-                        0.05
-                    };
+                    let counting =
+                        shot_team.winner == Some(team) && b.in_house() && !matches!(self.sim.phase, Phase::Sliding);
+                    let emissive = if counting { 0.16 + 0.10 * glow_pulse } else { 0.05 };
                     r.draw_mesh(mesh, model, white, 0.5, emissive);
                 }
                 BodyKind::Snowman => {
@@ -2169,8 +2056,7 @@ impl AppState {
                     let ready_yaw = side * 1.15;
                     let yaw = ready_yaw + (escort_yaw - ready_yaw) * join;
                     let bob = (t * 15.0 + k as f32 * 1.6).sin().abs() * 0.035;
-                    let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob)
-                        * Mat4::from_rotation_y(yaw);
+                    let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob) * Mat4::from_rotation_y(yaw);
                     let mesh = &m.standing[team.index()];
                     r.draw_shadow(mesh, base, 0.0);
                     r.draw_mesh(mesh, base, white, 0.25, 0.05);
@@ -2183,18 +2069,13 @@ impl AppState {
             && (!self.flow.menu_open || self.flow.has_started)
             && !self.flow.is_handoff_active()
         {
-            let team = self
-                .ceremony
-                .pose()
-                .map(|p| p.team)
-                .unwrap_or(self.sim.current);
+            let team = self.ceremony.pose().map(|p| p.team).unwrap_or(self.sim.current);
             let ti = team.index();
             let lean_in = if self.ceremony.is_delivering() { 0.14 } else { 0.0 };
             for (k, side) in [(0, -1.0_f32), (1, 1.0)] {
                 let p = Vec2::new(side * (1.18 - lean_in), 2.25 + k as f32 * 0.55);
                 let bob = (t * 5.0 + k as f32 * 1.8).sin().abs() * 0.02;
-                let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob)
-                    * Mat4::from_rotation_y(side * 1.15);
+                let base = Mat4::from_translation(to_world(p) + Vec3::Y * bob) * Mat4::from_rotation_y(side * 1.15);
                 r.draw_shadow(&m.standing[ti], base, 0.0);
                 r.draw_mesh(&m.standing[ti], base, white, 0.25, 0.05);
                 r.draw_mesh(&m.brooms[ti], base, white, 0.2, 0.09);
@@ -2214,11 +2095,10 @@ impl AppState {
             let pale = [0.86, 0.95, 1.0];
             let ring = |pos: Vec2, scale: f32, color: [f32; 3]| {
                 let at = to_world(pos);
-                let model = Mat4::from_translation(at)
-                    * Mat4::from_scale(Vec3::new(scale * 1.18, 1.0, scale * 1.18));
+                let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(scale * 1.18, 1.0, scale * 1.18));
                 r.draw_mesh(&m.ring, model, casing, 0.0, 0.95);
-                let model = Mat4::from_translation(at + Vec3::Y * 0.012)
-                    * Mat4::from_scale(Vec3::new(scale, 1.0, scale));
+                let model =
+                    Mat4::from_translation(at + Vec3::Y * 0.012) * Mat4::from_scale(Vec3::new(scale, 1.0, scale));
                 r.draw_mesh(&m.ring, model, color, 0.0, 0.95);
             };
             if let Some(swept) = f.swept {
@@ -2302,25 +2182,14 @@ impl AppState {
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let model = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
             r.draw_mesh(&m.spark, model, p.color, 0.1, 0.8);
         }
 
         // Gentle snowfall
         for flake in &self.snow {
-            r.draw_mesh(
-                &m.snow,
-                Mat4::from_translation(flake.pos),
-                [0.96, 0.98, 1.0],
-                0.0,
-                0.8,
-            );
+            r.draw_mesh(&m.snow, Mat4::from_translation(flake.pos), [0.96, 0.98, 1.0], 0.0, 0.8);
         }
 
         view_proj
@@ -2329,7 +2198,11 @@ impl AppState {
 
 /// Small path glyph for a curl pad: a stone track that bends left or right at the far end.
 fn curl_icon(left: bool) -> String {
-    let flip = if left { " transform=\"translate(24 0) scale(-1 1)\"" } else { "" };
+    let flip = if left {
+        " transform=\"translate(24 0) scale(-1 1)\""
+    } else {
+        ""
+    };
     format!(
         "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><g{flip} fill=\"none\" stroke=\"currentColor\" \
          stroke-width=\"2.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\
@@ -2358,10 +2231,7 @@ fn load_record(window: &Window, mode: Mode) -> [u32; 3] {
 
 fn save_record(window: &Window, mode: Mode, record: [u32; 3]) {
     if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(
-            &record_key(mode),
-            &format!("{},{},{}", record[0], record[1], record[2]),
-        );
+        let _ = storage.set_item(&record_key(mode), &format!("{},{},{}", record[0], record[1], record[2]));
     }
 }
 
@@ -2374,9 +2244,7 @@ fn extract_data_action(ev: &Event) -> Option<String> {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

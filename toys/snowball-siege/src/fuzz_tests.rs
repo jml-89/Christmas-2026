@@ -16,10 +16,7 @@ pub(super) struct FuzzShot {
 
 /// A random shot with whatever ammo is left; mostly (not always) aimed where it can matter.
 pub(super) fn random_shot(sim: &SiegeSim, rng: &mut Rng) -> FuzzShot {
-    let kinds: Vec<AmmoKind> = AmmoKind::ALL
-        .into_iter()
-        .filter(|&k| sim.ammo_count(k) > 0)
-        .collect();
+    let kinds: Vec<AmmoKind> = AmmoKind::ALL.into_iter().filter(|&k| sim.ammo_count(k) > 0).collect();
     let ammo = kinds[(rng.next_u64() % kinds.len() as u64) as usize];
     let mut cmd = LaunchCommand {
         angle_rad: 0.6,
@@ -69,9 +66,7 @@ fn is_meaningful(ev: &SiegeEvent) -> bool {
 /// Fire `shot` and step until it resolves, recording the dead tail. Panics if it never resolves.
 pub(super) fn play_traced(sim: &mut SiegeSim, shot: FuzzShot) -> ShotTrace {
     let alive = sim.remaining_elves();
-    let tap_time = shot
-        .tap_at
-        .map(|f| sim.predict_flight(shot.cmd).flight_time * f);
+    let tap_time = shot.tap_at.map(|f| sim.predict_flight(shot.cmd).flight_time * f);
     assert!(sim.fire(shot.cmd), "fuzz shot refused: {shot:?}");
     sim.drain_events();
     let mut t = 0.0_f32;
@@ -89,10 +84,7 @@ pub(super) fn play_traced(sim: &mut SiegeSim, shot: FuzzShot) -> ShotTrace {
             if is_meaningful(&ev) {
                 last_event = t;
             }
-            if matches!(
-                ev,
-                SiegeEvent::ShotResolved { .. } | SiegeEvent::Victory { .. }
-            ) {
+            if matches!(ev, SiegeEvent::ShotResolved { .. } | SiegeEvent::Victory { .. }) {
                 resolved = true;
             }
         }
@@ -108,9 +100,10 @@ pub(super) fn play_traced(sim: &mut SiegeSim, shot: FuzzShot) -> ShotTrace {
         had_live = live;
         // A ball still sailing through the air at speed is the shot visibly in progress.
         if !over
-            && sim.projectiles.iter().any(|p| {
-                p.active && !p.resting && p.pos.y > p.radius + 0.25 && p.vel.length() > 3.0
-            })
+            && sim
+                .projectiles
+                .iter()
+                .any(|p| p.active && !p.resting && p.pos.y > p.radius + 0.25 && p.vel.length() > 3.0)
         {
             last_event = t;
         }
@@ -192,9 +185,7 @@ fn settle_blockers_report() {
                     continue;
                 }
                 // Replay up to the middle of the tail and look at what is not calm.
-                let tap_time = shot
-                    .tap_at
-                    .map(|f| probe.predict_flight(shot.cmd).flight_time * f);
+                let tap_time = shot.tap_at.map(|f| probe.predict_flight(shot.cmd).flight_time * f);
                 probe.fire(shot.cmd);
                 let stop = tr.duration - tr.tail * 0.5;
                 let mut t = 0.0;
@@ -215,9 +206,11 @@ fn settle_blockers_report() {
                         p.impacted as u8
                     ));
                 }
-                if let Some(b) = probe.blocks.iter().find(|b| {
-                    !b.destroyed && b.awake && b.vel.length() + b.ang_vel.abs() * 0.35 >= 0.30
-                }) {
+                if let Some(b) = probe
+                    .blocks
+                    .iter()
+                    .find(|b| !b.destroyed && b.awake && b.vel.length() + b.ang_vel.abs() * 0.35 >= 0.30)
+                {
                     why.push(format!(
                         "blk({:?}{} v{:.1} w{:.1} y{:.0})",
                         b.material,
@@ -231,9 +224,7 @@ fn settle_blockers_report() {
                     let sp = e.vel.length() + e.ang_vel.abs() * 0.22;
                     if e.knocked && sp >= 0.6 {
                         why.push(format!("ko-elf v{:.0} g{}", sp.min(9.0), e.grounded as u8));
-                    } else if !e.knocked
-                        && !(sp < 0.32 && e.grounded && e.angle.abs() <= ELF_LYING_ANGLE)
-                    {
+                    } else if !e.knocked && !(sp < 0.32 && e.grounded && e.angle.abs() <= ELF_LYING_ANGLE) {
                         why.push(format!(
                             "elf v{:.1} w{:.0} g{} lying{} up{} y{:.0}",
                             (e.vel.length() * 2.0).round() / 2.0,
@@ -353,10 +344,7 @@ fn check_resolved_state(sim: &SiegeSim, ctx: &str, out: &mut Vec<String>) {
     }
     let all_down = sim.remaining_elves() == 0;
     if (sim.phase == SiegePhase::Victory) != all_down {
-        out.push(format!(
-            "{ctx}: phase {:?} but all_down={all_down}",
-            sim.phase
-        ));
+        out.push(format!("{ctx}: phase {:?} but all_down={all_down}", sim.phase));
     }
     if sim.phase == SiegePhase::OutOfAmmo && !sim.ammo_left.is_empty() {
         out.push(format!("{ctx}: OutOfAmmo with ammo left"));
@@ -399,8 +387,7 @@ fn fuzz_game(fort: FortId, game: u64, idle_between: usize, rep: &mut FuzzReport)
             sim.step(STEP_DT);
         }
         if state_fingerprint(&sim) != before || !sim.drain_events().is_empty() {
-            rep.violations
-                .push(format!("{ctx}: the world changed between shots"));
+            rep.violations.push(format!("{ctx}: the world changed between shots"));
         }
 
         // What would have happened had the world kept running? (Was it really over?)
@@ -452,10 +439,8 @@ fn fuzz_game(fort: FortId, game: u64, idle_between: usize, rep: &mut FuzzReport)
                     }
                 }
                 if !e.awake && !elf_supported(&probe, e) {
-                    rep.violations.push(format!(
-                        "{ctx}: {} sleeps in mid-air at {:?}",
-                        e.name, e.pos
-                    ));
+                    rep.violations
+                        .push(format!("{ctx}: {} sleeps in mid-air at {:?}", e.name, e.pos));
                 }
             }
             for (i, b) in probe.blocks.iter().enumerate() {
@@ -516,9 +501,8 @@ fn fuzz_fort(fort: FortId, games: u64) -> FuzzReport {
             let mut scratch = FuzzReport::default();
             let b = fuzz_game(fort, g, 0, &mut scratch);
             if a != b {
-                rep.violations.push(format!(
-                    "{fort:?} game {g}: replay diverged (not deterministic)"
-                ));
+                rep.violations
+                    .push(format!("{fort:?} game {g}: replay diverged (not deterministic)"));
             }
         }
     }
@@ -548,18 +532,10 @@ fn assert_fuzz_report(fort: FortId, rep: &FuzzReport) {
         rep.violations.is_empty(),
         "{} invariant violations on {fort:?}, first few:\n{}",
         rep.violations.len(),
-        rep.violations
-            .iter()
-            .take(8)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
+        rep.violations.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
     );
     assert!(med <= 1.2, "{fort:?}: median dead tail {med:.2}s > 1.2s");
-    assert!(
-        p95 <= 2.5,
-        "{fort:?}: 95th percentile dead tail {p95:.2}s > 2.5s"
-    );
+    assert!(p95 <= 2.5, "{fort:?}: 95th percentile dead tail {p95:.2}s > 2.5s");
     let premature = rep.premature as f32 / rep.shots.max(1) as f32;
     assert!(
         premature <= 0.02,
@@ -622,9 +598,7 @@ fn fuzz_repro() {
             continue;
         }
         println!("{shot:?}");
-        let tap_time = shot
-            .tap_at
-            .map(|f| sim.predict_flight(shot.cmd).flight_time * f);
+        let tap_time = shot.tap_at.map(|f| sim.predict_flight(shot.cmd).flight_time * f);
         sim.fire(shot.cmd);
         let mut t = 0.0;
         let mut next = 0.0;
@@ -656,11 +630,7 @@ fn fuzz_repro() {
                         p.ammo, p.pos, p.vel, p.resting, p.impacted
                     );
                 }
-                for b in sim
-                    .blocks
-                    .iter()
-                    .filter(|b| !b.destroyed && b.awake && !b.is_still())
-                {
+                for b in sim.blocks.iter().filter(|b| !b.destroyed && b.awake && !b.is_still()) {
                     println!(
                         "        blk {} {:?} pos {:?} vel {:?} w {:.2} fuse {:?}",
                         b.id, b.material, b.pos, b.vel, b.ang_vel, b.fuse_timer
@@ -669,15 +639,7 @@ fn fuzz_repro() {
                 for e in sim.elves.iter().filter(|e| e.awake) {
                     println!(
                         "        elf {} ko{} pos {:?} vel {:?} w {:.2} angle {:.2} grounded {} up {} pinned {}",
-                        e.name,
-                        e.knocked as u8,
-                        e.pos,
-                        e.vel,
-                        e.ang_vel,
-                        e.angle,
-                        e.grounded,
-                        e.getting_up,
-                        e.pinned
+                        e.name, e.knocked as u8, e.pos, e.vel, e.ang_vel, e.angle, e.grounded, e.getting_up, e.pinned
                     );
                 }
             }
@@ -765,9 +727,7 @@ fn sled_probe() {
         for r in rows {
             println!("{r}");
         }
-        println!(
-            "{ammo:?}: aims {total}, first contact = chock {on_chock}, of which 2-keg chain {sled}"
-        );
+        println!("{ammo:?}: aims {total}, first contact = chock {on_chock}, of which 2-keg chain {sled}");
     }
 }
 
@@ -822,9 +782,7 @@ fn dive_probe() {
         .blocks
         .iter()
         .enumerate()
-        .filter(|(_, b)| {
-            b.pinned && b.material == BlockMaterial::FruitcakeStone && b.hung_from.is_none()
-        })
+        .filter(|(_, b)| b.pinned && b.material == BlockMaterial::FruitcakeStone && b.hung_from.is_none())
         .map(|(i, _)| i)
         .collect();
     println!(
@@ -833,15 +791,7 @@ fn dive_probe() {
             .map(|&i| (sim.blocks[i].pos, sim.blocks[i].half, sim.blocks[i].hp))
             .collect::<Vec<_>>()
     );
-    for (a, pw) in [
-        (45, 80),
-        (50, 85),
-        (55, 90),
-        (40, 80),
-        (60, 100),
-        (50, 95),
-        (45, 90),
-    ] {
+    for (a, pw) in [(45, 80), (50, 85), (55, 90), (40, 80), (60, 100), (50, 95), (45, 90)] {
         let cmd = LaunchCommand {
             angle_rad: (a as f32).to_radians(),
             power: pw as f32 / 100.0,
@@ -905,11 +855,7 @@ fn fuzz_neighbourhood() {
         for k in 0..4 {
             let c = sim.blocks[blk].pos;
             println!("--- step {k}");
-            for b in sim
-                .blocks
-                .iter()
-                .filter(|b| !b.destroyed && b.pos.distance(c) < 1.6)
-            {
+            for b in sim.blocks.iter().filter(|b| !b.destroyed && b.pos.distance(c) < 1.6) {
                 println!(
                     "blk {} {:?} pos {:?} half {:?} ang {:.2} vel {:?} w {:.2} awake {} pinned {}",
                     b.id, b.material, b.pos, b.half, b.angle, b.vel, b.ang_vel, b.awake, b.pinned

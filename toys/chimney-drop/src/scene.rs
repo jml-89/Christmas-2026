@@ -138,15 +138,34 @@ fn add_house(mb: &mut MeshBuilder, h: &House) {
     // Brick chimney: four walls around a sooty open flue, with a snowy stone rim
     let cw = h.chimney_w;
     let cd = 1.5;
-    let lo = h.roof_y_at(h.chimney_x - cw * 0.5).min(h.roof_y_at(h.chimney_x + cw * 0.5)) - 0.3;
+    let lo = h
+        .roof_y_at(h.chimney_x - cw * 0.5)
+        .min(h.roof_y_at(h.chimney_x + cw * 0.5))
+        - 0.3;
     let top = h.chimney_top - 0.16;
     let ch = top - lo;
     let cy = lo + ch * 0.5;
     let t = 0.24;
-    mb.add_box(Vec3::new(h.chimney_x - cw * 0.5 + t * 0.5, cy, 0.0), Vec3::new(t, ch, cd), BRICK);
-    mb.add_box(Vec3::new(h.chimney_x + cw * 0.5 - t * 0.5, cy, 0.0), Vec3::new(t, ch, cd), BRICK_DARK);
-    mb.add_box(Vec3::new(h.chimney_x, cy, cd * 0.5 - t * 0.5), Vec3::new(cw, ch, t), BRICK);
-    mb.add_box(Vec3::new(h.chimney_x, cy, -cd * 0.5 + t * 0.5), Vec3::new(cw, ch, t), BRICK_DARK);
+    mb.add_box(
+        Vec3::new(h.chimney_x - cw * 0.5 + t * 0.5, cy, 0.0),
+        Vec3::new(t, ch, cd),
+        BRICK,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x + cw * 0.5 - t * 0.5, cy, 0.0),
+        Vec3::new(t, ch, cd),
+        BRICK_DARK,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x, cy, cd * 0.5 - t * 0.5),
+        Vec3::new(cw, ch, t),
+        BRICK,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x, cy, -cd * 0.5 + t * 0.5),
+        Vec3::new(cw, ch, t),
+        BRICK_DARK,
+    );
     mb.add_box(
         Vec3::new(h.chimney_x, top - 0.55, 0.0),
         Vec3::new(cw - t * 2.0, 0.04, cd - t * 2.0),
@@ -156,10 +175,26 @@ fn add_house(mb: &mut MeshBuilder, h: &House) {
     let rw = cw + 0.22;
     let rd = cd + 0.22;
     let ry = top + 0.08;
-    mb.add_box(Vec3::new(h.chimney_x - rw * 0.5 + 0.17, ry, 0.0), Vec3::new(0.34, 0.16, rd), SNOW_WHITE);
-    mb.add_box(Vec3::new(h.chimney_x + rw * 0.5 - 0.17, ry, 0.0), Vec3::new(0.34, 0.16, rd), SNOW_WHITE);
-    mb.add_box(Vec3::new(h.chimney_x, ry, rd * 0.5 - 0.17), Vec3::new(rw, 0.16, 0.34), SNOW_WHITE);
-    mb.add_box(Vec3::new(h.chimney_x, ry, -rd * 0.5 + 0.17), Vec3::new(rw, 0.16, 0.34), SNOW_WHITE);
+    mb.add_box(
+        Vec3::new(h.chimney_x - rw * 0.5 + 0.17, ry, 0.0),
+        Vec3::new(0.34, 0.16, rd),
+        SNOW_WHITE,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x + rw * 0.5 - 0.17, ry, 0.0),
+        Vec3::new(0.34, 0.16, rd),
+        SNOW_WHITE,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x, ry, rd * 0.5 - 0.17),
+        Vec3::new(rw, 0.16, 0.34),
+        SNOW_WHITE,
+    );
+    mb.add_box(
+        Vec3::new(h.chimney_x, ry, -rd * 0.5 + 0.17),
+        Vec3::new(rw, 0.16, 0.34),
+        SNOW_WHITE,
+    );
 
     // Front door, step and window frames
     let zf = d + 0.03;
@@ -214,10 +249,18 @@ fn add_snowman(mb: &mut MeshBuilder, s: &Snowman) {
     mb.add_icosphere(Vec3::new(head.x, head.y, 0.0), Snowman::HEAD_R, 1, SNOW_WHITE);
     // Coal buttons, eyes, carrot nose facing the camera
     for dy in [-0.15_f32, 0.2] {
-        mb.add_box(Vec3::new(body.x, body.y + dy, Snowman::BODY_R - 0.04), Vec3::splat(0.11), COAL);
+        mb.add_box(
+            Vec3::new(body.x, body.y + dy, Snowman::BODY_R - 0.04),
+            Vec3::splat(0.11),
+            COAL,
+        );
     }
     for dx in [-0.17_f32, 0.17] {
-        mb.add_box(Vec3::new(head.x + dx, head.y + 0.12, Snowman::HEAD_R - 0.06), Vec3::splat(0.09), COAL);
+        mb.add_box(
+            Vec3::new(head.x + dx, head.y + 0.12, Snowman::HEAD_R - 0.06),
+            Vec3::splat(0.09),
+            COAL,
+        );
     }
     mb.add_cylinder_transformed(
         Mat4::from_translation(Vec3::new(head.x, head.y, Snowman::HEAD_R - 0.05))
@@ -235,8 +278,7 @@ fn add_snowman(mb: &mut MeshBuilder, s: &Snowman) {
     // Stick arms
     for sx in [-1.0_f32, 1.0] {
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(body.x + sx * 0.95, body.y + 0.42, 0.0))
-                * Mat4::from_rotation_z(sx * 0.5),
+            Mat4::from_translation(Vec3::new(body.x + sx * 0.95, body.y + 0.42, 0.0)) * Mat4::from_rotation_z(sx * 0.5),
             Vec3::new(0.7, 0.06, 0.06),
             WOOD_DARK,
         );
@@ -262,11 +304,7 @@ fn add_awning(mb: &mut MeshBuilder, a: &Awning) {
     }
     // Support struts back to the wall
     for z in [-depth * 0.5 + 0.08, depth * 0.5 - 0.08] {
-        mb.add_box(
-            Vec3::new(mid.x, a.b.y - 0.35, z),
-            Vec3::new(len, 0.06, 0.06),
-            WOOD_DARK,
-        );
+        mb.add_box(Vec3::new(mid.x, a.b.y - 0.35, z), Vec3::new(len, 0.06, 0.06), WOOD_DARK);
     }
 }
 
@@ -307,7 +345,14 @@ pub fn build_world(course: &Course) -> MeshData {
         let z = -5.0 - jitter * 7.0;
         add_pine_tree(&mut mb, Vec3::new(x, 0.0, z), 1.3 + jitter * 0.9);
         if i % 3 == 0 {
-            mb.add_cylinder(Vec3::new(x + 2.0, 0.0, -9.0 - jitter * 4.0), 5.5, 2.6, 1.1, 7, SNOW_BLUE);
+            mb.add_cylinder(
+                Vec3::new(x + 2.0, 0.0, -9.0 - jitter * 4.0),
+                5.5,
+                2.6,
+                1.1,
+                7,
+                SNOW_BLUE,
+            );
         }
         x += 3.4 + jitter * 2.6;
         i += 1;
@@ -374,8 +419,16 @@ pub fn build_house_glow(h: &House) -> MeshData {
     for w in window_spots(h) {
         mb.add_box(Vec3::new(w.x, w.y, zf), Vec3::new(w.z, w.z * 1.15, 0.04), WARM_WINDOW);
         // Mullions
-        mb.add_box(Vec3::new(w.x, w.y, zf + 0.02), Vec3::new(0.06, w.z * 1.15, 0.03), [0.5, 0.36, 0.2]);
-        mb.add_box(Vec3::new(w.x, w.y, zf + 0.02), Vec3::new(w.z, 0.06, 0.03), [0.5, 0.36, 0.2]);
+        mb.add_box(
+            Vec3::new(w.x, w.y, zf + 0.02),
+            Vec3::new(0.06, w.z * 1.15, 0.03),
+            [0.5, 0.36, 0.2],
+        );
+        mb.add_box(
+            Vec3::new(w.x, w.y, zf + 0.02),
+            Vec3::new(w.z, 0.06, 0.03),
+            [0.5, 0.36, 0.2],
+        );
     }
     // Round attic window
     mb.add_cylinder_transformed(
@@ -419,8 +472,7 @@ pub fn build_vane() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_box(Vec3::ZERO, Vec3::new(1.1, 0.05, 0.05), GOLD);
     mb.add_cylinder_transformed(
-        Mat4::from_translation(Vec3::new(0.50, 0.0, 0.0))
-            * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+        Mat4::from_translation(Vec3::new(0.50, 0.0, 0.0)) * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2),
         0.16,
         0.0,
         0.30,
@@ -509,7 +561,11 @@ pub fn build_reindeer(lead: bool) -> MeshData {
             Vec3::new(0.05, 0.42, 0.05),
             [0.80, 0.70, 0.52],
         );
-        mb.add_box(Vec3::new(0.70, 1.02, z * 1.4), Vec3::new(0.22, 0.05, 0.05), [0.80, 0.70, 0.52]);
+        mb.add_box(
+            Vec3::new(0.70, 1.02, z * 1.4),
+            Vec3::new(0.22, 0.05, 0.05),
+            [0.80, 0.70, 0.52],
+        );
     }
     // Galloping legs
     for (x, rot) in [(-0.38_f32, 0.55_f32), (0.36, -0.55)] {
@@ -558,7 +614,11 @@ pub struct GuideMeshes {
 /// Dark-rimmed bombsight dashes + landing marker.
 pub fn build_guides() -> GuideMeshes {
     let mut dash_outer = MeshBuilder::new();
-    dash_outer.add_box(Vec3::new(0.0, 0.0, -0.04), Vec3::new(1.0, 0.20, 0.04), [0.02, 0.03, 0.08]);
+    dash_outer.add_box(
+        Vec3::new(0.0, 0.0, -0.04),
+        Vec3::new(1.0, 0.20, 0.04),
+        [0.02, 0.03, 0.08],
+    );
     let mut dash_inner = MeshBuilder::new();
     dash_inner.add_box(Vec3::ZERO, Vec3::new(0.86, 0.10, 0.06), [1.0, 1.0, 1.0]);
 

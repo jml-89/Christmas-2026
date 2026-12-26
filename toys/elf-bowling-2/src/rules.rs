@@ -109,7 +109,7 @@ pub struct RoundHistory {
 pub struct RunState {
     pub mode: GameMode,
     pub phase: RunPhase,
-    pub round: usize, // 1-based
+    pub round: usize,      // 1-based
     pub roll_in_round: u8, // 1-based
     pub score: u32,
     pub strike_streak: u32,
@@ -190,8 +190,7 @@ impl RunState {
         let ratio = match self.mode {
             GameMode::Championship => self.current_stage().clear_quota_ratio(),
             GameMode::Endless => {
-                (self.current_stage().clear_quota_ratio() + 0.04 * (self.endless_loop() as f32))
-                    .min(0.86)
+                (self.current_stage().clear_quota_ratio() + 0.04 * (self.endless_loop() as f32)).min(0.86)
             }
             GameMode::Practice(_) => return 0,
         };

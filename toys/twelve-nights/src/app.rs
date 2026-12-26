@@ -11,15 +11,13 @@ use engine::sim::{FixedTimestep, Rng};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{
-    Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WheelEvent, Window,
-};
+use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WheelEvent, Window};
 
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, NIGHT_SECS, ORE_CAP,
-    PARTS_GOAL, Phase, Sim, Status, Structure, WOOD_CAP,
+    Action, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, NIGHT_SECS, ORE_CAP, PARTS_GOAL, Phase, Sim,
+    Status, Structure, WOOD_CAP,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -291,9 +289,7 @@ fn url_param(url: &str, key: &str) -> Option<String> {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -363,10 +359,7 @@ impl AppState {
             elf_leg: up(scene::build_elf_leg())?,
             elf_arm: up(scene::build_elf_arm())?,
             arrow: up(scene::build_arrow())?,
-            reach: up(scene::build_square_outline(
-                (HARVEST_REACH * 2 + 1) as f32,
-                0.09,
-            ))?,
+            reach: up(scene::build_square_outline((HARVEST_REACH * 2 + 1) as f32, 0.09))?,
             tile_outline: up(scene::build_square_outline(1.0, 0.07))?,
             bay: up(scene::build_rect_outline(3.0, 2.0, 0.11))?,
             marker: up(scene::build_marker())?,
@@ -442,7 +435,7 @@ impl AppState {
             toast_ttl: 0.0,
             deliver_flash: 0.0,
             hud,
-            };
+        };
         if skip > 0.0 {
             let steps = (skip.min(NIGHT_SECS) * 60.0) as u32;
             for _ in 0..steps {
@@ -534,10 +527,7 @@ impl AppState {
         let ndc = clip.truncate() / clip.w;
         let w = self.canvas.client_width().max(1) as f32;
         let h = self.canvas.client_height().max(1) as f32;
-        Some(Vec2::new(
-            (ndc.x * 0.5 + 0.5) * w,
-            (1.0 - (ndc.y * 0.5 + 0.5)) * h,
-        ))
+        Some(Vec2::new((ndc.x * 0.5 + 0.5) * w, (1.0 - (ndc.y * 0.5 + 0.5)) * h))
     }
 
     fn ray(&self, screen: Vec2) -> (Vec3, Vec3) {
@@ -824,7 +814,11 @@ impl AppState {
                 }
                 Event::NodeChanged { tile } => {
                     self.dirty[scene::chunk_index(tile)] = true;
-                    if self.sim.world.node_at(tile).is_some_and(|n| n.kind == NodeKind::Pine && n.amount == 0)
+                    if self
+                        .sim
+                        .world
+                        .node_at(tile)
+                        .is_some_and(|n| n.kind == NodeKind::Pine && n.amount == 0)
                         && self.near_camera(tile)
                     {
                         self.audio.play_snow_plop();
@@ -838,7 +832,12 @@ impl AppState {
                         }
                         _ => self.audio.play_note(1, 440.0, 520.0, 0.0, 0.05, 0.04),
                     }
-                    self.pop(tile.center(), 1.1, format!("\u{2212}1 {}", item_name(item)), "tn-pop tn-pop-give");
+                    self.pop(
+                        tile.center(),
+                        1.1,
+                        format!("\u{2212}1 {}", item_name(item)),
+                        "tn-pop tn-pop-give",
+                    );
                 }
                 Event::Took { tile, item } => {
                     self.audio.play_note(1, 620.0, 760.0, 0.0, 0.05, 0.04);
@@ -893,7 +892,9 @@ impl AppState {
                     self.audio.play_wind_gust(0.7);
                 }
                 Event::Blackout => {
-                    self.say("You froze. The reindeer dragged you back to the fire \u{2014} pockets emptied, time lost.");
+                    self.say(
+                        "You froze. The reindeer dragged you back to the fire \u{2014} pockets emptied, time lost.",
+                    );
                     self.audio.play_wind_gust(1.0);
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     self.cam_target = self.sim.world.point(self.sim.player.pos);
@@ -987,14 +988,20 @@ impl AppState {
             Kind::Belt => return None,
             Kind::Sleigh => format!("Sleigh \u{2014} {} of {PARTS_GOAL} runners fitted", self.sim.delivered),
             Kind::Campfire | Kind::Brazier if s.fuel > 0.0 => {
-                format!("{name} \u{2014} {} of {} logs, burns one every 10s", s.fuel.ceil(), FUEL_CAP)
+                format!(
+                    "{name} \u{2014} {} of {} logs, burns one every 10s",
+                    s.fuel.ceil(),
+                    FUEL_CAP
+                )
             }
             Kind::Campfire => "Campfire \u{2014} embers only. Feed it wood!".into(),
             Kind::Brazier => "Brazier \u{2014} out. Feed it wood to light it".into(),
             Kind::Cutter | Kind::Drill | Kind::Bench => match s.status {
                 Status::Cold => format!("{name} \u{2014} frozen stiff: it needs a lit fire nearby"),
                 Status::Blocked if sim_dead_end(&self.sim, s) => {
-                    format!("{name} \u{2014} tray full and nothing in front of it. Lay a belt there, or take it by hand")
+                    format!(
+                        "{name} \u{2014} tray full and nothing in front of it. Lay a belt there, or take it by hand"
+                    )
                 }
                 Status::Blocked => format!("{name} \u{2014} tray full: whatever it feeds is backed up"),
                 Status::Starved if s.kind == Kind::Cutter => {
@@ -1033,7 +1040,11 @@ impl AppState {
                 Kind::Drill => "needs star ore in its square; the star itself keeps it warm",
                 _ => "",
             };
-            let cost = if ore > 0 { format!("{wood} wood + {ore} ore") } else { format!("{wood} wood") };
+            let cost = if ore > 0 {
+                format!("{wood} wood + {ore} ore")
+            } else {
+                format!("{wood} wood")
+            };
             // Where would its output go from the spot under the pointer?
             let feeds = self.hover_tile().filter(|_| kind != Kind::Brazier).map(|tile| {
                 let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
@@ -1319,9 +1330,24 @@ impl AppState {
     fn lighting(&self) -> LightingEnv {
         let p = self.sim.night_progress();
         // Dusk -> deep night -> the first blush of dawn.
-        let dusk = ([0.12, 0.09, 0.23], [0.52, 0.40, 0.50], [0.33, 0.31, 0.60], [0.13, 0.12, 0.25]);
-        let deep = ([0.018, 0.035, 0.10], [0.29, 0.37, 0.62], [0.19, 0.27, 0.54], [0.06, 0.09, 0.21]);
-        let dawn = ([0.30, 0.20, 0.27], [0.86, 0.60, 0.50], [0.42, 0.38, 0.58], [0.20, 0.16, 0.24]);
+        let dusk = (
+            [0.12, 0.09, 0.23],
+            [0.52, 0.40, 0.50],
+            [0.33, 0.31, 0.60],
+            [0.13, 0.12, 0.25],
+        );
+        let deep = (
+            [0.018, 0.035, 0.10],
+            [0.29, 0.37, 0.62],
+            [0.19, 0.27, 0.54],
+            [0.06, 0.09, 0.21],
+        );
+        let dawn = (
+            [0.30, 0.20, 0.27],
+            [0.86, 0.60, 0.50],
+            [0.42, 0.38, 0.58],
+            [0.20, 0.16, 0.24],
+        );
         let (a, b, t) = if p < 0.3 {
             (dusk, deep, p / 0.3)
         } else if p < 0.82 {
@@ -1369,15 +1395,10 @@ impl AppState {
             }
         }
         for d in &self.sim.world.deposits {
-            let alive = self
-                .sim
-                .world
-                .ore_nodes
-                .iter()
-                .any(|id| {
-                    let n = &self.sim.world.nodes[*id as usize];
-                    n.amount > 0 && n.tile.cheb(*d) <= 1
-                });
+            let alive = self.sim.world.ore_nodes.iter().any(|id| {
+                let n = &self.sim.world.nodes[*id as usize];
+                n.amount > 0 && n.tile.cheb(*d) <= 1
+            });
             if alive {
                 let pulse = 0.85 + 0.15 * (self.time * 1.7 + d.x as f32).sin();
                 lights.push((
@@ -1442,7 +1463,11 @@ impl AppState {
         let aspect = target_w as f32 / target_h.max(1) as f32;
 
         // Rebuild a couple of terrain chunks a frame (all of them on the first frame).
-        let mut budget = if self.chunks.iter().all(|c| c.is_none()) { usize::MAX } else { 2 };
+        let mut budget = if self.chunks.iter().all(|c| c.is_none()) {
+            usize::MAX
+        } else {
+            2
+        };
         for i in 0..self.chunks.len() {
             if !self.dirty[i] || budget == 0 {
                 continue;
@@ -1471,13 +1496,8 @@ impl AppState {
         self.view_proj = proj * view;
 
         let env = self.lighting();
-        self.renderer.begin_frame_env(
-            target_w as i32,
-            target_h as i32,
-            &env,
-            self.view_proj,
-            self.cam_pos,
-        );
+        self.renderer
+            .begin_frame_env(target_w as i32, target_h as i32, &env, self.view_proj, self.cam_pos);
         let white = [1.0, 1.0, 1.0];
         let t = self.time;
 
@@ -1592,9 +1612,8 @@ impl AppState {
                             self.renderer.draw_shadow(&self.meshes.cutter, body, ground.y);
                             self.renderer.draw_mesh(&self.meshes.cutter, body, white, 0.2, 0.0);
                             let spin = if working { phase * 16.0 } else { 0.4 };
-                            let saw = m
-                                * Mat4::from_translation(Vec3::new(0.6, 0.42, 0.08))
-                                * Mat4::from_rotation_x(spin);
+                            let saw =
+                                m * Mat4::from_translation(Vec3::new(0.6, 0.42, 0.08)) * Mat4::from_rotation_x(spin);
                             self.renderer.draw_mesh(&self.meshes.saw, saw, white, 0.8, 0.0);
                         }
                         Kind::Drill => {
@@ -1613,10 +1632,13 @@ impl AppState {
                         _ => {
                             self.renderer.draw_shadow(&self.meshes.bench, body, ground.y);
                             self.renderer.draw_mesh(&self.meshes.bench, body, white, 0.2, 0.0);
-                            let swing = if working { (phase * 8.0).sin().max(0.0) * 0.95 } else { 0.35 };
-                            let hammer = m
-                                * Mat4::from_translation(Vec3::new(0.2, 0.62, 0.22))
-                                * Mat4::from_rotation_x(swing);
+                            let swing = if working {
+                                (phase * 8.0).sin().max(0.0) * 0.95
+                            } else {
+                                0.35
+                            };
+                            let hammer =
+                                m * Mat4::from_translation(Vec3::new(0.2, 0.62, 0.22)) * Mat4::from_rotation_x(swing);
                             self.renderer.draw_mesh(&self.meshes.hammer, hammer, white, 0.6, 0.0);
                             // Finished runners wait on the bench.
                             for i in 0..s.out.min(3) {
@@ -1626,11 +1648,18 @@ impl AppState {
                         }
                     }
                     if s.kind != Kind::Bench {
-                        let mesh = if s.kind == Kind::Cutter { &self.meshes.wood } else { &self.meshes.ore_item };
+                        let mesh = if s.kind == Kind::Cutter {
+                            &self.meshes.wood
+                        } else {
+                            &self.meshes.ore_item
+                        };
                         for i in 0..s.out.min(4) {
-                            let pm = m
-                                * Mat4::from_translation(Vec3::new(-0.12 + 0.24 * (i % 2) as f32, 0.26 + 0.14 * (i / 2) as f32, -0.36))
-                                * Mat4::from_scale(Vec3::splat(0.8));
+                            let pm =
+                                m * Mat4::from_translation(Vec3::new(
+                                    -0.12 + 0.24 * (i % 2) as f32,
+                                    0.26 + 0.14 * (i / 2) as f32,
+                                    -0.36,
+                                )) * Mat4::from_scale(Vec3::splat(0.8));
                             self.renderer.draw_mesh(mesh, pm, white, 0.3, 0.0);
                         }
                     }
@@ -1648,7 +1677,11 @@ impl AppState {
         // --- the elf
         let p = &self.sim.player;
         let moving = p.vel.length() > 0.4;
-        let bob = if moving { (self.walk_phase * 2.0).sin().abs() * 0.045 } else { 0.0 };
+        let bob = if moving {
+            (self.walk_phase * 2.0).sin().abs() * 0.045
+        } else {
+            0.0
+        };
         let shiver = if p.warmth < 25.0 { (t * 38.0).sin() * 0.012 } else { 0.0 };
         let yaw = (-p.facing.x).atan2(-p.facing.y);
         let root = Mat4::from_translation(elf + Vec3::new(shiver, bob, 0.0))
@@ -1675,7 +1708,8 @@ impl AppState {
                 self.renderer.draw_mesh(&self.meshes.flame, *m, white, 0.0, 1.0);
             } else {
                 let pulse = 0.55 + 0.25 * (t * 2.4).sin();
-                self.renderer.draw_mesh(&self.meshes.embers, *m, [pulse + 0.3, pulse, pulse], 0.0, 0.9);
+                self.renderer
+                    .draw_mesh(&self.meshes.embers, *m, [pulse + 0.3, pulse, pulse], 0.0, 0.9);
             }
         }
         for (pos, col) in &gems {
@@ -1686,7 +1720,8 @@ impl AppState {
         // --- the sleigh's loading bay: anything pointed into it delivers
         if let Some(m) = bay {
             let alpha = 0.5 + 0.3 * self.deliver_flash;
-            self.renderer.draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
+            self.renderer
+                .draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
         }
 
         // --- the edge of the warmth
@@ -1764,7 +1799,8 @@ impl AppState {
         } else if self.tool == Tool::Remove && !self.demo {
             if let Some(tile) = self.hover_tile() {
                 let m = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.25);
-                self.renderer.draw_overlay(&self.meshes.tile_outline, m, [1.6, 0.4, 0.4], 1.0);
+                self.renderer
+                    .draw_overlay(&self.meshes.tile_outline, m, [1.6, 0.4, 0.4], 1.0);
             }
         }
 
@@ -1786,7 +1822,8 @@ impl AppState {
                 };
                 let at = self.sim.world.point(tile.center()) + Vec3::Y * (height + 0.1 * (t * 5.0).sin());
                 let m = Mat4::from_translation(at) * Mat4::from_rotation_y(t * 2.5);
-                self.renderer.draw_overlay(&self.meshes.marker, m, [1.0, 0.9, 0.35], 1.0);
+                self.renderer
+                    .draw_overlay(&self.meshes.marker, m, [1.0, 0.9, 0.35], 1.0);
             }
         }
 
@@ -1887,9 +1924,7 @@ fn save_u32(window: &Window, key: &str, val: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

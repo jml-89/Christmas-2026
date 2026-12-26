@@ -13,7 +13,7 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 
 use crate::levels::{LevelId, WatcherKind};
 use crate::scene::{self, CAT_Y, CAT_Z, DOG_Z, KID_Y, KID_Z, LANE_HALF};
-use crate::sim::{Gaze, LossReason, Mode, SneakEvent, SneakSim, START_COOKIES, Threat, Watcher};
+use crate::sim::{Gaze, LossReason, Mode, START_COOKIES, SneakEvent, SneakSim, Threat, Watcher};
 
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 const CONFETTI: [[f32; 3]; 5] = [
@@ -131,10 +131,42 @@ impl Pose {
 
 /// "I'm a coat rack", "I'm a sleepwalker", "I'm a disco trophy", "I'm a little teapot".
 const FREEZE_POSES: [Pose; 4] = [
-    Pose { y: 0.0, lean: -0.05, yaw: 0.0, arm_l: 2.9, arm_r: -2.5, leg_l: 0.95, leg_r: 0.0 },
-    Pose { y: 0.0, lean: -0.04, yaw: 0.0, arm_l: 1.57, arm_r: 1.57, leg_l: 0.0, leg_r: 1.2 },
-    Pose { y: 0.0, lean: -0.12, yaw: 0.0, arm_l: 2.6, arm_r: -0.7, leg_l: 0.0, leg_r: 0.95 },
-    Pose { y: 0.0, lean: 0.0, yaw: 0.0, arm_l: 3.0, arm_r: 3.0, leg_l: 0.0, leg_r: 0.0 },
+    Pose {
+        y: 0.0,
+        lean: -0.05,
+        yaw: 0.0,
+        arm_l: 2.9,
+        arm_r: -2.5,
+        leg_l: 0.95,
+        leg_r: 0.0,
+    },
+    Pose {
+        y: 0.0,
+        lean: -0.04,
+        yaw: 0.0,
+        arm_l: 1.57,
+        arm_r: 1.57,
+        leg_l: 0.0,
+        leg_r: 1.2,
+    },
+    Pose {
+        y: 0.0,
+        lean: -0.12,
+        yaw: 0.0,
+        arm_l: 2.6,
+        arm_r: -0.7,
+        leg_l: 0.0,
+        leg_r: 0.95,
+    },
+    Pose {
+        y: 0.0,
+        lean: 0.0,
+        yaw: 0.0,
+        arm_l: 3.0,
+        arm_r: 3.0,
+        leg_l: 0.0,
+        leg_r: 0.0,
+    },
 ];
 
 struct AppState {
@@ -206,9 +238,7 @@ fn smooth(u: f32) -> f32 {
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -563,18 +593,14 @@ impl AppState {
                             radius: 3.0 + 3.5 * loudness,
                             age: 0.0,
                         });
-                        self.push_popup(
-                            self.santa_head(),
-                            "♪ jingle ♪".to_string(),
-                            "score-pop tone-miss",
-                            0.9,
-                        );
+                        self.push_popup(self.santa_head(), "♪ jingle ♪".to_string(), "score-pop tone-miss", 0.9);
                     }
                 }
                 SneakEvent::Resumed => {}
                 SneakEvent::Stirring { idx } => {
                     let kind = self.sim.watchers[idx].spec.kind;
-                    self.audio.play_creature_stir(if kind == WatcherKind::Dog { 0 } else { 1 });
+                    self.audio
+                        .play_creature_stir(if kind == WatcherKind::Dog { 0 } else { 1 });
                 }
                 SneakEvent::LookStart { .. } | SneakEvent::LookEnd { .. } => {}
                 SneakEvent::DoubleTake { .. } => {}
@@ -586,13 +612,21 @@ impl AppState {
                     self.audio.play_chimney_chime(combo.saturating_sub(1), combo >= 2);
                     let p = self.santa_head();
                     self.spawn_sparks(p, 10 + 3 * combo.min(5) as usize, &CONFETTI, 3.0, 1.8, 8.0);
-                    let label = if combo > 1 { format!("Phew! ×{combo}") } else { "Phew!".to_string() };
+                    let label = if combo > 1 {
+                        format!("Phew! ×{combo}")
+                    } else {
+                        "Phew!".to_string()
+                    };
                     let class = if combo >= 3 { "score-pop tone-big" } else { "score-pop" };
                     self.push_popup(p, format!("+{points}<small>{label}</small>"), class, 1.3);
                 }
                 SneakEvent::Slick { points, combo } => {
                     self.audio.play_chimney_chime(combo.saturating_sub(1), false);
-                    let label = if combo > 1 { format!("Smooth ×{combo}") } else { "Smooth!".to_string() };
+                    let label = if combo > 1 {
+                        format!("Smooth ×{combo}")
+                    } else {
+                        "Smooth!".to_string()
+                    };
                     self.push_popup(
                         self.santa_head(),
                         format!("+{points}<small>{label}</small>"),
@@ -631,16 +665,19 @@ impl AppState {
                 SneakEvent::Stumble => {
                     self.audio.play_wood_thump(0.6);
                     self.audio.play_bell_jingle(0.7);
-                    self.rings.push(NoiseRing { x: self.sim.x, radius: 5.0, age: 0.0 });
-                    self.push_popup(
-                        self.santa_head(),
-                        "Whoops!".to_string(),
-                        "score-pop tone-miss",
-                        1.0,
-                    );
+                    self.rings.push(NoiseRing {
+                        x: self.sim.x,
+                        radius: 5.0,
+                        age: 0.0,
+                    });
+                    self.push_popup(self.santa_head(), "Whoops!".to_string(), "score-pop tone-miss", 1.0);
                     self.cam_shake = 0.06;
                 }
-                SneakEvent::Caught { idx, cookies_left, skidding } => {
+                SneakEvent::Caught {
+                    idx,
+                    cookies_left,
+                    skidding,
+                } => {
                     let w = &self.sim.watchers[idx];
                     let (creature, shout) = match w.spec.kind {
                         WatcherKind::Dog => (0, "WOOF! WOOF!"),
@@ -679,7 +716,13 @@ impl AppState {
                     self.deliver_age = Some(0.0);
                     self.audio.play_fanfare(FanfareKind::Spare);
                 }
-                SneakEvent::Finished { won, stars, reason, time_bonus, cookie_bonus } => {
+                SneakEvent::Finished {
+                    won,
+                    stars,
+                    reason,
+                    time_bonus,
+                    cookie_bonus,
+                } => {
                     self.finished_at_ms = now_ms;
                     if won {
                         self.audio.play_fanfare(FanfareKind::Strike);
@@ -690,8 +733,7 @@ impl AppState {
                     }
                     let idx = self.sim.level as usize;
                     let score = self.sim.score;
-                    self.new_best =
-                        won && !self.demo && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
+                    self.new_best = won && !self.demo && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best_scores[idx] = Some(score);
                         save_best(&self.window, self.sim.level, score);
@@ -800,12 +842,7 @@ impl AppState {
         }
         if self.sim.won && self.fx_rng.next_f32() < raw_dt * 4.0 {
             let top = scene::tree_top(&self.sim.spec);
-            let p = top
-                + Vec3::new(
-                    self.fx_rng.range_f32(-3.0, 2.0),
-                    self.fx_rng.range_f32(-1.5, 0.8),
-                    1.5,
-                );
+            let p = top + Vec3::new(self.fx_rng.range_f32(-3.0, 2.0), self.fx_rng.range_f32(-1.5, 0.8), 1.5);
             self.spawn_sparks(p, 12, &CONFETTI, 3.5, 1.2, 5.0);
         }
 
@@ -879,15 +916,19 @@ impl AppState {
                 _ if self.sim.jingle_risk() => "Scurrying! Stopping now will skid and jingle".to_string(),
                 _ => "Tiptoeing… tap to freeze".to_string(),
             },
-            Mode::Frozen if self.sim.resting => if self.sim.checkpoint > 0.0 {
-                "Safe behind the furniture — tap to sneak again".to_string()
-            } else {
-                "Back at the fireplace — tap to sneak again".to_string()
-            },
+            Mode::Frozen if self.sim.resting => {
+                if self.sim.checkpoint > 0.0 {
+                    "Safe behind the furniture — tap to sneak again".to_string()
+                } else {
+                    "Back at the fireplace — tap to sneak again".to_string()
+                }
+            }
             Mode::Frozen => {
-                let hunted = self.sim.watchers.iter().any(|w| {
-                    w.investigate > 0.0 && (w.beam_x - self.sim.x).abs() < w.spec.beam_half + 3.5
-                });
+                let hunted = self
+                    .sim
+                    .watchers
+                    .iter()
+                    .any(|w| w.investigate > 0.0 && (w.beam_x - self.sim.x).abs() < w.spec.beam_half + 3.5);
                 if self.sim.is_moving() {
                     "Skidding…".to_string()
                 } else if watched {
@@ -1018,7 +1059,14 @@ impl AppState {
             },
             Mode::Delivering | Mode::Finished if sim.won || sim.mode == Mode::Delivering => {
                 let u = self.deliver_age.unwrap_or(0.0);
-                let place = Pose { lean: 0.75, arm_l: 1.0, arm_r: 0.8, leg_l: 0.3, leg_r: -0.2, ..Pose::default() };
+                let place = Pose {
+                    lean: 0.75,
+                    arm_l: 1.0,
+                    arm_r: 0.8,
+                    leg_l: 0.3,
+                    leg_r: -0.2,
+                    ..Pose::default()
+                };
                 let cheer = Pose {
                     y: 0.12 * (t * 9.0).sin().abs(),
                     lean: 0.0,
@@ -1030,7 +1078,12 @@ impl AppState {
                 };
                 place.lerp(cheer, smooth((u - 1.3) / 0.4))
             }
-            Mode::Finished => Pose { lean: 0.35, arm_l: 0.2, arm_r: 0.1, ..Pose::default() },
+            Mode::Finished => Pose {
+                lean: 0.35,
+                arm_l: 0.2,
+                arm_r: 0.1,
+                ..Pose::default()
+            },
             Mode::Frozen if sim.is_moving() => {
                 // Leaning back on his heels, arms windmilling.
                 let skid = Pose {
@@ -1101,8 +1154,18 @@ impl AppState {
         let base = Vec3::new(w.spec.x, 0.13, DOG_Z);
         let ease = smooth(w.state_age / 0.18);
         let (pitch, yaw, drop, breathe) = match w.state {
-            Gaze::Asleep => (0.5 * ease - 0.3 * (1.0 - ease), 0.0, 0.16 * ease, 0.035 * (t * 1.7 + w.spec.x).sin()),
-            Gaze::Stirring => (0.5 - 0.45 * ease + (t * 46.0).sin() * 0.07, 0.25 * ease, 0.16 * (1.0 - ease), 0.0),
+            Gaze::Asleep => (
+                0.5 * ease - 0.3 * (1.0 - ease),
+                0.0,
+                0.16 * ease,
+                0.035 * (t * 1.7 + w.spec.x).sin(),
+            ),
+            Gaze::Stirring => (
+                0.5 - 0.45 * ease + (t * 46.0).sin() * 0.07,
+                0.25 * ease,
+                0.16 * (1.0 - ease),
+                0.0,
+            ),
             Gaze::Alert => {
                 let bark = if barking { (t * 22.0).sin() * 0.22 } else { 0.0 };
                 (-0.3 + bark, 0.75 + 0.45 * (w.state_age * 3.2).sin(), 0.0, 0.0)
@@ -1115,7 +1178,11 @@ impl AppState {
             * Mat4::from_rotation_y(yaw)
             * Mat4::from_rotation_z(pitch);
         r.draw_mesh(&m.dog_head, head, WHITE, 0.15, 0.06);
-        let wag = if w.state == Gaze::Alert { (t * 14.0).sin() * 0.5 } else { 0.0 };
+        let wag = if w.state == Gaze::Alert {
+            (t * 14.0).sin() * 0.5
+        } else {
+            0.0
+        };
         let tail = Mat4::from_translation(base + Vec3::new(0.62, 0.36, 0.0))
             * Mat4::from_rotation_y(wag)
             * Mat4::from_rotation_z(-0.9);
@@ -1137,7 +1204,11 @@ impl AppState {
             Gaze::Stirring => (0.35 + 0.25 * (t * 30.0).sin().abs(), 0.6, 0.12 * (t * 40.0).sin()),
             Gaze::Alert => (1.0, 1.0, 0.0),
         };
-        let look = if w.state == Gaze::Alert { 0.35 * (w.state_age * 4.0).sin() } else { 0.0 };
+        let look = if w.state == Gaze::Alert {
+            0.35 * (w.state_age * 4.0).sin()
+        } else {
+            0.0
+        };
         let head = Mat4::from_translation(base + Vec3::new(0.0, 0.20 * arch, 0.12))
             * Mat4::from_rotation_y(look)
             * Mat4::from_rotation_z(tilt);
@@ -1146,9 +1217,19 @@ impl AppState {
             let eye = head
                 * Mat4::from_translation(Vec3::new(x, 0.15, 0.145))
                 * Mat4::from_scale(Vec3::new(0.036, 0.036 * open, 0.02));
-            r.draw_mesh(&m.eye, eye, [0.75 * glow + 0.2, 1.0 * glow + 0.15, 0.25 * glow], 0.0, 1.0);
+            r.draw_mesh(
+                &m.eye,
+                eye,
+                [0.75 * glow + 0.2, 1.0 * glow + 0.15, 0.25 * glow],
+                0.0,
+                1.0,
+            );
         }
-        let swish = if w.state == Gaze::Asleep { (t * 1.4 + w.spec.x).sin() * 0.3 } else { (t * 17.0).sin() * 0.22 };
+        let swish = if w.state == Gaze::Asleep {
+            (t * 1.4 + w.spec.x).sin() * 0.3
+        } else {
+            (t * 17.0).sin() * 0.22
+        };
         let tail = Mat4::from_translation(base + Vec3::new(0.3, 0.12, 0.16)) * Mat4::from_rotation_z(swish);
         r.draw_mesh(&m.cat_tail, tail, WHITE, 0.2, 0.05);
     }
@@ -1222,7 +1303,11 @@ impl AppState {
         // --- Lighting: moonlit room, flickering hearth, the flashlight, the tree ---
         let dawn = smooth((1.0 - self.sim.time_left / self.sim.spec.time_limit - 0.55) / 0.45);
         let caught = self.sim.mode == Mode::Caught;
-        let flash = if caught { (1.0 - self.caught_age / 0.6).max(0.0) } else { 0.0 };
+        let flash = if caught {
+            (1.0 - self.caught_age / 0.6).max(0.0)
+        } else {
+            0.0
+        };
         let flicker = 0.82 + 0.12 * (t * 9.0).sin() + 0.08 * (t * 23.0).sin();
         let delivered = self.deliver_age.map(|a| smooth((a - 1.0) / 0.6)).unwrap_or(0.0);
         let santa_x = self.sim.x;
@@ -1251,7 +1336,13 @@ impl AppState {
         point_pos[3] = Vec3::new(santa_x + 0.3, 2.3, 2.2);
         point_col[3] = [0.62 + flash * 1.6, 0.56, 0.62];
 
-        let lerp3 = |a: [f32; 3], b: [f32; 3], u: f32| [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+        let lerp3 = |a: [f32; 3], b: [f32; 3], u: f32| {
+            [
+                a[0] + (b[0] - a[0]) * u,
+                a[1] + (b[1] - a[1]) * u,
+                a[2] + (b[2] - a[2]) * u,
+            ]
+        };
         let env = LightingEnv {
             clear_color: lerp3([0.012, 0.018, 0.04], [0.10, 0.07, 0.08], dawn),
             fog_color: lerp3([0.02, 0.03, 0.065], [0.16, 0.11, 0.11], dawn),
@@ -1270,7 +1361,13 @@ impl AppState {
         r.draw_mesh(&self.room.world, Mat4::IDENTITY, WHITE, 0.15, 0.0);
         let night = [0.16, 0.24, 0.52];
         let sunrise = [1.25, 0.72, 0.50];
-        r.draw_mesh(&self.room.windows, Mat4::IDENTITY, lerp3(night, sunrise, dawn), 0.4, 1.0);
+        r.draw_mesh(
+            &self.room.windows,
+            Mat4::IDENTITY,
+            lerp3(night, sunrise, dawn),
+            0.4,
+            1.0,
+        );
 
         // Fire in the grate
         for (i, dx) in [-0.32_f32, 0.0, 0.3].into_iter().enumerate() {
@@ -1284,7 +1381,13 @@ impl AppState {
         for (i, (pos, ci)) in self.room.garland.iter().enumerate() {
             let c = scene::BULB_COLORS[*ci];
             let tw = 0.55 + 0.12 * (t * 1.6 + i as f32 * 0.9).sin();
-            r.draw_mesh(&m.bulb, Mat4::from_translation(*pos), [c[0] * tw, c[1] * tw, c[2] * tw], 0.0, 1.0);
+            r.draw_mesh(
+                &m.bulb,
+                Mat4::from_translation(*pos),
+                [c[0] * tw, c[1] * tw, c[2] * tw],
+                0.0,
+                1.0,
+            );
         }
         for (i, (pos, ci)) in self.room.tree_bulbs.iter().enumerate() {
             let c = scene::BULB_COLORS[*ci];
@@ -1295,7 +1398,13 @@ impl AppState {
         let star = Mat4::from_translation(scene::tree_top(&self.sim.spec))
             * Mat4::from_rotation_y(t * (0.6 + 3.0 * delivered))
             * Mat4::from_scale(Vec3::splat(1.0 + 0.5 * delivered + 0.06 * (t * 5.0).sin()));
-        r.draw_mesh(&m.star, star, [1.1 + delivered * 0.4, 1.0 + delivered * 0.3, 0.8], 0.6, 0.9);
+        r.draw_mesh(
+            &m.star,
+            star,
+            [1.1 + delivered * 0.4, 1.0 + delivered * 0.3, 0.8],
+            0.6,
+            0.9,
+        );
 
         // Presents appear under the tree one by one
         if let Some(age) = self.deliver_age {
@@ -1353,7 +1462,11 @@ impl AppState {
             let pulse = 0.5 + 0.5 * (t * 14.0).sin();
             let (tint, alpha) = match w.state {
                 Gaze::Asleep => {
-                    let c = if w.spec.kind == WatcherKind::Dog { [0.45, 0.65, 1.0] } else { [0.78, 0.55, 1.0] };
+                    let c = if w.spec.kind == WatcherKind::Dog {
+                        [0.45, 0.65, 1.0]
+                    } else {
+                        [0.78, 0.55, 1.0]
+                    };
                     (c, 0.10)
                 }
                 Gaze::Stirring => ([1.0, 0.72, 0.15], 0.30 + 0.25 * pulse),
@@ -1370,7 +1483,11 @@ impl AppState {
                     Vec4::new(0.0, 0.0, LANE_HALF, 0.0),
                     apex.extend(1.0),
                 );
-                let a = if w.state == Gaze::Alert { 0.10 } else { 0.03 + 0.03 * pulse };
+                let a = if w.state == Gaze::Alert {
+                    0.10
+                } else {
+                    0.03 + 0.03 * pulse
+                };
                 r.draw_translucent(&m.pyramid, model, tint, 1.0, a);
             }
         }
@@ -1397,8 +1514,8 @@ impl AppState {
                 }
             }
             let base = Vec3::new(w.beam_x, strip_y + 0.01, 0.0);
-            let spot = Mat4::from_translation(base)
-                * Mat4::from_scale(Vec3::new(w.spec.beam_half, 1.0, LANE_HALF * 1.08));
+            let spot =
+                Mat4::from_translation(base) * Mat4::from_scale(Vec3::new(w.spec.beam_half, 1.0, LANE_HALF * 1.08));
             r.draw_translucent(&m.disc, spot, tint, 1.0, 0.34);
             let cone = Mat4::from_cols(
                 Vec4::new(w.spec.beam_half, 0.0, 0.0, 0.0),
@@ -1465,7 +1582,13 @@ impl AppState {
                 }
                 Gaze::Stirring => {
                     let pop = 1.1 + 0.25 * (t * 14.0).sin();
-                    self.draw_glyph(&m.glyph_q, above + Vec3::Y * 0.1, pop, 0.12 * (t * 20.0).sin(), [1.3, 0.85, 0.15]);
+                    self.draw_glyph(
+                        &m.glyph_q,
+                        above + Vec3::Y * 0.1,
+                        pop,
+                        0.12 * (t * 20.0).sin(),
+                        [1.3, 0.85, 0.15],
+                    );
                 }
                 Gaze::Alert => {
                     let pop = 1.3 + 0.5 * (1.0 - smooth(w.state_age / 0.2));
@@ -1491,9 +1614,7 @@ fn save_best(window: &Window, id: LevelId, score: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

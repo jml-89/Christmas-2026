@@ -146,9 +146,16 @@ pub struct Controls {
 pub enum HeistEvent {
     Started,
     /// Left the snow on a real jump.
-    Launched { pos: Vec2, speed: f32 },
+    Launched {
+        pos: Vec2,
+        speed: f32,
+    },
     /// Sprang off the snow. `power` is 0..=1: how loaded the legs were.
-    Popped { pos: Vec2, speed: f32, power: f32 },
+    Popped {
+        pos: Vec2,
+        speed: f32,
+        power: f32,
+    },
     Landed {
         pos: Vec2,
         kind: Landing,
@@ -165,7 +172,11 @@ pub enum HeistEvent {
         points: u32,
         mult: u32,
     },
-    Spilled { pos: Vec2, count: u32, points: u32 },
+    Spilled {
+        pos: Vec2,
+        count: u32,
+        points: u32,
+    },
     Stashed {
         number: u32,
         pos: Vec2,
@@ -173,7 +184,10 @@ pub enum HeistEvent {
         bonus: u32,
         count: u32,
     },
-    Buried { pos: Vec2, lost: u32 },
+    Buried {
+        pos: Vec2,
+        lost: u32,
+    },
 }
 
 /// Where and how a dive started right now would land.
@@ -331,7 +345,11 @@ impl HeistSim {
     pub fn avalanche_speed_now(&self) -> f32 {
         let ease = 1.0 - 0.8 * (self.respite / STASH_RESPITE).clamp(0.0, 1.0);
         let chase = CHASE_NEAR + (CHASE_FAR - CHASE_NEAR) * (self.lead() / MAX_LEAD).clamp(0.0, 1.0);
-        let stall = if self.stagger > STAGGER_COOLDOWN - STAGGER_TIME { 0.3 } else { 1.0 };
+        let stall = if self.stagger > STAGGER_COOLDOWN - STAGGER_TIME {
+            0.3
+        } else {
+            1.0
+        };
         avalanche_speed(self.stashes_reached) * ease * chase * stall
     }
 
@@ -529,15 +547,16 @@ impl HeistSim {
     pub fn autopilot(&self) -> Controls {
         let slick = |f: Option<DiveForecast>| matches!(f, Some(f) if f.kind == Landing::Slick);
         if self.grounded {
-            let pop = self.pop_charge() >= 1.0
-                && self.speed() > 14.0
-                && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT));
+            let pop = self.pop_charge() >= 1.0 && self.speed() > 14.0 && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT));
             Controls {
                 tuck: self.world.slope(self.pos.x) < -0.03,
                 lift: pop,
             }
         } else if slick(self.dive_forecast()) {
-            Controls { tuck: true, lift: false }
+            Controls {
+                tuck: true,
+                lift: false,
+            }
         } else {
             let bumps = |f: Option<DiveForecast>| matches!(f, Some(f) if f.kind == Landing::Bump);
             Controls {
@@ -576,10 +595,7 @@ impl HeistSim {
                     self.hold = false;
                     self.lift = false;
                     let lost = self.sack_points;
-                    self.events.push(HeistEvent::Buried {
-                        pos: self.pos,
-                        lost,
-                    });
+                    self.events.push(HeistEvent::Buried { pos: self.pos, lost });
                 }
                 self.world.extend(self.pos.x + 170.0);
                 self.world.prune(self.avalanche_x.min(self.pos.x) - 130.0);
@@ -826,9 +842,7 @@ mod tests {
                 if sim.grounded {
                     sim.world.slope(sim.pos.x + sim.speed() * off) < -0.03
                 } else {
-                    let slick = |t: f32| {
-                        matches!(sim.dive_forecast_after(t), Some(f) if f.kind == Landing::Slick)
-                    };
+                    let slick = |t: f32| matches!(sim.dive_forecast_after(t), Some(f) if f.kind == Landing::Slick);
                     // Aim a little inside the green zone, not at its very edge.
                     slick(off) && (current || slick(off + 0.08))
                 }
@@ -862,7 +876,11 @@ mod tests {
                 match pending {
                     Some((w, _)) if w == want => {}
                     _ => {
-                        let jitter = if matches!(bot, Bot::Human(_)) { 1.0 } else { rng.range_f32(0.7, 1.4) };
+                        let jitter = if matches!(bot, Bot::Human(_)) {
+                            1.0
+                        } else {
+                            rng.range_f32(0.7, 1.4)
+                        };
                         pending = Some((want, delay * jitter));
                     }
                 }
@@ -1072,10 +1090,14 @@ mod tests {
         assert_eq!(sim.banked, 420 + 100, "{evs:?}");
         assert_eq!(sim.sack_points, 0);
         assert!(sim.avalanche_speed_now() < before * 0.5, "avalanche should be held up");
-        assert!(
-            evs.iter()
-                .any(|e| matches!(e, HeistEvent::Stashed { number: 1, loot: 420, .. }))
-        );
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            HeistEvent::Stashed {
+                number: 1,
+                loot: 420,
+                ..
+            }
+        )));
         sim.world.extend(sim.pos.x + 900.0);
         assert_eq!(sim.next_stash().map(|s| s.number), Some(2));
     }
@@ -1165,7 +1187,12 @@ mod tests {
         // Soaring and reading the marker must beat staying low, on survival and on score.
         let low = stats(Bot::Simple(0.1), seeds.clone(), 600.0);
         let reader = stats(Bot::Human(0.12), seeds.clone(), 600.0);
-        assert!(reader.stashes > low.stashes + 2.0, "{} vs {}", reader.stashes, low.stashes);
+        assert!(
+            reader.stashes > low.stashes + 2.0,
+            "{} vs {}",
+            reader.stashes,
+            low.stashes
+        );
         assert!(reader.banked > low.banked * 3.0);
     }
 
@@ -1173,7 +1200,10 @@ mod tests {
     fn run_two_handed(seed: u64, delay: f32, max_secs: f32) -> HeistSim {
         let mut sim = HeistSim::new(seed);
         let mut rng = Rng::new(seed * 104_729 + 7);
-        let mut held = Controls { tuck: true, lift: false };
+        let mut held = Controls {
+            tuck: true,
+            lift: false,
+        };
         let mut pending: Option<(Controls, f32)> = None;
         sim.set_input(true, false);
         for _ in 0..(max_secs / DT) as usize {
@@ -1307,7 +1337,10 @@ mod tests {
         let (glide, glide_v) = fly(false, true);
         assert!(dive + 6.0 < float, "dive {dive} float {float}");
         assert!(float + 6.0 < glide, "float {float} glide {glide}");
-        assert!(glide_v < float_v - 2.0, "hang time is paid for in speed: {glide_v} vs {float_v}");
+        assert!(
+            glide_v < float_v - 2.0,
+            "hang time is paid for in speed: {glide_v} vs {float_v}"
+        );
     }
 
     #[test]
@@ -1335,7 +1368,10 @@ mod tests {
         let (_, float) = classify_landing(v, 0.6, Stance::Neutral, 1.0);
         assert_eq!(kind, Landing::Bump);
         assert!(glide > float);
-        assert_ne!(classify_landing(Vec2::new(22.0, -16.0), -0.5, Stance::Glide, 1.0).0, Landing::Slick);
+        assert_ne!(
+            classify_landing(Vec2::new(22.0, -16.0), -0.5, Stance::Glide, 1.0).0,
+            Landing::Slick
+        );
     }
 
     #[test]
@@ -1400,7 +1436,9 @@ mod tests {
                 slicks += sim.slicks as f32 / 24.0;
                 v += sim.distance / sim.elapsed.max(0.1) / 24.0;
             }
-            println!("TwoHanded({delay}) stashes={st:.2} banked={bk:.0} avg_v={v:.1} pops={pops:.1} slicks={slicks:.1}");
+            println!(
+                "TwoHanded({delay}) stashes={st:.2} banked={bk:.0} avg_v={v:.1} pops={pops:.1} slicks={slicks:.1}"
+            );
         }
         // Chase feel: how the lead is spread, and whether one wipeout is survivable.
         for bot in [Bot::Human(0.12), Bot::Marker(0.16), Bot::Marker(0.03)] {
@@ -1414,7 +1452,13 @@ mod tests {
                     close += (l < 16.0) as u32 as f32;
                 }
             }
-            println!("{:<14} mean_lead={:.1} capped={:.0}% close={:.0}%", format!("{bot:?}"), sum / total, 100.0 * capped / total, 100.0 * close / total);
+            println!(
+                "{:<14} mean_lead={:.1} capped={:.0}% close={:.0}%",
+                format!("{bot:?}"),
+                sum / total,
+                100.0 * capped / total,
+                100.0 * close / total
+            );
         }
         for leg in [0u32, 2, 4, 6, 8, 10] {
             let mut ok = 0;

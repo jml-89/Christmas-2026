@@ -88,7 +88,12 @@ impl Planner {
             tried: 0,
             best: (
                 f32::NEG_INFINITY,
-                Shot { aim: 0.0, power: DRAW_POWER, handle: 1.0, sweep_until: Some(HOG_Y) },
+                Shot {
+                    aim: 0.0,
+                    power: DRAW_POWER,
+                    handle: 1.0,
+                    sweep_until: Some(HOG_Y),
+                },
             ),
         }
     }
@@ -102,7 +107,12 @@ impl Planner {
         let handle = if i % 2 == 0 { 1.0 } else { -1.0 };
         // Open with two honest centre-line draws so there is always a sane fallback.
         if i < 2 {
-            return Shot { aim: -handle * 0.045, power: DRAW_POWER, handle, sweep_until: Some(HOG_Y) };
+            return Shot {
+                aim: -handle * 0.045,
+                power: DRAW_POWER,
+                handle,
+                sweep_until: Some(HOG_Y),
+            };
         }
         let aim = self.rng.range_f32(-AIM_MAX * 0.85, AIM_MAX * 0.85);
         let power = if self.rng.next_f32() < 0.6 {
@@ -115,7 +125,12 @@ impl Planner {
             1 => Some(HOG_Y + 2.0),
             _ => Some(TEE_Y + HOUSE_R),
         };
-        Shot { aim, power, handle, sweep_until }
+        Shot {
+            aim,
+            power,
+            handle,
+            sweep_until,
+        }
     }
 
     /// Evaluate up to `n` more candidates. Returns `true` once planning is complete.
@@ -130,8 +145,16 @@ impl Planner {
             if self.skill == Skill::Champion && value > self.best.0 {
                 // Prefer shots that still work when the release is a touch off.
                 let (da, dp) = self.skill.wobble();
-                let hi = Shot { aim: shot.aim + da, power: shot.power + dp, ..shot };
-                let lo = Shot { aim: shot.aim - da, power: shot.power - dp, ..shot };
+                let hi = Shot {
+                    aim: shot.aim + da,
+                    power: shot.power + dp,
+                    ..shot
+                };
+                let lo = Shot {
+                    aim: shot.aim - da,
+                    power: shot.power - dp,
+                    ..shot
+                };
                 value = value * 0.5
                     + outcome_of(&self.base, self.team, hi) * 0.25
                     + outcome_of(&self.base, self.team, lo) * 0.25;
@@ -208,7 +231,12 @@ mod tests {
                         seed += 1;
                         plan(&sim, Skill::Champion, seed).decide()
                     } else {
-                        Shot { aim: 0.0, power: 0.0, handle: 1.0, sweep_until: None }
+                        Shot {
+                            aim: 0.0,
+                            power: 0.0,
+                            handle: 1.0,
+                            sweep_until: None,
+                        }
                     };
                     assert!(sim.throw(shot));
                     sim.run_to_rest(1.0 / 120.0);
@@ -221,6 +249,10 @@ mod tests {
         }
         assert_eq!(sim.ends.len(), REGULATION_ENDS);
         assert_eq!(sim.leader(), Some(Team::Blue));
-        assert!(sim.totals[1] >= 6, "champion should pile up points, got {:?}", sim.totals);
+        assert!(
+            sim.totals[1] >= 6,
+            "champion should pile up points, got {:?}",
+            sim.totals
+        );
     }
 }

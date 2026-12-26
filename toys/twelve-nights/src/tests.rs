@@ -90,9 +90,7 @@ fn every_crash_site_has_what_a_night_needs() {
         for dz in -7..=7 {
             for dx in -7..=7 {
                 let t = camp.offset(dx, dz);
-                if t.center().distance(fire) < CAMPFIRE_RADIUS - 0.4
-                    && w.buildable_ground(t)
-                    && w.node_at(t).is_none()
+                if t.center().distance(fire) < CAMPFIRE_RADIUS - 0.4 && w.buildable_ground(t) && w.node_at(t).is_none()
                 {
                     best = best.max(w.count_in_reach(t, NodeKind::Pine));
                 }
@@ -222,19 +220,18 @@ fn chopping_fills_pockets_then_stops() {
         }
     }
     assert_eq!(sim.player.wood, WOOD_CAP, "after {chopped} trees");
-    assert!(sim.events.iter().any(|e| matches!(e, Event::PocketsFull { item: Item::Wood })));
+    assert!(
+        sim.events
+            .iter()
+            .any(|e| matches!(e, Event::PocketsFull { item: Item::Wood }))
+    );
     assert_eq!(sim.stats.wood_by_hand, WOOD_CAP);
 }
 
 #[test]
 fn felled_pines_grow_back() {
     let mut sim = Sim::new(11);
-    let id = sim
-        .world
-        .nodes
-        .iter()
-        .position(|n| n.kind == NodeKind::Pine)
-        .unwrap() as u16;
+    let id = sim.world.nodes.iter().position(|n| n.kind == NodeKind::Pine).unwrap() as u16;
     let tile = sim.world.nodes[id as usize].tile;
     for _ in 0..PINE_WOOD {
         sim.world.take_from(id);
@@ -252,11 +249,20 @@ fn building_checks_ground_reach_and_pockets() {
     assert_eq!(sim.build(Kind::Cutter, spot, Dir::N), Err(BuildError::NeedWood));
     sim.player.wood = WOOD_CAP;
     assert_eq!(sim.build(Kind::Bench, spot, Dir::N), Err(BuildError::NeedOre));
-    assert_eq!(sim.build(Kind::Cutter, sim.campfire_tile, Dir::N), Err(BuildError::Occupied));
-    assert_eq!(sim.build(Kind::Cutter, sim.sleigh_tile.offset(2, 1), Dir::N), Err(BuildError::Occupied));
+    assert_eq!(
+        sim.build(Kind::Cutter, sim.campfire_tile, Dir::N),
+        Err(BuildError::Occupied)
+    );
+    assert_eq!(
+        sim.build(Kind::Cutter, sim.sleigh_tile.offset(2, 1), Dir::N),
+        Err(BuildError::Occupied)
+    );
     let far = sim.world.deposits[0].offset(3, 0);
     assert_eq!(sim.build(Kind::Belt, far, Dir::N), Err(BuildError::TooFar));
-    assert_eq!(sim.build(Kind::Belt, Tile::new(1, 1), Dir::N), Err(BuildError::BadGround));
+    assert_eq!(
+        sim.build(Kind::Belt, Tile::new(1, 1), Dir::N),
+        Err(BuildError::BadGround)
+    );
 
     assert_eq!(sim.build(Kind::Cutter, spot, Dir::N), Ok(()));
     assert_eq!(sim.player.wood, WOOD_CAP - 6);
@@ -286,7 +292,11 @@ fn machines_only_run_in_the_warm() {
             sim.site_free(*t)
                 && !sim.is_warm(t.center())
                 && sim.world.count_in_reach(*t, NodeKind::Pine) >= 3
-                && sim.world.nodes.iter().all(|n| n.kind != NodeKind::StarOre || n.tile.dist(*t) > 9.0)
+                && sim
+                    .world
+                    .nodes
+                    .iter()
+                    .all(|n| n.kind != NodeKind::StarOre || n.tile.dist(*t) > 9.0)
         })
         .expect("a cold grove");
     sim.player.pos = cold_site.center() + Vec2::new(1.2, 0.0);
@@ -301,7 +311,12 @@ fn machines_only_run_in_the_warm() {
     let brazier = Dir::ALL
         .into_iter()
         .map(|d| cold_site.step(d))
-        .chain([cold_site.offset(1, 1), cold_site.offset(-1, -1), cold_site.offset(2, 0), cold_site.offset(0, 2)])
+        .chain([
+            cold_site.offset(1, 1),
+            cold_site.offset(-1, -1),
+            cold_site.offset(2, 0),
+            cold_site.offset(0, 2),
+        ])
         .find(|t| sim.site_free(*t))
         .expect("room for a brazier");
     sim.player.wood = WOOD_CAP;
@@ -350,7 +365,11 @@ fn belts_carry_items_in_order_without_losing_any() {
     for t in &line {
         sim.build(Kind::Belt, *t, Dir::E).unwrap();
     }
-    let count = |sim: &Sim| line.iter().filter(|t| sim.structure_at(**t).unwrap().item.is_some()).count();
+    let count = |sim: &Sim| {
+        line.iter()
+            .filter(|t| sim.structure_at(**t).unwrap().item.is_some())
+            .count()
+    };
     // Drop wood on the first belt via a cutter-less trick: remove and rebuild is overkill, so
     // feed it by hand through the public API instead — a belt only takes from machines, so we
     // check the hand-off rule through a bench.
@@ -372,8 +391,15 @@ fn belts_carry_items_in_order_without_losing_any() {
     assert_eq!(count(&sim), line.len());
     let b = sim.structure_at(bench).unwrap();
     let made = line.len() + b.out as usize;
-    assert_eq!(made + b.wood.min(b.ore) as usize, stocked.max(made), "nothing lost or invented");
-    assert!(line.iter().all(|t| sim.structure_at(*t).unwrap().item == Some(Item::Part)));
+    assert_eq!(
+        made + b.wood.min(b.ore) as usize,
+        stocked.max(made),
+        "nothing lost or invented"
+    );
+    assert!(
+        line.iter()
+            .all(|t| sim.structure_at(*t).unwrap().item == Some(Item::Part))
+    );
     assert_eq!(sim.delivered, 0);
 
     // Take one off the end by hand and the queue shuffles up.
@@ -393,7 +419,13 @@ fn a_bench_against_the_sleigh_delivers_runners() {
     run(&mut sim, 3.0);
     run(&mut sim, BENCH_SECS * 3.0 + 1.0);
     assert_eq!(sim.delivered, 3);
-    assert!(sim.events.iter().any(|e| matches!(e, Event::Delivered { total: 3, by_hand: false })));
+    assert!(sim.events.iter().any(|e| matches!(
+        e,
+        Event::Delivered {
+            total: 3,
+            by_hand: false
+        }
+    )));
 
     // And by hand works too.
     sim.player.parts = 2;
@@ -475,7 +507,10 @@ fn a_factory_wins_every_night_with_time_to_spare() {
         );
         assert_eq!(sim.stats.blackouts, 0, "seed {seed}: bot froze");
         assert_eq!(bot.skipped, 0, "seed {seed}: plan had unbuildable steps");
-        assert!(sim.stats.ore_by_machine > sim.stats.ore_by_hand, "seed {seed}: drill never paid off");
+        assert!(
+            sim.stats.ore_by_machine > sim.stats.ore_by_hand,
+            "seed {seed}: drill never paid off"
+        );
     }
 }
 
@@ -484,11 +519,19 @@ fn doing_everything_by_hand_is_not_enough() {
     let mut best = 0;
     for seed in 1..=25u64 {
         let (sim, _) = play(seed * 7919, Strategy::HandOnly);
-        assert_eq!(sim.phase, Phase::Lost, "seed {seed}: hand-only won with {} delivered", sim.delivered);
+        assert_eq!(
+            sim.phase,
+            Phase::Lost,
+            "seed {seed}: hand-only won with {} delivered",
+            sim.delivered
+        );
         best = best.max(sim.delivered);
     }
     // ...but it should feel close enough that a couple of machines obviously tip it.
-    assert!(best >= PARTS_GOAL / 2, "hand-only peaked at {best}: by-hand play is hopeless, not just slow");
+    assert!(
+        best >= PARTS_GOAL / 2,
+        "hand-only peaked at {best}: by-hand play is hopeless, not just slow"
+    );
 }
 
 #[test]

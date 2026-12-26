@@ -213,9 +213,19 @@ impl Orders {
             side * rng.range_f32(1.2, 1.75)
         });
         let w = rng.range_f32(0.0, 3.0);
-        let prevailing = if w < 1.0 { 0.0 } else if w < 2.0 { 1.0 } else { -1.0 };
+        let prevailing = if w < 1.0 {
+            0.0
+        } else if w < 2.0 {
+            1.0
+        } else {
+            -1.0
+        };
         let bounty = Bounty::ALL[(rng.range_f32(0.0, 4.0) as usize).min(3)];
-        Orders { sack_x, prevailing, bounty }
+        Orders {
+            sack_x,
+            prevailing,
+            bounty,
+        }
     }
 
     pub fn sack_line(&self) -> &'static str {
@@ -321,13 +331,25 @@ pub enum SleighEvent {
         heavy: bool,
     },
     /// A loose gift thumped back down onto the pile (no score).
-    Settled { pos: Vec2, speed: f32 },
+    Settled {
+        pos: Vec2,
+        speed: f32,
+    },
     /// A falling gift clipped an edge and bounced away.
-    Clipped { pos: Vec2 },
+    Clipped {
+        pos: Vec2,
+    },
     /// A stacked gift lost its balance and toppled off its perch.
-    Toppled { pos: Vec2 },
-    Lost { pos: Vec2, lives_left: u32 },
-    Finished { score: u32 },
+    Toppled {
+        pos: Vec2,
+    },
+    Lost {
+        pos: Vec2,
+        lives_left: u32,
+    },
+    Finished {
+        score: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,8 +370,15 @@ pub struct DropPreview {
 
 enum Landing {
     None,
-    Rest { lx: f32, ly: f32, perfect: bool, on_deck: bool },
-    Clip { dir: f32 },
+    Rest {
+        lx: f32,
+        ly: f32,
+        perfect: bool,
+        on_deck: bool,
+    },
+    Clip {
+        dir: f32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -474,8 +503,7 @@ impl SleighSim {
 
     /// Remaining grip as a fraction (1 = fresh), or `None` when nothing is on a timer.
     pub fn grip_fraction(&self) -> Option<f32> {
-        (self.held.is_some() && self.grip.is_finite())
-            .then(|| (self.grip / self.grip_time()).clamp(0.0, 1.0))
+        (self.held.is_some() && self.grip.is_finite()).then(|| (self.grip / self.grip_time()).clamp(0.0, 1.0))
     }
 
     pub fn drain_events(&mut self) -> Vec<SleighEvent> {
@@ -632,10 +660,7 @@ impl SleighSim {
     }
 
     pub fn stacked_count(&self) -> usize {
-        self.gifts
-            .iter()
-            .filter(|g| g.state == GiftState::Resting)
-            .count()
+        self.gifts.iter().filter(|g| g.state == GiftState::Resting).count()
     }
 
     fn landing_test(&self, g: &Gift) -> Landing {
@@ -680,10 +705,7 @@ impl SleighSim {
         }
         if local.x >= lo - 0.02 && local.x <= hi + 0.02 {
             // "Perfect": squarely centred on a single gift below, with nearly full contact.
-            let perfect = !on_deck
-                && supports == 1
-                && (local.x - centre).abs() < 0.1
-                && (hi - lo) > spec.w * 0.55;
+            let perfect = !on_deck && supports == 1 && (local.x - centre).abs() < 0.1 && (hi - lo) > spec.w * 0.55;
             Landing::Rest {
                 lx: local.x,
                 ly: surface,
@@ -729,7 +751,11 @@ impl SleighSim {
             }
             if g.pos.y - g.spec().w.min(g.spec().h) * 0.5 <= SNOW_Y {
                 points.push(g.pos);
-                return Some(DropPreview { points, outcome: PreviewOutcome::Miss, landing: None });
+                return Some(DropPreview {
+                    points,
+                    outcome: PreviewOutcome::Miss,
+                    landing: None,
+                });
             }
             match self.landing_test(&g) {
                 Landing::None => {}
@@ -743,11 +769,19 @@ impl SleighSim {
                 }
                 Landing::Clip { .. } => {
                     points.push(g.pos);
-                    return Some(DropPreview { points, outcome: PreviewOutcome::Clip, landing: None });
+                    return Some(DropPreview {
+                        points,
+                        outcome: PreviewOutcome::Clip,
+                        landing: None,
+                    });
                 }
             }
         }
-        Some(DropPreview { points, outcome: PreviewOutcome::Miss, landing: None })
+        Some(DropPreview {
+            points,
+            outcome: PreviewOutcome::Miss,
+            landing: None,
+        })
     }
 
     fn integrate_fall(g: &mut Gift, wind: f32, dt: f32) {
@@ -995,7 +1029,12 @@ impl SleighSim {
                     let pos = g.pos;
                     self.events.push(SleighEvent::Clipped { pos });
                 }
-                Landing::Rest { lx, ly, perfect, on_deck } => {
+                Landing::Rest {
+                    lx,
+                    ly,
+                    perfect,
+                    on_deck,
+                } => {
                     let tilt = self.tilt;
                     let local_vel = unrot(tilt, self.gifts[i].vel);
                     let impact = (-local_vel.y).max(0.0);
@@ -1023,8 +1062,7 @@ impl SleighSim {
                         self.combo = if perfect { self.combo + 1 } else { 0 };
                         self.best_combo = self.best_combo.max(self.combo);
                         let (flat, per_m, per_combo) = self.orders.bounty.rates();
-                        let points =
-                            spec.value + flat + per_m * ly.floor() as u32 + per_combo * self.combo;
+                        let points = spec.value + flat + per_m * ly.floor() as u32 + per_combo * self.combo;
                         self.score += points;
                         self.events.push(SleighEvent::Landed {
                             pos,
@@ -1343,7 +1381,10 @@ mod tests {
 
     #[test]
     fn a_preloaded_sack_leans_the_sleigh_and_is_part_of_the_pile() {
-        let orders = Orders { sack_x: Some(-1.6), ..Orders::PLAIN };
+        let orders = Orders {
+            sack_x: Some(-1.6),
+            ..Orders::PLAIN
+        };
         let mut sim = SleighSim::with_orders(Mode::Classic, 7, orders);
         assert_eq!(sim.stacked_count(), 1);
         let start = sim.tilt;
@@ -1359,7 +1400,10 @@ mod tests {
     #[test]
     fn prevailing_orders_fix_the_gust_direction() {
         for dir in [-1.0_f32, 1.0] {
-            let orders = Orders { prevailing: dir, ..Orders::PLAIN };
+            let orders = Orders {
+                prevailing: dir,
+                ..Orders::PLAIN
+            };
             let mut sim = SleighSim::with_orders(Mode::Blizzard, 7, orders);
             let mut warned = 0;
             for _ in 0..(45.0 / DT) as usize {
@@ -1379,7 +1423,14 @@ mod tests {
     #[test]
     fn bounties_change_what_a_landing_pays() {
         let pay = |bounty: Bounty| {
-            let mut sim = SleighSim::with_orders(Mode::Classic, 7, Orders { bounty, ..Orders::PLAIN });
+            let mut sim = SleighSim::with_orders(
+                Mode::Classic,
+                7,
+                Orders {
+                    bounty,
+                    ..Orders::PLAIN
+                },
+            );
             drop_at(&mut sim, GiftKind::Crate, 0.0);
             drop_at(&mut sim, GiftKind::Present, 0.0);
             sim.score

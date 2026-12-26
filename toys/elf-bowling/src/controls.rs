@@ -99,9 +99,7 @@ impl FourTapMeter {
     /// Current needle position normalized to `[0.0, 1.0]` for the HUD bar.
     pub fn normalized_needle(&self) -> f32 {
         match self.stage {
-            TapStage::Position | TapStage::Direction | TapStage::Spin => {
-                self.osc_signed() * 0.5 + 0.5
-            }
+            TapStage::Position | TapStage::Direction | TapStage::Spin => self.osc_signed() * 0.5 + 0.5,
             TapStage::Power => self.osc_unit(),
         }
     }
@@ -169,9 +167,7 @@ impl FourTapMeter {
                 self.locked_spin = self.current_spin();
                 self.stage = TapStage::Power;
                 self.phase = 0.0;
-                TapResult::Locked {
-                    stage: TapStage::Spin,
-                }
+                TapResult::Locked { stage: TapStage::Spin }
             }
             TapStage::Power => {
                 let cmd = self.preview_command();
@@ -216,12 +212,7 @@ mod tests {
         assert_eq!(meter.stage(), TapStage::Spin);
 
         meter.advance(0.6);
-        assert_eq!(
-            meter.tap(),
-            TapResult::Locked {
-                stage: TapStage::Spin
-            }
-        );
+        assert_eq!(meter.tap(), TapResult::Locked { stage: TapStage::Spin });
         assert_eq!(meter.stage(), TapStage::Power);
 
         meter.advance(0.9);

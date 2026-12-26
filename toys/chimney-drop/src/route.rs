@@ -118,9 +118,7 @@ impl Perk {
     /// How many times the perk can be stacked; `None` means it never runs out.
     pub fn max_stacks(self) -> Option<u8> {
         match self {
-            Perk::ChimneyMagnets | Perk::DecafReindeer | Perk::ComboMittens | Perk::NightOwl => {
-                Some(2)
-            }
+            Perk::ChimneyMagnets | Perk::DecafReindeer | Perk::ComboMittens | Perk::NightOwl => Some(2),
             Perk::GoldenWrapping => Some(3),
             Perk::BiggerSack | Perk::JingleBells | Perk::MilkAndCookies => None,
         }
@@ -386,10 +384,7 @@ impl Night {
 
     /// Cuts the intermission short. Returns whether it did anything.
     pub fn skip_intermission(&mut self) -> bool {
-        if self.in_intermission()
-            && self.hold_elapsed >= MIN_HOLD_BEFORE_SKIP
-            && self.hold > SKIP_HOLD
-        {
+        if self.in_intermission() && self.hold_elapsed >= MIN_HOLD_BEFORE_SKIP && self.hold > SKIP_HOLD {
             self.hold = SKIP_HOLD;
             true
         } else {
@@ -408,9 +403,7 @@ impl Night {
         // The clock only runs while there is still something to deliver on a street.
         if self.stage == Stage::Street && was_flying && !sim.is_closed() && !sim.all_lit() {
             self.clock = (self.clock - dt * self.perks.pace()).max(0.0);
-            while self.warned < DAWN_WARNINGS.len()
-                && self.clock <= DAWN_WARNINGS[self.warned] as f32
-            {
+            while self.warned < DAWN_WARNINGS.len() && self.clock <= DAWN_WARNINGS[self.warned] as f32 {
                 self.events.push(NightEvent::DawnWarning {
                     seconds: DAWN_WARNINGS[self.warned],
                 });
@@ -592,10 +585,7 @@ impl Night {
 
     /// Three different perks that can still be taken.
     fn roll_offer(&mut self) -> [Perk; 3] {
-        let mut pool: Vec<Perk> = Perk::ALL
-            .into_iter()
-            .filter(|p| !self.perks.is_maxed(*p))
-            .collect();
+        let mut pool: Vec<Perk> = Perk::ALL.into_iter().filter(|p| !self.perks.is_maxed(*p)).collect();
         let mut pick = || {
             let i = (self.rng.next_u64() % pool.len() as u64) as usize;
             pool.swap_remove(i)
@@ -670,7 +660,12 @@ mod tests {
     #[test]
     fn route_streets_are_well_formed_and_reachable_both_ways() {
         let mut loaded = Perks::default();
-        for p in [Perk::DecafReindeer, Perk::DecafReindeer, Perk::ChimneyMagnets, Perk::ChimneyMagnets] {
+        for p in [
+            Perk::DecafReindeer,
+            Perk::DecafReindeer,
+            Perk::ChimneyMagnets,
+            Perk::ChimneyMagnets,
+        ] {
             loaded.add(p);
         }
         for (seed, perks) in [(1u64, Perks::default()), (7920, loaded)] {
@@ -692,7 +687,11 @@ mod tests {
                 }
                 let mut sim = DropSim::from_course(
                     course,
-                    Loadout { gifts: 9, streak: 0, mods: perks.mods() },
+                    Loadout {
+                        gifts: 9,
+                        streak: 0,
+                        mods: perks.mods(),
+                    },
                 );
                 for house in 0..sim.course.houses.len() {
                     for dir in [1.0, -1.0] {
@@ -712,7 +711,11 @@ mod tests {
         for stop in (0..40).step_by(4) {
             let (id, spec) = street_spec(5, stop, &perks);
             assert_eq!(id, CourseId::CalmSuburbia);
-            assert_eq!((spec.wind_base, spec.wind_gust), (0.0, 0.0), "\"still air\" must stay true");
+            assert_eq!(
+                (spec.wind_base, spec.wind_gust),
+                (0.0, 0.0),
+                "\"still air\" must stay true"
+            );
         }
         let early = street_spec(5, 3, &perks).1;
         let late = street_spec(5, 39, &perks).1;
@@ -734,7 +737,11 @@ mod tests {
             }
             let mut sim = DropSim::from_course(
                 course,
-                Loadout { gifts: 1, streak: 0, mods: Mods::default() },
+                Loadout {
+                    gifts: 1,
+                    streak: 0,
+                    mods: Mods::default(),
+                },
             );
             for hut in 0..3 {
                 for dir in [1.0, -1.0] {
@@ -755,18 +762,27 @@ mod tests {
         let lit = events
             .iter()
             .find_map(|e| match e {
-                NightEvent::StreetLit { flawless, seconds, gifts, points } => {
-                    Some((*flawless, *seconds, *gifts, *points))
-                }
+                NightEvent::StreetLit {
+                    flawless,
+                    seconds,
+                    gifts,
+                    points,
+                } => Some((*flawless, *seconds, *gifts, *points)),
                 _ => None,
             })
             .expect("street lit");
-        assert_eq!((lit.0, lit.2, lit.3), (true, FLAWLESS_GIFT_BONUS, street_points(0, true)));
+        assert_eq!(
+            (lit.0, lit.2, lit.3),
+            (true, FLAWLESS_GIFT_BONUS, street_points(0, true))
+        );
         assert!((lit.1 - street_time_bonus(0, true)).abs() < 1e-3);
         assert!(events.contains(&NightEvent::DepotOpen));
         assert_eq!(night.stage, Stage::Depot);
         assert!(sim.course.depot);
-        assert_eq!((night.streets_lit, night.houses_lit, night.best_streak), (1, houses, houses));
+        assert_eq!(
+            (night.streets_lit, night.houses_lit, night.best_streak),
+            (1, houses, houses)
+        );
         assert_eq!(night.gifts(&sim), START_SPARES + STREET_SPARES + FLAWLESS_GIFT_BONUS);
         assert_eq!(night.multiplier(&sim), houses + 1);
         let score_before_depot = night.total_score(&sim);
@@ -786,7 +802,11 @@ mod tests {
         assert_eq!(night.perks.count(want), 1);
         assert_eq!(night.stage, Stage::Street);
         let cookies = if want == Perk::MilkAndCookies { COOKIE_POINTS } else { 0 };
-        assert_eq!(night.total_score(&sim), score_before_depot + cookies, "depot drops score nothing");
+        assert_eq!(
+            night.total_score(&sim),
+            score_before_depot + cookies,
+            "depot drops score nothing"
+        );
 
         // Sack and combo carry on to street two.
         let carried = START_SPARES + STREET_SPARES + FLAWLESS_GIFT_BONUS;
@@ -869,8 +889,15 @@ mod tests {
             flown += 0.5;
         }
         assert!(events.contains(&NightEvent::StreetLeftDark { dark: houses }));
-        assert!(!events.iter().any(|e| matches!(e, NightEvent::DepotOpen | NightEvent::StreetLit { .. })));
-        assert_eq!((night.stage, night.street_number(), night.streets_lit), (Stage::Street, 2, 0));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NightEvent::DepotOpen | NightEvent::StreetLit { .. }))
+        );
+        assert_eq!(
+            (night.stage, night.street_number(), night.streets_lit),
+            (Stage::Street, 2, 0)
+        );
         assert!(night.clock <= NIGHT_START && night.clock > NIGHT_START - flown - 0.1);
         assert_eq!(
             sim.gifts_left,

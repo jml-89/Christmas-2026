@@ -211,16 +211,11 @@ mod tests {
     fn clearing_unlocks_the_next_fort_and_bests_only_improve() {
         let mut c = Campaign::new();
         let first = c.record(FortId::GingerbreadGate, 3000, 2);
-        assert!(
-            first.new_best && first.first_clear && first.new_best_score && first.new_best_stars
-        );
+        assert!(first.new_best && first.first_clear && first.new_best_score && first.new_best_stars);
         assert_eq!(first.unlocked, Some(FortId::FrostingTower));
         assert!(c.is_unlocked(FortId::FrostingTower));
         assert!(!c.is_unlocked(FortId::MarshmallowBastion));
-        assert_eq!(
-            c.next_unlocked(FortId::GingerbreadGate),
-            Some(FortId::FrostingTower)
-        );
+        assert_eq!(c.next_unlocked(FortId::GingerbreadGate), Some(FortId::FrostingTower));
 
         // Worse replay: nothing changes, nothing newly unlocked.
         let worse = c.record(FortId::GingerbreadGate, 2000, 1);
@@ -259,20 +254,13 @@ mod tests {
         assert!(text.starts_with("v1|"), "{text}");
         assert_eq!(Campaign::decode(&text), Some(c.clone()));
         assert_eq!(Campaign::decode_or_new(Some(&text)), c);
-        assert_eq!(
-            Campaign::decode(&Campaign::new().encode()),
-            Some(Campaign::new())
-        );
+        assert_eq!(Campaign::decode(&Campaign::new().encode()), Some(Campaign::new()));
     }
 
     #[test]
     fn decode_rejects_garbage_and_repairs_broken_chains() {
         assert_eq!(Campaign::decode(""), None);
-        assert_eq!(
-            Campaign::decode("4200"),
-            None,
-            "legacy bare score is not a campaign"
-        );
+        assert_eq!(Campaign::decode("4200"), None, "legacy bare score is not a campaign");
         assert_eq!(Campaign::decode("v2|1:1:1"), None, "unknown version");
         assert_eq!(Campaign::decode("v1|1:abc:1"), None);
         assert_eq!(Campaign::decode("v1|1:10:9"), None, "stars out of range");

@@ -132,12 +132,7 @@ pub fn build_siege_world() -> MeshData {
         (-0.98, 0.28, 0.92),
         (-1.22, 0.68, 0.88),
     ] {
-        mb.add_icosphere(
-            Vec3::new(CATAPULT_PIVOT.x + dx, dy, dz),
-            0.28,
-            1,
-            SNOW_WHITE,
-        );
+        mb.add_icosphere(Vec3::new(CATAPULT_PIVOT.x + dx, dy, dz), 0.28, 1, SNOW_WHITE);
     }
 
     mb.build()
@@ -146,8 +141,16 @@ pub fn build_siege_world() -> MeshData {
 /// Unit frosted cobblestone pad placed dynamically beneath each fort regardless of distance/width.
 pub fn build_fort_pad_unit() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.025, 0.0), Vec3::new(1.0, 0.05, 1.0), [0.76, 0.85, 0.95]);
-    mb.add_box(Vec3::new(0.0, 0.015, 0.0), Vec3::new(1.04, 0.03, 1.06), [0.64, 0.75, 0.88]);
+    mb.add_box(
+        Vec3::new(0.0, 0.025, 0.0),
+        Vec3::new(1.0, 0.05, 1.0),
+        [0.76, 0.85, 0.95],
+    );
+    mb.add_box(
+        Vec3::new(0.0, 0.015, 0.0),
+        Vec3::new(1.04, 0.03, 1.06),
+        [0.64, 0.75, 0.88],
+    );
     mb.build()
 }
 
@@ -224,8 +227,8 @@ pub fn build_catapult_base() -> MeshData {
 
     for &wx in &[-0.85_f32, 0.85] {
         for &wz in &[-0.68_f32, 0.68] {
-            let xform = Mat4::from_translation(Vec3::new(wx, 0.28, wz))
-                * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            let xform =
+                Mat4::from_translation(Vec3::new(wx, 0.28, wz)) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
             mb.add_cylinder_transformed(xform, 0.30, 0.30, 0.14, 8, WOOD_MID);
             mb.add_icosphere(Vec3::new(wx, 0.28, wz + wz.signum() * 0.08), 0.09, 0, GOLD);
         }
@@ -394,11 +397,7 @@ pub fn build_crack_overlay_unit() -> MeshData {
 pub fn build_snowball_projectile() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_icosphere_colored(Vec3::ZERO, SNOWBALL_RADIUS, 2, |dir| {
-        if dir.y > 0.25 {
-            SNOW_WHITE
-        } else {
-            [0.82, 0.91, 0.99]
-        }
+        if dir.y > 0.25 { SNOW_WHITE } else { [0.82, 0.91, 0.99] }
     });
     mb.build()
 }
@@ -406,11 +405,7 @@ pub fn build_snowball_projectile() -> MeshData {
 pub fn build_ornament_bomb_projectile() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_icosphere_colored(Vec3::ZERO, BOMB_RADIUS, 2, |dir| {
-        if dir.y.abs() < 0.22 {
-            GOLD
-        } else {
-            CANDY_RED
-        }
+        if dir.y.abs() < 0.22 { GOLD } else { CANDY_RED }
     });
     mb.add_cylinder(Vec3::new(0.0, BOMB_RADIUS * 0.88, 0.0), 0.12, 0.11, 0.14, 7, GOLD);
     mb.add_icosphere(Vec3::new(0.0, BOMB_RADIUS + 0.16, 0.0), 0.11, 0, [1.0, 0.64, 0.14]);
@@ -429,15 +424,18 @@ pub fn build_garrison_elf(archetype: u8) -> MeshData {
 
     let mut mb = MeshBuilder::new();
     for side in [-1.0_f32, 1.0_f32] {
-        mb.add_box(Vec3::new(side * 0.075, 0.05, 0.02), Vec3::new(0.095, 0.10, 0.14), DARK_BOOT);
+        mb.add_box(
+            Vec3::new(side * 0.075, 0.05, 0.02),
+            Vec3::new(0.095, 0.10, 0.14),
+            DARK_BOOT,
+        );
     }
     mb.add_cylinder(Vec3::new(0.0, 0.10, 0.0), 0.18, 0.12, 0.32, 7, tunic);
     mb.add_cylinder(Vec3::new(0.0, 0.22, 0.0), 0.165, 0.155, 0.055, 7, DARK_BOOT);
     mb.add_cylinder(Vec3::new(0.0, 0.40, 0.0), 0.135, 0.11, 0.055, 7, scarf);
 
     for side in [-1.0_f32, 1.0_f32] {
-        let arm = Mat4::from_translation(Vec3::new(side * 0.17, 0.38, 0.0))
-            * Mat4::from_rotation_z(side * -0.95);
+        let arm = Mat4::from_translation(Vec3::new(side * 0.17, 0.38, 0.0)) * Mat4::from_rotation_z(side * -0.95);
         mb.add_box_transformed(arm, Vec3::new(0.075, 0.20, 0.075), tunic);
         mb.add_icosphere(Vec3::new(side * 0.26, 0.46, 0.0), 0.052, 0, scarf);
     }
@@ -449,7 +447,12 @@ pub fn build_garrison_elf(archetype: u8) -> MeshData {
     mb.add_cylinder(Vec3::new(0.0, 0.65, 0.0), 0.15, 0.14, 0.05, 7, CANDY_WHITE);
     let hat_xf = Mat4::from_translation(Vec3::new(0.0, 0.69, 0.0)) * Mat4::from_rotation_z(-0.22);
     mb.add_cylinder_transformed(hat_xf, 0.125, 0.0, 0.32, 6, hat);
-    mb.add_icosphere(hat_xf.transform_point3(Vec3::new(0.0, 0.33, 0.0)), 0.048, 0, CANDY_WHITE);
+    mb.add_icosphere(
+        hat_xf.transform_point3(Vec3::new(0.0, 0.33, 0.0)),
+        0.048,
+        0,
+        CANDY_WHITE,
+    );
 
     mb.build()
 }
@@ -478,8 +481,7 @@ pub fn build_blast_ring() -> MeshData {
     for i in 0..segs {
         let ang = (i as f32 + 0.5) * (std::f32::consts::TAU / segs as f32);
         let seg_len = 2.0 * r * (std::f32::consts::PI / segs as f32) * 1.12;
-        let xform = Mat4::from_translation(Vec3::new(ang.cos() * r, ang.sin() * r, 0.22))
-            * Mat4::from_rotation_z(ang);
+        let xform = Mat4::from_translation(Vec3::new(ang.cos() * r, ang.sin() * r, 0.22)) * Mat4::from_rotation_z(ang);
         mb.add_box_transformed(xform, Vec3::new(0.11, seg_len, 0.08), [1.0, 0.86, 0.32]);
     }
     mb.build()
@@ -612,7 +614,14 @@ pub fn build_rope_unit() -> MeshData {
     mb.add_cylinder(Vec3::new(0.0, -0.5, 0.0), 0.5, 0.5, 1.0, 6, HEMP);
     for i in 0..5 {
         let y = -0.4 + 0.2 * i as f32;
-        mb.add_cylinder(Vec3::new(0.0, y - 0.025, 0.0), 0.56, 0.56, 0.05, 6, if i % 2 == 0 { HEMP_DARK } else { ICE_GLINT });
+        mb.add_cylinder(
+            Vec3::new(0.0, y - 0.025, 0.0),
+            0.56,
+            0.56,
+            0.05,
+            6,
+            if i % 2 == 0 { HEMP_DARK } else { ICE_GLINT },
+        );
     }
     mb.build()
 }
@@ -679,7 +688,11 @@ pub fn build_icicle_projectile() -> MeshData {
         ICE_DEEP,
     );
     // Bright core glint along the spine.
-    mb.add_box(Vec3::new(r * 0.6, r * 0.34, 0.0), Vec3::new(r * 2.2, r * 0.14, r * 0.14), ICE_GLINT);
+    mb.add_box(
+        Vec3::new(r * 0.6, r * 0.34, 0.0),
+        Vec3::new(r * 2.2, r * 0.14, r * 0.14),
+        ICE_GLINT,
+    );
     mb.build()
 }
 
@@ -704,7 +717,12 @@ pub fn build_splitter_projectile() -> MeshData {
 pub fn build_splitter_fragment() -> MeshData {
     let r = SPLITTER_FRAGMENT.radius;
     let mut mb = MeshBuilder::new();
-    mb.add_icosphere_colored(Vec3::ZERO, r, 1, |dir| if dir.y > 0.2 { [0.82, 1.0, 0.90] } else { MINT });
+    mb.add_icosphere_colored(
+        Vec3::ZERO,
+        r,
+        1,
+        |dir| if dir.y > 0.2 { [0.82, 1.0, 0.90] } else { MINT },
+    );
     mb.add_box(Vec3::ZERO, Vec3::new(r * 2.02, r * 0.3, r * 0.6), MINT_DEEP);
     mb.build()
 }
@@ -759,8 +777,7 @@ pub fn build_ground_ring() -> MeshData {
     for i in 0..segs {
         let ang = (i as f32 + 0.5) * (std::f32::consts::TAU / segs as f32);
         let seg_len = std::f32::consts::TAU / segs as f32 * 1.1;
-        let xform = Mat4::from_translation(Vec3::new(ang.cos(), 0.03, ang.sin()))
-            * Mat4::from_rotation_y(-ang);
+        let xform = Mat4::from_translation(Vec3::new(ang.cos(), 0.03, ang.sin())) * Mat4::from_rotation_y(-ang);
         mb.add_box_transformed(xform, Vec3::new(0.10, 0.03, seg_len), [1.0, 0.86, 0.32]);
     }
     mb.build()

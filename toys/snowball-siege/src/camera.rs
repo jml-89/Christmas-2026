@@ -261,13 +261,25 @@ fn clamp_track(p: Vec2, d: &DirectorInput) -> Vec2 {
 /// filling a viewport of the given aspect.
 pub fn scout_pose(aspect: f32, fort_min: Vec2, fort_max: Vec2, extra: &[Vec2]) -> CameraPose {
     let mut pts: Vec<Vec3> = Vec::with_capacity(12);
-    box_points(Vec2::new(fort_min.x - 0.3, 0.0), Vec2::new(fort_max.x + 0.3, fort_max.y + 0.8), &mut pts);
+    box_points(
+        Vec2::new(fort_min.x - 0.3, 0.0),
+        Vec2::new(fort_max.x + 0.3, fort_max.y + 0.8),
+        &mut pts,
+    );
     for e in extra {
         if e.x > fort_min.x - 4.0 && e.x < fort_max.x + 4.0 {
             pts.push(Vec3::new(e.x, e.y.clamp(0.0, fort_max.y + 3.0) + 0.4, 0.0));
         }
     }
-    let mut spec = FitSpec::side_on(aspect, ViewMargins { left: 0.012, right: 0.012, top: 0.04, bottom: 0.09 });
+    let mut spec = FitSpec::side_on(
+        aspect,
+        ViewMargins {
+            left: 0.012,
+            right: 0.012,
+            top: 0.04,
+            bottom: 0.09,
+        },
+    );
     spec.yaw = 0.10;
     spec.pitch = 0.10;
     spec.fov_y_deg = 36.0;
@@ -541,14 +553,35 @@ mod tests {
         for &aspect in &ASPECTS {
             // Along a lob, including a short miss, an overshoot and a three-way split.
             let cases: [&[TrackedShot]; 5] = [
-                &[TrackedShot { pos: Vec2::new(-9.0, 3.5), vel: Vec2::new(14.0, 14.0) }],
-                &[TrackedShot { pos: Vec2::new(1.0, 12.5), vel: Vec2::new(13.0, 0.5) }],
-                &[TrackedShot { pos: Vec2::new(2.0, 0.6), vel: Vec2::new(4.0, -6.0) }],
-                &[TrackedShot { pos: Vec2::new(27.5, 2.0), vel: Vec2::new(12.0, -9.0) }],
+                &[TrackedShot {
+                    pos: Vec2::new(-9.0, 3.5),
+                    vel: Vec2::new(14.0, 14.0),
+                }],
+                &[TrackedShot {
+                    pos: Vec2::new(1.0, 12.5),
+                    vel: Vec2::new(13.0, 0.5),
+                }],
+                &[TrackedShot {
+                    pos: Vec2::new(2.0, 0.6),
+                    vel: Vec2::new(4.0, -6.0),
+                }],
+                &[TrackedShot {
+                    pos: Vec2::new(27.5, 2.0),
+                    vel: Vec2::new(12.0, -9.0),
+                }],
                 &[
-                    TrackedShot { pos: Vec2::new(5.0, 9.0), vel: Vec2::new(12.0, 3.0) },
-                    TrackedShot { pos: Vec2::new(5.0, 8.6), vel: Vec2::new(12.5, 0.4) },
-                    TrackedShot { pos: Vec2::new(5.0, 8.2), vel: Vec2::new(12.0, -2.2) },
+                    TrackedShot {
+                        pos: Vec2::new(5.0, 9.0),
+                        vel: Vec2::new(12.0, 3.0),
+                    },
+                    TrackedShot {
+                        pos: Vec2::new(5.0, 8.6),
+                        vel: Vec2::new(12.5, 0.4),
+                    },
+                    TrackedShot {
+                        pos: Vec2::new(5.0, 8.2),
+                        vel: Vec2::new(12.0, -2.2),
+                    },
                 ],
             ];
             for shots in cases {
@@ -572,11 +605,22 @@ mod tests {
     #[test]
     fn flight_closes_in_on_the_fort_as_the_ball_arrives() {
         let aspect = 16.0 / 9.0;
-        let far = [TrackedShot { pos: Vec2::new(-9.0, 3.5), vel: Vec2::new(14.0, 14.0) }];
-        let near = [TrackedShot { pos: Vec2::new(10.0, 8.0), vel: Vec2::new(9.0, -8.0) }];
+        let far = [TrackedShot {
+            pos: Vec2::new(-9.0, 3.5),
+            vel: Vec2::new(14.0, 14.0),
+        }];
+        let near = [TrackedShot {
+            pos: Vec2::new(10.0, 8.0),
+            vel: Vec2::new(9.0, -8.0),
+        }];
         let far_pose = director_pose(&director(CameraBeat::Flight, aspect, &[], &far));
         let near_pose = director_pose(&director(CameraBeat::Flight, aspect, &[], &near));
-        assert!(near_pose.pos.z < far_pose.pos.z - 0.5, "{} vs {}", near_pose.pos.z, far_pose.pos.z);
+        assert!(
+            near_pose.pos.z < far_pose.pos.z - 0.5,
+            "{} vs {}",
+            near_pose.pos.z,
+            far_pose.pos.z
+        );
         let impact = director_pose(&director(CameraBeat::Impact, aspect, &[], &near));
         assert!(
             impact.distance() <= near_pose.distance() * 1.15,
@@ -590,13 +634,23 @@ mod tests {
         for &aspect in &ASPECTS {
             for top in [0.12_f32, 0.22, 0.30] {
                 for focus_x in [6.0_f32, 14.0, 23.0] {
-                    let m = ViewMargins { left: 0.035, right: 0.045, top, bottom: 0.2 };
+                    let m = ViewMargins {
+                        left: 0.035,
+                        right: 0.045,
+                        top,
+                        bottom: 0.2,
+                    };
                     let mut d = director(CameraBeat::Impact, aspect, &[], &[]);
                     d.margins = m;
                     d.focus = Vec2::new(focus_x, 1.0);
                     let pose = director_pose(&d);
                     // The drift is tiny: allow it a hair of slack.
-                    let slack = ViewMargins { left: m.left - 0.012, right: m.right - 0.012, top: m.top, bottom: m.bottom };
+                    let slack = ViewMargins {
+                        left: m.left - 0.012,
+                        right: m.right - 0.012,
+                        top: m.top,
+                        bottom: m.bottom,
+                    };
                     for p in [
                         Vec3::new(8.0, 0.0, 0.0),
                         Vec3::new(21.0, 0.0, 0.0),
@@ -621,10 +675,18 @@ mod tests {
     fn scout_inset_fills_its_box_with_the_fort_and_maps_to_its_rectangle() {
         let (vw, vh) = (390.0, 844.0);
         let (x, y, w, h) = (8.0, 132.0, 374.0, 210.0);
-        let pose = scout_pose(w / h, Vec2::new(24.0, 0.0), Vec2::new(38.0, 8.0), &[Vec2::new(30.0, 5.0), Vec2::new(-5.0, 0.0)]);
+        let pose = scout_pose(
+            w / h,
+            Vec2::new(24.0, 0.0),
+            Vec2::new(38.0, 8.0),
+            &[Vec2::new(30.0, 5.0), Vec2::new(-5.0, 0.0)],
+        );
         let sub = ndc_subrect(vw, vh, x, y, w, h);
         let mut width_px = 0.0;
-        for (i, p) in [Vec3::new(24.0, 0.0, 0.0), Vec3::new(38.0, 8.0, 0.0)].into_iter().enumerate() {
+        for (i, p) in [Vec3::new(24.0, 0.0, 0.0), Vec3::new(38.0, 8.0, 0.0)]
+            .into_iter()
+            .enumerate()
+        {
             let ndc = pose.project(w / h, p).unwrap();
             assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{p:?} -> {ndc:?}");
             let q = sub.transform_point3(Vec3::new(ndc.x, ndc.y, 0.0));
@@ -672,7 +734,12 @@ mod tests {
     fn portrait_three_quarter_view_beats_side_on_for_scale() {
         // On a phone held upright the diagonal view must show the fort larger than a side-on fit
         // of the same points would, and still keep catapult and fort on screen.
-        let margins = ViewMargins { left: 0.04, right: 0.05, top: 0.15, bottom: 0.27 };
+        let margins = ViewMargins {
+            left: 0.04,
+            right: 0.05,
+            top: 0.15,
+            bottom: 0.27,
+        };
         let aspect = 390.0 / 844.0;
         let input = DirectorInput {
             beat: CameraBeat::Aiming,
@@ -704,7 +771,11 @@ mod tests {
             px_per_m(&pose),
             px_per_m(&side)
         );
-        for p in [Vec3::new(-13.4, 0.0, 0.0), Vec3::new(34.0, 9.0, 0.0), Vec3::new(-9.1, 3.6, 0.0)] {
+        for p in [
+            Vec3::new(-13.4, 0.0, 0.0),
+            Vec3::new(34.0, 9.0, 0.0),
+            Vec3::new(-9.1, 3.6, 0.0),
+        ] {
             let ndc = pose.project(aspect, p).expect("in front of the camera");
             assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{p:?} -> {ndc:?}");
         }

@@ -11,16 +11,66 @@ pub struct ElfProfile {
 }
 
 pub const ELF_CAST: [ElfProfile; 10] = [
-    ElfProfile { name: "Tinsel",  archetype: 0, voice_pitch:  0.15, idle_style: 0 },
-    ElfProfile { name: "Pip",     archetype: 1, voice_pitch:  0.42, idle_style: 1 },
-    ElfProfile { name: "Bramble", archetype: 3, voice_pitch: -0.25, idle_style: 2 },
-    ElfProfile { name: "Jingle",  archetype: 2, voice_pitch:  0.30, idle_style: 0 },
-    ElfProfile { name: "Nutmeg",  archetype: 4, voice_pitch:  0.05, idle_style: 1 },
-    ElfProfile { name: "Sprout",  archetype: 0, voice_pitch:  0.50, idle_style: 2 },
-    ElfProfile { name: "Crumb",   archetype: 1, voice_pitch: -0.30, idle_style: 0 },
-    ElfProfile { name: "Twinkle", archetype: 3, voice_pitch:  0.35, idle_style: 1 },
-    ElfProfile { name: "Biscuit", archetype: 2, voice_pitch: -0.10, idle_style: 2 },
-    ElfProfile { name: "Fizz",    archetype: 4, voice_pitch:  0.48, idle_style: 0 },
+    ElfProfile {
+        name: "Tinsel",
+        archetype: 0,
+        voice_pitch: 0.15,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Pip",
+        archetype: 1,
+        voice_pitch: 0.42,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Bramble",
+        archetype: 3,
+        voice_pitch: -0.25,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Jingle",
+        archetype: 2,
+        voice_pitch: 0.30,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Nutmeg",
+        archetype: 4,
+        voice_pitch: 0.05,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Sprout",
+        archetype: 0,
+        voice_pitch: 0.50,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Crumb",
+        archetype: 1,
+        voice_pitch: -0.30,
+        idle_style: 0,
+    },
+    ElfProfile {
+        name: "Twinkle",
+        archetype: 3,
+        voice_pitch: 0.35,
+        idle_style: 1,
+    },
+    ElfProfile {
+        name: "Biscuit",
+        archetype: 2,
+        voice_pitch: -0.10,
+        idle_style: 2,
+    },
+    ElfProfile {
+        name: "Fizz",
+        archetype: 4,
+        voice_pitch: 0.48,
+        idle_style: 0,
+    },
 ];
 
 pub fn profile_for(elf_id: usize) -> ElfProfile {

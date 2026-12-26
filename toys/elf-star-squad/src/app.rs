@@ -12,7 +12,7 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 
 use crate::levels::LevelId;
 use crate::scene::{self, TreeLayout};
-use crate::sim::{FallerState, Landing, PITCH, Phase, SquadEvent, SquadSim, START_LIVES};
+use crate::sim::{FallerState, Landing, PITCH, Phase, START_LIVES, SquadEvent, SquadSim};
 
 struct SnowParticle {
     pos: Vec3,
@@ -117,9 +117,7 @@ fn upload_level(renderer: &Renderer, sim: &SquadSim) -> Result<LevelMeshes, Stri
 
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window
-            .document()
-            .ok_or_else(|| "window has no document".to_string())?;
+        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
         let get_el = |id: &str| {
             document
                 .get_element_by_id(id)
@@ -409,12 +407,7 @@ impl AppState {
                         1 => "Whoops — last spare elf!".to_string(),
                         n => format!("Whoops — {n} spares left"),
                     };
-                    self.push_popup(
-                        Vec3::new(pos.x, pos.y + 1.2, 0.3),
-                        text,
-                        "score-pop tone-miss",
-                        1.3,
-                    );
+                    self.push_popup(Vec3::new(pos.x, pos.y + 1.2, 0.3), text, "score-pop tone-miss", 1.3);
                 }
                 SquadEvent::Plop { pos } => {
                     self.audio.play_snow_plop();
@@ -454,8 +447,7 @@ impl AppState {
                     }
                     let idx = self.sim.level as usize;
                     let score = self.sim.score;
-                    self.new_best =
-                        won && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
+                    self.new_best = won && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best_scores[idx] = Some(score);
                         save_best(&self.window, self.sim.level, score);
@@ -534,12 +526,7 @@ impl AppState {
             // Fireworks of confetti over the crowned tree
             if *age < 4.0 && self.fx_rng.next_f32() < raw_dt * 5.0 {
                 let star = self.level_meshes.tree.star_pos();
-                let p = star
-                    + Vec3::new(
-                        self.fx_rng.range_f32(-3.5, 3.5),
-                        self.fx_rng.range_f32(-2.5, 1.5),
-                        2.5,
-                    );
+                let p = star + Vec3::new(self.fx_rng.range_f32(-3.5, 3.5), self.fx_rng.range_f32(-2.5, 1.5), 2.5);
                 self.spawn_sparks(p, 16, &CONFETTI, 4.5, 1.5, 5.0);
             }
         }
@@ -612,7 +599,13 @@ impl AppState {
                 let wind_str = if w.abs() < 0.3 {
                     "Wind: calm".to_string()
                 } else {
-                    let n = if w.abs() > 1.6 { 3 } else if w.abs() > 0.8 { 2 } else { 1 };
+                    let n = if w.abs() > 1.6 {
+                        3
+                    } else if w.abs() > 0.8 {
+                        2
+                    } else {
+                        1
+                    };
                     let arrow = if w > 0.0 { "→" } else { "←" };
                     format!("Wind: {}", arrow.repeat(n))
                 };
@@ -721,8 +714,7 @@ impl AppState {
         let dist = (8.2 / aspect).clamp(10.5, 22.0);
         let cam_pos = Vec3::new(0.0, self.cam_y + 0.8, dist) + shake;
         let cam_target = Vec3::new(0.0, self.cam_y, 0.0) + shake * 0.4;
-        let proj =
-            glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(50.0_f32.to_radians(), aspect, 0.1, 170.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -777,8 +769,7 @@ impl AppState {
             let m = Mat4::from_translation(*pos);
             if pos.y <= lit_to {
                 let c = scene::BULB_COLORS[*ci];
-                let tw = (0.85 + 0.25 * (t * (3.0 + won_glow * 6.0) + i as f32 * 1.9).sin())
-                    * (1.0 + 0.5 * won_glow);
+                let tw = (0.85 + 0.25 * (t * (3.0 + won_glow * 6.0) + i as f32 * 1.9).sin()) * (1.0 + 0.5 * won_glow);
                 self.renderer
                     .draw_mesh(&self.bulb_mesh, m, [c[0] * tw, c[1] * tw, c[2] * tw], 0.0, 1.0);
             } else {
@@ -803,7 +794,11 @@ impl AppState {
             } else {
                 1.0
             };
-            let h = if e.recruit.kind == crate::sim::ElfKind::Apprentice { 0.88 } else { 1.0 };
+            let h = if e.recruit.kind == crate::sim::ElfKind::Apprentice {
+                0.88
+            } else {
+                1.0
+            };
             let m = Mat4::from_translation(Vec3::new(p.x, p.y, 0.0))
                 * lean_rot
                 * Mat4::from_rotation_z(jitter)
@@ -826,9 +821,7 @@ impl AppState {
                 let r = self.sim.next;
                 let w = r.kind.width();
                 let kick = (t * 6.0).sin() * 0.06;
-                let m = hang
-                    * Mat4::from_rotation_z(kick)
-                    * Mat4::from_scale(Vec3::new(w, 1.0, w.sqrt()));
+                let m = hang * Mat4::from_rotation_z(kick) * Mat4::from_scale(Vec3::new(w, 1.0, w.sqrt()));
                 self.renderer.draw_mesh(self.elf_mesh(r.style), m, WHITE, 0.3, 0.1);
                 if r.star {
                     let sm = hang
@@ -892,12 +885,7 @@ impl AppState {
         for p in &self.sparks {
             let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
             let s = p.scale * (0.3 + 0.7 * frac);
-            let rot = Quat::from_euler(
-                glam::EulerRot::YXZ,
-                t * 7.0 + p.spin_phase,
-                t * 5.0 + p.spin_phase,
-                0.0,
-            );
+            let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
             let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos);
             self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.8);
         }
@@ -906,8 +894,7 @@ impl AppState {
         let streak = Vec3::new(1.0 + wind.abs() * 0.7, 1.0, 1.0);
         for flake in &self.snow {
             let m = Mat4::from_translation(flake.pos) * Mat4::from_scale(streak);
-            self.renderer
-                .draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
+            self.renderer.draw_mesh(&self.snow_mesh, m, [0.96, 0.98, 1.0], 0.0, 0.8);
         }
 
         // Landing guide: a target halo on the top shoulders and a marker where the recruit
@@ -929,7 +916,11 @@ impl AppState {
             } else {
                 1.0
             };
-            let y = if on_target { preview.land.y + 0.05 } else { preview.land.y + 0.25 };
+            let y = if on_target {
+                preview.land.y + 0.05
+            } else {
+                preview.land.y + 0.25
+            };
             let m = Mat4::from_translation(Vec3::new(preview.land.x, y, 0.45))
                 * Mat4::from_scale(Vec3::new(s, s * 0.55, 1.0));
             self.renderer.draw_overlay(&self.ring_mesh, m, tint, 0.98);
@@ -952,9 +943,7 @@ fn save_best(window: &Window, id: LevelId, score: u32) {
 
 pub fn run() -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window
-        .document()
-        .ok_or_else(|| "window has no document".to_string())?;
+    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
     let canvas = document
         .get_element_by_id("game-canvas")
         .ok_or_else(|| "missing #game-canvas element".to_string())?

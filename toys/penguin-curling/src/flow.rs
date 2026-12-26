@@ -109,10 +109,7 @@ pub fn build_handoff_card(sim: &CurlingSim, is_new_end: bool) -> HandoffCard {
     let callout = if is_final_stone && has_hammer {
         match house.winner {
             Some(w) if w == team => {
-                format!(
-                    "You already lie {} — draw for another or guard the win!",
-                    house.points
-                )
+                format!("You already lie {} — draw for another or guard the win!", house.points)
             }
             Some(rival) => {
                 format!(
@@ -133,17 +130,9 @@ pub fn build_handoff_card(sim: &CurlingSim, is_new_end: bool) -> HandoffCard {
         match house.winner {
             Some(w) if w == team => {
                 if left == 1 {
-                    format!(
-                        "{} lies {} — final stone to lock it down!",
-                        team.name(),
-                        house.points
-                    )
+                    format!("{} lies {} — final stone to lock it down!", team.name(), house.points)
                 } else {
-                    format!(
-                        "{} lies {} — guard the button or pile on!",
-                        team.name(),
-                        house.points
-                    )
+                    format!("{} lies {} — guard the button or pile on!", team.name(), house.points)
                 }
             }
             Some(rival) => {
@@ -157,10 +146,7 @@ pub fn build_handoff_card(sim: &CurlingSim, is_new_end: bool) -> HandoffCard {
                 if has_hammer {
                     "Clean ice — you hold the Hammer this end!".to_string()
                 } else {
-                    format!(
-                        "Clean ice — {} holds Hammer. Set the pace!",
-                        sim.hammer.name()
-                    )
+                    format!("Clean ice — {} holds Hammer. Set the pace!", sim.hammer.name())
                 }
             }
             None => "House is wide open — draw right onto the button!".to_string(),
@@ -312,10 +298,22 @@ mod tests {
         let mut flow = MatchFlow::new();
         assert_eq!(flow.upcoming_1p_hammer(), Team::Red);
         let sim = CurlingSim::new_with_hammer(flow.take_starting_hammer(Mode::CpuRookie));
-        assert_eq!(sim.hammer, Team::Red, "the human opens the first CPU match with last stone");
+        assert_eq!(
+            sim.hammer,
+            Team::Red,
+            "the human opens the first CPU match with last stone"
+        );
         assert_eq!(sim.current, Team::Blue);
-        assert_eq!(flow.take_starting_hammer(Mode::CpuChampion), Team::Blue, "then it alternates");
-        assert_eq!(flow.upcoming_2p_hammer(), Team::Blue, "2P rotation is tracked separately");
+        assert_eq!(
+            flow.take_starting_hammer(Mode::CpuChampion),
+            Team::Blue,
+            "then it alternates"
+        );
+        assert_eq!(
+            flow.upcoming_2p_hammer(),
+            Team::Blue,
+            "2P rotation is tracked separately"
+        );
         flow.start_match(Mode::CpuRookie, &sim, 1000.0);
         assert!(!flow.menu_open);
         assert!(flow.has_started);
@@ -350,7 +348,10 @@ mod tests {
         assert!(flow.is_handoff_active());
 
         // After guard delay, player confirms ready and enters live aiming.
-        assert_eq!(flow.try_dismiss_handoff(500.0 + HANDOFF_GUARD_MS + 20.0), Some(Team::Red));
+        assert_eq!(
+            flow.try_dismiss_handoff(500.0 + HANDOFF_GUARD_MS + 20.0),
+            Some(Team::Red)
+        );
         assert!(!flow.is_handoff_active());
         assert!(flow.is_live_play());
 

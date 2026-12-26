@@ -25,7 +25,16 @@ impl Rng {
 pub fn spec(parts: &[Part]) -> String {
     parts
         .iter()
-        .map(|p| format!("{} {} {} {}{}", p.kind.name().split('-').next().unwrap().to_lowercase(), p.pos.x, p.pos.y, p.rot, if p.flip { " f" } else { "" }))
+        .map(|p| {
+            format!(
+                "{} {} {} {}{}",
+                p.kind.name().split('-').next().unwrap().to_lowercase(),
+                p.pos.x,
+                p.pos.y,
+                p.rot,
+                if p.flip { " f" } else { "" }
+            )
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -35,9 +44,20 @@ fn main() {
     let n: usize = args.first().and_then(|a| a.parse().ok()).unwrap_or(1);
     let tries: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(20_000);
     let level = &LEVELS[n - 1];
-    let pool: Vec<Kind> = level.tray.iter().flat_map(|(k, c)| std::iter::repeat_n(*k, *c as usize)).collect();
-    let max_parts: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(pool.len()).min(pool.len());
-    let mut rng = Rng(args.get(3).and_then(|a| a.parse().ok()).unwrap_or(0x9E37_79B9_7F4A_7C15));
+    let pool: Vec<Kind> = level
+        .tray
+        .iter()
+        .flat_map(|(k, c)| std::iter::repeat_n(*k, *c as usize))
+        .collect();
+    let max_parts: usize = args
+        .get(2)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(pool.len())
+        .min(pool.len());
+    let mut rng = Rng(args
+        .get(3)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0x9E37_79B9_7F4A_7C15));
 
     let empty = Machine::new(level, &[]).run_to_end();
     println!("level {n} '{}': empty board -> {empty:?}", level.name);
@@ -77,7 +97,11 @@ fn main() {
             wins.push((count, m.bells.len() - m.bells_rung(), m.time, parts));
         }
     }
-    println!("{} wins from {ran} legal layouts ({:.2}%)", wins.len(), wins.len() as f32 * 100.0 / ran.max(1) as f32);
+    println!(
+        "{} wins from {ran} legal layouts ({:.2}%)",
+        wins.len(),
+        wins.len() as f32 * 100.0 / ran.max(1) as f32
+    );
     for (c, (r, w)) in by_count.iter().enumerate().skip(1) {
         println!("  {c} parts: {w}/{r}");
     }
@@ -112,7 +136,11 @@ fn main() {
         .collect();
     scored.sort_by(|a, b| (a.1, a.2, a.0).cmp(&(b.1, b.2, b.0)));
     for (count, missed, fragile, time, parts) in scored.iter().take(8) {
-        println!("  {count} parts, {missed} bells missed, sturdy {}/16, {time:.1}s: \"{}\"", 16 - fragile, spec(parts));
+        println!(
+            "  {count} parts, {missed} bells missed, sturdy {}/16, {time:.1}s: \"{}\"",
+            16 - fragile,
+            spec(parts)
+        );
     }
     let _ = Vec2::ZERO;
 }

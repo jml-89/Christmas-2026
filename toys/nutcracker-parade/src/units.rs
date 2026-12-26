@@ -178,19 +178,33 @@ impl Toy {
     pub fn blurb(self) -> String {
         let p = self.power();
         match self.kind {
-            ToyKind::Soldier => format!("When the toy AHEAD of him attacks or does its trick, he shoots the weakest mouse for {p}"),
-            ToyKind::Nutcracker => format!("Ignores armor. Whenever ANY mouse faints while he is at the FRONT: +{p}/+{p}"),
+            ToyKind::Soldier => {
+                format!("When the toy AHEAD of him attacks or does its trick, he shoots the weakest mouse for {p}")
+            }
+            ToyKind::Nutcracker => {
+                format!("Ignores armor. Whenever ANY mouse faints while he is at the FRONT: +{p}/+{p}")
+            }
             ToyKind::Cannon => format!("Start of battle: lobs {p} at the mouse at the BACK"),
             ToyKind::Teddy => format!("Each time he is hurt and still standing, he hugs the toy BEHIND him: +{p}/+{p}"),
             ToyKind::Jack => format!("When he faints: BOING! {p} to every mouse"),
             ToyKind::Drummer => format!("Start of battle: the two toys AHEAD of him get +{p}/+{p}"),
-            ToyKind::Ballerina => format!("After attacking she twirls to the BACK: +{p}/+{p} for her, +{}/+{} for the toy stepping up", 2 * p, 2 * p),
-            ToyKind::Angel => format!("When a friend faints, the toy at the FRONT gains +{p}/+{} (one Angel at a time)", (p + 1) / 2),
+            ToyKind::Ballerina => format!(
+                "After attacking she twirls to the BACK: +{p}/+{p} for her, +{}/+{} for the toy stepping up",
+                2 * p,
+                2 * p
+            ),
+            ToyKind::Angel => format!(
+                "When a friend faints, the toy at the FRONT gains +{p}/+{} (one Angel at a time)",
+                (p + 1) / 2
+            ),
             ToyKind::Doll => {
                 let times = ["once", "twice", "three times"][p as usize - 1];
                 format!("When she faints a half-size doll pops out — {times}")
             }
-            ToyKind::Robot => format!("Hurt and still standing, or boosted by a friend, he winds up: +{} attack", 2 * p),
+            ToyKind::Robot => format!(
+                "Hurt and still standing, or boosted by a friend, he winds up: +{} attack",
+                2 * p
+            ),
             ToyKind::Horse => format!("When a friend pops out mid-battle, it gets +{}/+{}", 2 * p, 2 * p),
             ToyKind::Gingerbread => "Fresh from the oven and spoiling for a fight".to_string(),
         }
@@ -289,13 +303,22 @@ impl Trinket {
     pub fn blurb_at(self, star: u8) -> String {
         match self {
             Trinket::Sword => format!("+{} attack", by_star(SWORD_ATTACK, star)),
-            Trinket::Thimble => format!("Takes {} less from every hit (never less than 1)", by_star(THIMBLE_ARMOR, star)),
-            Trinket::Cracker => format!("POP! Its first attack of each battle hits for +{}", by_star(CRACKER_BONUS, star)),
+            Trinket::Thimble => format!(
+                "Takes {} less from every hit (never less than 1)",
+                by_star(THIMBLE_ARMOR, star)
+            ),
+            Trinket::Cracker => format!(
+                "POP! Its first attack of each battle hits for +{}",
+                by_star(CRACKER_BONUS, star)
+            ),
             Trinket::Cookie => {
                 let size = by_star(COOKIE_SIZE, star);
                 format!("When it faints, a {size}/{size} Gingerbread Man hops into the gap")
             }
-            Trinket::Cocoa => format!("After every clash it mends up to {} health, wherever it stands", by_star(COCOA_MEND, star)),
+            Trinket::Cocoa => format!(
+                "After every clash it mends up to {} health, wherever it stands",
+                by_star(COCOA_MEND, star)
+            ),
             Trinket::Key if star <= 1 => "Its own trick goes off TWICE".to_string(),
             Trinket::Key => format!("Its own trick goes off TWICE: the encore is {}-star size", star - 1),
             Trinket::Bubble | Trinket::Tinsel => self.blurb().to_string(),
@@ -326,16 +349,27 @@ pub struct Member {
 
 impl Member {
     pub fn new(kind: ToyKind) -> Self {
-        Self { toy: Toy::new(kind), trinket: None }
+        Self {
+            toy: Toy::new(kind),
+            trinket: None,
+        }
     }
 
     pub fn with(kind: ToyKind, copies: u8, trinket: Option<Trinket>) -> Self {
-        Self { toy: Toy { kind, copies }, trinket }
+        Self {
+            toy: Toy { kind, copies },
+            trinket,
+        }
     }
 
     /// Attack as it will be in battle, trinket included.
     pub fn atk(self) -> i32 {
-        self.toy.atk() + if self.trinket == Some(Trinket::Sword) { by_star(SWORD_ATTACK, self.toy.star()) } else { 0 }
+        self.toy.atk()
+            + if self.trinket == Some(Trinket::Sword) {
+                by_star(SWORD_ATTACK, self.toy.star())
+            } else {
+                0
+            }
     }
 
     pub fn hp(self) -> i32 {
@@ -520,7 +554,10 @@ mod tests {
     fn trinkets_never_shrink_as_their_holder_grows() {
         for table in [THIMBLE_ARMOR, SWORD_ATTACK, CRACKER_BONUS, COCOA_MEND, COOKIE_SIZE] {
             assert!(table[0] < table[1] && table[1] < table[2]);
-            assert_eq!([0, 1, 2, 3, 9].map(|star| by_star(table, star)), [table[0], table[0], table[1], table[2], table[2]]);
+            assert_eq!(
+                [0, 1, 2, 3, 9].map(|star| by_star(table, star)),
+                [table[0], table[0], table[1], table[2], table[2]]
+            );
         }
         // The Key's encore is never bigger than the trick itself.
         for kind in ToyKind::ALL {
