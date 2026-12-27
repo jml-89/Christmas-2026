@@ -614,22 +614,24 @@ impl World {
         self.deposits.push(c);
     }
 
-    /// Find an open snow landing site for a live Starfall meteor inside `zone` (1 or 2).
+    /// Find an open snow landing site for a live Starfall meteor inside `zone` (0, 1, or 2).
     pub fn find_starfall_site(&self, zone: u8, salt: u64, occupied: impl Fn(Tile) -> bool) -> Option<Tile> {
         let mut rng = Rng::new(self.seed ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let centre = self.centre();
-        let (min_d, max_d, pref_ang, spread) = if zone == 1 {
-            (21.5, 27.5, self.gremlin_angle, 0.55)
-        } else {
-            (33.5, 38.2, self.yeti_angle, 0.50)
+        let (min_d, max_d, pref_ang, spread) = match zone {
+            0 => (9.0, 14.5, self.gremlin_angle, 1.4),
+            1 => (21.5, 27.5, self.gremlin_angle, 0.55),
+            _ => (33.5, 38.2, self.yeti_angle, 0.50),
         };
+        let min_dep_dist = if zone == 0 { 3.5 } else { 5.5 };
         let ok = |c: Tile| -> bool {
             if !c.in_bounds()
                 || self.zone_of(c.center()) != zone
                 || !self.buildable_ground(c)
+                || (zone == 0 && c.dist(self.camp) < 5.5)
                 || c.dist(self.gremlin_tile) < 4.0
                 || c.dist(self.yeti_tile) < 4.0
-                || self.deposits.iter().any(|d| d.dist(c) < 5.5)
+                || self.deposits.iter().any(|d| d.dist(c) < min_dep_dist)
             {
                 return false;
             }

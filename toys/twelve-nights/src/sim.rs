@@ -11,7 +11,9 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use glam::{Vec2, Vec3};
 
-use crate::world::{Dir, INNER_RIDGE_R, MAP, NodeKind, ORE_HEAT_RADIUS, OUTER_RIDGE_R, Tile, WALK_RADIUS, World};
+use crate::world::{
+    Dir, HARVEST_REACH, INNER_RIDGE_R, MAP, NodeKind, ORE_HEAT_RADIUS, OUTER_RIDGE_R, Tile, WALK_RADIUS, World,
+};
 
 /// Luminous baubles the sleigh needs to ignite and lift off into the aurora.
 pub const BAUBLES_GOAL: u32 = 40;
@@ -158,6 +160,13 @@ impl Kind {
 
     pub fn is_fire(self) -> bool {
         matches!(self, Kind::Brazier | Kind::Campfire)
+    }
+
+    pub fn is_movable(self) -> bool {
+        matches!(
+            self,
+            Kind::Trampoline | Kind::NutcrackerBox | Kind::MinerBox | Kind::Brazier | Kind::Workshop
+        )
     }
 
     pub fn is_gate(self) -> bool {
@@ -552,6 +561,11 @@ pub enum Event {
         tile: Tile,
         kind: Kind,
     },
+    Moved {
+        from: Tile,
+        to: Tile,
+        kind: Kind,
+    },
     Removed {
         tile: Tile,
         kind: Kind,
@@ -703,12 +717,15 @@ pub struct Sim {
     starfall_stage: u8,
     starfall_timer: f32,
     starfall_salt: u64,
+    rescue_starfall_cd: f32,
     gate_warn_cd: f32,
     move_input: Vec2,
     use_held: bool,
     /// What the hands are busy with, and for how long.
     use_target: Option<Tile>,
     use_timer: f32,
+    /// True when the current Sleigh interaction started empty-handed (withdrawing baubles).
+    sleigh_take: bool,
     full_warned: bool,
     /// Waypoints still to walk, last one first.
     path: Vec<Vec2>,
@@ -772,11 +789,13 @@ impl Sim {
             starfall_stage: 0,
             starfall_timer: 0.0,
             starfall_salt: 1,
+            rescue_starfall_cd: 0.0,
             gate_warn_cd: 0.0,
             move_input: Vec2::ZERO,
             use_held: false,
             use_target: None,
             use_timer: 0.0,
+            sleigh_take: false,
             full_warned: false,
             path: Vec::new(),
             path_valid: false,
@@ -933,9 +952,15 @@ impl Sim {
     /// Light-anchor tiles a hypothetical Brazier placed at `tile` would string Christmas lights to,
     /// paired with whether that anchor is already connected/lit.
     pub fn light_preview_links(&self, tile: Tile) -> Vec<(Tile, bool)> {
+        self.light_preview_links_ignoring(tile, None)
+    }
+
+    /// Like [`Self::light_preview_links`], optionally ignoring an existing structure at `ignore`
+    /// (used while dragging a Brazier to a new tile).
+    pub fn light_preview_links_ignoring(&self, tile: Tile, ignore: Option<Tile>) -> Vec<(Tile, bool)> {
         let c = tile.center();
         self.structures()
-            .filter(|s| s.kind.is_light_anchor() && s.tile != tile)
+            .filter(|s| s.kind.is_light_anchor() && s.tile != tile && Some(s.tile) != ignore)
             .filter(|s| s.centre().distance(c) <= LIGHT_CHAIN_RADIUS)
             .map(|s| (s.tile, s.lit() || s.kind == Kind::YetiGate))
             .collect()
@@ -977,10 +1002,16 @@ impl Sim {
 
     /// Structures that would connect to a hypothetical `kind` placed at `tile`, for build previews.
     pub fn bounce_links_for(&self, kind: Kind, tile: Tile) -> Vec<(Tile, Tile, Kind)> {
+        self.bounce_links_for_ignoring(kind, tile, None)
+    }
+
+    /// Like [`Self::bounce_links_for`], optionally ignoring an existing structure at `ignore`
+    /// (used while dragging a building to a new tile).
+    pub fn bounce_links_for_ignoring(&self, kind: Kind, tile: Tile, ignore: Option<Tile>) -> Vec<(Tile, Tile, Kind)> {
         let mut links = Vec::new();
         let probe = Structure::new(kind, tile, Dir::N);
         for s in self.structures() {
-            if s.tile == tile {
+            if s.tile == tile || Some(s.tile) == ignore {
                 continue;
             }
             if let Some((ta, tb, _)) = Self::structures_within_bounce(&probe, s) {
@@ -1002,12 +1033,23 @@ impl Sim {
 
     /// All undirected links involving at least one active relay, for rendering the bounce network.
     pub fn active_network_links(&self) -> Vec<(Tile, Tile)> {
+        self.active_network_links_ignoring(None)
+    }
+
+    /// Like [`Self::active_network_links`], optionally hiding links attached to `ignore`.
+    pub fn active_network_links_ignoring(&self, ignore: Option<Tile>) -> Vec<(Tile, Tile)> {
         let mut links = Vec::new();
         for (i, slot) in self.structures.iter().enumerate() {
             let Some(a) = slot.as_ref() else {
                 continue;
             };
+            if Some(a.tile) == ignore {
+                continue;
+            }
             for b in self.structures[i + 1..].iter().flatten() {
+                if Some(b.tile) == ignore {
+                    continue;
+                }
                 if let Some((ta, tb, _)) = Self::structures_within_bounce(a, b) {
                     links.push((ta, tb));
                 }
@@ -1143,15 +1185,46 @@ impl Sim {
         if self.occupied(tile) {
             return Err(BuildError::Occupied);
         }
-        if tile.center().distance(self.player.pos) > BUILD_REACH {
-            return Err(BuildError::TooFar);
-        }
         let (wood, ore) = kind.cost();
         if self.player.wood < wood {
             return Err(BuildError::NeedWood);
         }
         if self.player.ore < ore {
             return Err(BuildError::NeedOre);
+        }
+        if tile.center().distance(self.player.pos) > BUILD_REACH {
+            return Err(BuildError::TooFar);
+        }
+        Ok(())
+    }
+
+    /// Whether a player-built structure on `from` can be dragged to `to`.
+    pub fn can_move(&self, from: Tile, to: Tile) -> Result<(), BuildError> {
+        let Some(s) = self.structure_at(from) else {
+            return Err(BuildError::BadGround);
+        };
+        if !s.kind.is_movable() {
+            return Err(BuildError::BadGround);
+        }
+        if from == to {
+            return Ok(());
+        }
+        if !to.in_bounds() {
+            return Err(BuildError::OutOfBounds);
+        }
+        if !self.tile_unlocked(to) {
+            return Err(BuildError::ZoneLocked);
+        }
+        let ground_ok = if s.kind == Kind::Trampoline {
+            self.world.trampoline_ground(to)
+        } else {
+            self.world.buildable_ground(to)
+        };
+        if !ground_ok {
+            return Err(BuildError::BadGround);
+        }
+        if self.occupied(to) {
+            return Err(BuildError::Occupied);
         }
         Ok(())
     }
@@ -1191,6 +1264,7 @@ impl Sim {
         match self.structure_at(tile) {
             Some(s) if s.kind == Kind::Trampoline => !s.pad.is_empty(),
             Some(s) if s.kind.is_gate() => !s.unlocked || !s.pad.is_empty(),
+            Some(s) if s.kind == Kind::Sleigh => self.player.baubles > 0 || self.delivered > 0,
             Some(_) => true,
             None => false,
         }
@@ -1280,6 +1354,63 @@ impl Sim {
         Ok(())
     }
 
+    /// Relocate a player-built toybox, brazier, or trampoline to `to`, keeping its fuel, stock,
+    /// relay pad, and wind-up toys intact.
+    pub fn move_structure(&mut self, from: Tile, to: Tile) -> Result<(), BuildError> {
+        self.can_move(from, to)?;
+        if from == to {
+            return Ok(());
+        }
+        let id = self.structure_id_at(from).expect("checked in can_move");
+        let kind = self.structures[id as usize].as_ref().expect("structure").kind;
+        let dir = self.preview_dir(kind, to);
+
+        self.grid[from.idx()] = NO_ID;
+        self.grid[to.idx()] = id;
+        if let Some(s) = self.structures[id as usize].as_mut() {
+            s.tile = to;
+            s.dir = dir;
+            s.since_output = 0.0;
+        }
+
+        for toy in &mut self.toys {
+            if toy.home_id == id {
+                toy.home_tile = to;
+                if toy.state == ToyState::Inside {
+                    toy.pos = to.center();
+                } else if let Some(nid) = toy.target_node
+                    && self.world.nodes[nid as usize].tile.cheb(to) > HARVEST_REACH
+                {
+                    toy.target_node = None;
+                    toy.state = ToyState::Returning;
+                }
+            }
+        }
+
+        for f in &mut self.flying {
+            if f.to_id == id {
+                f.to = to;
+            }
+            if f.goal_id == Some(id) {
+                f.goal_id = None;
+            }
+        }
+        for other in self.structures.iter_mut().flatten() {
+            for slot in &mut other.pad {
+                if slot.goal == Some(id) {
+                    slot.goal = None;
+                }
+            }
+        }
+        if self.goal == Goal::Use(from) {
+            self.goal = Goal::None;
+        }
+
+        self.events.push(Event::Moved { from, to, kind });
+        self.rebuild_heat();
+        Ok(())
+    }
+
     /// Pack a toybox, brazier, or trampoline back up: full refund, including anything inside,
     /// carried by its toys, or flying toward it.
     pub fn remove(&mut self, tile: Tile) -> bool {
@@ -1289,13 +1420,7 @@ impl Sim {
         let Some(s) = self.structures[id as usize].clone() else {
             return false;
         };
-        if matches!(
-            s.kind,
-            Kind::Sleigh | Kind::Campfire | Kind::GremlinGate | Kind::YetiGate
-        ) {
-            return false;
-        }
-        if s.tile.center().distance(self.player.pos) > BUILD_REACH {
+        if !s.kind.is_movable() {
             return false;
         }
         let (wood, ore) = s.kind.cost();
@@ -1653,6 +1778,27 @@ impl Sim {
             _ => {}
         }
 
+        // Anti-softlock safeguard: if finite ore/baubles were lost (e.g. to blackouts) so the
+        // current gate or Sleigh goal is no longer reachable, drop a rescue Starfall in the
+        // player's current unlocked ring.
+        self.rescue_starfall_cd = (self.rescue_starfall_cd - dt).max(0.0);
+        if self.falling_stars.is_empty() && self.rescue_starfall_cd <= 0.0 {
+            let rescue = if !self.gremlin_unlocked() {
+                let need = GREMLIN_DEMAND.saturating_sub(self.gremlin().offered);
+                (self.reachable_bauble_potential(0, true) < need).then_some((0u8, 3u8, 4u8))
+            } else if !self.yeti_unlocked() {
+                let need = YETI_DEMAND.saturating_sub(self.yeti().offered);
+                (self.starfall_stage >= 1 && self.reachable_bauble_potential(1, true) < need).then_some((1u8, 3u8, 4u8))
+            } else {
+                let need = BAUBLES_GOAL.saturating_sub(self.delivered);
+                (self.reachable_bauble_potential(2, false) < need).then_some((2u8, 3u8, 6u8))
+            };
+            if let Some((zone, boulders, amount)) = rescue {
+                self.rescue_starfall_cd = 6.0;
+                self.trigger_starfall(zone, boulders, amount);
+            }
+        }
+
         // Advance active falling stars and spawn glowing craters on impact.
         let mut landed = Vec::new();
         let mut i = 0;
@@ -1684,6 +1830,50 @@ impl Sim {
                 self.rebuild_heat();
             }
         }
+    }
+
+    /// Count baubles plus craftable star-ore currently accessible in zones `<= max_zone`.
+    fn reachable_bauble_potential(&self, max_zone: u8, include_delivered: bool) -> u32 {
+        let mut ore = self.player.ore;
+        let mut baubles = self.player.baubles + if include_delivered { self.delivered } else { 0 };
+        let mut has_workshop = false;
+
+        for id in &self.world.ore_nodes {
+            let n = &self.world.nodes[*id as usize];
+            if n.amount > 0 && self.world.zone_of(n.tile.center()) <= max_zone {
+                ore += n.amount as u32;
+            }
+        }
+        for s in self.structures() {
+            if s.kind == Kind::Workshop {
+                has_workshop = true;
+                ore += s.ore as u32;
+                baubles += s.out as u32;
+            } else if s.kind == Kind::MinerBox {
+                ore += s.out as u32;
+            }
+            for slot in &s.pad {
+                match slot.item {
+                    Item::Ore => ore += 1,
+                    Item::Bauble => baubles += 1,
+                    Item::Wood => {}
+                }
+            }
+        }
+        for toy in &self.toys {
+            if toy.carrying == Some(Item::Ore) {
+                ore += 1;
+            }
+        }
+        for f in &self.flying {
+            match f.item {
+                Item::Ore => ore += 1,
+                Item::Bauble => baubles += 1,
+                Item::Wood => {}
+            }
+        }
+        let ws_ore = if has_workshop { 0 } else { Kind::Workshop.cost().1 };
+        baubles + ore.saturating_sub(ws_ore)
     }
 
     fn rebuild_heat(&mut self) {
@@ -2545,6 +2735,9 @@ impl Sim {
                     self.use_target = Some(tile);
                     self.use_timer = 0.0;
                     self.full_warned = false;
+                    self.sleigh_take = self.structure_at(tile).is_some_and(|s| s.kind == Kind::Sleigh)
+                        && self.player.baubles == 0
+                        && self.delivered > 0;
                 }
                 let to = tile.center() - self.player.pos;
                 if to.length_squared() > 1e-4 {
@@ -2562,6 +2755,7 @@ impl Sim {
             None => {
                 self.use_target = None;
                 self.use_timer = 0.0;
+                self.sleigh_take = false;
                 self.player.action = None;
                 self.player.action_t = 0.0;
             }
@@ -2942,7 +3136,13 @@ impl Sim {
                     None
                 }
             }
-            Kind::Sleigh => (p.baubles > 0).then_some(Move::Give(Item::Bauble)),
+            Kind::Sleigh => {
+                if self.sleigh_take {
+                    (self.delivered > 0).then_some(Move::Take(Item::Bauble))
+                } else {
+                    (p.baubles > 0).then_some(Move::Give(Item::Bauble))
+                }
+            }
         };
         let Some(next) = next else {
             return false;
@@ -2963,12 +3163,17 @@ impl Sim {
         self.use_timer = 0.0;
         match next {
             Move::Take(item) => {
-                let s = self.structures[id as usize].as_mut().unwrap();
-                if s.is_relay() {
-                    s.pad.pop_front();
-                    s.progress = 0.0;
+                let kind = self.structures[id as usize].as_ref().unwrap().kind;
+                if kind == Kind::Sleigh {
+                    self.delivered = self.delivered.saturating_sub(1);
                 } else {
-                    s.out -= 1;
+                    let s = self.structures[id as usize].as_mut().unwrap();
+                    if s.is_relay() {
+                        s.pad.pop_front();
+                        s.progress = 0.0;
+                    } else {
+                        s.out -= 1;
+                    }
                 }
                 *self.player.slot(item) += 1;
                 self.events.push(Event::Took { tile, item });

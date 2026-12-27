@@ -5963,6 +5963,14 @@ body {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
   z-index: 11;
   max-width: calc(100vw - 0.8rem);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.tn-build.is-dragging {
+  border-color: rgba(255, 211, 107, 0.35);
 }
 
 .tn-tool {
@@ -5982,6 +5990,9 @@ body {
   font-weight: 800;
   text-align: left;
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   transition: transform 100ms ease, background 100ms ease, border-color 100ms ease;
 }
 
@@ -6043,6 +6054,18 @@ body {
 .tn-util small {
   grid-column: 1;
   color: rgba(190, 210, 255, 0.85);
+}
+
+.tn-util.is-drop-hint {
+  border-color: rgba(255, 120, 110, 0.65);
+  background: rgba(255, 92, 82, 0.16);
+}
+
+.tn-util.is-drop-ready {
+  border-color: #ff6e66;
+  background: rgba(255, 82, 72, 0.36);
+  box-shadow: 0 0 16px rgba(255, 92, 82, 0.55);
+  transform: scale(1.06);
 }
 
 .tn-sw {
@@ -6295,9 +6318,10 @@ body {
     justify-items: center;
     text-align: center;
     min-width: 0;
-    padding: 0.34rem 0.42rem;
+    min-height: 2.75rem;
+    padding: 0.36rem 0.42rem;
     column-gap: 0;
-    row-gap: 0.08rem;
+    row-gap: 0.1rem;
   }
   .tn-tool b { font-size: 0.68rem; }
   .tn-tool small { grid-column: 1; font-size: 0.58rem; }
@@ -6305,7 +6329,7 @@ body {
   .tn-sw { display: none; }
   .tn-util { min-width: 0; }
   .toy-twelve .hud-banner.tn-banner { font-size: 0.72rem; }
-  .toy-twelve .toy-bottom-hud { bottom: calc(4.1rem + env(safe-area-inset-bottom, 0px)); }
+  .toy-twelve .toy-bottom-hud { bottom: calc(4.45rem + env(safe-area-inset-bottom, 0px)); }
   .tn-intro ul { font-size: 0.8rem; }
 }
 
