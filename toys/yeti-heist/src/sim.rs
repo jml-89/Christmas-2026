@@ -25,8 +25,9 @@ pub const DIVE_GRAVITY: f32 = 62.0;
 pub const GLIDE_GRAVITY: f32 = 9.0;
 /// Forward speed at which a glide has all of its lift.
 const GLIDE_FULL_SPEED: f32 = 18.0;
-/// Extra air drag while flared: hang time is bought with speed.
-const GLIDE_DRAG: f32 = 0.0060;
+/// Forward speed a full flare sheds every second, on top of the air drag. A steady price, so
+/// hang time costs the same per second at any pace and the reach it buys grows with speed.
+pub const GLIDE_BRAKE: f32 = 3.5;
 /// A pop throws the sled straight up at this speed, plus `POP_PER_SPEED` of its pace: the
 /// faster the sled, the more of its momentum the pop turns into air.
 pub const POP_BASE: f32 = 4.5;
@@ -48,7 +49,10 @@ pub const MAX_SPEED: f32 = 60.0;
 const GROUND_DRAG: f32 = 0.0030;
 /// Constant snow friction: coasting alone is never fast enough to outrun the avalanche.
 const SNOW_FRICTION: f32 = 1.3;
+/// Air drag stretched out in a float.
 const AIR_DRAG: f32 = 0.0020;
+/// Air drag tucked into a ball: a dive holds on to nearly all of its forward speed.
+const TUCK_DRAG: f32 = 0.0006;
 /// Extra braking per unit slope when diving *up* a hill: the sled's nose digs in.
 const DIG_BRAKE: f32 = 5.0;
 /// A late release is forgiven: the nose only starts to dig after this long diving uphill.
@@ -446,17 +450,23 @@ impl HeistSim {
     }
 
     /// One airborne integration step of `vel` in the given stance.
+    ///
+    /// The three stances trade speed differently. Tucked, the yeti is heavy and slippery: it
+    /// plunges and keeps its forward speed. Floating, it is slowed by the air. Flared, it is
+    /// held up by the air and pays for that with a steady loss of forward speed; the lift and
+    /// its price both fade together once the sled is slow.
     fn air_step(vel: &mut Vec2, stance: Stance, h: f32) {
-        let (g, drag) = match stance {
-            Stance::Dive => (DIVE_GRAVITY, AIR_DRAG),
-            Stance::Neutral => (GRAVITY, AIR_DRAG),
+        let (g, drag, brake) = match stance {
+            Stance::Dive => (DIVE_GRAVITY, TUCK_DRAG, 0.0),
+            Stance::Neutral => (GRAVITY, AIR_DRAG, 0.0),
             Stance::Glide => {
                 let lift = (vel.x / GLIDE_FULL_SPEED).clamp(0.0, 1.0);
-                (GRAVITY - (GRAVITY - GLIDE_GRAVITY) * lift, AIR_DRAG + GLIDE_DRAG * lift)
+                (GRAVITY - (GRAVITY - GLIDE_GRAVITY) * lift, AIR_DRAG, GLIDE_BRAKE * lift)
             }
         };
         vel.y -= g * h;
         *vel -= *vel * (vel.length() * drag * h);
+        vel.x -= brake * h;
     }
 
     /// If airborne: where a dive held from this instant would come down, and how.
@@ -507,11 +517,25 @@ impl HeistSim {
 
     fn forecast_from(
         &self,
+        pos: Vec2,
+        vel: Vec2,
+        air_time: f32,
+        stance: Stance,
+        float_time: f32,
+    ) -> Option<DiveForecast> {
+        self.fly(pos, vel, air_time, stance, float_time, |_, _| {})
+    }
+
+    /// Fly a flight forward from `pos` and `vel` (floating for `float_time`, then holding
+    /// `stance`) until it meets the snow. `visit` sees the time and place of every step.
+    fn fly(
+        &self,
         mut pos: Vec2,
         mut vel: Vec2,
         air_time: f32,
         stance: Stance,
         float_time: f32,
+        mut visit: impl FnMut(f32, Vec2),
     ) -> Option<DiveForecast> {
         let h = 1.0 / 240.0;
         let mut t = 0.0;
@@ -529,8 +553,27 @@ impl HeistSim {
                     time: t,
                 });
             }
+            visit(t, pos);
         }
         None
+    }
+
+    /// If airborne: the rest of the flight as the yeti is flying it right now — where it comes
+    /// down if nothing changes. `path` is refilled with a point for every `every` seconds of
+    /// flight. The points are timed off the flight's own clock, so they hang still in the air
+    /// while the sled flies through them, and they bunch up where the sled is slow.
+    pub fn flight_path(&self, every: f32, path: &mut Vec<Vec2>) -> Option<DiveForecast> {
+        path.clear();
+        if self.grounded || self.phase != Phase::Playing {
+            return None;
+        }
+        let mut next = ((self.air_time / every).floor() + 1.0) * every - self.air_time;
+        self.fly(self.pos, self.vel, self.air_time, self.stance(), 0.0, |t, pos| {
+            if t >= next {
+                next += every;
+                path.push(pos);
+            }
+        })
     }
 
     /// The one-input line: tuck on the way down, and in the air dive only when the landing
@@ -1349,6 +1392,91 @@ mod tests {
             glide_v < float_v - 2.0,
             "hang time is paid for in speed: {glide_v} vs {float_v}"
         );
+    }
+
+    /// A flight over open air from `vel`, held in `stance` for `secs`. Returns the velocity
+    /// at the end.
+    fn flown(vel: Vec2, stance: Stance, secs: f32) -> Vec2 {
+        let mut v = vel;
+        for _ in 0..(secs * 240.0) as usize {
+            HeistSim::air_step(&mut v, stance, 1.0 / 240.0);
+        }
+        v
+    }
+
+    #[test]
+    fn tucked_holds_forward_speed_floating_sheds_some_and_a_flare_sheds_most() {
+        for pace in [20.0, 32.0, 44.0] {
+            let launch = Vec2::new(pace, 10.0);
+            let tuck = flown(launch, Stance::Dive, 1.0);
+            let float = flown(launch, Stance::Neutral, 1.0);
+            let flare = flown(launch, Stance::Glide, 1.0);
+            assert!(tuck.x > float.x && float.x > flare.x, "{pace}: {tuck} {float} {flare}");
+            assert!(
+                tuck.x > pace * 0.96,
+                "a dive keeps its forward speed: {} of {pace}",
+                tuck.x
+            );
+            // The dive is also where speed is made: it comes down far faster than it went up.
+            assert!(tuck.length() > launch.length() + 15.0);
+            assert!(flare.y > float.y, "a flare sinks slower than a float");
+        }
+    }
+
+    #[test]
+    fn a_flare_costs_about_the_same_every_second_whatever_the_pace() {
+        // What a second of flare costs over and above floating for that second.
+        let price = |pace: f32| {
+            let launch = Vec2::new(pace, 0.0);
+            flown(launch, Stance::Neutral, 1.0).x - flown(launch, Stance::Glide, 1.0).x
+        };
+        for pace in [20.0, 30.0, 40.0, 50.0] {
+            let p = price(pace);
+            assert!((p - GLIDE_BRAKE).abs() < 0.6, "flare at {pace} m/s costs {p} m/s");
+        }
+        // A quick flare to stretch a fast jump is cheap, not a handbrake.
+        let fast = Vec2::new(44.0, 12.0);
+        assert!(flown(fast, Stance::Glide, 0.5).x > 39.0);
+        // Out of speed there is no lift left to pay for: the flare stops braking.
+        assert!(flown(Vec2::new(3.0, 0.0), Stance::Glide, 3.0).x > 0.5);
+    }
+
+    #[test]
+    fn flight_path_ends_at_the_landing_and_its_dots_hold_still() {
+        let mut sim = HeistSim::new(5);
+        sim.set_input(true, false);
+        sim.set_input(false, false);
+        sim.avalanche_x = -1000.0;
+        sim.grounded = false;
+        sim.pos = Vec2::new(40.0, sim.world.height(40.0) + 14.0);
+        sim.vel = Vec2::new(26.0, 6.0);
+        let mut path = Vec::new();
+        let land = sim.flight_path(0.1, &mut path).expect("airborne");
+        assert_eq!(Some(land), sim.float_forecast());
+        assert!(path.len() >= 10 && path.len() <= (land.time / 0.1) as usize + 1);
+        assert!(path.windows(2).all(|w| w[1].x > w[0].x), "dots run forwards");
+        assert!(path.iter().all(|p| p.x < land.pos.x && p.y > sim.world.height(p.x)));
+        // A quarter of a second on, the dots still to come are where they were.
+        for _ in 0..30 {
+            sim.step(DT);
+        }
+        let mut later = Vec::new();
+        sim.flight_path(0.1, &mut later).expect("still airborne");
+        let skipped = path.len() - later.len();
+        assert!((2..=3).contains(&skipped), "flew through {skipped} dots");
+        for (a, b) in path[skipped..].iter().zip(&later) {
+            assert!(a.distance(*b) < 0.2, "dot moved: {a} -> {b}");
+        }
+        // Changing stance redraws the path to the new landing.
+        sim.set_input(true, false);
+        let dive = sim.flight_path(0.1, &mut later).expect("airborne");
+        assert_eq!(Some(dive), sim.dive_forecast());
+        assert!(dive.pos.x < land.pos.x - 6.0);
+        // On the snow there is no flight to show.
+        while !sim.grounded {
+            sim.step(DT);
+        }
+        assert!(sim.flight_path(0.1, &mut later).is_none() && later.is_empty());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
 
+use crate::framing::{self, Flight};
 use crate::scene;
 use crate::sim::{HeistEvent, HeistSim, Landing, MAX_LEAD, MAX_MULT, MAX_SPEED, Phase, Stance};
 use crate::world::GIFT_STYLES;
@@ -23,6 +24,14 @@ const CAM_DAMPING: f32 = 0.7;
 /// Fraction of the flight-path pitch the camera banks by, and its limit in radians.
 const CAM_ROLL: f32 = 0.14;
 const CAM_ROLL_MAX: f32 = 0.075;
+/// Furthest the camera pulls back to keep a landing in frame, as metres of slope shown ahead
+/// of the yeti (landscape, portrait). Past this the sled is too small to read, and the landing
+/// marker pins to the edge of the screen instead.
+const CAM_MAX_AHEAD: (f32, f32) = (80.0, 52.0);
+/// In big air the yeti rides at most this far across the frame, leaving the rest for the drop.
+const CAM_AIR_FRAC: f32 = 0.2;
+/// Seconds of flight between the dots of the flight path.
+const PATH_DOT_SECS: f32 = 0.08;
 const BEST_KEY: &str = "yeti-heist-getaway-best";
 const BEST_STASH_KEY: &str = "yeti-heist-getaway-best-stash";
 const RUNS_KEY: &str = "yeti-heist-getaway-runs";
@@ -206,6 +215,8 @@ struct AppState {
     cam_swing_v: Vec2,
     cam_roll: f32,
     cam_prev_vel: Vec2,
+    /// Dots along the flight still to come (scratch buffer, refilled every frame).
+    path: Vec<Vec2>,
     /// Held keys per input, one bit per key, plus what the pointers are holding.
     keys_tuck: u8,
     keys_lift: u8,
@@ -418,6 +429,7 @@ impl AppState {
             cam_swing_v: Vec2::ZERO,
             cam_roll: 0.0,
             cam_prev_vel: Vec2::ZERO,
+            path: Vec::new(),
             keys_tuck: 0,
             keys_lift: 0,
             ptr_tuck: false,
@@ -1494,8 +1506,18 @@ impl AppState {
         let altitude = self.sim.altitude();
         let lead = self.sim.lead();
 
-        // Camera: looks ahead down the slope, pulls back with speed and height so the landing
-        // zone is always in frame, and glances back when the avalanche is breathing down.
+        // The flight still to come, flown as the yeti is holding it now: the camera frames it
+        // and it is drawn as a dotted arc down to the snow.
+        let mut path = std::mem::take(&mut self.path);
+        let flight = self
+            .sim
+            .flight_path(PATH_DOT_SECS, &mut path)
+            .filter(|_| self.sim.air_time > 0.1);
+        let flying = flight.map(|f| Flight::new(yeti, f.pos, &path));
+
+        // Camera: looks ahead down the slope, pulls back with speed, and in the air pulls back
+        // as far as it takes to hold the whole flight — sled, arc and landing — in frame. It
+        // glances back when the avalanche is breathing down.
         let slow_k = (1.0 - (-2.4 * raw_dt).exp()).clamp(0.0, 1.0);
         let zoom_target = match phase {
             Phase::Playing => {
@@ -1528,33 +1550,57 @@ impl AppState {
             Phase::Playing => {
                 // The faster the sled, the further back in the frame it rides.
                 let pace = ((vel.length() - 18.0) / (MAX_SPEED - 18.0)).clamp(0.0, 1.0);
-                let base = if portrait { 0.16 } else { 0.3 } - 0.05 * pace;
-                (
-                    base + (0.5 - base) * glance * 0.85,
-                    if portrait { 19.0 } else { 30.0 } + if portrait { 8.0 } else { 14.0 } * self.cam_zoom,
-                )
+                let mut base = if portrait { 0.16 } else { 0.3 } - 0.05 * pace;
+                let mut ahead = if portrait { 19.0 } else { 30.0 } + if portrait { 8.0 } else { 14.0 } * self.cam_zoom;
+                if let Some(f) = flying {
+                    // A flight that outgrows the usual view slides the yeti back in the frame
+                    // and then pulls the camera out until the landing is in it.
+                    let limit = if portrait { CAM_MAX_AHEAD.1 } else { CAM_MAX_AHEAD.0 };
+                    let big = ((f.ahead_needed(base, aspect) / ahead - 1.0) / 0.5).clamp(0.0, 1.0);
+                    base = base.min(base + (CAM_AIR_FRAC - base) * big);
+                    ahead = ahead.max(f.ahead_needed(base, aspect).min(limit));
+                }
+                (base + (0.5 - base) * glance * 0.85, ahead)
             }
         };
         self.cam_frac += (frac - self.cam_frac) * slow_k;
-        self.cam_ahead += (ahead - self.cam_ahead) * slow_k;
-        let half_w = self.cam_ahead / (1.0 - self.cam_frac.min(0.36)) * 0.5;
-        let half_h = half_w / aspect;
+        // Pull back smartly when a flight opens up, and ease in again slowly: every press
+        // moves the landing, and the view must not pump in and out with the player's thumbs.
+        let ahead_rate = if ahead > self.cam_ahead {
+            4.5
+        } else if flying.is_some() {
+            1.1
+        } else {
+            2.4
+        };
+        self.cam_ahead += (ahead - self.cam_ahead) * (1.0 - (-ahead_rate * raw_dt).exp()).clamp(0.0, 1.0);
+        let view = framing::half_extent(self.cam_ahead, self.cam_frac.min(0.36), aspect);
+        let (half_w, half_h) = (view.x, view.y);
         let dist = half_h / (fov * 0.5).tan();
 
         // Framing is kept relative to the yeti, so the view ahead never shrinks with speed.
-        let frame_x = half_w * (1.0 - 2.0 * self.cam_frac);
+        let frame_x = framing::lead(half_w, self.cam_frac);
         let frame_y = match phase {
             Phase::Ready => 3.4,
             Phase::Playing => {
                 let look = self.sim.world.height(yeti.x + self.cam_ahead * 0.6);
                 // Portrait has height to spare: sit the slope in the lower third and leave the
                 // sky for big air.
-                (look - yeti.y) * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 }
+                let riding = (look - yeti.y) * 0.4 + 2.6 + if portrait { half_h * 0.22 } else { 0.0 };
+                // In the air, aim between the top of the arc and the landing instead. The
+                // last moments of a flight hand back to the riding view.
+                match (flying, flight) {
+                    (Some(f), Some(land)) => {
+                        let air = ((land.time - 0.15) / 0.45).clamp(0.0, 1.0);
+                        riding + (f.aim() - riding) * air
+                    }
+                    _ => riding,
+                }
             }
             Phase::Buried => 3.5,
         };
         let kx = (1.0 - (-5.0 * raw_dt).exp()).clamp(0.0, 1.0);
-        let ky = (1.0 - (-7.0 * raw_dt).exp()).clamp(0.0, 1.0);
+        let ky = (1.0 - (-if flying.is_some() { 4.5 } else { 7.0 } * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_off.x += (frame_x - self.cam_off.x) * kx;
         self.cam_off.y += (frame_y - self.cam_off.y) * ky;
 
@@ -1913,6 +1959,35 @@ impl AppState {
             }
         }
 
+        // Flight path: a dotted arc from the sled to where it comes down if nothing changes.
+        // The dots are evenly spaced in time, so they spread out where the sled is fast.
+        if let Some(land) = flight
+            && land.time > 0.3
+        {
+            let size = (half_w / 22.0).max(1.0);
+            // Sized against the screen, not the slope, so they survive the pull-back.
+            let dot = half_w.min(half_h) * 0.016;
+            for p in path.iter().filter(|p| p.x > yeti.x + 1.6) {
+                let m = Mat4::from_translation(w(p.x, p.y + 0.5, 0.6)) * Mat4::from_scale(Vec3::splat(dot));
+                self.renderer
+                    .draw_overlay(&self.boulder_mesh, m, [0.82, 0.92, 1.0], 0.8);
+            }
+            // A float has no marker of its own: cap its arc with one. (A dive ends on the
+            // landing marker and a glide on the reach chevron, both drawn below.)
+            if self.sim.stance() == Stance::Neutral && land.pos.x < cam_x + half_w * 0.9 {
+                let col = if land.kind == Landing::Bump {
+                    [1.0, 0.72, 0.25]
+                } else {
+                    [0.92, 0.95, 1.0]
+                };
+                let m = Mat4::from_translation(w(land.pos.x, land.pos.y + 0.25, 0.6))
+                    * Mat4::from_rotation_z(self.sim.world.slope(land.pos.x).atan())
+                    * Mat4::from_scale(Vec3::new(1.7, 1.0, 2.6) * (size * 0.6));
+                self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.8);
+            }
+        }
+        self.path = path;
+
         // Landing marker: where a dive from this instant comes down, and what it would be.
         // Green = slick, red = wipeout. Pinned to the screen edge as an arrow when it is ahead
         // of the view.
@@ -1943,8 +2018,6 @@ impl AppState {
             self.renderer.draw_overlay(&self.marker_mesh, m, col, 0.95);
         }
 
-        // Float warning: if letting the sled drift would bump a hill, a small amber marker
-        // shows where — dive short of it or accept the knock.
         // Glide reach: a pale chevron where a full glide would set down. Between it and the
         // dive marker is the stretch of slope the yeti can still choose from.
         if self.sim.air_time > 0.1
