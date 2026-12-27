@@ -283,7 +283,7 @@ pub fn upgrades() -> &'static [UpgradeDef] {
             name: "Standing Order",
             blurb: "The electricity board stops asking and just sends the van.",
             kind: UpgradeKind::AutoPower,
-            cost: 1_500.0,
+            cost: 500.0,
         });
         defs
     })
@@ -321,8 +321,8 @@ const GRID_NAMES: [&str; 11] = [
 /// Each named supply is upgraded in this many steps, every step doubling the capacity.
 pub const GRID_STAGES: u32 = 4;
 const GRID_BASE_KW: f64 = 3.0;
-const GRID_BASE_COST: f64 = 15.0;
-const GRID_COST_GROWTH: f64 = 2.38;
+const GRID_BASE_COST: f64 = 8.0;
+const GRID_COST_GROWTH: f64 = 2.2;
 
 pub fn grid_name(level: u32) -> String {
     let i = (level / GRID_STAGES) as usize;
@@ -349,7 +349,7 @@ pub fn grid_cost(level: u32) -> f64 {
 /// Glow of the first rivals on the ladder, spaced so that each takes about twice as long to
 /// outshine as the one before. After these, every rival is `RIVAL_STEP` times the last.
 const RIVAL_GLOW: [f64; 11] = [
-    3.0e3, 6.0e4, 1.5e6, 4.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
+    3.0e3, 1.2e5, 6.0e6, 9.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
 ];
 const RIVAL_STEP: f64 = 15.0;
 
@@ -575,6 +575,13 @@ impl Sim {
         self.dark
     }
 
+    /// While lights hang dark, the tin is kept for the electricity board: nobody is hired and
+    /// no kit is bought until everything hung is lit. Otherwise cheap hires would for ever
+    /// undercut the power that makes them worth having.
+    pub fn power_first(&self) -> bool {
+        self.dark && self.grid_level < MAX_GRID_LEVEL
+    }
+
     /// Lights of a kind one crew member puts up per second, with the crew's kit.
     pub fn member_rate(&self, index: usize) -> f64 {
         2f64.powi(self.kit[index] as i32) / GENS[index].secs
@@ -706,7 +713,7 @@ impl Sim {
 
     /// Hire crew. Each arrives with a vanload of lights and puts them straight up.
     pub fn buy_gen(&mut self, index: usize, amount: BuyAmount) -> u32 {
-        if !self.gen_unlocked(index) {
+        if !self.gen_unlocked(index) || self.power_first() {
             return 0;
         }
         let count = self.buy_count(index, amount);
@@ -783,7 +790,7 @@ impl Sim {
 
     pub fn buy_kit(&mut self, index: usize) -> bool {
         let cost = self.next_kit_cost(index);
-        if !self.kit_available(index) || cost > self.coins {
+        if !self.kit_available(index) || cost > self.coins || self.power_first() {
             return false;
         }
         self.coins -= cost;
@@ -1168,7 +1175,10 @@ pub fn shown_units(lights: f64) -> u32 {
 
 // ---- Number formatting ---------------------------------------------------------------------
 
-const SUFFIXES: [&str; 12] = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc"];
+const SUFFIXES: [&str; 22] = [
+    "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc", "UDc", "DDc", "TDc", "QaDc", "QiDc", "SxDc",
+    "SpDc", "OcDc", "NoDc", "Vg",
+];
 
 /// A count for the HUD: `7`, `0.4`, `12.5K`, `3.08M`, and so on up.
 pub fn fmt_num(x: f64) -> String {
@@ -1328,6 +1338,7 @@ mod tests {
     #[test]
     fn kit_doubles_a_crew_and_comes_one_piece_per_ten_hired() {
         let mut sim = rich();
+        sim.grid_level = 12;
         sim.buy_gen(0, BuyAmount::One);
         assert!(!sim.kit_available(0) && !sim.buy_kit(0));
         for _ in 0..9 {
@@ -1343,6 +1354,22 @@ mod tests {
         assert_eq!(kit_name(0, 0).0, "Second Staple Gun");
         assert_eq!(kit_name(4, 3).0, "Foreman No. 1");
         assert!(kit_cost(2, 5) > kit_cost(2, 4) * 3.0);
+    }
+
+    #[test]
+    fn nobody_is_hired_while_lights_hang_dark() {
+        let mut sim = rich();
+        while !sim.in_the_dark() {
+            assert_eq!(sim.buy_gen(0, BuyAmount::Ten), 10);
+        }
+        let crew = sim.crew[0];
+        assert!(sim.power_first());
+        assert_eq!(sim.buy_gen(0, BuyAmount::One), 0, "the tin is kept for power");
+        assert!(!sim.buy_kit(0));
+        assert!(sim.buy_grid() >= 1);
+        assert!(!sim.power_first());
+        assert_eq!(sim.buy_gen(0, BuyAmount::One), 1);
+        assert_eq!(sim.crew[0], crew + 1);
     }
 
     #[test]
@@ -1667,7 +1694,8 @@ mod tests {
             (3.08e6, "3.08M"),
             (4.5e14, "450T"),
             (2.0e33, "2.00Dc"),
-            (1.0e40, "1.00e40"),
+            (1.0e40, "10.0DDc"),
+            (1.0e70, "1.00e70"),
         ] {
             assert_eq!(fmt_num(x), want, "{x}");
         }

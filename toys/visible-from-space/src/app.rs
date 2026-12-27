@@ -286,6 +286,8 @@ fn panel_html() -> String {
 <div class="vfs-bar"><i id="vfs-loadbar"></i></div>
 <button id="vfs-buy-grid" class="vfs-row" type="button"><i class="vfs-ico">🔌</i><span class="vfs-main"><b id="vfs-grid-name"></b><small id="vfs-grid-sub"></small></span><span class="vfs-side"><em id="vfs-grid-cost"></em><kbd>P</kbd></span></button></section>"#,
     );
+    let mut crews = String::new();
+    std::mem::swap(&mut h, &mut crews);
     h.push_str(r#"<section class="vfs-sec"><div id="vfs-ups-head" class="vfs-line"><b>🔧 Kit and publicity</b><span id="vfs-ups-more"></span></div>"#);
     for (i, def) in GENS.iter().enumerate() {
         h.push_str(&format!(
@@ -318,7 +320,14 @@ fn panel_html() -> String {
             fmt_num(def.cost),
         ));
     }
-    h.push_str(r#"</section><section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span>they hang lights for ever</span></div>"#);
+    h.push_str("</section>");
+    // The crews sit straight under the power, where they never move; what is on offer comes
+    // and goes below them.
+    std::mem::swap(&mut h, &mut crews);
+    let offers = crews;
+    h.push_str(
+        r#"<section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span>they hang lights for ever</span></div>"#,
+    );
     for (i, def) in GENS.iter().enumerate() {
         h.push_str(&format!(
             r#"<button id="vfs-gen-{i}" class="vfs-row" type="button" title="{} {} glow each."><i class="vfs-ico">{}</i><span class="vfs-main"><b>{}</b><small id="vfs-gen-rate-{i}"></small></span><span class="vfs-side"><em id="vfs-gen-cost-{i}"></em><strong id="vfs-gen-n-{i}">0</strong></span><kbd>{}</kbd></button>"#,
@@ -329,8 +338,10 @@ fn panel_html() -> String {
             (i + 1) % 10,
         ));
     }
+    h.push_str("</section>");
+    h.push_str(&offers);
     h.push_str(
-        r#"</section><section class="vfs-sec"><div class="vfs-line"><b>🏆 To outshine</b><span id="vfs-rival"></span></div>
+        r#"<section class="vfs-sec"><div class="vfs-line"><b>🏆 To outshine</b><span id="vfs-rival"></span></div>
 <div class="vfs-bar vfs-bar-rival"><i id="vfs-rivalbar"></i></div>
 <p id="vfs-rival-sub" class="vfs-stats"></p>
 <p id="vfs-stats" class="vfs-stats"></p></section>"#,
@@ -388,7 +399,7 @@ fn upload_display(renderer: &Renderer, shown: &[u32; GEN_COUNT]) -> Result<Displ
 
 /// How many onlookers a display of this visibility draws.
 fn crowd_for(tier: usize) -> usize {
-    [0, 0, 4, 10, 18, 28, 40][tier.min(6)]
+    [2, 5, 9, 14, 20, 30, 40][tier.min(6)]
 }
 
 /// How fast lights of a kind go up: "one every 6.0s", "3.2 a second", "965M a second".
@@ -700,6 +711,7 @@ impl AppState {
         self.audio.unlock();
         if self.sim.buy_gen(index, self.buy_amount) == 0 {
             self.deny();
+            self.power_first_notice();
         }
         self.panel_timer = 1.0;
     }
@@ -716,8 +728,17 @@ impl AppState {
         self.audio.unlock();
         if !self.sim.buy_offer(offer) {
             self.deny();
+            if matches!(offer, Offer::Kit(_)) {
+                self.power_first_notice();
+            }
         }
         self.panel_timer = 1.0;
+    }
+
+    fn power_first_notice(&mut self) {
+        if self.sim.power_first() {
+            self.announce("Power first: the tin is being kept for the electricity board until every light is lit.");
+        }
     }
 
     fn buy_cheapest_offer(&mut self) {
@@ -837,6 +858,10 @@ impl AppState {
             return;
         }
         let key = ev.key();
+        // A card is up: nothing is bought behind it.
+        if self.card_open && !matches!(key.as_str(), " " | "Enter" | "m" | "M") {
+            return;
+        }
         match key.as_str() {
             " " | "Enter" => {
                 ev.prevent_default();
@@ -910,6 +935,14 @@ impl AppState {
                     self.flick_pulse = 1.0;
                     self.flash = 0.5;
                     self.shake = 0.12;
+                    if let Some((x, y)) = self.project(Vec3::new(0.0, 6.0, 3.0)).filter(|_| !self.card_open) {
+                        let text = if self.sim.in_the_dark() {
+                            format!("⚡ {:.0}% LIT", (self.sim.lit_fraction() * 100.0).floor())
+                        } else {
+                            "⚡ EVERYTHING LIT".to_string()
+                        };
+                        self.popup(x, y, text, "vfs-pop vfs-pop-big");
+                    }
                 }
                 Event::TierUp(tier) => {
                     for (i, f) in [523.0_f32, 659.0, 784.0, 1047.0, 1319.0].into_iter().enumerate() {
@@ -1070,17 +1103,17 @@ impl AppState {
 
         hud.glow.text(&fmt_num(sim.glow().floor()));
         let hanging = sim.hang_rate();
-        let mut rate = if hanging > 0.0 {
+        let rate = if dark {
+            format!(
+                "⚠ {:.0}% lit: needs power · +{}/s hanging dark",
+                (sim.lit_fraction() * 100.0).floor(),
+                fmt_num(hanging)
+            )
+        } else if hanging > 0.0 {
             format!("💡 +{} glow/s being hung", fmt_num(hanging))
         } else {
             "💡 no crews yet: hire a nephew".to_string()
         };
-        if dark {
-            rate.push_str(&format!(
-                " · ⚠ only {:.0}% lit: needs power",
-                (sim.lit_fraction() * 100.0).floor()
-            ));
-        }
         hud.rate.text(&rate);
         hud.rate.class(if dark { "vfs-rate is-brown" } else { "vfs-rate" });
         // There are only so many people. Past that, they come round again.
@@ -1160,17 +1193,29 @@ impl AppState {
         let steps = sim.grid_buy_count();
         let to = sim.grid_level + steps;
         hud.grid_name.text(&grid_name(to));
-        hud.grid_sub.text(&if dark {
-            let lit_after = (grid_capacity(to) / load).min(1.0) * 100.0;
+        let grid_cost = sim.grid_cost_for(steps);
+        hud.grid_sub.text(&if dark && grid_cost > sim.coins {
             format!(
-                "Lights {:.0}% of your display (now {:.0}%)",
-                lit_after.floor(),
-                (sim.lit_fraction() * 100.0).floor()
+                "🪙 {} to go. Hiring waits for this",
+                fmt_num((grid_cost - sim.coins).ceil())
             )
+        } else if dark {
+            let lit_after = (grid_capacity(to) / load).min(1.0) * 100.0;
+            if lit_after >= 100.0 {
+                format!(
+                    "Lights everything ({:.0}% lit now)",
+                    (sim.lit_fraction() * 100.0).floor()
+                )
+            } else {
+                format!(
+                    "Lights {:.0}% ({:.0}% lit now)",
+                    lit_after.floor(),
+                    (sim.lit_fraction() * 100.0).floor()
+                )
+            }
         } else {
             format!("Supply {} → {}", fmt_power(cap), fmt_power(grid_capacity(to)))
         });
-        let grid_cost = sim.grid_cost_for(steps);
         hud.grid_cost.text(&format!("🪙 {}", fmt_num(grid_cost)));
         hud.grid_btn.class(&format!(
             "vfs-row{}{}",
@@ -1188,23 +1233,31 @@ impl AppState {
         let mut offered = sim.offers();
         let more = offered.len().saturating_sub(3);
         offered.truncate(3);
+        let power_first = sim.power_first();
+        let place = |offer: Offer| offered.iter().position(|&o| o == offer);
         for (i, row) in hud.ups.iter_mut().enumerate() {
-            let shown = offered.contains(&Offer::Named(i));
+            let at = place(Offer::Named(i));
+            let shown = at.is_some();
             row.show(shown);
-            if shown {
+            if let Some(at) = at {
+                row.style(&format!("order:{at}"));
                 row.class(&format!("vfs-row vfs-up{}", afford(upgrades()[i].cost)));
             }
         }
         for (i, row) in hud.kits.iter_mut().enumerate() {
-            let shown = offered.contains(&Offer::Kit(i));
-            row.root.show(shown);
-            if shown {
+            let at = place(Offer::Kit(i));
+            row.root.show(at.is_some());
+            if let Some(at) = at {
+                row.root.style(&format!("order:{at}"));
                 let (name, blurb) = kit_name(i, sim.kit[i]);
                 let cost = sim.next_kit_cost(i);
                 row.name.text(&name);
                 row.sub.text(blurb);
                 row.cost.text(&format!("🪙 {}", fmt_num(cost)));
-                row.root.class(&format!("vfs-row vfs-up{}", afford(cost)));
+                row.root.class(&format!(
+                    "vfs-row vfs-up{}",
+                    if power_first { " is-off" } else { afford(cost) }
+                ));
             }
         }
         hud.ups_head.show(!offered.is_empty());
@@ -1223,20 +1276,24 @@ impl AppState {
             let def = &GENS[i];
             let count = sim.buy_count(i, self.buy_amount);
             let cost = sim.gen_cost(i, count);
-            row.root.class(&format!("vfs-row{}", afford(cost)));
+            row.root.class(&format!(
+                "vfs-row{}",
+                if power_first { " is-off" } else { afford(cost) }
+            ));
             row.count.text(&format!("{} up", fmt_num(sim.lights[i].floor())));
-            row.cost.text(&if count > 1 {
+            row.cost.text(&if power_first {
+                "Power first".to_string()
+            } else if count > 1 {
                 format!("Hire {count}: 🪙 {}", fmt_num(cost))
             } else {
                 format!("Hire: 🪙 {}", fmt_num(cost))
             });
             let crew = sim.crew[i];
-            row.rate.text(&if dark {
-                "New lights hang dark until you add power".to_string()
-            } else if crew == 0 {
+            row.rate.text(&if crew == 0 {
                 format!(
-                    "A {} hangs {}, {} glow each",
+                    "A {}{} hangs {}, {} glow each",
                     def.maker,
+                    if def.maker.contains(',') { "," } else { "" },
                     fmt_pace(sim.member_rate(i)),
                     fmt_num(def.glow)
                 )

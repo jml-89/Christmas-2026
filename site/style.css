@@ -6528,6 +6528,22 @@ body {
   transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
 }
 
+#vfs-ups-head {
+  order: -1;
+}
+
+/* Rows keep their height as their wording changes, so nothing moves under the cursor. */
+#vfs-buy-grid,
+.vfs-row[id^="vfs-gen-"] {
+  min-height: 4.5rem;
+}
+
+#vfs-grid-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .vfs-row[hidden] {
   display: none;
 }
@@ -6781,11 +6797,13 @@ body {
 
   .vfs-news {
     font-size: 0.72rem;
-    min-height: 0;
+    min-height: 2.5em;
     max-width: 100%;
-    white-space: nowrap;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .toy-vfs .toy-topbar-title {
