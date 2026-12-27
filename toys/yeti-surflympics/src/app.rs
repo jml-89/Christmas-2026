@@ -13,9 +13,9 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
 use crate::sim::{
-    Action, Entry, GRAVITY, JumpReport, LANDMARKS, MAX_TRICK_SPINS, MEDAL_SCORES, Medal, MotionState, Phase,
-    RAIL_CATCH_END_MARGIN, RAIL_GRACE, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, STICK_EARLY_TOL,
-    SurfEvent, SurfSim, TapOutcome, medal_for,
+    Action, Entry, GRAVITY, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS, MAX_TRICK_SPINS, MEDAL_SCORES,
+    Medal, MotionState, Phase, RAIL_CATCH_END_MARGIN, RAIL_GRACE, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE,
+    SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent, SurfSim, TapOutcome, medal_for,
 };
 
 const BEST_KEY: &str = "yeti-surflympics-best";
@@ -30,8 +30,15 @@ const HUD_HTML: &str = r#"
   <div id="surf-combo" class="surf-combo"><small>Bank</small><b>×1.0</b></div>
 </div>
 <div class="surf-track"><i id="surf-alt-fill"></i><span id="surf-alt-label">Cloud deck</span></div>
+<div id="surf-krampus" class="surf-krampus" hidden>
+  <div class="surf-krampus-bar"><i id="surf-krampus-fill"></i><u id="surf-krampus-sea"></u></div>
+  <span id="surf-krampus-label"></span>
+</div>
 <div id="surf-cue" class="surf-cue" role="status"></div>
 "#;
+
+/// With less than this many seconds to spare, the cue banner stops offering rails and says dive.
+const DIVE_NOW_MARGIN: f32 = 1.6;
 
 /// The thumb pad carries no text: a thumb rests on it all heat, so what to do next is spelled
 /// out in the `surf-cue` banner at the top of the screen and the pad only glows.
@@ -48,6 +55,11 @@ const RAIL_TIER_COLORS: [[f32; 3]; 5] = [
     [1.00, 0.86, 0.30], // Band 4: Santa's Golden Starway
 ];
 const RAIL_LIP_GOLD: [f32; 3] = [1.0, 0.88, 0.24];
+/// The white-hot tip of a lip, and the two colours a Thunder Rail crackles between.
+const RAIL_TIP_HOT: [f32; 3] = [1.0, 0.42, 0.30];
+const THUNDER_A: [f32; 3] = [1.0, 0.96, 0.45];
+const THUNDER_B: [f32; 3] = [0.78, 0.55, 1.0];
+const EMBERS: [[f32; 3]; 3] = [[1.0, 0.45, 0.12], [1.0, 0.78, 0.22], [0.95, 0.20, 0.12]];
 
 const DROPLETS: [[f32; 3]; 3] = [[0.92, 0.98, 1.0], [0.60, 0.90, 1.0], [0.40, 0.78, 0.96]];
 const RAIL_SPARKS: [[f32; 3]; 3] = [[1.0, 0.92, 0.34], [1.0, 0.76, 0.20], [1.0, 0.99, 0.86]];
@@ -105,6 +117,7 @@ enum PopupKind {
     AffixErr,
     Bank,
     Milestone,
+    Krampus,
 }
 
 struct Popup {
@@ -130,6 +143,10 @@ struct HudRefs {
     jump: Option<HtmlElement>,
     cue: Option<HtmlElement>,
     pad: Option<HtmlElement>,
+    krampus: Option<HtmlElement>,
+    krampus_fill: Option<HtmlElement>,
+    krampus_sea: Option<HtmlElement>,
+    krampus_label: Option<HtmlElement>,
 }
 
 struct AppState {
@@ -160,6 +177,7 @@ struct AppState {
     star_crystal_mesh: GpuMesh,
     reticle_mesh: GpuMesh,
     ring_mesh: GpuMesh,
+    krampus_mesh: GpuMesh,
 
     sim: SurfSim,
     bot: DemoBot,
@@ -187,6 +205,10 @@ struct AppState {
     wipe_flash: f32,
     pad_flash: f32,
     trail_timer: f32,
+    /// Krampus after the chase is over: where he is, where he is going, and for how long.
+    krampus_exit: Option<(Vec2, Vec2, f32)>,
+    /// Whole seconds left on his fuse at the last heartbeat tick.
+    krampus_tick: i32,
     sparks: Vec<Spark>,
     motes: Vec<Mote>,
     ripples: Vec<Ripple>,
@@ -208,6 +230,10 @@ struct AppState {
     last_cue: String,
     last_cue_class: String,
     last_pad_class: String,
+    last_krampus_label: String,
+    last_krampus_class: String,
+    last_krampus_fill: i32,
+    last_krampus_sea: i32,
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -302,6 +328,10 @@ impl AppState {
             jump: get_el("surf-jump"),
             cue: get_el("surf-cue"),
             pad: get_el("surf-pad"),
+            krampus: get_el("surf-krampus"),
+            krampus_fill: get_el("surf-krampus-fill"),
+            krampus_sea: get_el("surf-krampus-sea"),
+            krampus_label: get_el("surf-krampus-label"),
         };
         if let Some(results) = &hud.results {
             let _ = results.set_attribute("aria-label", "Heat results");
@@ -355,6 +385,7 @@ impl AppState {
             star_crystal_mesh: renderer.upload_mesh(&scene::build_star_crystal())?,
             reticle_mesh: renderer.upload_mesh(&scene::build_reticle())?,
             ring_mesh: renderer.upload_mesh(&scene::build_ring())?,
+            krampus_mesh: renderer.upload_mesh(&scene::build_krampus())?,
             best: load_u32(&window, BEST_KEY),
             heats: load_u32(&window, RUNS_KEY).unwrap_or(0),
             window,
@@ -385,6 +416,8 @@ impl AppState {
             wipe_flash: 0.0,
             pad_flash: 0.0,
             trail_timer: 0.0,
+            krampus_exit: None,
+            krampus_tick: 0,
             sparks: Vec::with_capacity(420),
             motes,
             ripples: Vec::new(),
@@ -404,6 +437,10 @@ impl AppState {
             last_cue: String::new(),
             last_cue_class: String::new(),
             last_pad_class: String::new(),
+            last_krampus_label: String::new(),
+            last_krampus_class: String::new(),
+            last_krampus_fill: -1,
+            last_krampus_sea: -1,
         })
     }
 
@@ -425,6 +462,8 @@ impl AppState {
         self.wipe_flash = 0.0;
         self.pad_flash = 0.0;
         self.trail_timer = 0.0;
+        self.krampus_exit = None;
+        self.krampus_tick = 0;
         self.last_score = u32::MAX;
         self.last_time = u32::MAX;
         self.last_time_low = false;
@@ -569,6 +608,7 @@ impl AppState {
             PopupKind::Flip => self.popups.retain(|p| p.kind != PopupKind::Flip),
             PopupKind::AffixErr => self.popups.retain(|p| p.kind != PopupKind::AffixErr),
             PopupKind::Bank => self.popups.retain(|p| p.kind == PopupKind::Milestone),
+            PopupKind::Krampus => self.popups.retain(|p| p.kind != PopupKind::Krampus),
             PopupKind::Milestone => {}
         }
         if self.popups.len() >= 6 {
@@ -593,7 +633,7 @@ impl AppState {
                     save_u32(&self.window, RUNS_KEY, self.heats);
                     self.push_popup(
                         Vec2::new(2.0, 3.5),
-                        "PADDLE OUT!<small>Tap to ride Star Rails, loops &amp; waves</small>".to_string(),
+                        "PADDLE OUT!<small>Ride Star Rails. Get greedy. Dive before Krampus comes.</small>".to_string(),
                         "score-pop tone-big",
                         PopupKind::Milestone,
                         1.8,
@@ -789,8 +829,13 @@ impl AppState {
                     tier,
                     kind,
                     tight,
+                    charged,
                     points,
                 } => {
+                    if charged {
+                        self.audio.play_noise(3200.0, 2.0, 0.0, 0.25, 0.10);
+                        self.audio.play_note(2, 110.0, 220.0, 0.0, 0.25, 0.06);
+                    }
                     let base = 660.0 + tier as f32 * 110.0;
                     self.audio.play_note(1, base, base * 1.5, 0.0, 0.16, 0.12);
                     if tight {
@@ -809,12 +854,17 @@ impl AppState {
                     );
                     let name = kind.name();
                     let lock = if tight { "STAR LOCK • " } else { "" };
+                    let html = if charged {
+                        format!("⚡ THUNDER {name}!<small>white tip doubles the pot • fall off and lose half</small>")
+                    } else {
+                        format!("{name}!<small>{lock}+{points} • ×{:.1}</small>", self.sim.combo_mult)
+                    };
                     self.push_popup(
                         pos + Vec2::Y * 2.6,
-                        format!("{name}!<small>{lock}+{points} • ×{:.1}</small>", self.sim.combo_mult),
+                        html,
                         "score-pop tone-big",
                         PopupKind::Rail,
-                        1.0,
+                        if charged { 1.5 } else { 1.0 },
                     );
                 }
                 SurfEvent::RailPopFlip { pos, star_pop, points } => {
@@ -848,10 +898,43 @@ impl AppState {
                 SurfEvent::RailLaunch {
                     pos,
                     super_lip,
+                    mega,
                     speed,
                     points,
                 } => {
-                    if super_lip {
+                    if mega {
+                        self.audio.play_catapult_launch();
+                        self.audio.play_boost_whoosh();
+                        self.audio.play_chimney_chime(6, true);
+                        self.flash = 1.0;
+                        self.cam_shake = self.cam_shake.max(0.12);
+                        self.cheer = self.cheer.max(1.0);
+                        self.squash_v += 7.0;
+                        self.spawn_sparks(
+                            Vec3::new(pos.x, pos.y, 0.0),
+                            40,
+                            &[[1.0, 1.0, 1.0], RAIL_TIP_HOT, RAIL_LIP_GOLD],
+                            12.0,
+                            Vec3::new(self.sim.vel.x * 0.2, 4.0, 0.0),
+                            4.0,
+                            Fx::Drop,
+                        );
+                        let stall = if self.sim.krampus.hunting {
+                            " • Krampus stalled"
+                        } else {
+                            ""
+                        };
+                        self.push_popup(
+                            pos + Vec2::Y * 3.0,
+                            format!(
+                                "MEGA LIP!<small>+{points} • {speed:.0} m/s • ×{:.1}{stall}</small>",
+                                self.sim.combo_mult
+                            ),
+                            "score-pop tone-big tone-mega",
+                            PopupKind::Rail,
+                            1.3,
+                        );
+                    } else if super_lip {
                         self.audio.play_boost_whoosh();
                         self.audio.play_meter_lock(3);
                         self.flash = 1.0;
@@ -897,6 +980,113 @@ impl AppState {
                         0.6,
                     );
                 }
+                SurfEvent::RailDerail { pos, zapped } => {
+                    self.audio.play_stone_clack(0.9, false);
+                    self.audio.play_note(0, 300.0, 90.0, 0.0, 0.3, 0.09);
+                    if zapped > 0 {
+                        self.audio.play_explosion();
+                        self.wipe_flash = 0.6;
+                    }
+                    self.cam_shake = self.cam_shake.max(if zapped > 0 { 0.3 } else { 0.2 });
+                    self.squash_v -= 5.0;
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        if zapped > 0 { 30 } else { 14 },
+                        &[[1.0, 0.35, 0.30], [1.0, 0.80, 0.35], THUNDER_B],
+                        8.0,
+                        Vec3::ZERO,
+                        8.0,
+                        Fx::Drop,
+                    );
+                    let html = if zapped > 0 {
+                        format!(
+                            "ZAPPED!<small>fell off a Thunder Rail • -{} burned</small>",
+                            fmt_n(zapped)
+                        )
+                    } else {
+                        format!(
+                            "DERAILED!<small>launch before the rail runs out • ×{:.1}</small>",
+                            self.sim.combo_mult
+                        )
+                    };
+                    self.push_popup(
+                        pos + Vec2::Y * 2.6,
+                        html,
+                        "score-pop tone-miss tone-bad",
+                        PopupKind::Rail,
+                        1.4,
+                    );
+                }
+                SurfEvent::Thunderclap { pos, bonus } => {
+                    self.audio.play_explosion();
+                    self.audio.play_fanfare(FanfareKind::Spare);
+                    self.flash = 1.0;
+                    self.bank_flash = 0.5;
+                    self.cam_shake = self.cam_shake.max(0.3);
+                    self.cheer = self.cheer.max(2.0);
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        60,
+                        &[THUNDER_A, THUNDER_B, [1.0, 1.0, 1.0]],
+                        15.0,
+                        Vec3::new(self.sim.vel.x * 0.2, 2.0, 0.0),
+                        3.0,
+                        Fx::Drop,
+                    );
+                    self.push_popup(
+                        pos + Vec2::Y * 5.0,
+                        format!("⚡ THUNDERCLAP! ⚡<small>POT DOUBLED • +{}</small>", fmt_n(bonus)),
+                        "score-pop tone-big tone-mega",
+                        PopupKind::Milestone,
+                        2.0,
+                    );
+                }
+                SurfEvent::KrampusWake => {
+                    self.audio.play_note(2, 70.0, 48.0, 0.0, 0.9, 0.16);
+                    self.audio.play_note(2, 105.0, 72.0, 0.05, 0.9, 0.10);
+                    self.audio.play_wind_gust(0.9);
+                    self.audio.play_bell_jingle(0.7);
+                    self.cam_shake = self.cam_shake.max(0.16);
+                    self.krampus_exit = None;
+                    self.krampus_tick = KRAMPUS_FUSE as i32;
+                    let p = self.sim.pos;
+                    self.push_popup(
+                        p + Vec2::Y * 5.0,
+                        format!(
+                            "KRAMPUS IS COMING!<small>×{KRAMPUS_WAKE_MULT:.0} woke him • be under water in {KRAMPUS_FUSE:.0} s</small>"
+                        ),
+                        "score-pop tone-miss tone-bad",
+                        PopupKind::Krampus,
+                        2.4,
+                    );
+                }
+                SurfEvent::KrampusSnatch { pos, lost_points } => {
+                    self.audio.play_explosion();
+                    self.audio.play_elf_panic(-0.8);
+                    self.audio.play_note(2, 180.0, 60.0, 0.0, 0.7, 0.14);
+                    self.audio.play_bell_jingle(1.0);
+                    self.cam_shake = 0.5;
+                    self.wipe_flash = 1.2;
+                    self.squash_v -= 8.0;
+                    // He peels away up and ahead with the sack.
+                    self.krampus_exit = Some((pos, Vec2::new(self.sim.vel.x + 30.0, 26.0), 2.6));
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        50,
+                        &CONFETTI,
+                        13.0,
+                        Vec3::new(self.sim.vel.x * 0.3, 6.0, 0.0),
+                        9.0,
+                        Fx::Drop,
+                    );
+                    self.push_popup(
+                        pos + Vec2::Y * 4.0,
+                        format!("SNATCHED!<small>Krampus took the lot • -{}</small>", fmt_n(lost_points)),
+                        "score-pop tone-miss tone-bad",
+                        PopupKind::Krampus,
+                        2.6,
+                    );
+                }
                 SurfEvent::RailLoop { pos, count, points } => {
                     self.audio.play_chimney_chime(count + 3, true);
                     self.audio.play_note(1, 700.0, 1400.0, 0.0, 0.22, 0.10);
@@ -911,7 +1101,11 @@ impl AppState {
                         6.0,
                         Fx::Drop,
                     );
-                    let title = if count >= 2 { "DOUBLE LOOP!" } else { "LOOP-DE-LOOP!" };
+                    let title = match count {
+                        1 => "LOOP-DE-LOOP!",
+                        2 => "DOUBLE LOOP!",
+                        _ => "TRIPLE CORKSCREW!",
+                    };
                     self.push_popup(
                         pos + Vec2::Y * 3.0,
                         format!("{title}<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
@@ -1129,6 +1323,12 @@ impl AppState {
     }
 
     fn on_splash(&mut self, r: JumpReport) {
+        if r.escaped {
+            // Foiled: he pulls up out of his dive and climbs away empty-handed.
+            let from = self.sim.krampus.pos;
+            self.krampus_exit = Some((from, Vec2::new(r.speed_after + 14.0, 20.0), 2.2));
+            self.audio.play_note(2, 90.0, 140.0, 0.1, 0.5, 0.08);
+        }
         let carry = Vec2::from_angle(self.sim.heading) * r.speed_after;
         self.splash_fx(r.pos, (r.speed_after - r.speed_change).max(10.0), carry);
         self.judge_timer = 2.4;
@@ -1157,12 +1357,30 @@ impl AppState {
                 } else {
                     String::new()
                 };
+                let title = if r.close_shave > 0.0 {
+                    self.audio.play_fanfare(FanfareKind::Spare);
+                    self.cheer = 2.5;
+                    format!("CLOSE SHAVE! +{}", fmt_n(r.points))
+                } else if r.escaped {
+                    format!("ESCAPED! +{}", fmt_n(r.points))
+                } else {
+                    format!("BANKED +{}!", fmt_n(r.points))
+                };
+                let shave_tag = if r.close_shave > 0.0 {
+                    format!(" • +{:.0}% under his nose", r.close_shave * 100.0)
+                } else {
+                    String::new()
+                };
                 self.push_popup(
                     r.pos + Vec2::Y * 3.0,
-                    format!("BANKED +{}!<small>{stats}{mult}{streak_tag}</small>", fmt_n(r.points),),
-                    "score-pop tone-big",
+                    format!("{title}<small>{stats}{mult}{streak_tag}{shave_tag}</small>"),
+                    if r.close_shave > 0.0 {
+                        "score-pop tone-big tone-mega"
+                    } else {
+                        "score-pop tone-big"
+                    },
                     PopupKind::Bank,
-                    1.75,
+                    if r.escaped { 2.2 } else { 1.75 },
                 );
             }
             Entry::Sloppy => {
@@ -1233,6 +1451,14 @@ impl AppState {
             "<div class=\"result-tip\">Tip: tap as you fly into a glowing Star Rail to lock on and multiply your bank!</div>"
         } else if sim.super_lips == 0 {
             "<div class=\"result-tip\">Tip: stay on the rail until it turns gold, then tap for a Super Lip Launch!</div>"
+        } else if sim.derails > sim.mega_lips + 2 {
+            "<div class=\"result-tip\">Tip: ride a rail off its end and you derail. Tap on the gold; dare the white tip for a Mega Lip.</div>"
+        } else if sim.krampus_snatches > sim.krampus_escapes {
+            "<div class=\"result-tip\">Tip: Krampus can't follow you under water. Watch his bar: when it nears the sea mark, stop grabbing rails and dive!</div>"
+        } else if sim.krampus_escapes + sim.krampus_snatches == 0 {
+            "<div class=\"result-tip\">Tip: the big scores are past ×5, where Krampus wakes. Chain rails and Mega Lips, then dive before he arrives!</div>"
+        } else if sim.mega_lips == 0 {
+            "<div class=\"result-tip\">Tip: the last white-hot stretch of every lip is a Mega Lip. Tap as late as you dare!</div>"
         } else if sim.total_loops == 0 {
             "<div class=\"result-tip\">Tip: hunt for rails with a loop in them and ride all the way round!</div>"
         } else if sim.total_skims == 0 {
@@ -1244,18 +1470,22 @@ impl AppState {
         el.set_inner_html(&format!(
             "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
              <div class=\"result-score\">{}</div>{best_line}{next}\
-             <div>highest {:.0} m • {} rails • {} loops • {} skims</div>\
-             <div>best bank {} • {landmarks}/{} sky landmarks • {}/{} clean dives</div>\
+             <div>highest {:.0} m • {} rails • {} loops • {} Mega Lips • {} derails</div>\
+             <div>Krampus: escaped {} • robbed {} • {} thunderclaps</div>\
+             <div>best bank {} • {landmarks}/{} sky landmarks • {} skims</div>\
              {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
             fmt_n(sim.score),
             sim.max_apex,
             sim.total_rails,
             sim.total_loops,
-            sim.total_skims,
+            sim.mega_lips,
+            sim.derails,
+            sim.krampus_escapes,
+            sim.krampus_snatches,
+            sim.thunderclaps,
             fmt_n(sim.best_bank),
             LANDMARKS.len(),
-            sim.clean_entries,
-            sim.jumps,
+            sim.total_skims,
         ));
     }
 
@@ -1387,6 +1617,37 @@ impl AppState {
             self.audio.set_roll_rumble((speed / 84.0).clamp(0.08, 0.85), rumble_on);
         }
 
+        // Krampus: rocket embers, a heartbeat that quickens as he closes, and his exit.
+        if self.sim.krampus.hunting && running {
+            let k = self.sim.krampus;
+            let nozzle = Vec3::new(k.pos.x - 3.0, k.pos.y - 0.3, 0.6);
+            self.spawn_sparks(nozzle, 2, &EMBERS, 3.5, Vec3::new(-14.0, 0.0, 0.0), 2.0, Fx::Drop);
+            let whole = k.fuse.ceil() as i32;
+            if whole < self.krampus_tick {
+                self.krampus_tick = whole;
+                if whole <= 6 {
+                    let urgency = 1.0 - whole as f32 / 6.0;
+                    self.audio
+                        .play_note(0, 62.0 + 30.0 * urgency, 44.0, 0.0, 0.16, 0.14 + 0.10 * urgency);
+                    self.audio
+                        .play_note(0, 58.0 + 30.0 * urgency, 40.0, 0.18, 0.14, 0.10 + 0.08 * urgency);
+                }
+            } else if whole > self.krampus_tick {
+                self.krampus_tick = whole;
+            }
+        }
+        if let Some((p, v, ttl)) = &mut self.krampus_exit {
+            *p += *v * raw_dt;
+            v.y += 14.0 * raw_dt;
+            *ttl -= raw_dt;
+            let at = Vec3::new(p.x - 3.0, p.y - 0.3, 0.6);
+            if *ttl <= 0.0 {
+                self.krampus_exit = None;
+            } else {
+                self.spawn_sparks(at, 1, &EMBERS, 3.0, Vec3::new(-8.0, -4.0, 0.0), 2.0, Fx::Drop);
+            }
+        }
+
         for p in &mut self.sparks {
             p.ttl -= raw_dt;
             p.vel.y -= p.gravity * raw_dt;
@@ -1447,8 +1708,28 @@ impl AppState {
             MotionState::Air => {
                 if sim.phase == Phase::Final {
                     ("FINAL DIVE<small>land clean to bank!</small>".to_string(), "is-final")
+                } else if let Some(margin) = sim.dive_margin().filter(|&m| m < DIVE_NOW_MARGIN) {
+                    if margin < 0.0 {
+                        (
+                            "TOO HIGH!<small>only a Mega Lip can stall him now</small>".to_string(),
+                            "is-danger",
+                        )
+                    } else {
+                        (
+                            format!(
+                                "DIVE! DIVE!<small>hands off • Krampus in {:.1} s</small>",
+                                sim.krampus.fuse
+                            ),
+                            "is-danger",
+                        )
+                    }
                 } else if sim.affix_lockout > 0.0 {
                     ("LOCKED<small>recovering…</small>".to_string(), "is-locked")
+                } else if sim.can_snap_rail_now().is_some_and(|r| r.charged) {
+                    (
+                        "TAP! ⚡ THUNDER RAIL<small>double or half the pot</small>".to_string(),
+                        "is-mega",
+                    )
                 } else if sim.can_snap_rail_now().is_some() {
                     ("TAP! STAR RAIL<small>lock on now</small>".to_string(), "is-gold")
                 } else if sim.can_snap_skim_now() {
@@ -1465,9 +1746,14 @@ impl AppState {
             MotionState::Rail { .. } => {
                 if sim.rail_time < RAIL_GRACE {
                     ("GRINDING!<small>hold the line</small>".to_string(), "is-cyan")
+                } else if sim.in_rail_tip_zone() {
+                    (
+                        "TAP!! MEGA LIP<small>before it runs out!</small>".to_string(),
+                        "is-mega",
+                    )
                 } else if sim.in_rail_lip_zone() {
                     (
-                        "TAP! SUPER LIP<small>launch off the gold</small>".to_string(),
+                        "TAP: SUPER LIP<small>or dare the white tip for MEGA</small>".to_string(),
                         "is-gold",
                     )
                 } else if sim
@@ -1479,7 +1765,10 @@ impl AppState {
                         "is-cyan",
                     )
                 } else {
-                    ("GRINDING<small>wait for the gold lip</small>".to_string(), "is-air")
+                    (
+                        "GRINDING<small>launch before the rail runs out</small>".to_string(),
+                        "is-air",
+                    )
                 }
             }
             MotionState::Skim => {
@@ -1502,7 +1791,7 @@ impl AppState {
 
         let pins = match self.best {
             Some(b) => format!("Best: {} • {}", fmt_n(b), medal_label(medal_for(b)).0),
-            None => "Best: — • Tap: Star Rails, loops & Water Skims".to_string(),
+            None => "Best: — • Chain rails, dive before Krampus".to_string(),
         };
         Self::set_html(&self.hud.pins, &mut self.last_pins, pins);
 
@@ -1584,6 +1873,60 @@ impl AppState {
         }
         Self::set_html(&self.hud.alt_label, &mut self.last_alt_label, label);
 
+        // Krampus bar: how long until he arrives, with a tick where the sea is from here.
+        let hunting = sim.krampus.hunting && sim.running();
+        let (k_class, k_label, k_fill, k_sea) = if hunting {
+            let fuse = sim.krampus.fuse.max(0.0);
+            let sea = sim.time_to_sea();
+            let margin = fuse - sea;
+            let shave = sim.close_shave_bonus();
+            let class = if margin < 0.0 {
+                "surf-krampus is-doomed"
+            } else if margin < DIVE_NOW_MARGIN {
+                "surf-krampus is-danger"
+            } else {
+                "surf-krampus"
+            };
+            let label = if shave > 0.0 {
+                format!("👹 {fuse:.1} s • close shave +{:.0}%", shave * 100.0)
+            } else {
+                format!("👹 Krampus in {fuse:.1} s • sea {sea:.1} s away")
+            };
+            (
+                class,
+                label,
+                (fuse / KRAMPUS_FUSE * 200.0).round().min(200.0) as i32,
+                (sea / KRAMPUS_FUSE * 200.0).round().min(200.0) as i32,
+            )
+        } else {
+            ("surf-krampus", String::new(), -1, -1)
+        };
+        if k_class != self.last_krampus_class || hunting == self.last_krampus_label.is_empty() {
+            if let Some(el) = &self.hud.krampus {
+                el.set_class_name(k_class);
+                el.set_hidden(!hunting);
+            }
+            self.last_krampus_class = k_class.to_string();
+        }
+        if k_label != self.last_krampus_label {
+            if let Some(el) = &self.hud.krampus_label {
+                el.set_text_content(Some(&k_label));
+            }
+            self.last_krampus_label = k_label;
+        }
+        if k_fill != self.last_krampus_fill {
+            if let Some(el) = &self.hud.krampus_fill {
+                let _ = el.set_attribute("style", &format!("width:{:.1}%", k_fill.max(0) as f32 * 0.5));
+            }
+            self.last_krampus_fill = k_fill;
+        }
+        if k_sea != self.last_krampus_sea {
+            if let Some(el) = &self.hud.krampus_sea {
+                let _ = el.set_attribute("style", &format!("left:{:.1}%", k_sea.max(0) as f32 * 0.5));
+            }
+            self.last_krampus_sea = k_sea;
+        }
+
         // Judge card after diving cleanly/sloppily/flopping, or gentle first-run coaching (no splash countdown!).
         let jump = if self.judge_timer > 0.0 && sim.phase != Phase::Done && sim.in_water() {
             match sim.last_report {
@@ -1629,7 +1972,8 @@ impl AppState {
 
         let status = match sim.phase {
             Phase::Ready => {
-                "One button: tap to lock onto Star Rails, launch off the gold lip, and skim the waves. Tap to start!"
+                "One button: lock onto Star Rails, launch late off the lip, and dive to bank before Krampus \
+                 comes for the pot. Tap to start!"
                     .to_string()
             }
             Phase::Heat => String::new(),
@@ -2029,14 +2373,34 @@ impl AppState {
             let lip_s = rail.lip_s();
 
             let rail_thick = (0.95 + 0.14 * rail.tier as f32) * grow.clamp(1.0, 2.0);
-            for (pair, &s0) in rail.points().windows(2).zip(rail.point_lengths()) {
+            // Thunder Rails crackle: every stretch flickers between two electric colours, and a
+            // jagged bolt jitters along the beam.
+            let crackle = (t * 22.0).floor();
+            for (i, (pair, &s0)) in rail.points().windows(2).zip(rail.point_lengths()).enumerate() {
                 let d = pair[1] - pair[0];
                 let in_lip = s0 >= lip_s - 0.01;
+                let body = if rail.charged {
+                    let flick = ((i as f32 * 12.9898 + crackle * 78.233).sin() * 43_758.547)
+                        .fract()
+                        .abs();
+                    if !rail.ridden || is_active {
+                        let off = (flick - 0.5) * 2.4 * rail_thick;
+                        let n = Vec2::new(-d.y, d.x).normalize_or_zero() * off;
+                        let bolt = Mat4::from_translation(w(pair[0].x + n.x, pair[0].y + n.y, 0.1))
+                            * Mat4::from_rotation_z(d.y.atan2(d.x) + (flick - 0.5) * 0.5)
+                            * Mat4::from_scale(Vec3::new(d.length(), rail_thick * 0.3, rail_thick * 0.3));
+                        self.renderer
+                            .draw_mesh(&self.rail_seg_mesh, bolt, [1.0, 1.0, 0.9], 0.0, 1.0);
+                    }
+                    lerp3(THUNDER_B, THUNDER_A, flick)
+                } else {
+                    tier_col
+                };
                 let col = if in_lip {
-                    let g = lerp3(tier_col, RAIL_LIP_GOLD, 0.72 + 0.28 * lip_pulse);
+                    let g = lerp3(body, RAIL_LIP_GOLD, 0.72 + 0.28 * lip_pulse);
                     [g[0] * dim, g[1] * dim, g[2] * dim]
                 } else {
-                    [tier_col[0] * dim, tier_col[1] * dim, tier_col[2] * dim]
+                    [body[0] * dim, body[1] * dim, body[2] * dim]
                 };
                 let glow = if in_lip { 0.95 * dim } else { 0.78 * dim };
                 // A hair of overlap hides the joints on tight loops.
@@ -2044,6 +2408,23 @@ impl AppState {
                     * Mat4::from_rotation_z(d.y.atan2(d.x))
                     * Mat4::from_scale(Vec3::new(d.length() + 0.12, rail_thick, rail_thick));
                 self.renderer.draw_mesh(&self.rail_seg_mesh, m, col, 0.25, glow);
+            }
+
+            // The white-hot Mega Lip tip, laid over the end of the gold and strobing.
+            if !rail.ridden || is_active {
+                let strobe = 0.5 + 0.5 * (t * if is_active { 26.0 } else { 11.0 }).sin();
+                let hot = lerp3(RAIL_TIP_HOT, [1.0, 1.0, 1.0], strobe);
+                let (tip_s, len) = (rail.tip_s(), rail.len());
+                const TIP_SEGS: usize = 4;
+                for k in 0..TIP_SEGS {
+                    let a = rail.point_at(tip_s + (len - tip_s) * k as f32 / TIP_SEGS as f32);
+                    let b = rail.point_at(tip_s + (len - tip_s) * (k + 1) as f32 / TIP_SEGS as f32);
+                    let d = b - a;
+                    let m = Mat4::from_translation(w(a.x, a.y, -0.1))
+                        * Mat4::from_rotation_z(d.y.atan2(d.x))
+                        * Mat4::from_scale(Vec3::new(d.length() + 0.1, rail_thick * 1.5, rail_thick * 1.5));
+                    self.renderer.draw_mesh(&self.rail_seg_mesh, m, hot, 0.2, 1.0);
+                }
             }
 
             // Star-crystal posts at each end, one in the heart of every loop, and a pulsing
@@ -2135,6 +2516,41 @@ impl AppState {
             lerp3(white, c_col, 0.3 * self.flash)
         };
         self.renderer.draw_mesh(&self.yeti_mesh, yeti_m, yeti_tint, 0.28, glow);
+
+        // Krampus on his rocket sled: hunting, or peeling away after the chase.
+        let krampus_at = if self.sim.krampus.hunting && running {
+            let fuse = self.sim.krampus.fuse;
+            // He bucks and lunges as he closes.
+            let lunge = (1.0 - fuse / 3.0).clamp(0.0, 1.0);
+            let buck = Vec2::new((t * 9.0).sin() * 0.4, (t * 13.0).sin() * (0.5 + 0.6 * lunge));
+            let p = self.sim.krampus.pos + buck;
+            Some((p, (yeti - p).to_angle().clamp(-1.2, 1.2), 1.0 + 0.25 * lunge))
+        } else {
+            self.krampus_exit.map(|(p, v, _)| (p, v.to_angle(), 1.0))
+        };
+        if let Some((kp, tilt, swell)) = krampus_at
+            && (kp.x - cam_x).abs() < half_w + 12.0
+            && (kp.y - cam_y).abs() < half_h + 10.0
+        {
+            let k_scale = 1.5 * grow * swell;
+            let m = Mat4::from_translation(w(kp.x, kp.y, 0.6))
+                * Mat4::from_rotation_z(tilt)
+                * Mat4::from_rotation_x(0.25 * (t * 5.0).sin())
+                * Mat4::from_scale(Vec3::splat(k_scale));
+            let menace = 0.5 + 0.5 * (t * 10.0).sin();
+            self.renderer.draw_mesh(
+                &self.krampus_mesh,
+                m,
+                lerp3(white, [1.0, 0.55, 0.45], 0.4 * menace),
+                0.35,
+                0.30 + 0.2 * menace,
+            );
+            // A hot halo so he reads against the night sky.
+            let halo = Mat4::from_translation(w(kp.x, kp.y + 0.6 * k_scale, 0.2))
+                * Mat4::from_scale(Vec3::splat(3.6 * k_scale));
+            self.renderer
+                .draw_translucent(&self.ring_mesh, halo, [1.0, 0.25, 0.15], 1.0, 0.35 + 0.3 * menace);
+        }
 
         // Sparks & bubbles.
         for p in &self.sparks {

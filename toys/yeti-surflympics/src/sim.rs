@@ -119,7 +119,45 @@ const BAND_SPACING: [(f32, f32); 5] = [
 ];
 
 /// Maximum unbanked combo multiplier.
-pub const MAX_COMBO_MULT: f32 = 8.0;
+pub const MAX_COMBO_MULT: f32 = 16.0;
+
+/// Krampus comes hunting once the unbanked multiplier reaches this.
+pub const KRAMPUS_WAKE_MULT: f32 = 5.0;
+/// Seconds from the moment he wakes until he catches the yeti, if nothing holds him up.
+pub const KRAMPUS_FUSE: f32 = 12.0;
+/// He never wakes with less than this to spare over the fall to the sea: a yeti that wakes him
+/// at the top of a huge launch still gets a fair run at the water.
+pub const KRAMPUS_HEAD_START: f32 = 6.0;
+/// Seconds a Mega Lip or a Thunderclap throws him back at the start of a chase...
+pub const KRAMPUS_MEGA_KICK: f32 = 1.4;
+pub const KRAMPUS_THUNDER_KICK: f32 = 3.0;
+/// ...and the chase time after which those kicks are worth half as much.
+pub const KRAMPUS_KICK_HALF_LIFE: f32 = 10.0;
+/// Seconds a derail costs.
+pub const KRAMPUS_DERAIL_COST: f32 = 1.0;
+/// How far behind he is drawn for every second he is away, metres.
+pub const KRAMPUS_METRES_PER_SECOND: f32 = 4.0;
+/// Diving in with Krampus this close (seconds) pays a Close Shave bonus, up to
+/// `CLOSE_SHAVE_BONUS` extra at the last instant.
+pub const CLOSE_SHAVE_WINDOW: f32 = 2.5;
+pub const CLOSE_SHAVE_BONUS: f32 = 0.5;
+/// Seconds the yeti cannot grab anything after Krampus rips the pot away.
+pub const SNATCH_LOCKOUT: f32 = 1.0;
+
+/// Launching from the white-hot tip of a lip: points, multiplier and boost.
+pub const MEGA_LIP_POINTS: u32 = 650;
+pub const MEGA_LIP_MULT: f32 = 1.0;
+pub const MEGA_LIP_BOOST: f32 = 9.0;
+/// Riding off the end of a rail without launching derails the yeti: multiplier lost, share of
+/// speed kept, and seconds before it can grab anything again.
+pub const DERAIL_MULT_LOSS: f32 = 1.0;
+pub const DERAIL_SPEED_KEEP: f32 = 0.8;
+pub const DERAIL_LOCKOUT: f32 = 0.45;
+/// A rail ridden for less than this cannot derail: there was no time to launch.
+pub const DERAIL_MIN_RIDE: f32 = 0.6;
+/// Per altitude band: the chance a rail is a crackling Thunder Rail (Mega Lip doubles the pot,
+/// a derail halves it).
+pub const THUNDER_CHANCE: [f32; 5] = [0.0, 0.10, 0.14, 0.18, 0.22];
 
 /// Sky landmarks: altitude in metres, name, one-off bonus.
 pub const LANDMARKS: [(f32, &str, u32); 4] = [
@@ -130,7 +168,7 @@ pub const LANDMARKS: [(f32, &str, u32); 4] = [
 ];
 
 /// Heat score needed for each medal: Bronze, Silver, Gold, Platinum.
-pub const MEDAL_SCORES: [u32; 4] = [8_000, 40_000, 130_000, 260_000];
+pub const MEDAL_SCORES: [u32; 4] = [15_000, 80_000, 200_000, 420_000];
 
 /// Default deterministic world seed.
 pub const DEFAULT_SEED: u64 = 2026_1225;
@@ -218,10 +256,12 @@ pub enum RailKind {
     Swoop,
     /// Plunges downhill and spits the yeti at the sea (a Water Skim setup).
     DiveBomb,
+    /// Three shrinking loops in a row.
+    Corkscrew,
 }
 
 impl RailKind {
-    pub const ALL: [RailKind; 8] = [
+    pub const ALL: [RailKind; 9] = [
         RailKind::Scoop,
         RailKind::Kicker,
         RailKind::Runway,
@@ -230,6 +270,7 @@ impl RailKind {
         RailKind::Wave,
         RailKind::Swoop,
         RailKind::DiveBomb,
+        RailKind::Corkscrew,
     ];
 
     pub fn name(self) -> &'static str {
@@ -242,6 +283,7 @@ impl RailKind {
             RailKind::Wave => "WAVE RAIL",
             RailKind::Swoop => "SWOOP RAIL",
             RailKind::DiveBomb => "DIVE BOMB",
+            RailKind::Corkscrew => "CORKSCREW",
         }
     }
 }
@@ -255,10 +297,13 @@ pub struct StarRail {
     pub tier: u8,
     pub ridden: bool,
     pub kind: RailKind,
+    /// A crackling Thunder Rail: a Mega Lip off it doubles the pot, a derail halves it.
+    pub charged: bool,
     pts: Vec<Vec2>,
     /// Arc length from the start to each point of `pts`.
     cum: Vec<f32>,
     lip_s: f32,
+    tip_s: f32,
     loop_marks: Vec<f32>,
     loop_centres: Vec<Vec2>,
     /// Bounding box corners.
@@ -286,15 +331,26 @@ impl StarRail {
             min = min.min(pair[1]);
             max = max.max(pair[1]);
         }
-        let lip_s = cum[lip_index.min(pts.len() - 2)];
+        // The white-hot tip is a fixed stretch at the very end; the gold lip before it is
+        // stretched back (never into a loop) so there is always room to see the tip coming.
+        let tip_len = (3.0 + 2.0 * tier as f32).min(0.2 * total);
+        let last_loop = loop_marks.iter().fold(0.0_f32, |m, &l| m.max(l));
+        let earliest = (0.35 * total).max(last_loop + 0.5);
+        let lip_s = cum[lip_index.min(pts.len() - 2)]
+            .min(total - 3.0 * tip_len)
+            .max(earliest)
+            .min(total - tip_len);
+        let tip_s = total - tip_len;
         Self {
             id,
             tier,
             ridden: false,
             kind,
+            charged: false,
             pts,
             cum,
             lip_s,
+            tip_s,
             loop_marks,
             loop_centres,
             min,
@@ -342,6 +398,11 @@ impl StarRail {
     /// Arc length where the golden Super Lip zone begins.
     pub fn lip_s(&self) -> f32 {
         self.lip_s
+    }
+
+    /// Arc length where the white-hot Mega Lip tip begins.
+    pub fn tip_s(&self) -> f32 {
+        self.tip_s
     }
 
     /// Arc lengths at which each loop-the-loop is completed.
@@ -519,6 +580,10 @@ pub struct JumpReport {
     pub mult: f32,
     /// Height, tricks, entry: 0..=10 each.
     pub judges: [f32; 3],
+    /// Krampus was hunting when the yeti dived to safety.
+    pub escaped: bool,
+    /// Extra share of the bank paid for diving with Krampus close (0 when he was far or absent).
+    pub close_shave: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -560,6 +625,7 @@ pub enum SurfEvent {
         tier: u8,
         kind: RailKind,
         tight: bool,
+        charged: bool,
         points: u32,
     },
     RailPopFlip {
@@ -570,11 +636,30 @@ pub enum SurfEvent {
     RailLaunch {
         pos: Vec2,
         super_lip: bool,
+        /// Launched from the white-hot tip.
+        mega: bool,
         speed: f32,
         points: u32,
     },
     RailDrop {
         pos: Vec2,
+    },
+    /// Rode off the end of a rail without launching. `zapped` is the pot a Thunder Rail burned.
+    RailDerail {
+        pos: Vec2,
+        zapped: u32,
+    },
+    /// A Mega Lip off a Thunder Rail doubled the pot (`bonus` is the pot value it added).
+    Thunderclap {
+        pos: Vec2,
+        bonus: u32,
+    },
+    /// The multiplier got hot enough to wake Krampus.
+    KrampusWake,
+    /// Krampus caught the yeti in the open and took the whole pot.
+    KrampusSnatch {
+        pos: Vec2,
+        lost_points: u32,
     },
     /// Rode all the way round a loop-the-loop (`count` loops so far on this rail).
     RailLoop {
@@ -623,6 +708,23 @@ pub fn wrap_pi(a: f32) -> f32 {
         a += TAU;
     }
     a
+}
+
+/// Krampus on his rocket sled. He wakes when the unbanked multiplier reaches
+/// [`KRAMPUS_WAKE_MULT`] and arrives [`KRAMPUS_FUSE`] seconds later (longer if the yeti was
+/// already committed to a huge arc, see [`KRAMPUS_HEAD_START`]) to take the whole pot,
+/// unless the yeti is under water by then. Mega Lips hold him up (less and less as the chase
+/// drags on), derails help him, and diving in is the only way to lose him. The danger is being
+/// too high to get down in time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Krampus {
+    pub hunting: bool,
+    /// Seconds until he catches the yeti.
+    pub fuse: f32,
+    /// Seconds this chase has lasted.
+    pub chase_time: f32,
+    /// Where to draw him.
+    pub pos: Vec2,
 }
 
 #[derive(Clone, Debug)]
@@ -693,6 +795,9 @@ pub struct SurfSim {
     pub rail_loops: u32,
     pub skim_time: f32,
 
+    /// The pot thief on the rocket sled.
+    pub krampus: Krampus,
+
     // Procedural Star Rails.
     pub rails: Vec<StarRail>,
     band_cursor: [f32; 5],
@@ -714,6 +819,11 @@ pub struct SurfSim {
     pub rail_pops: u32,
     pub star_pops: u32,
     pub total_loops: u32,
+    pub mega_lips: u32,
+    pub derails: u32,
+    pub thunderclaps: u32,
+    pub krampus_escapes: u32,
+    pub krampus_snatches: u32,
     pub best_streak: u32,
     pub max_apex: f32,
     pub top_speed: f32,
@@ -778,6 +888,7 @@ impl SurfSim {
             rail_s: 0.0,
             rail_loops: 0,
             skim_time: 0.0,
+            krampus: Krampus::default(),
             rails: Vec::with_capacity(64),
             band_cursor: [0.0; 5],
             next_rail_id: 1,
@@ -796,6 +907,11 @@ impl SurfSim {
             rail_pops: 0,
             star_pops: 0,
             total_loops: 0,
+            mega_lips: 0,
+            derails: 0,
+            thunderclaps: 0,
+            krampus_escapes: 0,
+            krampus_snatches: 0,
             best_streak: 0,
             max_apex: 0.0,
             top_speed: 0.0,
@@ -826,8 +942,9 @@ impl SurfSim {
     }
 
     fn roll_rail_kind(&mut self) -> RailKind {
-        const WEIGHTS: [(RailKind, f32); 8] = [
-            (RailKind::Scoop, 0.22),
+        const WEIGHTS: [(RailKind, f32); 9] = [
+            (RailKind::Corkscrew, 0.04),
+            (RailKind::Scoop, 0.18),
             (RailKind::Loop, 0.20),
             (RailKind::Kicker, 0.14),
             (RailKind::Runway, 0.12),
@@ -864,7 +981,7 @@ impl SurfSim {
                     )
                 } else {
                     (
-                        unit * rng.range_f32(0.4, 0.6),
+                        unit * rng.range_f32(0.55, 0.8),
                         rng.range_f32(0.0, 0.25),
                         rng.range_f32(1.15, 1.42),
                     )
@@ -900,6 +1017,19 @@ impl SurfSim {
                     .line(unit * 0.15)
                     .lip()
                     .bend(rng.range_f32(0.6, 1.2), unit * 0.4);
+            }
+            RailKind::Corkscrew => {
+                let radius = 3.6 * scale.powf(0.8) * rng.range_f32(0.95, 1.2);
+                path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(0.0, 0.1));
+                path.line(unit * 0.25)
+                    .loop_the_loop(radius)
+                    .line(radius * 1.8)
+                    .loop_the_loop(radius * 0.78)
+                    .line(radius * 1.4)
+                    .loop_the_loop(radius * 0.6)
+                    .line(unit * 0.15)
+                    .lip()
+                    .bend(rng.range_f32(0.7, 1.2), unit * 0.45);
             }
             RailKind::Wave => {
                 let pitch = rng.range_f32(0.35, 0.55);
@@ -946,7 +1076,8 @@ impl SurfSim {
                 let y0 = self.rng.range_f32(y_lo, y_hi);
                 let spacing = self.rng.range_f32(gap_lo, gap_hi);
                 let kind = self.roll_rail_kind();
-                let rail = self.build_rail(band, kind, x0, y0);
+                let mut rail = self.build_rail(band, kind, x0, y0);
+                rail.charged = self.rng.next_f32() < THUNDER_CHANCE[band];
                 let (end, mut far_x) = (rail.end(), rail.max.x);
                 let climbs = rail.end_angle() > 0.4;
                 self.rails.push(rail);
@@ -1115,6 +1246,37 @@ impl SurfSim {
     /// True when on a Star Rail in its golden Super Lip Launch zone.
     pub fn in_rail_lip_zone(&self) -> bool {
         self.rail_time >= RAIL_GRACE && self.current_rail().is_some_and(|r| self.rail_s >= r.lip_s())
+    }
+
+    /// True when on a Star Rail's white-hot tip, where a launch is a Mega Lip.
+    pub fn in_rail_tip_zone(&self) -> bool {
+        self.rail_time >= RAIL_GRACE && self.current_rail().is_some_and(|r| self.rail_s >= r.tip_s())
+    }
+
+    /// Seconds it would take to reach the sea by letting go of everything right now.
+    pub fn time_to_sea(&self) -> f32 {
+        match self.motion {
+            MotionState::Water => 0.0,
+            MotionState::Air => self.time_to_splash(),
+            MotionState::Rail { .. } | MotionState::Skim => {
+                let vy = self.vel.y.min(0.0);
+                (vy + (vy * vy + 2.0 * GRAVITY * self.pos.y.max(0.0)).sqrt()) / GRAVITY
+            }
+        }
+    }
+
+    /// Seconds to spare if the yeti dropped for the sea right now with Krampus on its tail.
+    /// Negative means he wins the race. `None` when he is not hunting.
+    pub fn dive_margin(&self) -> Option<f32> {
+        self.krampus.hunting.then(|| self.krampus.fuse - self.time_to_sea())
+    }
+
+    /// The extra share of the bank a clean dive would earn right now for cutting it close.
+    pub fn close_shave_bonus(&self) -> f32 {
+        if !self.krampus.hunting {
+            return 0.0;
+        }
+        CLOSE_SHAVE_BONUS * (1.0 - self.krampus.fuse / CLOSE_SHAVE_WINDOW).clamp(0.0, 1.0)
     }
 
     /// True when skimming inside the golden Crest Sweet Spot.
@@ -1456,6 +1618,7 @@ impl SurfSim {
                     return TapOutcome::Ignored;
                 };
                 let in_lip = self.rail_s >= rail.lip_s();
+                let (in_tip, charged) = (self.rail_s >= rail.tip_s(), rail.charged);
                 let (end_angle, here_angle) = (rail.end_angle(), rail.angle_at(self.rail_s));
                 self.flipping = false;
                 self.flip_angle = 0.0;
@@ -1463,7 +1626,34 @@ impl SurfSim {
                 self.spin_saw_apex = false;
                 self.affix_window = 0.0;
                 self.affix_elapsed = 0.0;
-                if in_lip {
+                if in_tip {
+                    // MEGA LIP: held on to the white-hot tip. Biggest launch, and Krampus eats sparks.
+                    self.leave_rail(end_angle, MEGA_LIP_BOOST);
+                    self.combo_pts += MEGA_LIP_POINTS as f32;
+                    self.combo_mult = (self.combo_mult + MEGA_LIP_MULT).min(MAX_COMBO_MULT);
+                    self.line_style += 2.6;
+                    self.super_lips += 1;
+                    self.mega_lips += 1;
+                    self.kick_krampus(KRAMPUS_MEGA_KICK);
+                    self.events.push(SurfEvent::RailLaunch {
+                        pos: self.pos,
+                        super_lip: true,
+                        mega: true,
+                        speed: self.vel.length(),
+                        points: MEGA_LIP_POINTS,
+                    });
+                    if charged {
+                        // THUNDERCLAP: the Thunder Rail pays out double.
+                        let before = self.unbanked_value();
+                        self.combo_pts *= 2.0;
+                        self.thunderclaps += 1;
+                        self.kick_krampus(KRAMPUS_THUNDER_KICK);
+                        self.events.push(SurfEvent::Thunderclap {
+                            pos: self.pos,
+                            bonus: self.unbanked_value() - before,
+                        });
+                    }
+                } else if in_lip {
                     // SUPER LIP LAUNCH: fired off the end of the lip, wherever this rail aims it.
                     self.leave_rail(end_angle, 4.5);
                     self.combo_pts += 300.0;
@@ -1473,6 +1663,7 @@ impl SurfSim {
                     self.events.push(SurfEvent::RailLaunch {
                         pos: self.pos,
                         super_lip: true,
+                        mega: false,
                         speed: self.vel.length(),
                         points: 300,
                     });
@@ -1484,6 +1675,7 @@ impl SurfSim {
                     self.events.push(SurfEvent::RailLaunch {
                         pos: self.pos,
                         super_lip: false,
+                        mega: false,
                         speed: self.vel.length(),
                         points: 80,
                     });
@@ -1504,6 +1696,15 @@ impl SurfSim {
                 self.launch_from_skim(false);
                 TapOutcome::Accepted
             }
+        }
+    }
+
+    /// Hold Krampus up by `seconds`, less the longer the chase has run.
+    fn kick_krampus(&mut self, seconds: f32) {
+        if self.krampus.hunting {
+            let k = &mut self.krampus;
+            let fade = KRAMPUS_KICK_HALF_LIFE / (KRAMPUS_KICK_HALF_LIFE + k.chase_time);
+            k.fuse = (k.fuse + seconds * fade).min(k.fuse.max(KRAMPUS_FUSE));
         }
     }
 
@@ -1605,7 +1806,7 @@ impl SurfSim {
         if self.phase != Phase::Final
             && let Some((rail, rail_s)) = self.rail_catch()
         {
-            let (rail_id, tier, kind) = (rail.id, rail.tier, rail.kind);
+            let (rail_id, tier, kind, charged) = (rail.id, rail.tier, rail.kind, rail.charged);
             let (rail_pos, rail_angle) = (rail.point_at(rail_s), rail.angle_at(rail_s));
             let loops_behind = rail.loop_marks().iter().filter(|&&m| m <= rail_s).count() as u32;
             if let Some(r) = self.rails.iter_mut().find(|r| r.id == rail_id) {
@@ -1652,6 +1853,7 @@ impl SurfSim {
                 tier,
                 kind,
                 tight,
+                charged,
                 points: pts,
             });
             return false;
@@ -1735,8 +1937,70 @@ impl SurfSim {
             MotionState::Skim => self.step_skim(dt),
         }
 
+        self.step_krampus(dt);
         self.stream_rails();
         self.top_speed = self.top_speed.max(self.speed());
+    }
+
+    /// Where Krampus sits when he is `fuse` seconds away: behind and a little below, clear of
+    /// the scoreboard at the top of the screen.
+    fn krampus_seat(&self, fuse: f32) -> Vec2 {
+        let gap = fuse.max(0.0) * KRAMPUS_METRES_PER_SECOND;
+        Vec2::new(self.pos.x - gap * 0.99, (self.pos.y - gap * 0.12).max(2.5))
+    }
+
+    fn step_krampus(&mut self, dt: f32) {
+        if self.motion == MotionState::Water || !self.running() {
+            // He will not follow the yeti under the ice.
+            self.krampus.hunting = false;
+            return;
+        }
+        if !self.krampus.hunting {
+            if self.combo_mult < KRAMPUS_WAKE_MULT {
+                return;
+            }
+            let fuse = KRAMPUS_FUSE.max(self.time_to_sea() + KRAMPUS_HEAD_START);
+            self.krampus = Krampus {
+                hunting: true,
+                fuse,
+                chase_time: 0.0,
+                pos: self.krampus_seat(fuse),
+            };
+            self.events.push(SurfEvent::KrampusWake);
+        }
+        self.krampus.chase_time += dt;
+        self.krampus.fuse -= dt;
+        let seat = self.krampus_seat(self.krampus.fuse);
+        let k = &mut self.krampus;
+        k.pos += (seat - k.pos) * (1.0 - (-9.0 * dt).exp());
+        if k.fuse > 0.0 {
+            return;
+        }
+
+        // SNATCHED: the whole pot goes in his sack and the yeti is flung at the sea.
+        let lost = self.unbanked_value();
+        self.krampus.hunting = false;
+        self.krampus_snatches += 1;
+        self.combo_pts = 0.0;
+        self.combo_mult = 1.0;
+        self.streak = 0;
+        self.consecutive_skims = 0;
+        self.jump_rails = 0;
+        self.jump_skims = 0;
+        self.line_style = 0.0;
+        self.line_fumbles = 0;
+        self.affix_window = 0.0;
+        self.affix_elapsed = 0.0;
+        if self.motion != MotionState::Skim {
+            self.motion = MotionState::Air;
+            self.vel = Vec2::new((self.vel.x * 0.6).max(10.0), self.vel.y.min(0.0) - 4.0);
+            self.affix_lockout = SNATCH_LOCKOUT;
+            self.wobble = 0.78;
+        }
+        self.events.push(SurfEvent::KrampusSnatch {
+            pos: self.pos,
+            lost_points: lost,
+        });
     }
 
     fn finish(&mut self) {
@@ -1911,7 +2175,7 @@ impl SurfSim {
             self.motion = MotionState::Air;
             return;
         };
-        let (len, tier, end_angle) = (rail.len(), rail.tier as f32, rail.end_angle());
+        let (len, tier, end_angle, charged) = (rail.len(), rail.tier as f32, rail.end_angle(), rail.charged);
 
         // Accelerating starlight grind: faster down the dives, a touch slower up the climbs.
         let accel = 4.0 + 1.2 * tier - RAIL_GRAVITY_SHARE * GRAVITY * rail.angle_at(self.rail_s).sin();
@@ -1945,15 +2209,35 @@ impl SurfSim {
             });
         }
 
-        if s >= len {
-            // Rode it to the very end: a plain launch off the lip.
+        if s >= len && self.rail_time < DERAIL_MIN_RIDE {
+            // Caught it too late to do anything about the lip: a plain launch off the end.
             self.leave_rail(end_angle, 2.0);
             self.combo_pts += 120.0;
             self.events.push(SurfEvent::RailLaunch {
                 pos: self.pos,
                 super_lip: false,
+                mega: false,
                 speed: self.vel.length(),
                 points: 120,
+            });
+        } else if s >= len {
+            // DERAIL: rode off the end without launching. Tumble off slower with a cooler
+            // multiplier, and a Thunder Rail burns half the pot.
+            let before = self.unbanked_value();
+            self.rail_speed *= DERAIL_SPEED_KEEP;
+            self.leave_rail(end_angle, 0.0);
+            self.combo_mult = (self.combo_mult - DERAIL_MULT_LOSS).max(1.0);
+            if charged {
+                self.combo_pts *= 0.5;
+            }
+            self.kick_krampus(-KRAMPUS_DERAIL_COST);
+            self.affix_lockout = DERAIL_LOCKOUT;
+            self.wobble = -0.6;
+            self.line_fumbles += 1;
+            self.derails += 1;
+            self.events.push(SurfEvent::RailDerail {
+                pos: self.pos,
+                zapped: if charged { before - self.unbanked_value() } else { 0 },
             });
         }
     }
@@ -2060,6 +2344,17 @@ impl SurfSim {
         let zero_trick_dive = flips == 0 && rails == 0 && skims == 0;
         let meaningful_combo = pot_pts >= 500.0 || flips >= 1 || rails >= 1 || skims >= 1;
 
+        let escaped = self.krampus.hunting;
+        let close_shave = if entry == Entry::Clean {
+            self.close_shave_bonus()
+        } else {
+            0.0
+        };
+        if escaped {
+            self.krampus_escapes += 1;
+            self.krampus.hunting = false;
+        }
+
         let (new_speed, banked, lost_points, report_mult) = match entry {
             Entry::Clean => {
                 self.clean_entries += 1;
@@ -2073,7 +2368,7 @@ impl SurfSim {
                 if meaningful_combo {
                     self.streak += 1;
                     let streak_bonus = 1.0 + 0.12 * self.streak.min(5) as f32;
-                    let pts = (pot_pts * pot_mult * streak_bonus).round() as u32;
+                    let pts = (pot_pts * pot_mult * streak_bonus * (1.0 + close_shave)).round() as u32;
                     (spd_after, pts, 0, pot_mult)
                 } else {
                     self.streak = 0;
@@ -2156,6 +2451,8 @@ impl SurfSim {
             streak: self.streak,
             mult: report_mult,
             judges,
+            escaped,
+            close_shave,
         };
         self.last_report = Some(report);
         self.events.push(SurfEvent::Splashed(report));
@@ -2224,9 +2521,14 @@ mod tests {
                     let what = format!("{kind:?} band {band} seed {seed}");
                     assert!(rail.min.y >= RAIL_MIN_ALTITUDE - 1e-3, "{what} dips to {}", rail.min.y);
                     assert!(rail.lip_s() > 0.0 && rail.lip_s() < rail.len(), "{what} has no lip");
+                    // The white-hot tip is a real stretch with gold in front of it.
+                    let tip = rail.len() - rail.tip_s();
+                    assert!(tip >= 2.0, "{what} tip is only {tip:.1} m");
+                    assert!(rail.tip_s() - rail.lip_s() >= tip, "{what} has no gold before its tip");
                     let loops = match kind {
                         RailKind::Loop => 1,
                         RailKind::DoubleLoop => 2,
+                        RailKind::Corkscrew => 3,
                         _ => 0,
                     };
                     assert_eq!(rail.loop_marks().len(), loops, "{what}");
@@ -2277,6 +2579,9 @@ mod tests {
         let mut loops = Vec::new();
         while sim.on_rail() {
             sim.step(DT);
+            if sim.in_rail_lip_zone() {
+                sim.tap(Action::Affix);
+            }
             let inverted = sim.on_rail() && sim.heading.cos() < -0.9;
             if inverted && !was_inverted {
                 upside_down += 1;
@@ -2290,7 +2595,8 @@ mod tests {
         assert_eq!(upside_down, 2);
         assert_eq!(loops, vec![(1, RAIL_LOOP_POINTS), (2, RAIL_LOOP_POINTS)]);
         assert_eq!(sim.total_loops, 2);
-        assert!((sim.combo_mult - mult_before - 2.0 * RAIL_LOOP_MULT).abs() < 1e-4);
+        // Two loops and the Super Lip off the end.
+        assert!((sim.combo_mult - mult_before - 2.0 * RAIL_LOOP_MULT - 0.5).abs() < 1e-4);
         assert!(sim.in_air() && sim.vel.x > 0.0, "the lip must throw the yeti onward");
     }
 
@@ -2307,9 +2613,10 @@ mod tests {
         // A dive bomb picks up speed downhill and spits the yeti at the sea.
         let mut bomb = on_fresh_rail(RailKind::DiveBomb, 1);
         let entry_speed = bomb.rail_speed;
-        while bomb.on_rail() {
+        while !bomb.in_rail_tip_zone() {
             bomb.step(DT);
         }
+        assert_eq!(bomb.tap(Action::Affix), TapOutcome::Accepted);
         assert!(
             bomb.vel.y < 0.0 && bomb.vel.x > 0.0,
             "dive bomb launched at {:?}",
@@ -2333,6 +2640,237 @@ mod tests {
             looper.vel
         );
         assert_eq!(looper.total_loops, 0, "bailing out early must not pay for the loop");
+    }
+
+    /// Ride a fresh rail and tap `after` metres past the start of its gold lip.
+    fn launch_past_lip(sim: &mut SurfSim, after: f32) {
+        let at = sim.current_rail().expect("on a rail").lip_s() + after;
+        while sim.on_rail() && sim.rail_s < at {
+            sim.step(DT);
+        }
+        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+    }
+
+    #[test]
+    fn the_later_the_launch_the_bigger_until_the_rail_runs_out() {
+        // Early in the gold: a Super Lip.
+        let mut early = on_fresh_rail(RailKind::Runway, 1);
+        let (pts0, mult0) = (early.combo_pts, early.combo_mult);
+        launch_past_lip(&mut early, 0.5);
+        let ev = early.drain_events();
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            SurfEvent::RailLaunch {
+                super_lip: true,
+                mega: false,
+                ..
+            }
+        )));
+        let early_mult = early.combo_mult - mult0;
+
+        // On the white-hot tip: a Mega Lip, worth more of everything.
+        let mut late = on_fresh_rail(RailKind::Runway, 1);
+        while !late.in_rail_tip_zone() {
+            late.step(DT);
+        }
+        assert_eq!(late.tap(Action::Affix), TapOutcome::Accepted);
+        let ev = late.drain_events();
+        assert!(ev.iter().any(|e| matches!(e, SurfEvent::RailLaunch { mega: true, .. })));
+        assert_eq!(late.mega_lips, 1);
+        assert!(late.combo_mult - mult0 > early_mult + 0.4);
+        assert!(
+            late.speed() > early.speed() + 3.0,
+            "{} vs {}",
+            late.speed(),
+            early.speed()
+        );
+        assert!(late.combo_pts - pts0 > early.combo_pts - pts0);
+
+        // Never: the yeti derails, slower, cooler, and briefly unable to grab anything.
+        let mut never = on_fresh_rail(RailKind::Runway, 1);
+        never.combo_mult = 4.0;
+        while never.on_rail() {
+            never.step(DT);
+        }
+        let ev = never.drain_events();
+        assert!(ev.iter().any(|e| matches!(e, SurfEvent::RailDerail { zapped: 0, .. })));
+        assert_eq!(never.derails, 1);
+        assert!((never.combo_mult - (4.0 - DERAIL_MULT_LOSS)).abs() < 0.01);
+        assert!(never.affix_lockout > 0.0);
+        assert!(never.speed() < late.speed() - 10.0);
+    }
+
+    #[test]
+    fn a_rail_caught_at_its_very_end_cannot_derail() {
+        let mut sim = started();
+        sim.rails.clear();
+        let rail = sim.build_rail(1, RailKind::Scoop, 100.0, 40.0);
+        let near_end = rail.len() - RAIL_CATCH_END_MARGIN - 1.0;
+        sim.motion = MotionState::Air;
+        sim.pos = rail.point_at(near_end);
+        sim.vel = Vec2::new(30.0, 0.0);
+        sim.rails.push(rail);
+        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert!(sim.on_rail());
+        while sim.on_rail() {
+            sim.step(DT);
+        }
+        assert_eq!(sim.derails, 0);
+        assert!(sim.affix_lockout <= 0.0);
+    }
+
+    #[test]
+    fn thunder_rails_double_the_pot_or_burn_half_of_it() {
+        let charged = |sim: &mut SurfSim| {
+            let id = sim.current_rail().expect("on a rail").id;
+            sim.rails.iter_mut().find(|r| r.id == id).expect("rail").charged = true;
+            sim.combo_pts = 4_000.0;
+            sim.combo_mult = 2.0;
+        };
+
+        let mut win = on_fresh_rail(RailKind::Scoop, 2);
+        charged(&mut win);
+        while !win.in_rail_tip_zone() {
+            win.step(DT);
+        }
+        let before = win.combo_pts + MEGA_LIP_POINTS as f32;
+        win.tap(Action::Affix);
+        assert!((win.combo_pts - 2.0 * before).abs() < 1.0);
+        assert_eq!(win.thunderclaps, 1);
+        assert!(
+            win.drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::Thunderclap { bonus, .. } if *bonus > 8_000))
+        );
+
+        // Bailing out on the plain gold is safe: no double, no burn.
+        let mut safe = on_fresh_rail(RailKind::Scoop, 2);
+        charged(&mut safe);
+        launch_past_lip(&mut safe, 0.5);
+        assert_eq!(safe.thunderclaps, 0);
+        assert!(safe.combo_pts > 4_000.0 && safe.combo_pts < 6_000.0);
+
+        let mut lose = on_fresh_rail(RailKind::Scoop, 2);
+        charged(&mut lose);
+        while lose.on_rail() {
+            lose.step(DT);
+        }
+        let zapped = lose.drain_events().into_iter().find_map(|e| match e {
+            SurfEvent::RailDerail { zapped, .. } => Some(zapped),
+            _ => None,
+        });
+        assert!(zapped.is_some_and(|z| z > 4_000), "{zapped:?}");
+        assert!(lose.combo_pts < 2_600.0, "{}", lose.combo_pts);
+    }
+
+    /// High over the sea on a hot line, with nothing to grab.
+    fn hot_line_at(altitude: f32) -> SurfSim {
+        let mut sim = started();
+        sim.rails.clear();
+        sim.band_cursor = [f32::MAX; 5];
+        sim.motion = MotionState::Air;
+        sim.pos = Vec2::new(500.0, altitude);
+        sim.vel = Vec2::new(30.0, 0.0);
+        sim.air_time = 1.0;
+        sim.jump_rails = 3;
+        sim.combo_pts = 5_000.0;
+        sim.combo_mult = KRAMPUS_WAKE_MULT;
+        sim
+    }
+
+    #[test]
+    fn krampus_wakes_on_a_hot_multiplier_and_takes_the_pot_from_anyone_too_high() {
+        // A cool line never meets him.
+        let mut cool = hot_line_at(60.0);
+        cool.combo_mult = KRAMPUS_WAKE_MULT - 0.5;
+        cool.step(DT);
+        assert!(!cool.krampus.hunting && cool.dive_margin().is_none());
+
+        // From 60 m the sea is three seconds away: plenty of time.
+        let mut low = hot_line_at(60.0);
+        low.step(DT);
+        assert!(low.krampus.hunting);
+        assert!(low.drain_events().iter().any(|e| matches!(e, SurfEvent::KrampusWake)));
+        assert!(low.dive_margin().is_some_and(|m| m > 8.0));
+        let report = run_until_water(&mut low);
+        assert!(report.escaped && report.points > 20_000 && report.close_shave == 0.0);
+        assert!(!low.krampus.hunting);
+        assert_eq!((low.krampus_escapes, low.krampus_snatches), (1, 0));
+
+        // Thrown two kilometres up with him already hunting, there is no getting down in time.
+        let mut high = hot_line_at(60.0);
+        high.step(DT);
+        high.pos.y = 2_000.0;
+        assert!(high.dive_margin().is_some_and(|m| m < 0.0));
+        let mut lost = None;
+        for _ in 0..(KRAMPUS_FUSE / DT) as usize + 2 {
+            high.step(DT);
+            lost = lost.or(high.drain_events().into_iter().find_map(|e| match e {
+                SurfEvent::KrampusSnatch { lost_points, .. } => Some(lost_points),
+                _ => None,
+            }));
+        }
+        assert_eq!(lost, Some(25_000));
+        assert_eq!((high.unbanked_value(), high.streak, high.krampus_snatches), (0, 0, 1));
+        assert!(high.in_air() && high.affix_lockout > 0.0 && !high.krampus.hunting);
+        let report = run_until_water(&mut high);
+        // All that is left to bank is the height of the fall.
+        assert!(!report.escaped && report.points < 20_000 && report.mult == 1.0);
+    }
+
+    #[test]
+    fn waking_him_at_the_top_of_a_huge_launch_still_leaves_time_to_dive() {
+        let mut sim = hot_line_at(150.0);
+        sim.vel = Vec2::new(20.0, 80.0);
+        sim.step(DT);
+        assert!(sim.krampus.hunting && sim.krampus.fuse > KRAMPUS_FUSE);
+        assert!(sim.dive_margin().is_some_and(|m| m > KRAMPUS_HEAD_START - 0.5));
+        assert!(run_until_water(&mut sim).escaped);
+    }
+
+    #[test]
+    fn diving_in_under_his_nose_pays_a_close_shave() {
+        let bank_from = |fuse: f32| {
+            let mut sim = hot_line_at(20.0);
+            sim.step(DT);
+            sim.krampus.fuse = fuse;
+            run_until_water(&mut sim)
+        };
+        let far = bank_from(10.0);
+        let close = bank_from(2.0);
+        assert_eq!(far.close_shave, 0.0);
+        assert!(close.close_shave > 0.3 && close.close_shave <= CLOSE_SHAVE_BONUS);
+        assert!(close.points as f32 > far.points as f32 * 1.3);
+    }
+
+    #[test]
+    fn a_mega_lip_holds_krampus_up_and_a_derail_helps_him() {
+        let fuse_after = |ride: fn(&mut SurfSim)| {
+            let mut sim = on_fresh_rail(RailKind::Runway, 1);
+            sim.combo_mult = KRAMPUS_WAKE_MULT;
+            sim.step(DT);
+            assert!(sim.krampus.hunting);
+            sim.krampus.fuse = 6.0;
+            let t0 = sim.krampus.chase_time;
+            ride(&mut sim);
+            // Fuse as it would stand had the clock not run during the ride.
+            sim.krampus.fuse + (sim.krampus.chase_time - t0)
+        };
+        let mega = fuse_after(|sim| {
+            while !sim.in_rail_tip_zone() {
+                sim.step(DT);
+            }
+            sim.tap(Action::Affix);
+        });
+        let gold = fuse_after(|sim| launch_past_lip(sim, 0.5));
+        let derail = fuse_after(|sim| {
+            while sim.on_rail() {
+                sim.step(DT);
+            }
+        });
+        assert!((gold - 6.0).abs() < 0.05, "{gold}");
+        assert!(mega > gold + 0.8, "{mega}");
+        assert!(derail < gold - 0.5, "{derail}");
     }
 
     #[test]
