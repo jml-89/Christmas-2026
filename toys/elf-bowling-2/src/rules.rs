@@ -1,14 +1,18 @@
 use engine::sim::Rng;
 
 use crate::perks::{PerkId, PerkLoadout};
-use crate::stages::StageId;
+use crate::stages::{OVERKILL_MAX_LEVEL, StageId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameMode {
-    /// 6-round North Pole Championship with 3 hearts, stage clear quotas, Pro Shop drafts, and the Armored Kingpin finale!
+    /// 10-round North Pole Championship with 3 hearts, stage clear quotas, Pro Shop drafts, the Armored
+    /// Kingpin at half-time and the Colossus at the end!
     Championship,
     /// Infinite escalating SMB chaos with 3 hearts, rising quotas, faster hazards, and Pro Shop stacking!
     Endless,
+    /// The rack and the ball grow every round (10 elves to 210), perks stack without limit, and
+    /// clearing the last rack breaks the lane.
+    Overkill,
     /// Practice any specific stage directly with 2 rolls per rack.
     Practice(StageId),
 }
@@ -18,6 +22,7 @@ impl GameMode {
         match self {
             GameMode::Championship => "Championship",
             GameMode::Endless => "Endless Chaos",
+            GameMode::Overkill => "OVERKILL",
             GameMode::Practice(s) => s.name(),
         }
     }
@@ -25,9 +30,10 @@ impl GameMode {
     pub fn cycle_next(self) -> Self {
         match self {
             GameMode::Championship => GameMode::Endless,
-            GameMode::Endless => GameMode::Practice(StageId::WorkshopKickoff),
+            GameMode::Endless => GameMode::Overkill,
+            GameMode::Overkill => GameMode::Practice(StageId::WorkshopKickoff),
             GameMode::Practice(s) => {
-                let idx = s as usize;
+                let idx = s.index();
                 if idx + 1 < StageId::ALL.len() {
                     GameMode::Practice(StageId::ALL[idx + 1])
                 } else {
@@ -47,9 +53,17 @@ impl GameMode {
             GameMode::Practice(StageId::CandyLaunchCarnival) => "elf_bowling_2_best_p4",
             GameMode::Practice(StageId::AvalancheAlpine) => "elf_bowling_2_best_p5",
             GameMode::Practice(StageId::KingpinCitadel) => "elf_bowling_2_best_p6",
+            GameMode::Practice(StageId::JumboJamboree) => "elf_bowling_2_best_p7",
+            GameMode::Practice(StageId::TinselTwister) => "elf_bowling_2_best_p8",
+            GameMode::Practice(StageId::ElfpocalypseArena) => "elf_bowling_2_best_p9",
+            GameMode::Practice(StageId::ColossusColiseum) => "elf_bowling_2_best_p10",
+            GameMode::Overkill | GameMode::Practice(StageId::Overkill(_)) => "elf_bowling_2_best_overkill",
         }
     }
 }
+
+/// Rounds in a Championship: every hand-built stage once.
+pub const CHAMPIONSHIP_ROUNDS: usize = StageId::ALL.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunPhase {
@@ -69,8 +83,10 @@ pub struct RollStyleStats {
     pub multi_ball_hits: u32,
     pub avalanche_crushes: u32,
     pub mid_air_power: bool,
-    pub kingpin_down: bool,
-    pub kingpin_still_standing: bool,
+    pub kingpins_down: u32,
+    pub colossus_down: bool,
+    /// The boss this stage is named for is still up (always `false` on boss-less stages).
+    pub boss_still_standing: bool,
     pub fell_out: bool,
     pub golden_down: u32,
 }
@@ -86,6 +102,8 @@ pub struct RollReport {
     pub round_finished: bool,
     pub quota_met: bool,
     pub retrying_boss: bool,
+    /// Overkill's last rack is cleared: the lane gives way.
+    pub lane_broken: bool,
     pub points_earned: u32,
     pub callouts: Vec<&'static str>,
     pub lost_heart: bool,
@@ -133,7 +151,11 @@ impl RunState {
             score: 0,
             strike_streak: 0,
             hearts: 3,
-            perks: PerkLoadout::new(),
+            perks: if mode == GameMode::Overkill {
+                PerkLoadout::uncapped()
+            } else {
+                PerkLoadout::new()
+            },
             shop_choices: Vec::new(),
             history: Vec::new(),
             round_score_accum: 0,
@@ -145,22 +167,31 @@ impl RunState {
 
     pub fn current_stage(&self) -> StageId {
         match self.mode {
-            GameMode::Championship => StageId::from_index((self.round - 1).min(5)),
+            GameMode::Championship => StageId::from_index((self.round - 1).min(CHAMPIONSHIP_ROUNDS - 1)),
             GameMode::Endless => StageId::from_index(self.round - 1),
+            GameMode::Overkill => StageId::Overkill(self.round.clamp(1, OVERKILL_MAX_LEVEL as usize) as u8),
             GameMode::Practice(s) => s,
         }
     }
 
     pub fn total_rounds(&self) -> Option<usize> {
         match self.mode {
-            GameMode::Championship => Some(6),
+            GameMode::Championship => Some(CHAMPIONSHIP_ROUNDS),
+            GameMode::Overkill => Some(OVERKILL_MAX_LEVEL as usize),
             GameMode::Endless | GameMode::Practice(_) => None,
         }
+    }
+
+    /// The round that ends the run when it is cleared (and is replayed, a heart down, when it is not).
+    pub fn is_final_round(&self) -> bool {
+        self.total_rounds().is_some_and(|n| self.round >= n)
     }
 
     pub fn max_rolls(&self) -> u8 {
         match self.mode {
             GameMode::Practice(_) => 2,
+            // Three rolls a rack: nobody clears 200 elves with two.
+            GameMode::Overkill => self.perks.max_rolls_per_round() + 1,
             _ => self.perks.max_rolls_per_round(),
         }
     }
@@ -188,7 +219,7 @@ impl RunState {
     /// Minimum elves that must be knocked in the current round to keep all hearts.
     pub fn required_clears(&self) -> usize {
         let ratio = match self.mode {
-            GameMode::Championship => self.current_stage().clear_quota_ratio(),
+            GameMode::Championship | GameMode::Overkill => self.current_stage().clear_quota_ratio(),
             GameMode::Endless => {
                 (self.current_stage().clear_quota_ratio() + 0.04 * (self.endless_loop() as f32)).min(0.86)
             }
@@ -217,9 +248,24 @@ impl RunState {
         let mut callouts: Vec<&'static str> = Vec::new();
         let mut bonus_pts: f32 = 0.0;
 
-        if stats.kingpin_down {
+        if stats.colossus_down {
+            callouts.push("🗿 COLOSSUS DOWN! +500");
+            bonus_pts += 500.0;
+        }
+        if stats.kingpins_down > 0 {
             callouts.push("👑 KINGPIN DOWN! +120");
-            bonus_pts += 120.0;
+            bonus_pts += 120.0 * (stats.kingpins_down as f32);
+        }
+        // The bigger the heap from one roll, the bigger the bonus per elf in it.
+        let (heap_callout, per_elf) = match stats.knocked {
+            100.. => (Some("☄️ EXTINCTION EVENT!"), 12.0),
+            40..=99 => (Some("🌋 ELFPOCALYPSE!"), 8.0),
+            15..=39 => (Some("🌊 ELF-VALANCHE!"), 5.0),
+            _ => (None, 0.0),
+        };
+        if let Some(callout) = heap_callout {
+            callouts.push(callout);
+            bonus_pts += per_elf * (stats.knocked as f32);
         }
         if stats.golden_down > 0 {
             callouts.push("⭐ GOLDEN ELF! +50");
@@ -268,13 +314,13 @@ impl RunState {
         let mut lost_heart = false;
         let mut quota_met = true;
         let mut retrying_boss = false;
+        let mut lane_broken = false;
 
         if round_finished {
             let cleared = stats.remaining == 0;
             let stage = self.current_stage();
             let req = self.required_clears();
-            let boss_requirement_missed =
-                self.mode == GameMode::Championship && self.round >= 6 && stats.kingpin_still_standing;
+            let boss_requirement_missed = self.mode == GameMode::Championship && stats.boss_still_standing;
             quota_met = self.round_knocked_accum >= req && !boss_requirement_missed;
 
             self.history.push(RoundHistory {
@@ -290,27 +336,29 @@ impl RunState {
             });
 
             match self.mode {
-                GameMode::Championship => {
+                GameMode::Championship | GameMode::Overkill => {
                     if !quota_met {
                         lost_heart = true;
                         self.hearts = self.hearts.saturating_sub(1);
                         if boss_requirement_missed {
-                            callouts.push("👑 KINGPIN STANDS! -1 ❤️");
+                            callouts.push("👑 THE BOSS STANDS! -1 ❤️");
                         } else {
                             callouts.push("💔 QUOTA MISSED! -1 ❤️");
                         }
                     }
                     if self.hearts == 0 {
                         self.phase = RunPhase::GameOver;
-                    } else if self.round >= 6 {
-                        if quota_met {
-                            self.phase = RunPhase::Victory;
-                        } else {
-                            // Still alive on Round 6 — retry the Citadel boss!
-                            retrying_boss = true;
-                            self.roll_in_round = 1;
-                            self.phase = RunPhase::Playing;
+                    } else if boss_requirement_missed || (self.is_final_round() && !quota_met) {
+                        // Still alive: a boss has to fall, and the last round has to be won, before moving on.
+                        retrying_boss = true;
+                        self.roll_in_round = 1;
+                        self.phase = RunPhase::Playing;
+                    } else if self.is_final_round() {
+                        lane_broken = self.mode == GameMode::Overkill;
+                        if lane_broken {
+                            callouts.push("💥 YOU BROKE THE LANE!");
                         }
+                        self.phase = RunPhase::Victory;
                     } else {
                         self.shop_choices = self.perks.roll_shop_choices(&mut self.rng);
                         self.phase = RunPhase::ProShop;
@@ -350,6 +398,7 @@ impl RunState {
             round_finished,
             quota_met,
             retrying_boss,
+            lane_broken,
             points_earned,
             callouts,
             lost_heart,
@@ -381,24 +430,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn championship_progresses_through_six_rounds_and_pro_shop_to_victory() {
+    fn championship_progresses_through_ten_rounds_and_pro_shop_to_victory() {
         let mut run = RunState::new(GameMode::Championship, 99);
-        for expected_round in 1..=6 {
+        for expected_round in 1..=CHAMPIONSHIP_ROUNDS {
             assert_eq!(run.round, expected_round);
             assert_eq!(run.phase, RunPhase::Playing);
+            assert_eq!(run.current_stage(), StageId::ALL[expected_round - 1]);
             run.begin_round_with_elf_count(10);
             let rep = run.record_roll(&RollStyleStats {
                 elf_points: 120,
                 knocked: 10,
                 remaining: 0,
-                kingpin_down: expected_round == 6,
-                kingpin_still_standing: false,
+                kingpins_down: u32::from(expected_round == 6),
+                colossus_down: expected_round == 10,
                 ..Default::default()
             });
             assert!(rep.is_strike);
             assert!(rep.round_finished);
             assert!(rep.quota_met);
-            if expected_round < 6 {
+            assert!(!rep.lane_broken);
+            if expected_round < CHAMPIONSHIP_ROUNDS {
                 assert_eq!(run.phase, RunPhase::ProShop);
                 assert_eq!(run.shop_choices.len(), 3);
                 assert!(run.pick_shop_perk(0).is_some());
@@ -406,9 +457,9 @@ mod tests {
                 assert_eq!(run.phase, RunPhase::Victory);
             }
         }
-        assert_eq!(run.perks.total_perks(), 5);
+        assert_eq!(run.perks.total_perks(), 9);
         assert_eq!(run.hearts, 3);
-        assert!(run.score > 1000);
+        assert!(run.score > 3000);
     }
 
     #[test]
@@ -440,31 +491,35 @@ mod tests {
         assert_eq!(run.hearts, 0);
     }
 
+    /// Both bosses block the way: the Kingpin at round 6 and the Colossus at round 10.
     #[test]
-    fn championship_round_6_requires_toppling_kingpin_to_win() {
-        let mut run = RunState::new(GameMode::Championship, 11);
-        run.round = 6;
-        run.begin_round_with_elf_count(16);
-        // Clear 15/16 elves, leaving ONLY the Kingpin standing -> loses 1 heart and retries Round 6!
-        let _ = run.record_roll(&RollStyleStats {
-            elf_points: 100,
-            knocked: 8,
-            remaining: 8,
-            kingpin_still_standing: true,
-            ..Default::default()
-        });
-        let rep2 = run.record_roll(&RollStyleStats {
-            elf_points: 100,
-            knocked: 7,
-            remaining: 1,
-            kingpin_still_standing: true,
-            ..Default::default()
-        });
-        assert!(rep2.lost_heart);
-        assert!(rep2.retrying_boss);
-        assert_eq!(run.hearts, 2);
-        assert_eq!(run.round, 6);
-        assert_eq!(run.phase, RunPhase::Playing);
+    fn championship_boss_rounds_are_replayed_until_the_boss_falls() {
+        for boss_round in [6, 10] {
+            let mut run = RunState::new(GameMode::Championship, 11);
+            run.round = boss_round;
+            assert!(run.current_stage().boss_kind().is_some());
+            run.begin_round_with_elf_count(16);
+            // Clear 15/16 elves, leaving ONLY the boss standing -> lose 1 heart and replay the round!
+            let _ = run.record_roll(&RollStyleStats {
+                elf_points: 100,
+                knocked: 8,
+                remaining: 8,
+                boss_still_standing: true,
+                ..Default::default()
+            });
+            let rep2 = run.record_roll(&RollStyleStats {
+                elf_points: 100,
+                knocked: 7,
+                remaining: 1,
+                boss_still_standing: true,
+                ..Default::default()
+            });
+            assert!(rep2.lost_heart);
+            assert!(rep2.retrying_boss);
+            assert_eq!(run.hearts, 2);
+            assert_eq!(run.round, boss_round);
+            assert_eq!(run.phase, RunPhase::Playing);
+        }
     }
 
     #[test]
@@ -495,5 +550,79 @@ mod tests {
             }
         }
         assert_eq!(run.hearts, 0);
+    }
+
+    #[test]
+    fn overkill_grows_the_rack_every_round_and_breaks_the_lane_at_the_end() {
+        let mut run = RunState::new(GameMode::Overkill, 5);
+        assert_eq!(run.max_rolls(), 3);
+        let mut last_size = 0;
+        for level in 1..=OVERKILL_MAX_LEVEL {
+            let stage = run.current_stage();
+            assert_eq!(stage, StageId::Overkill(level));
+            let size = stage.formation().len();
+            assert!(size > last_size, "level {level} rack ({size}) must outgrow {last_size}");
+            last_size = size;
+            run.begin_round_with_elf_count(size);
+            // The quota climbs from half the rack towards nine in ten, and never asks for a strike.
+            let need = run.required_clears();
+            assert!(
+                need >= size.div_ceil(2) && need < size,
+                "level {level}: need {need} of {size}"
+            );
+
+            if level == OVERKILL_MAX_LEVEL {
+                // Falling short on the last rack costs a heart and replays it.
+                for _ in 0..run.max_rolls() {
+                    let rep = run.record_roll(&RollStyleStats {
+                        knocked: 3,
+                        remaining: size - 3,
+                        ..Default::default()
+                    });
+                    assert!(!rep.lane_broken);
+                }
+                assert_eq!(
+                    (run.hearts, run.round, run.phase),
+                    (2, level as usize, RunPhase::Playing)
+                );
+                run.begin_round_with_elf_count(size);
+            }
+
+            let rep = run.record_roll(&RollStyleStats {
+                elf_points: 10 * size as u32,
+                knocked: size,
+                remaining: 0,
+                ..Default::default()
+            });
+            assert!(rep.is_strike && rep.quota_met);
+            if level < OVERKILL_MAX_LEVEL {
+                assert_eq!(run.phase, RunPhase::ProShop);
+                // No perk ever runs out in Overkill: always take the first card.
+                assert!(run.pick_shop_perk(0).is_some());
+            } else {
+                assert!(rep.lane_broken);
+                assert_eq!(run.phase, RunPhase::Victory);
+            }
+        }
+        assert_eq!(last_size, 200);
+        assert_eq!(run.perks.total_perks(), OVERKILL_MAX_LEVEL as usize - 1);
+    }
+
+    #[test]
+    fn one_roll_heaps_pay_more_per_elf_the_bigger_they_get() {
+        let score_for = |knocked: usize| {
+            let mut run = RunState::new(GameMode::Practice(StageId::ElfpocalypseArena), 1);
+            run.begin_round_with_elf_count(300);
+            run.record_roll(&RollStyleStats {
+                knocked,
+                remaining: 300 - knocked,
+                ..Default::default()
+            })
+            .points_earned
+        };
+        assert_eq!(score_for(14), 0);
+        assert_eq!(score_for(15), 75);
+        assert_eq!(score_for(40), 320);
+        assert_eq!(score_for(100), 1200);
     }
 }

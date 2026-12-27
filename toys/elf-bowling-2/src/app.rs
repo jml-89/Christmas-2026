@@ -15,7 +15,7 @@ use crate::personality::{BubbleTone, ChatterDirector, profile_for};
 use crate::rules::{GameMode, RollReport, RunPhase, RunState};
 use crate::scene::{self, LEFT_SHOULDER, RIGHT_SHOULDER};
 use crate::sim::{AimPreviewEnd, BALL_RADIUS, BALL_START_Z, Bowling2Sim, ElfKind, ElfPin, Phase, SimEvent};
-use crate::stages::{HazardKind, StageId};
+use crate::stages::{HazardKind, OVERKILL_MAX_LEVEL, StageId};
 
 struct SnowParticle {
     pos: Vec3,
@@ -43,6 +43,7 @@ struct ShockwaveFx {
 }
 
 struct FlyingCrown {
+    scale: f32,
     pos: Vec3,
     vel: Vec3,
     rot: Quat,
@@ -50,8 +51,16 @@ struct FlyingCrown {
     ttl: f32,
 }
 
+/// How long the `?demo` autopilot waits on the power tap for the aim guide to show a hit.
+const DEMO_PATIENCE_SECS: f32 = 7.0;
+
+/// Seconds from the lane breaking to the end screen: long enough to watch it all go.
+const LANE_BREAK_SHOW_SECS: f32 = 4.2;
+
 struct GpuStageBundle {
     world: GpuMesh,
+    /// Lane pieces of a breakable stage, each with the point it tumbles about.
+    chunks: Vec<(GpuMesh, Vec3)>,
     lights: GpuMesh,
     aurora: GpuMesh,
     rails: Option<GpuMesh>,
@@ -106,7 +115,7 @@ struct HudRefs {
     steps: [Option<HtmlElement>; 4],
     mute_btn: Option<HtmlElement>,
     ball_rack: Option<HtmlElement>,
-    ball_btns: [Option<HtmlElement>; 4],
+    ball_btns: [Option<HtmlElement>; BallKind::ALL.len()],
     shop_overlay: Option<HtmlElement>,
     shop_title: Option<HtmlElement>,
     shop_cards: [Option<HtmlElement>; 3],
@@ -122,14 +131,18 @@ struct AppState {
     audio: SynthAudio,
 
     // Pre-uploaded GPU meshes
-    stage_bundles: [GpuStageBundle; 6],
-    ball_meshes: [GpuMesh; 4],
+    stage_bundles: Vec<GpuStageBundle>,
+    /// The Overkill arena is different every level, so it is built when the level loads.
+    overkill_bundle: Option<(u8, GpuStageBundle)>,
+    ball_meshes: [GpuMesh; BallKind::ALL.len()],
     regular_elf_meshes: [GpuElfMesh; 3],
     dodger_elf_mesh: GpuElfMesh,
     heavy_elf_mesh: GpuElfMesh,
     cracker_elf_mesh: GpuElfMesh,
     kingpin_elf_mesh: GpuElfMesh,
+    colossus_elf_mesh: GpuElfMesh,
     kingpin_crown_mesh: GpuMesh,
+    singularity_mesh: GpuMesh,
     hazard_meshes: GpuHazardMeshes,
     aim_guides: GpuAimGuides,
     shockwave_mesh: GpuMesh,
@@ -148,6 +161,8 @@ struct AppState {
     last_tap_ms: f64,
     demo_mode: bool,
     demo_timer: f32,
+    /// How much longer the autopilot will hold a throw waiting for a line that reaches the rack.
+    demo_patience: f32,
 
     // Camera, FX & UI caching
     cam_pos: Vec3,
@@ -184,39 +199,18 @@ impl AppState {
         let hud = build_hud_refs(&document);
         let renderer = Renderer::from_canvas(&canvas)?;
 
-        let upload_stage = |id: StageId| -> Result<GpuStageBundle, String> {
-            let s = scene::build_stage_scene(id);
-            let rails = if s.rails.is_empty() {
-                None
-            } else {
-                Some(renderer.upload_mesh(&s.rails)?)
-            };
-            let seesaw = match s.seesaw {
-                Some(m) if !m.is_empty() => Some(renderer.upload_mesh(&m)?),
-                _ => None,
-            };
-            Ok(GpuStageBundle {
-                world: renderer.upload_mesh(&s.world)?,
-                lights: renderer.upload_mesh(&s.lights)?,
-                aurora: renderer.upload_mesh(&s.aurora)?,
-                rails,
-                seesaw,
-            })
-        };
-        let stage_bundles = [
-            upload_stage(StageId::WorkshopKickoff)?,
-            upload_stage(StageId::GingerbreadPinball)?,
-            upload_stage(StageId::FrostyTwinSplit)?,
-            upload_stage(StageId::CandyLaunchCarnival)?,
-            upload_stage(StageId::AvalancheAlpine)?,
-            upload_stage(StageId::KingpinCitadel)?,
-        ];
+        let stage_bundles = StageId::ALL
+            .iter()
+            .map(|&id| upload_stage(&renderer, id))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let ball_meshes = [
             renderer.upload_mesh(&scene::build_ball_mesh(BallKind::TripleSplit))?,
             renderer.upload_mesh(&scene::build_ball_mesh(BallKind::Avalanche))?,
             renderer.upload_mesh(&scene::build_ball_mesh(BallKind::CrackerBomb))?,
             renderer.upload_mesh(&scene::build_ball_mesh(BallKind::StarPinball))?,
+            renderer.upload_mesh(&scene::build_ball_mesh(BallKind::BlackHole))?,
+            renderer.upload_mesh(&scene::build_ball_mesh(BallKind::JumboJingle))?,
         ];
 
         let upload_elf = |kind: ElfKind, variant: u8| -> Result<GpuElfMesh, String> {
@@ -236,7 +230,9 @@ impl AppState {
         let heavy_elf_mesh = upload_elf(ElfKind::Heavy, 0)?;
         let cracker_elf_mesh = upload_elf(ElfKind::Cracker, 0)?;
         let kingpin_elf_mesh = upload_elf(ElfKind::Kingpin, 0)?;
+        let colossus_elf_mesh = upload_elf(ElfKind::Colossus, 0)?;
         let kingpin_crown_mesh = renderer.upload_mesh(&scene::build_kingpin_crown())?;
+        let singularity_mesh = renderer.upload_mesh(&scene::build_singularity())?;
 
         let hazard_meshes = GpuHazardMeshes {
             peppermint_bumper: renderer.upload_mesh(&scene::build_peppermint_bumper())?,
@@ -276,12 +272,27 @@ impl AppState {
             });
         }
 
-        let initial_mode = GameMode::Championship;
+        // `?mode=endless` / `?mode=overkill` open straight into that mode, and `&level=N` drops an
+        // Overkill run in at level N (no perks drafted): shortcuts for demos and for testing.
+        let initial_mode = if url.contains("mode=overkill") {
+            GameMode::Overkill
+        } else if url.contains("mode=endless") {
+            GameMode::Endless
+        } else {
+            GameMode::Championship
+        };
         let best_score = load_best_score(&window, initial_mode);
         let mut run = RunState::new(initial_mode, 2026);
-        let mut sim = Bowling2Sim::new(2026);
-        sim.load_stage(run.current_stage(), run.perks.clone());
-        run.begin_round_with_elf_count(sim.elves.len());
+        if initial_mode == GameMode::Overkill
+            && let Some(level) = url
+                .split("level=")
+                .nth(1)
+                .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|digits| digits.parse::<usize>().ok())
+        {
+            run.round = level.clamp(1, OVERKILL_MAX_LEVEL as usize);
+        }
+        let sim = Bowling2Sim::new(2026);
 
         let mut state = Self {
             window,
@@ -290,13 +301,16 @@ impl AppState {
             renderer,
             audio: SynthAudio::new(),
             stage_bundles,
+            overkill_bundle: None,
             ball_meshes,
             regular_elf_meshes,
             dodger_elf_mesh,
             heavy_elf_mesh,
             cracker_elf_mesh,
             kingpin_elf_mesh,
+            colossus_elf_mesh,
             kingpin_crown_mesh,
+            singularity_mesh,
             hazard_meshes,
             aim_guides,
             shockwave_mesh,
@@ -313,6 +327,7 @@ impl AppState {
             last_tap_ms: -1000.0,
             demo_mode,
             demo_timer: 0.6,
+            demo_patience: DEMO_PATIENCE_SECS,
             cam_pos: Vec3::new(0.0, 2.20, 5.30),
             cam_target: Vec3::new(0.0, -0.35, -3.50),
             cam_shake: 0.0,
@@ -334,10 +349,58 @@ impl AppState {
             last_end_visible: false,
         };
 
+        state.load_current_stage();
+        state.snap_camera_to_stage();
         state.sync_mode_button();
         state.sync_ball_rack_ui();
         state.sync_hud(true);
         Ok(state)
+    }
+
+    /// Racks the stage the run is on, and builds its arena first if that is an Overkill level.
+    fn load_current_stage(&mut self) {
+        let stage = self.run.current_stage();
+        self.sim
+            .load_stage_with_intensity(stage, self.run.perks.clone(), self.run.hazard_speed_mult());
+        self.run.begin_round_with_elf_count(self.sim.elves.len());
+
+        let Some(level) = stage.overkill_level() else { return };
+        if self.overkill_bundle.as_ref().is_some_and(|(built, _)| *built == level) {
+            return;
+        }
+        if let Some((_, old)) = self.overkill_bundle.take() {
+            let GpuStageBundle {
+                world,
+                chunks,
+                lights,
+                aurora,
+                rails,
+                seesaw,
+            } = old;
+            let pieces = chunks.into_iter().map(|(mesh, _)| mesh);
+            for mesh in [world, lights, aurora]
+                .into_iter()
+                .chain(rails)
+                .chain(seesaw)
+                .chain(pieces)
+            {
+                self.renderer.delete_mesh(mesh);
+            }
+        }
+        // If the upload fails the level still plays, on the Workshop's backdrop.
+        self.overkill_bundle = upload_stage(&self.renderer, stage).ok().map(|bundle| (level, bundle));
+    }
+
+    fn stage_bundle(&self) -> &GpuStageBundle {
+        match (&self.overkill_bundle, self.sim.stage.overkill_level()) {
+            (Some((_, bundle)), Some(_)) => bundle,
+            _ => &self.stage_bundles[self.sim.stage.index().min(self.stage_bundles.len() - 1)],
+        }
+    }
+
+    /// The lane is mid-collapse: hold the end screen (and the restart tap) until it has been seen.
+    fn lane_break_playing(&self) -> bool {
+        self.sim.lane_broken && self.sim.break_clock < LANE_BREAK_SHOW_SECS
     }
 
     fn start_new_run(&mut self, mode: GameMode) {
@@ -346,12 +409,7 @@ impl AppState {
         let seed = (self.fx_rng.next_u64() ^ 0x2026_BEEF).max(1);
         self.run = RunState::new(mode, seed);
         self.best_score = load_best_score(&self.window, mode);
-        self.sim.load_stage_with_intensity(
-            self.run.current_stage(),
-            self.run.perks.clone(),
-            self.run.hazard_speed_mult(),
-        );
-        self.run.begin_round_with_elf_count(self.sim.elves.len());
+        self.load_current_stage();
         self.meter.reset();
         self.chatter.clear();
         self.roll_recorded = false;
@@ -392,12 +450,7 @@ impl AppState {
         self.audio.unlock();
         if let Some(_perk) = self.run.pick_shop_perk(idx) {
             self.audio.play_chimney_chime(4, true);
-            self.sim.load_stage_with_intensity(
-                self.run.current_stage(),
-                self.run.perks.clone(),
-                self.run.hazard_speed_mult(),
-            );
-            self.run.begin_round_with_elf_count(self.sim.elves.len());
+            self.load_current_stage();
             self.meter.reset();
             self.chatter.clear();
             self.roll_recorded = false;
@@ -434,7 +487,9 @@ impl AppState {
             return;
         }
         if matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver) {
-            self.start_new_run(self.run.mode);
+            if !self.lane_break_playing() {
+                self.start_new_run(self.run.mode);
+            }
             return;
         }
 
@@ -474,12 +529,7 @@ impl AppState {
             RunPhase::Playing => {
                 let full_rack = self.run.needs_full_rack();
                 if full_rack {
-                    self.sim.load_stage_with_intensity(
-                        self.run.current_stage(),
-                        self.run.perks.clone(),
-                        self.run.hazard_speed_mult(),
-                    );
-                    self.run.begin_round_with_elf_count(self.sim.elves.len());
+                    self.load_current_stage();
                     self.flying_crown = None;
                 } else {
                     self.sim.prepare_next_roll(false);
@@ -560,6 +610,8 @@ impl AppState {
                     self.select_ball(BallKind::StarPinball);
                 }
             }
+            "5" => self.select_ball(BallKind::BlackHole),
+            "6" => self.select_ball(BallKind::JumboJingle),
             "q" | "Q" => self.select_ball(self.sim.selected_ball.prev()),
             "e" | "E" => self.select_ball(self.sim.selected_ball.next()),
             "r" | "R" => self.start_new_run(self.run.mode),
@@ -583,8 +635,10 @@ impl AppState {
                 self.demo_timer = 0.8;
             }
             RunPhase::Victory | RunPhase::GameOver => {
-                self.start_new_run(self.run.mode);
-                self.demo_timer = 1.0;
+                if !self.lane_break_playing() {
+                    self.start_new_run(self.run.mode);
+                }
+                self.demo_timer = 2.5;
             }
             RunPhase::Playing => match self.sim.phase {
                 Phase::Aiming => {
@@ -597,15 +651,27 @@ impl AppState {
                     }
                     let target_x = match self.sim.stage {
                         StageId::FrostyTwinSplit | StageId::CandyLaunchCarnival => 0.52,
+                        StageId::ColossusColiseum => -0.40,
                         _ => 0.0,
                     };
                     let ready = match self.meter.stage() {
                         TapStage::Position => (self.meter.current_x() - target_x).abs() < 0.12,
                         TapStage::Direction => self.meter.current_angle().abs() < 0.06,
                         TapStage::Spin => self.meter.current_spin().abs() < 0.25,
-                        TapStage::Power => self.meter.current_power() > 0.82,
+                        TapStage::Power => {
+                            // Let go only when the aim guide shows this throw reaching the rack
+                            // (moving gifts and gates open and shut), or when patience runs out.
+                            self.demo_patience -= dt;
+                            self.meter.current_power() > 0.82
+                                && (self.demo_patience <= 0.0
+                                    || self.sim.preview_trajectory(self.meter.preview_command()).end
+                                        == AimPreviewEnd::ElfImpact)
+                        }
                     };
                     if ready {
+                        if self.meter.stage() == TapStage::Power {
+                            self.demo_patience = DEMO_PATIENCE_SECS;
+                        }
                         self.handle_primary_tap(now_ms);
                         self.demo_timer = 0.28;
                     }
@@ -617,6 +683,8 @@ impl AppState {
                             BallKind::CrackerBomb => self.sim.layout.head_pin_z + 0.5,
                             BallKind::Avalanche => self.sim.layout.head_pin_z + 1.1,
                             BallKind::StarPinball => self.sim.layout.head_pin_z + 3.4,
+                            BallKind::BlackHole => self.sim.layout.head_pin_z - self.sim.layout.deck_depth() * 0.30,
+                            BallKind::JumboJingle => self.sim.layout.head_pin_z + 1.6,
                         };
                         if let Some(b) = self.sim.primary_ball()
                             && b.pos.z <= trigger_z
@@ -709,6 +777,11 @@ impl AppState {
             self.sync_overlays();
             self.sync_hud(true);
         }
+        // The end screen waits for the lane to finish falling.
+        if self.sim.lane_broken && !self.last_end_visible && !self.lane_break_playing() {
+            self.sync_overlays();
+            self.sync_hud(true);
+        }
 
         self.update_particles(dt);
         self.update_camera(dt);
@@ -792,7 +865,60 @@ impl AppState {
                         self.spawn_shockwave(pos, 1.3, [1.0, 0.88, 0.28], 0.32);
                         self.spawn_burst(pos, [1.0, 0.88, 0.28], 20, 6.2);
                     }
+                    BallKind::BlackHole => {
+                        self.audio.play_boost_whoosh();
+                        self.hitstop_timer = 0.05;
+                        self.cam_shake = self.cam_shake.max(0.14);
+                    }
+                    BallKind::JumboJingle => {
+                        self.audio.play_ramp_launch();
+                        self.audio.play_chimney_chime(3, true);
+                        self.spawn_burst(pos, [1.0, 0.30, 0.36], 26, 6.8);
+                        self.spawn_burst(pos, [1.0, 0.88, 0.28], 18, 6.0);
+                        self.cam_shake = self.cam_shake.max(0.22);
+                    }
                 },
+                SimEvent::GravityWellOpened { pos, radius } => {
+                    self.audio.play_avalanche();
+                    self.spawn_shockwave(pos, radius, [0.66, 0.36, 1.0], 0.95);
+                    self.spawn_burst(pos, [0.72, 0.42, 1.0], 24, 5.0);
+                }
+                SimEvent::GravityWellCollapsed { pos, radius } => {
+                    self.audio.play_explosion();
+                    self.spawn_shockwave(pos, radius * 1.3, [0.80, 0.50, 1.0], 0.50);
+                    self.spawn_burst(pos, [0.74, 0.44, 1.0], 34, 8.4);
+                    self.spawn_burst(pos, [1.0, 0.56, 0.86], 22, 7.2);
+                    self.cam_shake = self.cam_shake.max(0.30);
+                    self.hitstop_timer = self.hitstop_timer.max(0.06);
+                }
+                SimEvent::PopcornPop { pos, radius } => {
+                    self.audio.play_bumper_boing(0.8);
+                    self.spawn_shockwave(pos, radius, [1.0, 0.94, 0.62], 0.26);
+                    self.spawn_burst(pos, [1.0, 0.96, 0.70], 10, 5.6);
+                    self.cam_shake = self.cam_shake.max(0.08);
+                }
+                SimEvent::PartingGift { pos, radius } => {
+                    self.audio.play_explosion();
+                    self.spawn_shockwave(pos, radius, [0.30, 0.95, 0.52], 0.44);
+                    self.spawn_burst(pos, [0.30, 0.95, 0.52], 26, 7.4);
+                    self.spawn_burst(pos, [1.0, 0.26, 0.30], 18, 6.6);
+                    self.cam_shake = self.cam_shake.max(0.22);
+                }
+                SimEvent::LaneBroken => {
+                    self.audio.play_avalanche();
+                    self.audio.play_explosion();
+                    self.audio.play_fanfare(FanfareKind::Strike);
+                    let layout = self.sim.layout;
+                    let (cx, cy) = (layout.pin_deck_x(), layout.deck_y() + 0.4);
+                    for k in 0..5 {
+                        let z = layout.head_pin_z - layout.deck_depth() * (k as f32 / 4.0);
+                        let x = cx + (k as f32 - 2.0) * layout.deck_half_width() * 0.3;
+                        self.spawn_burst(Vec3::new(x, cy, z), [1.0, 0.70, 0.24], 30, 9.0);
+                        self.spawn_burst(Vec3::new(-x, cy, z), [1.0, 0.30, 0.26], 20, 8.0);
+                    }
+                    self.cam_shake = 0.55;
+                    self.hitstop_timer = 0.12;
+                }
                 SimEvent::CrackerExploded { pos, radius } => {
                     self.audio.play_explosion();
                     self.spawn_shockwave(pos, radius, [1.0, 0.44, 0.20], 0.40);
@@ -821,10 +947,11 @@ impl AppState {
                     self.spawn_burst(pos, [0.78, 0.42, 1.0], 22, 6.0);
                     self.cam_shake = self.cam_shake.max(0.16);
                 }
-                SimEvent::KingpinCrownPop { pos } => {
+                SimEvent::KingpinCrownPop { pos, giant } => {
                     self.audio.play_chimney_chime(6, true);
                     self.spawn_burst(pos, [1.0, 0.88, 0.24], 26, 6.4);
                     self.flying_crown = Some(FlyingCrown {
+                        scale: if giant { colossus_crown_scale() } else { 1.0 },
                         pos,
                         vel: Vec3::new(self.fx_rng.range_f32(-1.6, 1.6), 4.8, -1.8),
                         rot: Quat::IDENTITY,
@@ -833,13 +960,17 @@ impl AppState {
                     });
                     self.cam_shake = self.cam_shake.max(0.18);
                 }
-                SimEvent::KingpinDown { pos } => {
+                SimEvent::KingpinDown { pos, giant } => {
+                    let big = if giant { 1.7 } else { 1.0 };
                     self.audio.play_fanfare(FanfareKind::Strike);
-                    self.spawn_shockwave(pos, 2.8, [1.0, 0.86, 0.24], 0.55);
-                    self.spawn_burst(pos, [1.0, 0.86, 0.24], 38, 8.2);
-                    self.spawn_burst(pos, [0.72, 0.38, 1.0], 26, 7.4);
-                    self.cam_shake = self.cam_shake.max(0.28);
-                    self.hitstop_timer = 0.06;
+                    if giant {
+                        self.audio.play_avalanche();
+                    }
+                    self.spawn_shockwave(pos, 2.8 * big, [1.0, 0.86, 0.24], 0.55 * big);
+                    self.spawn_burst(pos, [1.0, 0.86, 0.24], 38, 8.2 * big);
+                    self.spawn_burst(pos, [0.72, 0.38, 1.0], 26, 7.4 * big);
+                    self.cam_shake = self.cam_shake.max(0.28 * big);
+                    self.hitstop_timer = 0.06 * big;
                 }
                 SimEvent::GutterEntered => {
                     self.audio.play_wood_thump(0.35);
@@ -876,7 +1007,10 @@ impl AppState {
                 self.audio.play_elf_giggle(profile_for(eid, ekind).voice_pitch);
             }
         }
-        if matches!(report.next_phase, RunPhase::Victory | RunPhase::GameOver) {
+        if report.lane_broken {
+            // Two hundred elves was one rack too many: the lane gives way under the lot.
+            self.sim.break_lane();
+        } else if matches!(report.next_phase, RunPhase::Victory | RunPhase::GameOver) {
             self.audio.play_fanfare(FanfareKind::GameOver);
         }
     }
@@ -898,8 +1032,8 @@ impl AppState {
                 spin_phase: self.fx_rng.range_f32(0.0, std::f32::consts::TAU),
             });
         }
-        if self.fx.len() > 260 {
-            let excess = self.fx.len() - 260;
+        if self.fx.len() > 420 {
+            let excess = self.fx.len() - 420;
             self.fx.drain(0..excess);
         }
     }
@@ -993,6 +1127,10 @@ impl AppState {
         let layout = self.sim.layout;
         let deck_x = layout.pin_deck_x();
         let deck_y = layout.deck_y();
+        // Stadium decks are wider and deeper than a lane: back off far enough to see all of one.
+        let extra_w = layout.deck_half_width() - crate::sim::LANE_HALF_WIDTH;
+        let extra_d = (layout.deck_depth() - 2.2).max(0.0);
+        let pull = extra_w * 1.15 + extra_d * 0.42;
 
         let (desired_pos, desired_target) = match self.sim.phase {
             Phase::Aiming => {
@@ -1023,20 +1161,38 @@ impl AppState {
                     }
                 }
                 let spread_pull = (max_spread * 1.4).clamp(0.0, 2.0);
-                let clamped_z = focus.z.max(layout.head_pin_z + 2.4);
+                // The pull-back for a stadium deck eases in over the last stretch before the rack.
+                let near_deck = ((layout.head_pin_z + 9.0 - focus.z) / 6.0).clamp(0.0, 1.0);
+                let deck_pull = pull * near_deck;
+                let clamped_z = focus.z.max(layout.head_pin_z + 2.4 + deck_pull * 0.75);
                 let cam_z = (clamped_z + 4.2 + spread_pull).min(4.2);
-                let cam_y = (focus.y + 1.95 + spread_pull * 0.45).max(deck_y + 1.85);
+                let cam_y = (focus.y + 1.95 + spread_pull * 0.45 + deck_pull * 0.62).max(deck_y + 1.85);
                 let cam_x = focus.x * 0.55;
                 let tgt = Vec3::new(
                     focus.x * 0.45 + deck_x * 0.55,
                     deck_y + 0.42,
-                    (focus.z - 4.4).max(layout.head_pin_z - 1.2),
+                    (focus.z - 4.4).max(layout.head_pin_z - 1.2 - extra_d * 0.35),
                 );
                 (Vec3::new(cam_x, cam_y, cam_z), tgt)
             }
+            Phase::Result if self.sim.lane_broken => {
+                // Step right back and look down into the hole where the lane was.
+                let t = (self.sim.break_clock / LANE_BREAK_SHOW_SECS).clamp(0.0, 1.0);
+                let pos = Vec3::new(
+                    deck_x + 1.2,
+                    deck_y + 3.4 + pull * 0.7 + t * 1.2,
+                    layout.head_pin_z + 6.4 + pull * 0.8,
+                );
+                let tgt = Vec3::new(deck_x, deck_y - 0.4 - t * 1.6, layout.head_pin_z - 0.8 - extra_d * 0.4);
+                (pos, tgt)
+            }
             Phase::Result => {
-                let pos = Vec3::new(deck_x + 0.45, deck_y + 2.45, layout.head_pin_z + 5.2);
-                let tgt = Vec3::new(deck_x, deck_y + 0.38, layout.head_pin_z - 0.8);
+                let pos = Vec3::new(
+                    deck_x + 0.45,
+                    deck_y + 2.45 + pull * 0.62,
+                    layout.head_pin_z + 5.2 + pull * 0.75,
+                );
+                let tgt = Vec3::new(deck_x, deck_y + 0.38, layout.head_pin_z - 0.8 - extra_d * 0.35);
                 (pos, tgt)
             }
         };
@@ -1077,16 +1233,43 @@ impl AppState {
         self.renderer
             .begin_frame_env(cw as i32, ch as i32, &env, view_proj, eye);
 
-        let bundle = &self.stage_bundles[self.sim.stage as usize];
+        let bundle = self.stage_bundle();
+        let broken = self.sim.lane_broken;
         self.renderer
             .draw_mesh(&bundle.world, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.24, 0.0);
-        self.renderer
-            .draw_mesh(&bundle.lights, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.0, 0.95);
+        // A breakable lane is drawn piece by piece; once it breaks the pieces drop out one after
+        // another, back of the deck first, each tumbling about its own middle.
+        let piece_count = bundle.chunks.len().max(1) as f32;
+        for (i, (mesh, pivot)) in bundle.chunks.iter().enumerate() {
+            let model = if broken {
+                let delay = (piece_count - 1.0 - i as f32) * (1.5 / piece_count);
+                let t = (self.sim.break_clock - delay).max(0.0);
+                let drop = 0.5 * 11.0 * t * t;
+                if drop > 40.0 {
+                    continue;
+                }
+                let seed = i as f32 * 2.399;
+                let axis = Vec3::new(seed.sin(), 0.25 * (seed * 1.7).cos(), (seed * 0.6).cos()).normalize_or(Vec3::X);
+                let spin = Quat::from_axis_angle(axis, t * (1.3 + 0.9 * (seed * 3.1).sin().abs()));
+                Mat4::from_translation(*pivot - Vec3::Y * drop)
+                    * Mat4::from_quat(spin)
+                    * Mat4::from_translation(-*pivot)
+            } else {
+                Mat4::IDENTITY
+            };
+            self.renderer.draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.24, 0.0);
+        }
+        if !broken {
+            self.renderer
+                .draw_mesh(&bundle.lights, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.0, 0.95);
+        }
         self.renderer
             .draw_translucent(&bundle.aurora, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.95, 0.34);
 
         // Draw Tactical Partial Bank Rails (only where the stage actually has bank-shot walls!)
-        if let Some(rails) = &bundle.rails {
+        if let Some(rails) = &bundle.rails
+            && !broken
+        {
             self.renderer
                 .draw_mesh(rails, Mat4::IDENTITY, [1.0, 1.0, 1.0], 0.35, 0.08);
         }
@@ -1125,7 +1308,7 @@ impl AppState {
         }
 
         // Draw Interactive Hazards (Bumpers, Orbiters, Gifts, Sliding Gates, Boosts, Spring Pads)
-        for h in &self.sim.hazards {
+        for h in self.sim.hazards.iter().filter(|_| !broken) {
             let (hx, hz) = h.world_pos_xz(&layout, h_clock);
             let hy = layout.sample_surface_at(hx, hz, &self.sim.moguls, h_clock).0;
             let pos = Vec3::new(hx, hy, hz);
@@ -1244,6 +1427,7 @@ impl AppState {
                 ElfKind::Heavy => &self.heavy_elf_mesh,
                 ElfKind::Cracker => &self.cracker_elf_mesh,
                 ElfKind::Kingpin => &self.kingpin_elf_mesh,
+                ElfKind::Colossus => &self.colossus_elf_mesh,
             };
 
             let body_mat = elf_body_matrix(elf, elapsed, mood, lead_ball_pos, rolling);
@@ -1271,8 +1455,15 @@ impl AppState {
                 .draw_mesh(&mesh.right_arm, right_mat, tint, 0.18, emissive);
 
             // Detachable Golden Crown on the Giant Kingpin while his armor is intact!
-            if elf.kind == ElfKind::Kingpin && elf.armor > 0 {
-                let crown_mat = body_mat * Mat4::from_translation(Vec3::new(0.0, 0.635 * scale, 0.0));
+            if elf.kind.is_boss() && elf.armor > 0 {
+                let crown_scale = if elf.kind == ElfKind::Colossus {
+                    colossus_crown_scale()
+                } else {
+                    1.0
+                };
+                let crown_mat = body_mat
+                    * Mat4::from_translation(Vec3::new(0.0, 0.635 * scale, 0.0))
+                    * Mat4::from_scale(Vec3::splat(crown_scale));
                 self.renderer
                     .draw_mesh(&self.kingpin_crown_mesh, crown_mat, [1.0, 1.0, 1.0], 0.72, 0.24);
             }
@@ -1280,7 +1471,7 @@ impl AppState {
 
         // Popped flying Kingpin Crown!
         if let Some(crown) = &self.flying_crown {
-            let m = Mat4::from_rotation_translation(crown.rot, crown.pos);
+            let m = Mat4::from_scale_rotation_translation(Vec3::splat(crown.scale), crown.rot, crown.pos);
             self.renderer
                 .draw_mesh(&self.kingpin_crown_mesh, m, [1.0, 1.0, 1.0], 0.75, 0.35);
         }
@@ -1295,12 +1486,31 @@ impl AppState {
 
             let emissive = if ball.kind == BallKind::CrackerBomb && !ball.exploded {
                 0.15 + ((elapsed * 14.0).sin() * 0.5 + 0.5) * 0.18
-            } else if ball.kind == BallKind::StarPinball {
+            } else if matches!(ball.kind, BallKind::StarPinball | BallKind::BlackHole) {
                 0.22
             } else {
                 0.06
             };
             self.renderer.draw_mesh(mesh, model, [1.0, 1.0, 1.0], 0.62, emissive);
+        }
+
+        // An open Black Hole Bauble well: the core swells, spins up and blinks out on the collapse.
+        for well in &self.sim.wells {
+            let t = (well.age / well.duration).clamp(0.0, 1.0);
+            let size = well.radius * (0.35 + 0.45 * t) * (1.0 + 0.06 * (elapsed * 30.0).sin());
+            let spin = Quat::from_rotation_y(elapsed * (5.0 + 14.0 * t)) * Quat::from_rotation_z(0.3);
+            let m = Mat4::from_scale_rotation_translation(Vec3::splat(size), spin, well.pos);
+            self.renderer
+                .draw_mesh(&self.singularity_mesh, m, [1.0, 1.0, 1.0], 0.2, 0.75);
+            let ring = well.radius * (1.0 - t);
+            let floor = Vec3::new(
+                well.pos.x,
+                self.sim.surface_y_for_shadow(well.pos.x, well.pos.z) + 0.05,
+                well.pos.z,
+            );
+            let rm = Mat4::from_translation(floor) * Mat4::from_scale(Vec3::new(ring, 1.0, ring));
+            self.renderer
+                .draw_translucent(&self.shockwave_mesh, rm, [0.66, 0.36, 1.0], 0.95, 0.30 + 0.45 * t);
         }
 
         // Draw Expanding Translucent 3D Shockwave Rings
@@ -1392,8 +1602,8 @@ impl AppState {
         let visible = self.sim.phase == Phase::Aiming && self.run.phase == RunPhase::Playing;
         rack.set_hidden(!visible);
         let rec = self.sim.stage.recommended_ball();
-        for (i, kind) in BallKind::ALL.into_iter().enumerate() {
-            if let Some(btn) = &self.hud.ball_btns[i] {
+        for (kind, btn) in BallKind::ALL.into_iter().zip(&self.hud.ball_btns) {
+            if let Some(btn) = btn {
                 let mut cls = String::from("eb2-ball-btn");
                 if self.sim.selected_ball == kind {
                     cls.push_str(" is-selected");
@@ -1412,10 +1622,13 @@ impl AppState {
             shop.set_hidden(!show_shop);
             if show_shop && !self.last_shop_visible {
                 if let Some(title) = &self.hud.shop_title {
-                    title.set_text_content(Some(&format!(
-                        "Workshop Pro Shop — Pick 1 Upgrade for Round {}",
-                        self.run.round + 1
-                    )));
+                    let text = if self.run.mode == GameMode::Overkill {
+                        let next = StageId::Overkill((self.run.round + 1).min(OVERKILL_MAX_LEVEL as usize) as u8);
+                        format!("OVERKILL Pro Shop — No Caps! Next: {} Elves", next.formation().len())
+                    } else {
+                        format!("Workshop Pro Shop — Pick 1 Upgrade for Round {}", self.run.round + 1)
+                    };
+                    title.set_text_content(Some(&text));
                 }
                 for i in 0..3 {
                     if let Some(card) = &self.hud.shop_cards[i] {
@@ -1444,20 +1657,21 @@ impl AppState {
         }
         self.last_shop_visible = show_shop;
 
-        let show_end = matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver);
+        let show_end = matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver) && !self.lane_break_playing();
         if let Some(end) = &self.hud.end_overlay {
             end.set_hidden(!show_end);
             if show_end
                 && !self.last_end_visible
                 && let Some(body) = &self.hud.end_body
             {
-                let heading = if self.run.phase == RunPhase::Victory {
-                    "🏆 NORTH POLE CHAMPION!"
-                } else if self.run.mode == GameMode::Championship {
-                    "❄️ CHAMPIONSHIP FAILED!"
-                } else {
-                    "❄️ ENDLESS RUN COMPLETE!"
+                let heading = match (self.run.mode, self.run.phase) {
+                    (GameMode::Overkill, RunPhase::Victory) => "💥 YOU BROKE THE LANE! 💥",
+                    (GameMode::Overkill, _) => "🧨 OVERKILL OVER!",
+                    (_, RunPhase::Victory) => "🏆 NORTH POLE CHAMPION!",
+                    (GameMode::Championship, _) => "❄️ CHAMPIONSHIP FAILED!",
+                    _ => "❄️ ENDLESS RUN COMPLETE!",
                 };
+                let elves_down: usize = self.run.history.iter().map(|h| h.knocked).sum();
                 let strikes = self.run.history.iter().filter(|h| h.is_strike).count();
                 let best_text = self
                     .best_score
@@ -1482,7 +1696,7 @@ impl AppState {
                 body.set_inner_html(&format!(
                     r#"<h2 class="eb2-end-title">{heading}</h2>
                         <div class="eb2-end-score">{score} PTS</div>
-                        <div class="eb2-end-meta">Best: {best} &bull; Rounds: {rounds} &bull; Strikes: {strikes}</div>
+                        <div class="eb2-end-meta">Best: {best} &bull; Rounds: {rounds} &bull; Strikes: {strikes} &bull; Elves Down: {elves_down}</div>
                         <div class="eb2-end-perks">{perks}</div>"#,
                     score = self.run.score,
                     best = best_text,
@@ -1506,13 +1720,22 @@ impl AppState {
             "💔".to_string()
         };
         let pins_text = match self.run.mode {
-            GameMode::Championship => format!(
-                "Round {}/6 • {} • Score {} • Best {}",
-                self.run.round.min(6),
-                hearts_str,
-                self.run.score,
-                best_str
-            ),
+            GameMode::Championship | GameMode::Overkill => {
+                let total = self.run.total_rounds().unwrap_or(1);
+                format!(
+                    "{} {}/{} • {} • Score {} • Best {}",
+                    if self.run.mode == GameMode::Overkill {
+                        "Level"
+                    } else {
+                        "Round"
+                    },
+                    self.run.round.min(total),
+                    total,
+                    hearts_str,
+                    self.run.score,
+                    best_str
+                )
+            }
             GameMode::Endless => format!(
                 "Round {} • {} • Score {} • Best {}",
                 self.run.round, hearts_str, self.run.score, best_str
@@ -1531,20 +1754,21 @@ impl AppState {
         let total = self.sim.elves.len();
         let knocked_total = self.sim.knocked_count();
         let req_clears = self.run.required_clears();
-        let kingpin_up = self.sim.kingpin_standing();
+        let boss_up = self.sim.boss_standing();
         let saves_left = self.sim.primary_ball().map(|b| b.edge_saves_left).unwrap_or(0);
 
         let mut board_html = String::with_capacity(820);
         board_html.push_str("<div class=\"eb2-strip\">");
         board_html.push_str("<div class=\"eb2-strip-top\">");
         board_html.push_str(&format!(
-            "<span class=\"eb2-stage-name\">R{}: {}</span>",
+            "<span class=\"eb2-stage-name\">{}{}: {}</span>",
+            if self.run.mode == GameMode::Overkill { "L" } else { "R" },
             self.run.round,
             stage.name()
         ));
         if req_clears > 0 {
-            let boss_req = self.run.mode == GameMode::Championship && self.run.round >= 6;
-            let met = knocked_total >= req_clears && (!boss_req || !kingpin_up);
+            let boss_req = self.run.mode == GameMode::Championship && stage.boss_kind().is_some();
+            let met = knocked_total >= req_clears && (!boss_req || !boss_up);
             let q_cls = if met { "eb2-quota-pill is-met" } else { "eb2-quota-pill" };
             let boss_suffix = if boss_req { " + 👑" } else { "" };
             board_html.push_str(&format!(
@@ -1572,11 +1796,23 @@ impl AppState {
         }
         board_html.push_str("</div>");
 
-        // Championship 6-round progress bar
-        if self.run.mode == GameMode::Championship {
-            board_html.push_str("<div class=\"eb2-rounds\">");
-            for r in 1..=6 {
+        // Run progress: one pip per Championship round or Overkill level.
+        if let Some(total_rounds) = self.run.total_rounds() {
+            let overkill = self.run.mode == GameMode::Overkill;
+            board_html.push_str(if overkill {
+                "<div class=\"eb2-rounds is-overkill\">"
+            } else {
+                "<div class=\"eb2-rounds\">"
+            });
+            for r in 1..=total_rounds {
                 let hist = self.run.history.iter().rev().find(|h| h.round == r);
+                let idle = if overkill {
+                    if r == total_rounds { "💥" } else { "" }
+                } else if StageId::from_index(r - 1).boss_kind().is_some() {
+                    "👑"
+                } else {
+                    ""
+                };
                 let (cls, mark) = if let Some(h) = hist {
                     if h.is_strike {
                         ("is-strike", "X")
@@ -1588,14 +1824,16 @@ impl AppState {
                         ("is-done", "✓")
                     }
                 } else if r == self.run.round {
-                    ("is-current", if r == 6 { "👑" } else { "•" })
+                    ("is-current", if idle.is_empty() { "•" } else { idle })
                 } else {
-                    ("", if r == 6 { "👑" } else { "" })
+                    ("", idle)
                 };
-                board_html.push_str(&format!("<span class=\"eb2-rpip {cls}\">R{r} {mark}</span>"));
+                let tag = if overkill { "L" } else { "R" };
+                board_html.push_str(&format!("<span class=\"eb2-rpip {cls}\">{tag}{r} {mark}</span>"));
             }
             board_html.push_str("</div>");
-        } else {
+        }
+        if self.run.mode != GameMode::Championship {
             board_html.push_str(&format!("<div class=\"eb2-stage-sub\">{}</div>", stage.subtitle()));
         }
 
@@ -1687,7 +1925,9 @@ impl AppState {
 
         // 4. Bottom Status / 5th-Tap Power Action Flash!
         let power_ready = self.sim.can_trigger_power();
-        let status_text = if self.run.phase == RunPhase::ProShop {
+        let status_text = if self.lane_break_playing() {
+            "💥 TOO MANY ELVES. THE LANE BROKE! 💥".to_string()
+        } else if self.run.phase == RunPhase::ProShop {
             "Choose 1 Workshop Upgrade (Click card or press 1 / 2 / 3)".to_string()
         } else if matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver) {
             "Run complete! Click Play Again or press Space.".to_string()
@@ -1705,6 +1945,8 @@ impl AppState {
                 Phase::Rolling => {
                     if power_ready {
                         format!("⚡ TAP / SPACE NOW — {} ⚡", self.sim.selected_ball.power_verb())
+                    } else if self.sim.lane_broken {
+                        "💥 THE LANE IS BREAKING!".to_string()
                     } else if self.sim.power_used {
                         format!("{} UNLEASHED! Watch the chaos!", self.sim.selected_ball.power_verb())
                     } else {
@@ -1729,10 +1971,12 @@ impl AppState {
                         } else {
                             format!(" • {}", rep.callouts.join(" • "))
                         };
-                        let next_hint = if rep.next_phase == RunPhase::ProShop {
+                        let next_hint = if rep.lane_broken {
+                            "TOO MANY ELVES. THE LANE BROKE!"
+                        } else if rep.next_phase == RunPhase::ProShop {
                             "Pick an upgrade!"
                         } else if rep.retrying_boss {
-                            "Tap to retry Citadel!"
+                            "Tap to try that again!"
                         } else if rep.round_finished {
                             "Tap for next round!"
                         } else {
@@ -1767,9 +2011,9 @@ fn build_hud_refs(document: &Document) -> HudRefs {
             .and_then(|e| e.dyn_into::<HtmlElement>().ok())
     };
 
-    // Inject compact 4-ball rack pill into .toy-bottom-hud above #hud-meter
+    // Inject compact ball rack pill into .toy-bottom-hud above #hud-meter
     let mut ball_rack: Option<HtmlElement> = None;
-    let mut ball_btns: [Option<HtmlElement>; 4] = [None, None, None, None];
+    let mut ball_btns: [Option<HtmlElement>; BallKind::ALL.len()] = Default::default();
     if let Some(bottom) = document.query_selector(".toy-bottom-hud").ok().flatten()
         && let Ok(rack_el) = document.create_element("div")
     {
@@ -1865,6 +2109,13 @@ fn build_hud_refs(document: &Document) -> HudRefs {
                     b2.set_text_content(Some("Endless Chaos"));
                     let _ = actions.append_child(&b2);
                 }
+                if let Ok(b3) = document.create_element("button") {
+                    b3.set_id("eb2-try-overkill");
+                    b3.set_class_name("pill-btn eb2-overkill-btn");
+                    let _ = b3.set_attribute("type", "button");
+                    b3.set_text_content(Some("OVERKILL"));
+                    let _ = actions.append_child(&b3);
+                }
                 let _ = panel.append_child(&actions);
             }
             let _ = wrap.append_child(&panel);
@@ -1895,6 +2146,38 @@ fn build_hud_refs(document: &Document) -> HudRefs {
         end_overlay,
         end_body,
     }
+}
+
+fn upload_stage(renderer: &Renderer, id: StageId) -> Result<GpuStageBundle, String> {
+    let s = scene::build_stage_scene(id);
+    let rails = if s.rails.is_empty() {
+        None
+    } else {
+        Some(renderer.upload_mesh(&s.rails)?)
+    };
+    let seesaw = match s.seesaw {
+        Some(m) if !m.is_empty() => Some(renderer.upload_mesh(&m)?),
+        _ => None,
+    };
+    let chunks = s
+        .chunks
+        .iter()
+        .filter(|(mesh, _)| !mesh.is_empty())
+        .map(|(mesh, pivot)| Ok((renderer.upload_mesh(mesh)?, *pivot)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(GpuStageBundle {
+        world: renderer.upload_mesh(&s.world)?,
+        chunks,
+        lights: renderer.upload_mesh(&s.lights)?,
+        aurora: renderer.upload_mesh(&s.aurora)?,
+        rails,
+        seesaw,
+    })
+}
+
+/// The crown mesh is cut for the Kingpin; the Colossus wears the same one, scaled up to fit.
+fn colossus_crown_scale() -> f32 {
+    ElfKind::Colossus.visual_scale() / ElfKind::Kingpin.visual_scale()
 }
 
 fn elf_body_matrix(elf: &ElfPin, elapsed: f32, mood: ElfMood, ball_pos: Vec3, ball_rolling: bool) -> Mat4 {
@@ -1966,7 +2249,7 @@ fn elf_arm_rotations(elf: &ElfPin, elapsed: f32, mood: ElfMood) -> (Quat, Quat) 
                     Quat::from_rotation_x(-0.95) * Quat::from_rotation_z(-0.22),
                     Quat::from_rotation_x(-0.95) * Quat::from_rotation_z(0.22),
                 )
-            } else if elf.kind == ElfKind::Kingpin {
+            } else if elf.kind.is_boss() {
                 // Regal imperious wave!
                 let w = (elapsed * 3.8).sin() * 0.25;
                 (Quat::from_rotation_z(-0.55), Quat::from_rotation_z(2.15 + w))
@@ -2098,7 +2381,7 @@ pub fn run() -> Result<(), String> {
         cb.forget();
     }
 
-    // Bind 4 Ball Rack buttons
+    // Bind Ball Rack buttons
     for (i, kind) in BallKind::ALL.into_iter().enumerate() {
         if let Some(btn) = document.get_element_by_id(&format!("eb2-ball-{i}")) {
             let st = Rc::clone(&state);
@@ -2150,6 +2433,16 @@ pub fn run() -> Result<(), String> {
         });
         btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("endless bind failed: {e:?}"))?;
+        cb.forget();
+    }
+    if let Some(btn) = document.get_element_by_id("eb2-try-overkill") {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            ev.stop_propagation();
+            st.borrow_mut().start_new_run(GameMode::Overkill);
+        });
+        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("overkill bind failed: {e:?}"))?;
         cb.forget();
     }
 
