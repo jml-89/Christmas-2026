@@ -6,7 +6,8 @@ use glam::{Mat4, Vec3};
 use crate::balls::BallKind;
 use crate::sim::{BALL_RADIUS, ElfKind, GUTTER_CENTER_X, LANE_HALF_WIDTH, PIT_HALF_WIDTH};
 use crate::stages::{
-    CrossSection, LaneLayout, LaneRamp, MogulBump, RailSegment, StageId, SurfaceZone, SurfaceZoneKind, TrackGap,
+    CrossSection, LaneLayout, LaneRamp, MogulBump, OVERKILL_MAX_LEVEL, RailSegment, StageId, SurfaceZone,
+    SurfaceZoneKind, TrackGap,
 };
 
 const SNOW_WHITE: [f32; 3] = [0.92, 0.96, 1.0];
@@ -44,9 +45,14 @@ const ICE_DEEP: [f32; 3] = [0.22, 0.46, 0.78];
 const CRYSTAL_GLOW: [f32; 3] = [0.42, 0.94, 1.0];
 const ELECTRIC_BLUE: [f32; 3] = [0.18, 0.68, 0.98];
 const SPRING_EMERALD: [f32; 3] = [0.16, 0.92, 0.56];
+const VOID_BLACK: [f32; 3] = [0.05, 0.03, 0.10];
+const VOID_GLOW: [f32; 3] = [0.70, 0.42, 1.0];
 
 pub struct StageSceneMeshes {
     pub world: MeshData,
+    /// The lane surface in pieces, each with the point it tumbles about, for a stage whose lane
+    /// can break (empty everywhere else: the lane is then part of `world`).
+    pub chunks: Vec<(MeshData, Vec3)>,
     pub lights: MeshData,
     pub aurora: MeshData,
     pub rails: MeshData,
@@ -71,6 +77,179 @@ pub struct AimGuideMeshes {
 pub const LEFT_SHOULDER: Vec3 = Vec3::new(-0.115, 0.40, 0.01);
 pub const RIGHT_SHOULDER: Vec3 = Vec3::new(0.115, 0.40, 0.01);
 
+/// Colours and set dressing of one stage.
+struct StageLook {
+    lane_a: [f32; 3],
+    lane_b: [f32; 3],
+    lane_dry: [f32; 3],
+    trim: [f32; 3],
+    snow_a: [f32; 3],
+    snow_b: [f32; 3],
+    decor: DecorStyle,
+    /// Checkerboard laid over the pin deck (the Citadel's red carpet, the stadiums' centre court).
+    deck_carpet: Option<([f32; 3], [f32; 3])>,
+    lights: ([f32; 3], [f32; 3]),
+    aurora: ([f32; 3], [f32; 3], f32),
+}
+
+fn stage_look(stage: StageId) -> StageLook {
+    match stage {
+        StageId::WorkshopKickoff => StageLook {
+            lane_a: WOOD_LIGHT,
+            lane_b: WOOD_MID,
+            lane_dry: WOOD_DRY,
+            trim: WOOD_DARK,
+            snow_a: SNOW_WHITE,
+            snow_b: SNOW_BLUE,
+            decor: DecorStyle::Workshop,
+            deck_carpet: None,
+            lights: ([1.0, 0.82, 0.32], [0.98, 0.28, 0.28]),
+            aurora: ([0.98, 0.56, 0.24], [0.24, 0.92, 0.64], 5.8),
+        },
+        StageId::GingerbreadPinball => StageLook {
+            lane_a: GINGER_LIGHT,
+            lane_b: GINGER_DARK,
+            lane_dry: [0.82, 0.54, 0.30],
+            trim: FROSTING,
+            snow_a: [0.95, 0.88, 0.94],
+            snow_b: [0.82, 0.72, 0.88],
+            decor: DecorStyle::Gingerbread,
+            deck_carpet: None,
+            lights: ([1.0, 0.42, 0.76], [0.32, 0.96, 0.82]),
+            aurora: ([1.0, 0.38, 0.72], [0.46, 0.32, 1.0], 5.6),
+        },
+        StageId::FrostyTwinSplit => StageLook {
+            lane_a: ICE_PALE,
+            lane_b: ICE_MID,
+            lane_dry: [0.84, 0.96, 1.0],
+            trim: ICE_DEEP,
+            snow_a: [0.64, 0.78, 0.94],
+            snow_b: [0.24, 0.38, 0.62],
+            decor: DecorStyle::Glacier,
+            deck_carpet: None,
+            lights: (CRYSTAL_GLOW, [0.76, 0.42, 1.0]),
+            aurora: ([0.24, 0.96, 0.96], [0.68, 0.34, 1.0], 5.6),
+        },
+        StageId::CandyLaunchCarnival => StageLook {
+            lane_a: MINT_LIGHT,
+            lane_b: MINT_MID,
+            lane_dry: [0.84, 0.98, 0.92],
+            trim: CANDY_RED,
+            snow_a: [0.54, 0.70, 0.78],
+            snow_b: [0.18, 0.30, 0.42],
+            decor: DecorStyle::Carnival,
+            deck_carpet: None,
+            lights: (CANDY_PINK, GOLD),
+            aurora: ([1.0, 0.44, 0.72], [0.34, 0.96, 0.78], 5.6),
+        },
+        StageId::AvalancheAlpine => StageLook {
+            lane_a: [0.86, 0.93, 0.99],
+            lane_b: [0.74, 0.86, 0.97],
+            lane_dry: [0.92, 0.96, 1.0],
+            trim: [0.24, 0.44, 0.76],
+            snow_a: [0.68, 0.78, 0.92],
+            snow_b: [0.24, 0.34, 0.56],
+            decor: DecorStyle::Alpine,
+            deck_carpet: None,
+            lights: ([1.0, 0.76, 0.36], [0.44, 0.82, 1.0]),
+            aurora: ([1.0, 0.62, 0.34], [0.42, 0.78, 1.0], 6.4),
+        },
+        StageId::KingpinCitadel => StageLook {
+            lane_a: [0.24, 0.34, 0.62],
+            lane_b: [0.18, 0.26, 0.50],
+            lane_dry: [0.32, 0.42, 0.72],
+            trim: GOLD,
+            snow_a: [0.34, 0.40, 0.62],
+            snow_b: [0.14, 0.18, 0.34],
+            decor: DecorStyle::Citadel,
+            deck_carpet: Some(([0.76, 0.14, 0.22], [0.66, 0.12, 0.20])),
+            lights: (GOLD_BRIGHT, [0.72, 0.42, 1.0]),
+            aurora: ([1.0, 0.82, 0.28], [0.64, 0.32, 1.0], 6.8),
+        },
+        StageId::JumboJamboree => StageLook {
+            lane_a: [0.56, 0.40, 0.86],
+            lane_b: [0.46, 0.32, 0.76],
+            lane_dry: [0.66, 0.52, 0.94],
+            trim: GOLD,
+            snow_a: [0.50, 0.44, 0.74],
+            snow_b: [0.20, 0.16, 0.38],
+            decor: DecorStyle::Stadium,
+            deck_carpet: Some(([0.98, 0.80, 0.30], [0.90, 0.66, 0.20])),
+            lights: (GOLD_BRIGHT, CANDY_PINK),
+            aurora: ([1.0, 0.50, 0.86], [0.40, 0.70, 1.0], 7.4),
+        },
+        StageId::TinselTwister => StageLook {
+            lane_a: [0.70, 0.90, 0.80],
+            lane_b: [0.56, 0.80, 0.70],
+            lane_dry: [0.82, 0.96, 0.88],
+            trim: [0.80, 0.84, 0.90],
+            snow_a: [0.50, 0.74, 0.70],
+            snow_b: [0.12, 0.32, 0.32],
+            decor: DecorStyle::Glacier,
+            deck_carpet: Some(([0.20, 0.62, 0.42], [0.16, 0.52, 0.36])),
+            lights: ([0.90, 0.95, 1.0], [0.30, 0.96, 0.60]),
+            aurora: ([0.40, 1.0, 0.60], [0.90, 0.95, 0.40], 7.4),
+        },
+        StageId::ElfpocalypseArena => StageLook {
+            lane_a: [0.44, 0.30, 0.26],
+            lane_b: [0.36, 0.24, 0.22],
+            lane_dry: [0.54, 0.38, 0.30],
+            trim: CANDY_RED,
+            snow_a: [0.74, 0.62, 0.58],
+            snow_b: [0.34, 0.20, 0.20],
+            decor: DecorStyle::Stadium,
+            deck_carpet: Some(([0.88, 0.84, 0.76], [0.20, 0.18, 0.20])),
+            lights: ([1.0, 0.36, 0.20], GOLD_BRIGHT),
+            aurora: ([1.0, 0.36, 0.20], [1.0, 0.78, 0.24], 8.2),
+        },
+        StageId::ColossusColiseum => StageLook {
+            lane_a: [0.34, 0.16, 0.30],
+            lane_b: [0.26, 0.12, 0.24],
+            lane_dry: [0.44, 0.22, 0.38],
+            trim: GOLD,
+            snow_a: [0.50, 0.36, 0.52],
+            snow_b: [0.20, 0.10, 0.22],
+            decor: DecorStyle::Citadel,
+            deck_carpet: Some(([0.70, 0.10, 0.16], [0.14, 0.10, 0.14])),
+            lights: (GOLD_BRIGHT, [1.0, 0.30, 0.36]),
+            aurora: ([1.0, 0.76, 0.24], [1.0, 0.24, 0.40], 9.0),
+        },
+        StageId::Overkill(level) => {
+            // Arcade neon that goes from cool to red alert as the levels climb.
+            let heat = (level.clamp(1, OVERKILL_MAX_LEVEL) as f32 - 1.0) / (OVERKILL_MAX_LEVEL as f32 - 1.0);
+            let mix = |cool: [f32; 3], hot: [f32; 3]| {
+                [
+                    cool[0] + (hot[0] - cool[0]) * heat,
+                    cool[1] + (hot[1] - cool[1]) * heat,
+                    cool[2] + (hot[2] - cool[2]) * heat,
+                ]
+            };
+            StageLook {
+                lane_a: mix([0.14, 0.18, 0.36], [0.34, 0.12, 0.14]),
+                lane_b: mix([0.10, 0.13, 0.28], [0.26, 0.09, 0.11]),
+                lane_dry: mix([0.20, 0.26, 0.48], [0.44, 0.16, 0.16]),
+                trim: mix([0.20, 0.90, 1.0], [1.0, 0.30, 0.16]),
+                snow_a: mix([0.36, 0.42, 0.66], [0.60, 0.34, 0.32]),
+                snow_b: mix([0.10, 0.12, 0.26], [0.26, 0.08, 0.10]),
+                decor: DecorStyle::Stadium,
+                deck_carpet: Some((
+                    mix([0.20, 0.82, 0.92], [1.0, 0.62, 0.16]),
+                    mix([0.08, 0.10, 0.22], [0.20, 0.06, 0.08]),
+                )),
+                lights: (
+                    mix([0.30, 0.95, 1.0], [1.0, 0.80, 0.20]),
+                    mix([1.0, 0.36, 0.86], [1.0, 0.24, 0.20]),
+                ),
+                aurora: (
+                    mix([0.30, 0.90, 1.0], [1.0, 0.50, 0.16]),
+                    mix([0.90, 0.36, 1.0], [1.0, 0.16, 0.24]),
+                    8.0 + 3.0 * heat,
+                ),
+            }
+        }
+    }
+}
+
 pub fn build_stage_scene(stage: StageId) -> StageSceneMeshes {
     let layout = stage.layout();
     let oil_z = stage.oil_profile().oil_end_z;
@@ -79,136 +258,18 @@ pub fn build_stage_scene(stage: StageId) -> StageSceneMeshes {
     let surface_zones = stage.surface_zones();
     let ramps = stage.ramps();
     let rail_segments = stage.rail_segments();
-    let rails = build_tactical_rails_mesh(&layout, &moguls, &rail_segments);
-    let seesaw = build_seesaw_mesh(&layout);
+    let look = stage_look(stage);
+    // Only the Overkill lane is ever broken, so only it is built in pieces.
+    let breakable = stage.overkill_level().is_some();
+    let (world, chunks) = build_lane_world(&layout, &moguls, &gaps, &surface_zones, &ramps, oil_z, &look, breakable);
 
-    match stage {
-        StageId::WorkshopKickoff => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                WOOD_LIGHT,
-                WOOD_MID,
-                WOOD_DRY,
-                WOOD_DARK,
-                SNOW_WHITE,
-                SNOW_BLUE,
-                DecorStyle::Workshop,
-            ),
-            lights: build_string_lights(&layout, &gaps, [1.0, 0.82, 0.32], [0.98, 0.28, 0.28]),
-            aurora: build_tapered_aurora([0.98, 0.56, 0.24], [0.24, 0.92, 0.64], 5.8),
-            rails,
-            seesaw,
-        },
-        StageId::GingerbreadPinball => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                GINGER_LIGHT,
-                GINGER_DARK,
-                [0.82, 0.54, 0.30],
-                FROSTING,
-                [0.95, 0.88, 0.94],
-                [0.82, 0.72, 0.88],
-                DecorStyle::Gingerbread,
-            ),
-            lights: build_string_lights(&layout, &gaps, [1.0, 0.42, 0.76], [0.32, 0.96, 0.82]),
-            aurora: build_tapered_aurora([1.0, 0.38, 0.72], [0.46, 0.32, 1.0], 5.6),
-            rails,
-            seesaw,
-        },
-        StageId::FrostyTwinSplit => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                ICE_PALE,
-                ICE_MID,
-                [0.84, 0.96, 1.0],
-                ICE_DEEP,
-                [0.64, 0.78, 0.94],
-                [0.24, 0.38, 0.62],
-                DecorStyle::Glacier,
-            ),
-            lights: build_string_lights(&layout, &gaps, CRYSTAL_GLOW, [0.76, 0.42, 1.0]),
-            aurora: build_tapered_aurora([0.24, 0.96, 0.96], [0.68, 0.34, 1.0], 5.6),
-            rails,
-            seesaw,
-        },
-        StageId::CandyLaunchCarnival => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                MINT_LIGHT,
-                MINT_MID,
-                [0.84, 0.98, 0.92],
-                CANDY_RED,
-                [0.54, 0.70, 0.78],
-                [0.18, 0.30, 0.42],
-                DecorStyle::Carnival,
-            ),
-            lights: build_string_lights(&layout, &gaps, CANDY_PINK, GOLD),
-            aurora: build_tapered_aurora([1.0, 0.44, 0.72], [0.34, 0.96, 0.78], 5.6),
-            rails,
-            seesaw,
-        },
-        StageId::AvalancheAlpine => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                [0.86, 0.93, 0.99],
-                [0.74, 0.86, 0.97],
-                [0.92, 0.96, 1.0],
-                [0.24, 0.44, 0.76],
-                [0.68, 0.78, 0.92],
-                [0.24, 0.34, 0.56],
-                DecorStyle::Alpine,
-            ),
-            lights: build_string_lights(&layout, &gaps, [1.0, 0.76, 0.36], [0.44, 0.82, 1.0]),
-            aurora: build_tapered_aurora([1.0, 0.62, 0.34], [0.42, 0.78, 1.0], 6.4),
-            rails,
-            seesaw,
-        },
-        StageId::KingpinCitadel => StageSceneMeshes {
-            world: build_lane_world(
-                &layout,
-                &moguls,
-                &gaps,
-                &surface_zones,
-                &ramps,
-                oil_z,
-                [0.24, 0.34, 0.62],
-                [0.18, 0.26, 0.50],
-                [0.32, 0.42, 0.72],
-                GOLD,
-                [0.34, 0.40, 0.62],
-                [0.14, 0.18, 0.34],
-                DecorStyle::Citadel,
-            ),
-            lights: build_string_lights(&layout, &gaps, GOLD_BRIGHT, [0.72, 0.42, 1.0]),
-            aurora: build_tapered_aurora([1.0, 0.82, 0.28], [0.64, 0.32, 1.0], 6.8),
-            rails,
-            seesaw,
-        },
+    StageSceneMeshes {
+        world,
+        chunks,
+        lights: build_string_lights(&layout, &gaps, look.lights.0, look.lights.1),
+        aurora: build_tapered_aurora(look.aurora.0, look.aurora.1, look.aurora.2),
+        rails: build_tactical_rails_mesh(&layout, &moguls, &rail_segments),
+        seesaw: build_seesaw_mesh(&layout),
     }
 }
 
@@ -220,7 +281,12 @@ enum DecorStyle {
     Carnival,
     Alpine,
     Citadel,
+    /// Floodlight towers around a flared stadium deck.
+    Stadium,
 }
+
+/// Slices of lane per breakable chunk.
+const CHUNK_SLICES: usize = 4;
 
 #[allow(clippy::too_many_arguments)]
 fn build_lane_world(
@@ -230,15 +296,25 @@ fn build_lane_world(
     surface_zones: &[SurfaceZone],
     ramps: &[LaneRamp],
     oil_z: f32,
-    lane_a: [f32; 3],
-    lane_b: [f32; 3],
-    lane_dry: [f32; 3],
-    trim: [f32; 3],
-    snow_a: [f32; 3],
-    snow_b: [f32; 3],
-    decor: DecorStyle,
-) -> MeshData {
-    let mut mb = MeshBuilder::new();
+    look: &StageLook,
+    breakable: bool,
+) -> (MeshData, Vec<(MeshData, Vec3)>) {
+    let StageLook {
+        lane_a,
+        lane_b,
+        lane_dry,
+        trim,
+        snow_a,
+        snow_b,
+        decor,
+        deck_carpet,
+        ..
+    } = *look;
+    let mut world = MeshBuilder::new();
+    let mut chunks: Vec<(MeshData, Vec3)> = Vec::new();
+    let mut chunk = MeshBuilder::new();
+    let pit_hw = layout.deck_half_width() + (PIT_HALF_WIDTH - LANE_HALF_WIDTH);
+    let mb = &mut world;
 
     // Wide surrounding winter valley far below (extra deep on sky-track SMB courses!)
     let valley_y = layout.yonder_floor_y() - 0.04;
@@ -258,10 +334,27 @@ fn build_lane_world(
     let z_start = 1.65_f32;
     let z_end = layout.deck_end_z;
     let z_steps = 64usize;
-    let x_strips = 14usize;
+    let x_strips = if layout.deck_flare.is_some() { 22usize } else { 14 };
     let deck_thickness = if layout.sky_edges { 0.24 } else { 0.14 };
 
+    // Foul line stripe at z = 0.0 (it goes down with the first chunk of a breakable lane)
+    let fy = layout.base_elevation(0.0).0 + 0.009;
+    let foul_line_target = if breakable { &mut chunk } else { &mut *mb };
+    foul_line_target.add_box(
+        Vec3::new(0.0, fy, 0.0),
+        Vec3::new(LANE_HALF_WIDTH * 2.0, 0.012, 0.08),
+        CANDY_RED,
+    );
+
     for iz in 0..z_steps {
+        // A breakable lane is built in separate pieces; any other lane goes straight into the world.
+        if breakable && iz > 0 && iz % CHUNK_SLICES == 0 {
+            let z_piece = z_start + (z_end - z_start) * ((iz as f32 - CHUNK_SLICES as f32 * 0.5) / z_steps as f32);
+            let pivot = Vec3::new(layout.center_x(z_piece), layout.base_elevation(z_piece).0, z_piece);
+            chunks.push((std::mem::take(&mut chunk).build(), pivot));
+        }
+        let mb = if breakable { &mut chunk } else { &mut *mb };
+
         let t0 = iz as f32 / z_steps as f32;
         let t1 = (iz + 1) as f32 / z_steps as f32;
         let z0 = z_start + (z_end - z_start) * t0;
@@ -355,12 +448,12 @@ fn build_lane_world(
                 if (ix + iz) % 2 == 0 { BLACK_ICE } else { BLACK_ICE_SHEEN }
             } else if zone == Some(SurfaceZoneKind::DeepSnow) {
                 if (ix + iz) % 2 == 0 { DEEP_SNOW } else { SNOW_BLUE }
-            } else if is_deck && matches!(decor, DecorStyle::Citadel) && ix >= 2 && ix + 2 < x_strips {
-                if (ix + iz) % 2 == 0 {
-                    [0.76, 0.14, 0.22]
-                } else {
-                    [0.66, 0.12, 0.20]
-                }
+            } else if is_deck
+                && ix >= 2
+                && ix + 2 < x_strips
+                && let Some((carpet_a, carpet_b)) = deck_carpet
+            {
+                if (ix + iz) % 2 == 0 { carpet_a } else { carpet_b }
             } else if is_dry {
                 if (ix + iz) % 2 == 0 { lane_dry } else { lane_a }
             } else if ix % 2 == 0 {
@@ -496,30 +589,29 @@ fn build_lane_world(
         }
     }
 
-    // Bake all stage Launch Ramps cleanly into the world mesh conforming to curve & elevation!
-    for ramp in ramps {
-        add_baked_candy_ramp(&mut mb, layout, ramp);
+    if breakable {
+        let z_piece = z_start + (z_end - z_start) * (1.0 - CHUNK_SLICES as f32 * 0.5 / z_steps as f32);
+        let pivot = Vec3::new(layout.center_x(z_piece), layout.base_elevation(z_piece).0, z_piece);
+        chunks.push((std::mem::take(&mut chunk).build(), pivot));
     }
 
-    // Foul line stripe at z = 0.0
-    let fy = layout.base_elevation(0.0).0 + 0.009;
-    mb.add_box(
-        Vec3::new(0.0, fy, 0.0),
-        Vec3::new(LANE_HALF_WIDTH * 2.0, 0.012, 0.08),
-        CANDY_RED,
-    );
+    // Bake all stage Launch Ramps cleanly into the world mesh conforming to curve & elevation!
+    for ramp in ramps {
+        add_baked_candy_ramp(mb, layout, ramp);
+    }
 
-    // Dramatic North Pole Goal Arch behind the pin deck
+    // Dramatic North Pole Goal Arch behind the pin deck (as wide and as tall as the deck demands)
     let deck_x = layout.pin_deck_x();
     let deck_y = layout.deck_y();
-    let arch_z = layout.head_pin_z - 2.6;
+    let arch_z = layout.deck_end_z.min(layout.head_pin_z - 2.6);
+    let arch_s = (pit_hw / PIT_HALF_WIDTH).sqrt();
     for side in [-1.0_f32, 1.0_f32] {
-        let pillar_x = deck_x + side * (PIT_HALF_WIDTH + 0.35);
+        let pillar_x = deck_x + side * (pit_hw + 0.35);
         mb.add_cylinder(
             Vec3::new(pillar_x, deck_y - 0.1, arch_z),
-            0.18,
-            0.16,
-            2.65,
+            0.18 * arch_s,
+            0.16 * arch_s,
+            2.65 * arch_s,
             8,
             if matches!(decor, DecorStyle::Citadel) {
                 GOLD
@@ -527,20 +619,27 @@ fn build_lane_world(
                 CANDY_RED
             },
         );
-        mb.add_icosphere(Vec3::new(pillar_x, deck_y + 2.62, arch_z), 0.22, 1, GOLD_BRIGHT);
+        mb.add_icosphere(
+            Vec3::new(pillar_x, deck_y + 2.62 * arch_s, arch_z),
+            0.22 * arch_s,
+            1,
+            GOLD_BRIGHT,
+        );
     }
     mb.add_box(
-        Vec3::new(deck_x, deck_y + 2.52, arch_z),
-        Vec3::new((PIT_HALF_WIDTH + 0.45) * 2.0, 0.24, 0.26),
+        Vec3::new(deck_x, deck_y + 2.52 * arch_s, arch_z),
+        Vec3::new((pit_hw + 0.45) * 2.0, 0.24 * arch_s, 0.26 * arch_s),
         trim,
     );
 
     // Support pillars under sky-tracks + side landmarks!
-    let prop_zs = [-1.5_f32, -4.5, -7.5, -10.5, -13.5, -16.5];
-    for (idx, &pz) in prop_zs.iter().enumerate() {
+    for idx in 0..9usize {
+        let pz = -1.5 - 3.0 * idx as f32;
         if pz < layout.deck_end_z - 1.5 {
             continue;
         }
+        // Landmarks stand clear of the lane, however far a stadium deck flares out.
+        let side_hw = layout.half_width_at(pz).max(LANE_HALF_WIDTH) + (PIT_HALF_WIDTH - LANE_HALF_WIDTH);
         let cx = layout.center_x(pz);
         let py = if layout.sky_edges {
             valley_y
@@ -565,11 +664,11 @@ fn build_lane_world(
         }
 
         for side in [-1.0_f32, 1.0_f32] {
-            let px = cx + side * (PIT_HALF_WIDTH + 1.55 + ((idx % 2) as f32) * 0.65);
+            let px = cx + side * (side_hw + 1.55 + ((idx % 2) as f32) * 0.65);
             match decor {
                 DecorStyle::Workshop => {
-                    add_pine_tree(&mut mb, Vec3::new(px, py, pz), 1.0 + (idx % 2) as f32 * 0.28);
-                    let gx = cx + side * (PIT_HALF_WIDTH + 0.55);
+                    add_pine_tree(mb, Vec3::new(px, py, pz), 1.0 + (idx % 2) as f32 * 0.28);
+                    let gx = cx + side * (side_hw + 0.55);
                     let gift_col = if (idx + (side > 0.0) as usize).is_multiple_of(2) {
                         CANDY_RED
                     } else {
@@ -585,7 +684,7 @@ fn build_lane_world(
                     let pole_col = if idx % 2 == 0 { CANDY_RED } else { CANDY_PINK };
                     mb.add_cylinder(Vec3::new(px, py, pz), 0.14, 0.14, 1.9, 7, pole_col);
                     mb.add_icosphere(Vec3::new(px, py + 2.02, pz), 0.24, 1, FROSTING);
-                    let gx = cx + side * (PIT_HALF_WIDTH + 0.55);
+                    let gx = cx + side * (side_hw + 0.55);
                     mb.add_cylinder(Vec3::new(gx, py, pz + 0.4), 0.24, 0.18, 0.34, 7, MINT_MID);
                 }
                 DecorStyle::Glacier => {
@@ -601,17 +700,13 @@ fn build_lane_world(
                     );
                 }
                 DecorStyle::Carnival => {
-                    add_pine_tree(&mut mb, Vec3::new(px + side * 0.6, py, pz), 1.45);
-                    let cx_p = cx + side * (PIT_HALF_WIDTH + 0.95);
+                    add_pine_tree(mb, Vec3::new(px + side * 0.6, py, pz), 1.45);
+                    let cx_p = cx + side * (side_hw + 0.95);
                     mb.add_cylinder(Vec3::new(cx_p, py, pz), 0.14, 0.14, 3.2, 6, CANDY_WHITE);
                     mb.add_icosphere(Vec3::new(cx_p, py + 3.35, pz), 0.24, 1, CANDY_PINK);
                 }
                 DecorStyle::Alpine => {
-                    add_pine_tree(
-                        &mut mb,
-                        Vec3::new(px + side * 0.5, py, pz),
-                        1.55 + (idx % 2) as f32 * 0.35,
-                    );
+                    add_pine_tree(mb, Vec3::new(px + side * 0.5, py, pz), 1.55 + (idx % 2) as f32 * 0.35);
                     let top_y = layout.base_elevation(pz).0;
                     let fx = cx + side * (layout.half_width_at(pz) + 0.32);
                     let flag_col = if idx % 2 == 0 { CANDY_RED } else { ELECTRIC_BLUE };
@@ -626,6 +721,26 @@ fn build_lane_world(
                     mb.add_cylinder(Vec3::new(px, py, pz), 0.28, 0.22, 4.4, 6, ROYAL_BLUE);
                     mb.add_cylinder(Vec3::new(px, py + 4.4, pz), 0.32, 0.28, 0.22, 6, GOLD);
                     mb.add_icosphere(Vec3::new(px, py + 4.78, pz), 0.22, 0, GOLD_BRIGHT);
+                }
+                DecorStyle::Stadium => {
+                    // Floodlight tower: a tall mast, a banner, and a bank of six lamps leaning over the lane.
+                    let top = layout.base_elevation(pz).0.max(deck_y) + 5.4 + (idx % 2) as f32 * 0.9;
+                    mb.add_cylinder(Vec3::new(px, py, pz), 0.20, 0.12, top - py, 6, WARN_DARK);
+                    mb.add_box(
+                        Vec3::new(px - side * 0.30, top + 0.10, pz),
+                        Vec3::new(0.95, 0.62, 0.20),
+                        trim,
+                    );
+                    for lamp in 0..6 {
+                        let lx = px - side * (0.02 + 0.28 * (lamp % 3) as f32);
+                        let ly = top - 0.05 + 0.30 * (lamp / 3) as f32;
+                        mb.add_icosphere(Vec3::new(lx, ly, pz + 0.14), 0.11, 0, GOLD_BRIGHT);
+                    }
+                    mb.add_box(
+                        Vec3::new(px, py + (top - py) * 0.45, pz),
+                        Vec3::new(0.08, 1.5, 0.9),
+                        if idx % 2 == 0 { trim } else { CANDY_WHITE },
+                    );
                 }
             }
         }
@@ -648,7 +763,7 @@ fn build_lane_world(
         );
     }
 
-    mb.build()
+    (world.build(), chunks)
 }
 
 fn add_baked_candy_ramp(mb: &mut MeshBuilder, layout: &LaneLayout, ramp: &LaneRamp) {
@@ -885,7 +1000,7 @@ fn build_tapered_aurora(col_a: [f32; 3], col_b: [f32; 3], height: f32) -> MeshDa
     mb.build()
 }
 
-/// Build one of the 4 visually unmistakable Special Workshop Balls (normalized to `BALL_RADIUS` so runtime scaling works cleanly!).
+/// Build one of the 6 visually unmistakable Special Workshop Balls (normalized to `BALL_RADIUS` so runtime scaling works cleanly!).
 pub fn build_ball_mesh(kind: BallKind) -> MeshData {
     let mut mb = MeshBuilder::new();
     match kind {
@@ -953,6 +1068,39 @@ pub fn build_ball_mesh(kind: BallKind) -> MeshData {
                 mb.add_icosphere(axis * (BALL_RADIUS * 0.94), 0.036, 0, CANDY_WHITE);
             }
         }
+        BallKind::BlackHole => {
+            // A bauble of night sky with a glowing accretion ring.
+            mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
+                if dir.y.abs() < 0.10 {
+                    VOID_GLOW
+                } else if (dir.x * 9.0).sin() * (dir.z * 9.0).cos() > 0.82 {
+                    CANDY_WHITE
+                } else {
+                    VOID_BLACK
+                }
+            });
+            for i in 0..10 {
+                let a = (i as f32 / 10.0) * TAU;
+                let col = if i % 2 == 0 { VOID_GLOW } else { CANDY_PINK };
+                mb.add_icosphere(Vec3::new(a.cos(), 0.0, a.sin()) * (BALL_RADIUS * 1.16), 0.026, 0, col);
+            }
+        }
+        BallKind::JumboJingle => {
+            // A giant jingle bell in beach-ball stripes: gold cap, dark slot, six fat segments.
+            mb.add_icosphere_colored(Vec3::ZERO, BALL_RADIUS, 2, |dir| {
+                if dir.y > 0.80 {
+                    GOLD_BRIGHT
+                } else if dir.y < -0.35 && dir.x.abs() < 0.10 {
+                    WARN_DARK
+                } else if ((dir.x.atan2(dir.z) / TAU + 1.0) * 6.0) as i32 % 2 == 0 {
+                    SPRING_EMERALD
+                } else {
+                    CANDY_WHITE
+                }
+            });
+            mb.add_cylinder(Vec3::new(0.0, BALL_RADIUS * 0.92, 0.0), 0.040, 0.040, 0.05, 6, GOLD);
+            mb.add_icosphere(Vec3::new(0.0, BALL_RADIUS * 1.26, 0.0), 0.040, 0, GOLD_BRIGHT);
+        }
     }
     mb.build()
 }
@@ -970,6 +1118,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
         ElfKind::Heavy => ([0.92, 0.94, 0.96], CANDY_WHITE, CANDY_RED, [0.86, 0.20, 0.24]),
         ElfKind::Cracker => ([0.92, 0.22, 0.18], GOLD_BRIGHT, GOLD_BRIGHT, [0.92, 0.22, 0.18]),
         ElfKind::Kingpin => (ROYAL_PURPLE, GOLD_BRIGHT, CANDY_RED, ROYAL_PURPLE),
+        ElfKind::Colossus => ([0.62, 0.08, 0.12], GOLD_BRIGHT, ROYAL_PURPLE, [0.62, 0.08, 0.12]),
     };
 
     let mut body = MeshBuilder::new();
@@ -1163,7 +1312,24 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
             );
             body.add_icosphere(Vec3::new(0.0, 0.63, -0.13) * scale, 0.052 * scale, 0, [1.0, 0.78, 0.18]);
         }
-        ElfKind::Kingpin => {
+        ElfKind::Kingpin | ElfKind::Colossus => {
+            let cape = if kind == ElfKind::Colossus {
+                ROYAL_PURPLE
+            } else {
+                CANDY_RED
+            };
+            if kind == ElfKind::Colossus {
+                // Golden pauldrons and a breastplate over the ermine.
+                for side in [-1.0_f32, 1.0_f32] {
+                    body.add_icosphere(Vec3::new(side * 0.135, 0.405, 0.0) * scale, 0.062 * scale, 1, GOLD);
+                }
+                body.add_box(
+                    Vec3::new(0.0, 0.335, 0.105) * scale,
+                    Vec3::new(0.15, 0.11, 0.03) * scale,
+                    GOLD_BRIGHT,
+                );
+                body.add_icosphere(Vec3::new(0.0, 0.335, 0.125) * scale, 0.024 * scale, 0, CANDY_RED);
+            }
             body.add_cylinder(
                 Vec3::new(0.0, 0.40, 0.0) * scale,
                 0.155 * scale,
@@ -1176,7 +1342,7 @@ pub fn build_elf_mesh(kind: ElfKind, variant: u8) -> ElfMeshSet {
             body.add_box(
                 Vec3::new(0.0, 0.27, -0.12) * scale,
                 Vec3::new(0.28, 0.36, 0.045) * scale,
-                CANDY_RED,
+                cape,
             );
             body.add_cylinder(
                 Vec3::new(0.0, 0.59, 0.0) * scale,
@@ -1214,6 +1380,24 @@ pub fn build_kingpin_crown() -> MeshData {
         let pz = a.sin() * 0.105 * s;
         mb.add_cylinder(Vec3::new(px, 0.06 * s, pz), 0.032 * s, 0.0, 0.095 * s, 4, GOLD_BRIGHT);
         mb.add_icosphere(Vec3::new(px, 0.16 * s, pz), 0.022 * s, 0, CANDY_RED);
+    }
+    mb.build()
+}
+
+/// A Black Hole Bauble's open singularity: a dark core inside two tilted rings of sparks (unit radius).
+pub fn build_singularity() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_icosphere(Vec3::ZERO, 0.30, 2, VOID_BLACK);
+    for ring in 0..2 {
+        let tilt = Mat4::from_rotation_x(0.45 - 0.9 * ring as f32);
+        let count = 14;
+        for i in 0..count {
+            let a = (i as f32 / count as f32) * TAU;
+            let r = 0.62 + 0.30 * ring as f32;
+            let p = tilt.transform_point3(Vec3::new(a.cos() * r, 0.0, a.sin() * r));
+            let col = if (i + ring) % 2 == 0 { VOID_GLOW } else { CANDY_PINK };
+            mb.add_icosphere(p, 0.05 + 0.02 * ((i % 3) as f32), 0, col);
+        }
     }
     mb.build()
 }
@@ -1384,9 +1568,19 @@ mod tests {
 
     #[test]
     fn all_stage_ball_and_elf_meshes_are_non_empty() {
-        for &stage in &StageId::ALL {
+        for stage in StageId::ALL
+            .into_iter()
+            .chain([StageId::Overkill(1), StageId::Overkill(OVERKILL_MAX_LEVEL)])
+        {
             let s = build_stage_scene(stage);
             assert!(s.world.vertex_count() > 100);
+            // Only the Overkill lane comes in breakable pieces, each with its own geometry.
+            assert_eq!(s.chunks.is_empty(), stage.overkill_level().is_none());
+            assert!(
+                s.chunks
+                    .iter()
+                    .all(|(mesh, pivot)| mesh.vertex_count() > 0 && pivot.is_finite())
+            );
             assert!(s.lights.vertex_count() > 0);
             assert!(s.aurora.vertex_count() > 0);
             if stage == StageId::CandyLaunchCarnival {
@@ -1405,6 +1599,7 @@ mod tests {
             ElfKind::Heavy,
             ElfKind::Cracker,
             ElfKind::Kingpin,
+            ElfKind::Colossus,
         ] {
             let e = build_elf_mesh(kind, 0);
             assert!(e.body.vertex_count() > 100);
@@ -1417,5 +1612,6 @@ mod tests {
         assert!(build_spring_pad_mesh().vertex_count() > 0);
         assert!(build_wind_streak_mesh().vertex_count() > 0);
         assert!(build_shockwave_ring().vertex_count() > 0);
+        assert!(build_singularity().vertex_count() > 0);
     }
 }

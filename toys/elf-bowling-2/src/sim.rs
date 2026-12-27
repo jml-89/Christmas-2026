@@ -24,6 +24,10 @@ pub const ELF_BASE_COM_Y: f32 = 0.255;
 pub const ELF_BASE_MASS: f32 = 1.62;
 
 const GRAVITY: f32 = 9.81 * 1.18;
+/// Fastest an elf can be thrown, however many blasts stack up on it.
+const MAX_ELF_SPEED: f32 = 42.0;
+/// Racks bigger than this are a crowd: their elves stand firmer (see the righting torque).
+const CROWD_RACK: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -39,6 +43,8 @@ pub enum ElfKind {
     Heavy = 2,
     Cracker = 3,
     Kingpin = 4,
+    /// The final boss: a Kingpin four times the height, in five layers of armor.
+    Colossus = 5,
 }
 
 impl ElfKind {
@@ -49,6 +55,7 @@ impl ElfKind {
             ElfKind::Heavy => 0.168,
             ElfKind::Cracker => 0.136,
             ElfKind::Kingpin => 0.225,
+            ElfKind::Colossus => 0.50,
         }
     }
 
@@ -59,6 +66,7 @@ impl ElfKind {
             ElfKind::Heavy => 0.78,
             ElfKind::Cracker => 0.70,
             ElfKind::Kingpin => 1.16,
+            ElfKind::Colossus => 2.60,
         }
     }
 
@@ -69,6 +77,7 @@ impl ElfKind {
             ElfKind::Heavy => 0.295,
             ElfKind::Cracker => 0.265,
             ElfKind::Kingpin => 0.43,
+            ElfKind::Colossus => 0.98,
         }
     }
 
@@ -79,6 +88,7 @@ impl ElfKind {
             ElfKind::Heavy => 4.60,
             ElfKind::Cracker => 1.55,
             ElfKind::Kingpin => 6.40,
+            ElfKind::Colossus => 30.0,
         }
     }
 
@@ -89,6 +99,7 @@ impl ElfKind {
             ElfKind::Heavy => 25,
             ElfKind::Cracker => 20,
             ElfKind::Kingpin => 120,
+            ElfKind::Colossus => 500,
         }
     }
 
@@ -99,7 +110,21 @@ impl ElfKind {
             ElfKind::Heavy => 1.18,
             ElfKind::Cracker => 1.03,
             ElfKind::Kingpin => 1.66,
+            ElfKind::Colossus => 3.80,
         }
+    }
+
+    /// Layers of armor a boss starts with; each solid hit or blast strips one.
+    pub fn starting_armor(self) -> u8 {
+        match self {
+            ElfKind::Kingpin => 2,
+            ElfKind::Colossus => 5,
+            _ => 0,
+        }
+    }
+
+    pub fn is_boss(self) -> bool {
+        self.starting_armor() > 0
     }
 }
 
@@ -158,10 +183,30 @@ pub enum SimEvent {
     },
     KingpinCrownPop {
         pos: Vec3,
+        giant: bool,
     },
     KingpinDown {
         pos: Vec3,
+        giant: bool,
     },
+    GravityWellOpened {
+        pos: Vec3,
+        radius: f32,
+    },
+    GravityWellCollapsed {
+        pos: Vec3,
+        radius: f32,
+    },
+    PopcornPop {
+        pos: Vec3,
+        radius: f32,
+    },
+    PartingGift {
+        pos: Vec3,
+        radius: f32,
+    },
+    /// Overkill finale: the deck gives way and everything on it drops into the valley.
+    LaneBroken,
     GutterEntered,
     FallOut {
         pos: Vec3,
@@ -235,12 +280,28 @@ pub struct Ball {
     pub exploded: bool,
     pub is_helper: bool,
     pub hit_elf_count: u32,
+    /// Parting Gift already went off for this ball.
+    pub parting_done: bool,
+}
+
+/// No perk stack, however silly, grows a ball past this.
+pub const MAX_BALL_RADIUS: f32 = 1.5;
+
+/// A black hole ball's open singularity.
+#[derive(Clone, Copy, Debug)]
+pub struct GravityWell {
+    pub pos: Vec3,
+    pub age: f32,
+    pub duration: f32,
+    pub radius: f32,
 }
 
 impl Ball {
-    pub fn at_start(start_x: f32, kind: BallKind, perks: &PerkLoadout) -> Self {
-        let radius = BALL_RADIUS * kind.base_radius_scale() * perks.ball_radius_scale();
-        let mass = BALL_MASS * kind.base_mass_scale() * perks.ball_mass_scale();
+    pub fn at_start(start_x: f32, kind: BallKind, perks: &PerkLoadout, stage: StageId) -> Self {
+        let (stage_radius, stage_mass) = stage.ball_growth();
+        let radius =
+            (BALL_RADIUS * kind.base_radius_scale() * perks.ball_radius_scale() * stage_radius).min(MAX_BALL_RADIUS);
+        let mass = BALL_MASS * kind.base_mass_scale() * perks.ball_mass_scale() * stage_mass;
         Self {
             id: 0,
             kind,
@@ -264,7 +325,17 @@ impl Ball {
             exploded: false,
             is_helper: false,
             hit_elf_count: 0,
+            parting_done: false,
         }
+    }
+
+    /// Scale the ball in place (resting on the same spot); mass follows the cross-section.
+    fn grow_by(&mut self, factor: f32) {
+        let new_r = (self.radius * factor).min(MAX_BALL_RADIUS).max(self.radius);
+        let ratio = new_r / self.radius;
+        self.pos.y += new_r - self.radius;
+        self.radius = new_r;
+        self.mass *= ratio * ratio;
     }
 
     pub fn inv_mass(&self) -> f32 {
@@ -276,8 +347,8 @@ impl Ball {
         1.0 / inertia.max(1e-4)
     }
 
-    fn from_throw(cmd: ThrowCommand, kind: BallKind, perks: &PerkLoadout) -> Self {
-        let mut ball = Self::at_start(cmd.start_x, kind, perks);
+    fn from_throw(cmd: ThrowCommand, kind: BallKind, perks: &PerkLoadout, stage: StageId) -> Self {
+        let mut ball = Self::at_start(cmd.start_x, kind, perks, stage);
         let power = cmd.power.clamp(0.0, 1.0);
         // Wider speed spread (5.4..15.0) so Power timing genuinely matters for chasm jumps, hills & snowdrifts!
         let speed = (5.4 + power * 9.6) * kind.speed_mult() * perks.speed_scale();
@@ -322,6 +393,8 @@ pub struct ElfPin {
     pub cracker_detonated: bool,
     pub crushed_by_avalanche: bool,
     pub banked_hit: bool,
+    /// Snowball Effect: this elf has already grown a ball this roll.
+    pub fed_snowball: bool,
 }
 
 impl ElfPin {
@@ -356,11 +429,12 @@ impl ElfPin {
             variant,
             dodge_amp,
             dodge_speed,
-            armor: if kind == ElfKind::Kingpin { 2 } else { 0 },
+            armor: kind.starting_armor(),
             cracker_fuse: None,
             cracker_detonated: false,
             crushed_by_avalanche: false,
             banked_hit: false,
+            fed_snowball: false,
         }
     }
 
@@ -372,8 +446,22 @@ impl ElfPin {
         self.kind.com_y()
     }
 
+    /// The Colossus is hollow chocolate under the armor: once it is gone he weighs a third as much.
+    pub fn mass(&self) -> f32 {
+        if self.kind == ElfKind::Colossus && self.armor == 0 {
+            9.5
+        } else {
+            self.kind.mass()
+        }
+    }
+
     pub fn inv_mass(&self) -> f32 {
-        1.0 / self.kind.mass()
+        1.0 / self.mass()
+    }
+
+    /// No part of the elf is further than this from its centre of mass.
+    fn reach(&self) -> f32 {
+        self.kind.height() - self.com_y()
     }
 
     pub fn boots_pos(&self) -> Vec3 {
@@ -388,7 +476,7 @@ impl ElfPin {
 
     fn world_inv_inertia(&self) -> Mat3 {
         let s = self.kind.visual_scale();
-        let m_ratio = self.kind.mass() / ELF_BASE_MASS;
+        let m_ratio = self.mass() / ELF_BASE_MASS;
         let i_xz = 0.056 * m_ratio * s * s;
         let i_y = 0.018 * m_ratio * s * s;
         let r = Mat3::from_quat(self.rot);
@@ -431,7 +519,16 @@ pub struct Bowling2Sim {
     pub throw_elapsed: f32,
     pub settle_timer: f32,
     pub impacts: u32,
+    /// At least one 5th-tap power has gone off this roll.
     pub power_used: bool,
+    /// 5th-tap charges still in hand this roll (more than one with Second Wind).
+    pub powers_left: u8,
+    /// Open Black Hole singularities.
+    pub wells: Vec<GravityWell>,
+    /// Overkill finale: the deck has given way.
+    pub lane_broken: bool,
+    /// Seconds since the lane broke.
+    pub break_clock: f32,
     pub oil: OilProfile,
     pub layout: LaneLayout,
     pub hazards: Vec<LaneHazard>,
@@ -447,9 +544,9 @@ pub struct Bowling2Sim {
     cracker_chains_this_roll: u32,
     bank_hits_this_roll: u32,
     mid_air_power_this_roll: bool,
-    kingpin_down_this_roll: bool,
     fell_out_this_roll: bool,
     aftershock_cooldown: f32,
+    popcorn_counter: u32,
     next_ball_id: usize,
     events: Vec<SimEvent>,
     rng: Rng,
@@ -471,6 +568,10 @@ impl Bowling2Sim {
             settle_timer: 0.0,
             impacts: 0,
             power_used: false,
+            powers_left: 1,
+            wells: Vec::new(),
+            lane_broken: false,
+            break_clock: 0.0,
             oil: StageId::WorkshopKickoff.oil_profile(),
             layout: StageId::WorkshopKickoff.layout(),
             hazards: Vec::new(),
@@ -486,9 +587,9 @@ impl Bowling2Sim {
             cracker_chains_this_roll: 0,
             bank_hits_this_roll: 0,
             mid_air_power_this_roll: false,
-            kingpin_down_this_roll: false,
             fell_out_this_roll: false,
             aftershock_cooldown: 0.0,
+            popcorn_counter: 0,
             next_ball_id: 1,
             events: Vec::new(),
             rng: Rng::new(seed),
@@ -524,7 +625,7 @@ impl Bowling2Sim {
     pub fn set_selected_ball(&mut self, kind: BallKind) {
         self.selected_ball = kind;
         if self.phase == Phase::Aiming {
-            self.balls = vec![Ball::at_start(self.start_x, self.selected_ball, &self.perks)];
+            self.balls = vec![self.fresh_ball()];
         }
     }
 
@@ -532,8 +633,31 @@ impl Bowling2Sim {
         self.balls.first()
     }
 
+    fn fresh_ball(&self) -> Ball {
+        Ball::at_start(self.start_x, self.selected_ball, &self.perks, self.stage)
+    }
+
+    /// Everything that starts over with each throw.
+    fn reset_roll_state(&mut self) {
+        self.next_ball_id = 1;
+        self.throw_elapsed = 0.0;
+        self.settle_timer = 0.0;
+        self.impacts = 0;
+        self.power_used = false;
+        self.powers_left = self.perks.power_charges();
+        self.wells.clear();
+        self.cracker_chains_this_roll = 0;
+        self.bank_hits_this_roll = 0;
+        self.mid_air_power_this_roll = false;
+        self.fell_out_this_roll = false;
+        self.aftershock_cooldown = 0.0;
+        self.popcorn_counter = 0;
+        self.events.clear();
+        self.boost_used = vec![vec![false; self.hazards.len()]];
+    }
+
     pub fn can_trigger_power(&self) -> bool {
-        if self.phase != Phase::Rolling || self.power_used {
+        if self.phase != Phase::Rolling || self.powers_left == 0 {
             return false;
         }
         self.balls
@@ -542,7 +666,7 @@ impl Bowling2Sim {
     }
 
     pub fn surface_y_for_shadow(&self, x: f32, z: f32) -> f32 {
-        if z < self.layout.deck_end_z {
+        if z < self.layout.deck_end_z || self.lane_broken {
             return self.layout.yonder_floor_y();
         }
         let local_x = x - self.layout.center_x(z);
@@ -562,20 +686,10 @@ impl Bowling2Sim {
     pub fn reset_rack(&mut self) {
         self.phase = Phase::Aiming;
         self.start_x = 0.0;
-        self.balls = vec![Ball::at_start(self.start_x, self.selected_ball, &self.perks)];
-        self.next_ball_id = 1;
-        self.throw_elapsed = 0.0;
-        self.settle_timer = 0.0;
-        self.impacts = 0;
-        self.power_used = false;
-        self.cracker_chains_this_roll = 0;
-        self.bank_hits_this_roll = 0;
-        self.mid_air_power_this_roll = false;
-        self.kingpin_down_this_roll = false;
-        self.fell_out_this_roll = false;
-        self.aftershock_cooldown = 0.0;
-        self.events.clear();
-        self.boost_used = vec![vec![false; self.hazards.len()]];
+        self.balls = vec![self.fresh_ball()];
+        self.lane_broken = false;
+        self.break_clock = 0.0;
+        self.reset_roll_state();
 
         self.elves.clear();
         let mut specs = self.stage.formation();
@@ -599,10 +713,7 @@ impl Bowling2Sim {
         let mut golden_indices = Vec::new();
         if golden_target > 0 {
             for (i, s) in specs.iter().enumerate() {
-                if s.kind != ElfKind::Kingpin
-                    && golden_indices.len() < golden_target
-                    && (i % 3 == 1 || specs.len() <= 5)
-                {
+                if !s.kind.is_boss() && golden_indices.len() < golden_target && (i % 3 == 1 || specs.len() <= 5) {
                     golden_indices.push(i);
                 }
             }
@@ -646,20 +757,8 @@ impl Bowling2Sim {
         }
         self.phase = Phase::Aiming;
         self.start_x = 0.0;
-        self.balls = vec![Ball::at_start(self.start_x, self.selected_ball, &self.perks)];
-        self.next_ball_id = 1;
-        self.throw_elapsed = 0.0;
-        self.settle_timer = 0.0;
-        self.impacts = 0;
-        self.power_used = false;
-        self.cracker_chains_this_roll = 0;
-        self.bank_hits_this_roll = 0;
-        self.mid_air_power_this_roll = false;
-        self.kingpin_down_this_roll = false;
-        self.fell_out_this_roll = false;
-        self.aftershock_cooldown = 0.0;
-        self.events.clear();
-        self.boost_used = vec![vec![false; self.hazards.len()]];
+        self.balls = vec![self.fresh_ball()];
+        self.reset_roll_state();
 
         let deck_y = self.layout.deck_y();
         for elf in &mut self.elves {
@@ -677,6 +776,7 @@ impl Bowling2Sim {
                 elf.cracker_fuse = None;
                 elf.crushed_by_avalanche = false;
                 elf.banked_hit = false;
+                elf.fed_snowball = false;
             }
         }
         self.standing_at_roll_start = self.standing_count();
@@ -704,21 +804,9 @@ impl Bowling2Sim {
         self.standing_at_roll_start = self.standing_count();
         self.knocked_before_roll = self.elves.iter().map(|e| e.knocked || e.removed).collect();
         self.start_x = cmd.start_x.clamp(-0.66, 0.66);
-        self.balls = vec![Ball::from_throw(cmd, self.selected_ball, &self.perks)];
-        self.next_ball_id = 1;
+        self.balls = vec![Ball::from_throw(cmd, self.selected_ball, &self.perks, self.stage)];
         self.phase = Phase::Rolling;
-        self.throw_elapsed = 0.0;
-        self.settle_timer = 0.0;
-        self.impacts = 0;
-        self.power_used = false;
-        self.cracker_chains_this_roll = 0;
-        self.bank_hits_this_roll = 0;
-        self.mid_air_power_this_roll = false;
-        self.kingpin_down_this_roll = false;
-        self.fell_out_this_roll = false;
-        self.aftershock_cooldown = 0.0;
-        self.events.clear();
-        self.boost_used = vec![vec![false; self.hazards.len()]];
+        self.reset_roll_state();
     }
 
     /// 5th-tap Mid-Roll Super Power! Returns `true` if successfully fired.
@@ -727,6 +815,7 @@ impl Bowling2Sim {
             return false;
         }
         self.power_used = true;
+        self.powers_left -= 1;
         let primary = self.balls[0].clone();
         let surf_y = self.surface_y_for_shadow(primary.pos.x, primary.pos.z);
         let mid_air = !primary.grounded && primary.pos.y > surf_y + primary.radius + 0.14;
@@ -832,8 +921,75 @@ impl Bowling2Sim {
                 self.balls[0].vel.y = self.balls[0].vel.y.max(0.28);
                 self.maybe_spawn_mega_split_helpers(&primary);
             }
+            BallKind::BlackHole => {
+                // The ball drops anchor and tears a hole just above the deck: everything in reach is
+                // dragged into one heap, then the collapse throws the heap back out.
+                let radius = 1.6 * blast_scale;
+                let center = primary.pos + Vec3::new(0.0, 0.42, 0.0);
+                self.balls[0].vel.x *= 0.30;
+                self.balls[0].vel.z *= 0.30;
+                self.apply_radial_blast(center, radius * 0.5, 3.4, false);
+                self.wells.push(GravityWell {
+                    pos: center,
+                    age: 0.0,
+                    duration: 0.95,
+                    radius,
+                });
+                self.events.push(SimEvent::GravityWellOpened { pos: center, radius });
+                self.maybe_spawn_mega_split_helpers(&primary);
+            }
+            BallKind::JumboJingle => {
+                // EMBIGGEN: well over twice the size, three times the weight, and a hop to land with.
+                let ball = &mut self.balls[0];
+                let before = ball.radius;
+                ball.grow_by(2.3);
+                ball.mass *= 0.62_f32.max(before / ball.radius);
+                ball.vel.y = ball.vel.y.max(0.0) + 1.5;
+                ball.grounded = false;
+                let center = ball.pos;
+                let radius = ball.radius + 0.55 * blast_scale;
+                self.apply_radial_blast(center, radius, 5.0 * blast_scale, false);
+                self.events.push(SimEvent::ShockwaveSlam { pos: center, radius });
+                self.maybe_spawn_mega_split_helpers(&primary);
+            }
         }
         true
+    }
+
+    /// Overkill finale: the deck gives way. Every elf and ball still on it is thrown into the valley.
+    pub fn break_lane(&mut self) {
+        if self.lane_broken {
+            return;
+        }
+        self.lane_broken = true;
+        self.break_clock = 0.0;
+        self.wells.clear();
+        let centre = Vec3::new(
+            self.layout.pin_deck_x(),
+            self.layout.deck_y(),
+            self.layout.head_pin_z - self.layout.deck_depth() * 0.5,
+        );
+        for elf in &mut self.elves {
+            if elf.removed {
+                continue;
+            }
+            let out = Vec3::new(elf.com.x - centre.x, 0.0, elf.com.z - centre.z);
+            let kick = self.rng.range_f32(1.2, 3.4);
+            elf.vel += out.normalize_or_zero() * kick + Vec3::Y * self.rng.range_f32(2.0, 5.5);
+            elf.ang_vel += Vec3::new(
+                self.rng.range_f32(-7.0, 7.0),
+                self.rng.range_f32(-4.0, 4.0),
+                self.rng.range_f32(-7.0, 7.0),
+            );
+            elf.hit = true;
+            elf.knocked = true;
+        }
+        for ball in &mut self.balls {
+            ball.fell_out = true;
+            ball.grounded = false;
+            ball.vel.y += 3.0;
+        }
+        self.events.push(SimEvent::LaneBroken);
     }
 
     fn maybe_spawn_mega_split_helpers(&mut self, primary: &Ball) {
@@ -888,30 +1044,55 @@ impl Bowling2Sim {
     fn apply_radial_blast(&mut self, center: Vec3, radius: f32, strength: f32, is_avalanche: bool) {
         let mut armor_crack_pos = None;
         let mut crown_pop_pos = None;
-        for elf in &mut self.elves {
-            if elf.removed {
-                continue;
+
+        // Crowd shielding: the nearest elves soak up a blast. The first `BLAST_FRONT_ROW` in reach
+        // take all of it and every `BLAST_SHIELD_HALVING` behind them halve what is left, so a blast
+        // clears a hole in a 200-elf rack, not the deck.
+        const BLAST_FRONT_ROW: usize = 6;
+        const BLAST_SHIELD_HALVING: f32 = 2.0;
+        let mut in_reach: Vec<(f32, usize)> = self
+            .elves
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.removed)
+            .map(|(i, e)| ((e.com - center).length(), i))
+            .filter(|&(dist, _)| dist <= radius)
+            .collect();
+        in_reach.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        // Only elves still on their feet shield the ones behind them.
+        let mut rank = 0usize;
+        for (dist, idx) in in_reach {
+            let shield = if rank < BLAST_FRONT_ROW {
+                1.0
+            } else {
+                0.5_f32.powf((rank + 1 - BLAST_FRONT_ROW) as f32 / BLAST_SHIELD_HALVING)
+            };
+            let elf = &mut self.elves[idx];
+            if !elf.knocked {
+                rank += 1;
             }
             let diff = elf.com - center;
-            let dist = diff.length();
-            if dist > radius {
-                continue;
-            }
-            let falloff = (1.0 - dist / radius).clamp(0.16, 1.0);
+            let falloff = (1.0 - dist / radius).clamp(0.16, 1.0) * shield;
             let horiz_dir = Vec3::new(diff.x, 0.0, diff.z - 0.15).normalize_or_zero();
             let dir = (horiz_dir * 0.80 + Vec3::new(0.0, 0.60, 0.0)).normalize();
 
             let mut eff_strength = strength * falloff;
 
-            // Armored Kingpin resists radial blasts! Each blast strips 1 armor layer & cushions the knockback.
-            if elf.kind == ElfKind::Kingpin && elf.armor > 0 {
-                elf.armor -= 1;
-                if elf.armor == 0 {
-                    crown_pop_pos = Some(elf.com + Vec3::new(0.0, 0.58, 0.0));
-                    eff_strength *= 0.72;
-                } else {
-                    armor_crack_pos = Some(elf.com + Vec3::new(0.0, 0.42, 0.0));
+            // Armored bosses resist radial blasts! Each real blast strips 1 armor layer & cushions the knockback.
+            if elf.armor > 0 {
+                let top = elf.kind.height() - elf.com_y();
+                if eff_strength < 2.6 {
                     eff_strength *= 0.36;
+                } else {
+                    elf.armor -= 1;
+                    if elf.armor == 0 {
+                        crown_pop_pos = Some((elf.com + Vec3::new(0.0, top * 0.8, 0.0), elf.kind == ElfKind::Colossus));
+                        eff_strength *= 0.72;
+                    } else {
+                        armor_crack_pos = Some(elf.com + Vec3::new(0.0, top * 0.58, 0.0));
+                        eff_strength *= 0.36;
+                    }
                 }
             } else if elf.kind == ElfKind::Heavy && !is_avalanche {
                 eff_strength *= 0.74;
@@ -924,7 +1105,8 @@ impl Bowling2Sim {
             if is_avalanche && elf.kind == ElfKind::Heavy {
                 elf.crushed_by_avalanche = true;
             }
-            if elf.kind == ElfKind::Cracker && !elf.cracker_detonated && elf.cracker_fuse.is_none() {
+            // A cracker deep in the crowd is jostled, not lit.
+            if elf.kind == ElfKind::Cracker && !elf.cracker_detonated && elf.cracker_fuse.is_none() && shield > 0.4 {
                 elf.cracker_fuse = Some(0.14);
             }
             self.impacts += 1;
@@ -932,8 +1114,8 @@ impl Bowling2Sim {
         if let Some(pos) = armor_crack_pos {
             self.events.push(SimEvent::KingpinArmorCrack { pos });
         }
-        if let Some(pos) = crown_pop_pos {
-            self.events.push(SimEvent::KingpinCrownPop { pos });
+        if let Some((pos, giant)) = crown_pop_pos {
+            self.events.push(SimEvent::KingpinCrownPop { pos, giant });
         }
     }
 
@@ -949,14 +1131,11 @@ impl Bowling2Sim {
         self.standing_at_roll_start.saturating_sub(self.standing_count())
     }
 
-    pub fn kingpin_standing(&self) -> bool {
-        self.elves
-            .iter()
-            .any(|e| e.kind == ElfKind::Kingpin && !e.knocked && !e.removed)
-    }
-
-    pub fn has_kingpin(&self) -> bool {
-        self.elves.iter().any(|e| e.kind == ElfKind::Kingpin)
+    /// Whether the boss this stage is named for is still on his feet (`false` on boss-less stages).
+    pub fn boss_standing(&self) -> bool {
+        self.stage
+            .boss_kind()
+            .is_some_and(|boss| self.elves.iter().any(|e| e.kind == boss && !e.knocked && !e.removed))
     }
 
     pub fn compute_roll_style_stats(&self) -> RollStyleStats {
@@ -964,7 +1143,8 @@ impl Bowling2Sim {
         let mut knocked = 0usize;
         let mut avalanche_crushes = 0u32;
         let mut golden_down = 0u32;
-        let mut kingpin_down = false;
+        let mut kingpins_down = 0u32;
+        let mut colossus_down = false;
 
         for (i, elf) in self.elves.iter().enumerate() {
             let was_down = self.knocked_before_roll.get(i).copied().unwrap_or(false);
@@ -975,8 +1155,10 @@ impl Bowling2Sim {
                 if elf.is_golden {
                     golden_down += 1;
                 }
-                if elf.kind == ElfKind::Kingpin {
-                    kingpin_down = true;
+                match elf.kind {
+                    ElfKind::Kingpin => kingpins_down += 1,
+                    ElfKind::Colossus => colossus_down = true,
+                    _ => {}
                 }
                 if elf.crushed_by_avalanche {
                     avalanche_crushes += 1;
@@ -995,8 +1177,9 @@ impl Bowling2Sim {
             multi_ball_hits,
             avalanche_crushes,
             mid_air_power: self.mid_air_power_this_roll,
-            kingpin_down: kingpin_down || self.kingpin_down_this_roll,
-            kingpin_still_standing: self.kingpin_standing(),
+            kingpins_down,
+            colossus_down,
+            boss_still_standing: self.boss_standing(),
             fell_out: self.fell_out_this_roll && knocked == 0,
             golden_down,
         }
@@ -1011,6 +1194,9 @@ impl Bowling2Sim {
 
         if self.phase == Phase::Aiming {
             return;
+        }
+        if self.lane_broken {
+            self.break_clock += dt;
         }
 
         let emit_audio = self.phase == Phase::Rolling;
@@ -1060,6 +1246,7 @@ impl Bowling2Sim {
 
             // 4. Ball-elf collisions
             self.resolve_ball_elf_collisions(emit_audio);
+            self.step_gravity_wells(sub_dt, emit_audio);
 
             // 5. Elf rigid-body integration, cracker fuses, elf-elf domino chains, floor/walls!
             self.step_elves(sub_dt);
@@ -1073,6 +1260,7 @@ impl Bowling2Sim {
         }
 
         self.throw_elapsed += dt;
+        self.fire_parting_gifts();
         self.update_knocked_flags();
 
         let all_balls_done = self.balls.iter().all(|b| {
@@ -1104,8 +1292,15 @@ impl Bowling2Sim {
             up_y < 0.992 || e.ang_vel.length() > 0.45
         });
 
-        let max_roll_time = if self.layout.is_sloped() { 6.0 } else { 5.2 };
-        let calm = all_balls_done && !any_fuse_lit && max_deck_lin < 0.34 && max_deck_ang < 0.85 && !any_wobbling;
+        // A mega rack takes longer to finish falling over than ten pins do.
+        let max_roll_time =
+            if self.layout.is_sloped() { 6.0 } else { 5.2 } + (self.layout.deck_depth() - 3.0).max(0.0) * 0.45;
+        let calm = all_balls_done
+            && !any_fuse_lit
+            && self.wells.is_empty()
+            && max_deck_lin < 0.34
+            && max_deck_ang < 0.85
+            && !any_wobbling;
         if calm || self.throw_elapsed > max_roll_time {
             self.settle_timer += dt;
             if self.settle_timer >= 0.40 || self.throw_elapsed > max_roll_time + 0.55 {
@@ -1122,7 +1317,7 @@ impl Bowling2Sim {
             return None;
         }
         let deck_x = self.layout.pin_deck_x();
-        let max_offset = LANE_HALF_WIDTH - 0.14;
+        let max_offset = self.layout.half_width_at(elf.home_pos.z) - 0.14;
         let offset = (clock * elf.dodge_speed + elf.idle_phase).sin() * elf.dodge_amp;
         Some((elf.home_pos.x + offset).clamp(deck_x - max_offset, deck_x + max_offset))
     }
@@ -1133,6 +1328,79 @@ impl Bowling2Sim {
             if let Some(x) = self.dodger_x(&self.elves[i], clock) {
                 self.elves[i].com.x = x;
             }
+        }
+    }
+
+    /// Open singularities drag every unarmored elf in reach into a heap, then collapse with a bang.
+    fn step_gravity_wells(&mut self, dt: f32, emit_events: bool) {
+        if self.wells.is_empty() {
+            return;
+        }
+        let mut collapsed = Vec::new();
+        for well in &mut self.wells {
+            well.age += dt;
+            for elf in &mut self.elves {
+                if elf.removed || elf.armor > 0 {
+                    continue;
+                }
+                let to_well = well.pos - elf.com;
+                let dist = to_well.length();
+                if dist > well.radius || dist < 1e-3 {
+                    continue;
+                }
+                let grip = match elf.kind {
+                    ElfKind::Heavy => 0.60,
+                    ElfKind::Kingpin => 0.45,
+                    ElfKind::Colossus => 0.30,
+                    _ => 1.0,
+                };
+                let dir = to_well / dist;
+                let swirl = Vec3::new(-dir.z, 0.0, dir.x);
+                let pull = 26.0 * (1.0 - 0.55 * dist / well.radius) * grip;
+                elf.vel += (dir * pull + swirl * (pull * 0.30) + Vec3::Y * (GRAVITY * 0.85 * grip)) * dt;
+                // Damped so the rack spirals in instead of going into orbit.
+                elf.vel *= (1.0 - 2.2 * dt).max(0.0);
+                elf.ang_vel += swirl * (6.0 * grip * dt);
+                elf.hit = true;
+            }
+            if well.age >= well.duration {
+                collapsed.push(*well);
+            }
+        }
+        self.wells.retain(|w| w.age < w.duration);
+
+        let blast_scale = self.perks.blast_scale();
+        for well in collapsed {
+            let radius = well.radius * 0.85;
+            self.apply_radial_blast(well.pos, radius, 9.5 * blast_scale, false);
+            if emit_events {
+                self.events
+                    .push(SimEvent::GravityWellCollapsed { pos: well.pos, radius });
+            }
+        }
+    }
+
+    /// Parting Gift perk: a thrown ball that rolls off the back of the deck blows up the back rows.
+    fn fire_parting_gifts(&mut self) {
+        let level = self.perks.parting_gift_level();
+        if level == 0 {
+            return;
+        }
+        let blast_scale = self.perks.blast_scale();
+        let deck_end_z = self.layout.deck_end_z;
+        let deck_y = self.layout.deck_y();
+        let mut gifts = Vec::new();
+        for ball in &mut self.balls {
+            if ball.parting_done || ball.is_helper || ball.fell_out || ball.in_gutter || ball.pos.z >= deck_end_z {
+                continue;
+            }
+            ball.parting_done = true;
+            gifts.push(Vec3::new(ball.pos.x, deck_y + 0.3, deck_end_z + 0.3));
+        }
+        for pos in gifts {
+            let radius = (1.35 + 0.30 * level as f32) * blast_scale;
+            self.apply_radial_blast(pos, radius, 8.5 * blast_scale, false);
+            self.events.push(SimEvent::PartingGift { pos, radius });
         }
     }
 
@@ -1207,14 +1475,22 @@ impl Bowling2Sim {
             let ball_radius = self.balls[b_idx].radius;
             let ball_is_big_avalanche =
                 ball_kind == BallKind::Avalanche && ball_radius >= self.balls[b_idx].base_radius * 1.16;
+            // An inflated Jumbo Jingle hits bosses as hard as a full-grown Avalanche does.
+            let ball_is_crusher = ball_is_big_avalanche
+                || (ball_kind == BallKind::JumboJingle && ball_radius >= self.balls[b_idx].base_radius * 1.8);
             let ball_banked = self.balls[b_idx].banked_off_rail;
+            let growth_per_hit = self.perks.growth_per_hit();
 
             for elf in &mut self.elves {
                 if elf.removed {
                     continue;
                 }
-                let (seg_a, seg_b) = elf.capsule_segment();
                 let ball = &mut self.balls[b_idx];
+                let far = ball.radius + elf.reach();
+                if (elf.com - ball.pos).length_squared() > far * far {
+                    continue;
+                }
+                let (seg_a, seg_b) = elf.capsule_segment();
                 let closest = closest_point_on_segment(ball.pos, seg_a, seg_b);
                 let diff = closest - ball.pos;
                 let dist_sq = diff.length_squared();
@@ -1268,28 +1544,26 @@ impl Bowling2Sim {
 
                 let mut total_j = j_normal + j_friction;
 
-                // Kingpin starts with Armor x2! First hit cracks his mantle, second pops his Golden Crown!
+                // Bosses wear armor (Kingpin x2, Colossus x5)! Each solid hit cracks a layer, the last pops the Crown!
                 let hit_strength = (-vn).min(18.0);
-                if elf.kind == ElfKind::Kingpin && elf.armor > 0 && hit_strength > 2.4 {
-                    let armor_break = if ball_is_big_avalanche && hit_strength > 11.5 {
-                        2
-                    } else {
-                        1
-                    };
+                if elf.armor > 0 && hit_strength > 2.4 {
+                    let armor_break = if ball_is_crusher && hit_strength > 11.5 { 2 } else { 1 };
                     elf.armor = elf.armor.saturating_sub(armor_break);
+                    let top = elf.kind.height() - elf.com_y();
                     if elf.armor == 0 {
                         if emit_events {
                             self.events.push(SimEvent::KingpinCrownPop {
-                                pos: elf.com + Vec3::new(0.0, 0.58, 0.0),
+                                pos: elf.com + Vec3::new(0.0, top * 0.8, 0.0),
+                                giant: elf.kind == ElfKind::Colossus,
                             });
                         }
-                        if !ball_is_big_avalanche && hit_strength < 11.0 {
+                        if !ball_is_crusher && hit_strength < 11.0 {
                             total_j *= 0.62;
                         }
                     } else {
                         if emit_events {
                             self.events.push(SimEvent::KingpinArmorCrack {
-                                pos: elf.com + Vec3::new(0.0, 0.42, 0.0),
+                                pos: elf.com + Vec3::new(0.0, top * 0.58, 0.0),
                             });
                         }
                         total_j *= 0.42;
@@ -1318,6 +1592,12 @@ impl Bowling2Sim {
                     && hit_strength > 1.6
                 {
                     elf.cracker_fuse = Some(0.14);
+                }
+
+                // Snowball Effect perk: every new elf a ball touches makes it bigger.
+                if growth_per_hit > 0.0 && !elf.fed_snowball {
+                    elf.fed_snowball = true;
+                    ball.grow_by(1.0 + growth_per_hit);
                 }
 
                 elf.hit = true;
@@ -1382,6 +1662,9 @@ impl Bowling2Sim {
             elf.vel.y -= GRAVITY * dt;
             elf.com += elf.vel * dt;
 
+            // However absurd the perk stack, nobody leaves the county.
+            elf.vel = elf.vel.clamp_length_max(MAX_ELF_SPEED);
+
             let air_lin = (1.0 - 0.16 * dt).max(0.0);
             let air_ang = (1.0 - 0.30 * dt).max(0.0);
             elf.vel *= air_lin;
@@ -1407,6 +1690,11 @@ impl Bowling2Sim {
                 let a = &mut left[i];
                 let b = &mut right[0];
                 if a.removed || b.removed || (!a.hit && !a.knocked && !b.hit && !b.knocked) {
+                    continue;
+                }
+
+                let far = a.reach() + b.reach();
+                if (a.com - b.com).length_squared() > far * far {
                     continue;
                 }
 
@@ -1473,6 +1761,7 @@ impl Bowling2Sim {
     fn resolve_elf_floor_and_walls(&mut self, dt: f32) {
         let deck_y = self.layout.deck_y();
         let yonder_y = self.layout.yonder_floor_y();
+        let crowd = self.elves.len() > CROWD_RACK;
 
         for elf in &mut self.elves {
             if elf.removed || (!elf.hit && !elf.knocked) {
@@ -1487,11 +1776,11 @@ impl Bowling2Sim {
 
             let local_x = elf.com.x - self.layout.center_x(elf.com.z);
             let deck_half_w = if self.layout.sky_edges {
-                LANE_HALF_WIDTH + 0.08
+                self.layout.half_width_at(elf.com.z) + 0.08
             } else {
                 PIT_HALF_WIDTH
             };
-            let on_deck = elf.com.z >= self.layout.deck_end_z && local_x.abs() <= deck_half_w;
+            let on_deck = !self.lane_broken && elf.com.z >= self.layout.deck_end_z && local_x.abs() <= deck_half_w;
             let floor_y = if on_deck { deck_y } else { yonder_y };
 
             let samples = [(base_pt, 0.015_f32), (head_pt, rad * 0.85), (elf.com, rad * 0.92)];
@@ -1527,17 +1816,24 @@ impl Bowling2Sim {
             // Righting torque for lightly nudged standing elves (Heavies and Kingpin stand very firm!)
             let tilt_cos = up.y;
             let righting_threshold = match elf.kind {
-                ElfKind::Kingpin => 0.64,
+                // Out of his armor the Colossus is top-heavy; in it he will not be tipped.
+                ElfKind::Colossus if elf.armor == 0 => 0.90,
+                ElfKind::Kingpin | ElfKind::Colossus => 0.64,
                 ElfKind::Heavy => 0.68,
                 _ => 0.82,
             };
             if !elf.knocked && on_deck && tilt_cos > righting_threshold && base_pt.y < deck_y + 0.10 {
                 let axis = up.cross(Vec3::Y);
                 let strength = match elf.kind {
-                    ElfKind::Kingpin => 20.0,
+                    ElfKind::Colossus if elf.armor == 0 => 9.0,
+                    ElfKind::Kingpin | ElfKind::Colossus => 20.0,
                     ElfKind::Heavy => 17.0,
                     _ => 12.5,
                 };
+                // In a crowd the elves plant their feet: the righting torque holds its full strength
+                // at any lean instead of fading with it, so a shove that does not tip an elf past its
+                // threshold dies there rather than dominoing through two hundred of them.
+                let axis = if crowd { axis / axis.length().max(0.05) } else { axis };
                 elf.ang_vel += axis * (strength * dt);
                 elf.ang_vel *= (1.0 - 2.8 * dt).max(0.0);
                 elf.vel.x *= (1.0 - 3.2 * dt).max(0.0);
@@ -1553,7 +1849,9 @@ impl Bowling2Sim {
 
     fn update_knocked_flags(&mut self) {
         let deck_y = self.layout.deck_y();
-        let mut newly_down_kingpin: Option<Vec3> = None;
+        let mut bosses_down: Vec<(Vec3, bool)> = Vec::new();
+        let popcorn_every = self.perks.popcorn_every();
+        let mut pops: Vec<Vec3> = Vec::new();
 
         for elf in &mut self.elves {
             if elf.removed || elf.knocked {
@@ -1562,7 +1860,7 @@ impl Bowling2Sim {
             let up_y = (elf.rot * Vec3::Y).y;
             let local_x = elf.com.x - self.layout.center_x(elf.com.z);
             let deck_half_w = if self.layout.sky_edges {
-                LANE_HALF_WIDTH + 0.10
+                self.layout.half_width_at(elf.com.z) + 0.10
             } else {
                 PIT_HALF_WIDTH
             };
@@ -1571,14 +1869,26 @@ impl Bowling2Sim {
             let tipped = up_y < 0.48 || elf.com.y < deck_y + elf.radius() * 1.08;
             if tipped || off_deck || displaced {
                 elf.knocked = true;
-                if elf.kind == ElfKind::Kingpin {
-                    newly_down_kingpin = Some(elf.com);
+                if elf.kind.is_boss() {
+                    bosses_down.push((elf.com, elf.kind == ElfKind::Colossus));
+                }
+                if let Some(every) = popcorn_every {
+                    self.popcorn_counter += 1;
+                    if self.popcorn_counter.is_multiple_of(every) {
+                        pops.push(elf.com);
+                    }
                 }
             }
         }
-        if let Some(pos) = newly_down_kingpin {
-            self.kingpin_down_this_roll = true;
-            self.events.push(SimEvent::KingpinDown { pos });
+        for (pos, giant) in bosses_down {
+            self.events.push(SimEvent::KingpinDown { pos, giant });
+        }
+        // Popcorn Rack perk: every Nth elf to go down pops, which knocks down more, which pop...
+        let blast_scale = self.perks.blast_scale();
+        for pos in pops {
+            let radius = 0.80 * blast_scale;
+            self.apply_radial_blast(pos, radius, 5.2 * blast_scale, false);
+            self.events.push(SimEvent::PopcornPop { pos, radius });
         }
     }
 
@@ -1596,7 +1906,15 @@ impl Bowling2Sim {
         // A ball bounced into the air can sail clean over the gutter; the line stops once it is past it.
         const LEFT_LANE_MARGIN: f32 = 0.6;
 
-        let mut ball = Ball::from_throw(cmd, self.selected_ball, &self.perks);
+        let mut ball = Ball::from_throw(cmd, self.selected_ball, &self.perks, self.stage);
+        // Nothing can be hit before the ball is level with the front-most elf: on a 200-elf rack
+        // that skips nearly every capsule test.
+        let rack_front_z = self
+            .elves
+            .iter()
+            .filter(|e| !e.removed)
+            .map(|e| e.com.z + e.reach())
+            .fold(f32::MIN, f32::max);
         let full_rails = self.stage.has_full_pinball_rails();
         let snow_mult = self.stage.snow_growth_mult();
         let mut pads_used = vec![false; self.hazards.len()];
@@ -1660,19 +1978,26 @@ impl Bowling2Sim {
                     points.push(foot(&ball));
                 }
 
-                let hits_elf = self.elves.iter().any(|elf| {
-                    if elf.removed {
-                        return false;
-                    }
-                    // Dodgers are followed to where they will be when the ball arrives.
-                    let dodge = self.dodger_x(elf, clock).map_or(0.0, |x| x - elf.com.x);
-                    let from_elf = ball.pos - Vec3::X * dodge;
-                    let (seg_a, seg_b) = elf.capsule_segment();
-                    let reach = ball.radius + elf.radius();
-                    let to_elf = closest_point_on_segment(from_elf, seg_a, seg_b) - from_elf;
-                    // Touching while already moving apart is not a hit, exactly as in the roll.
-                    to_elf.length_squared() < reach * reach && ball.vel.dot(to_elf) >= 0.0
-                });
+                // A ball that has dropped off the lane no longer touches anyone, exactly as in the roll.
+                let near_rack = !ball.fell_out && ball.pos.z - ball.radius <= rack_front_z;
+                let hits_elf = near_rack
+                    && self.elves.iter().any(|elf| {
+                        if elf.removed {
+                            return false;
+                        }
+                        let far = ball.radius + elf.reach() + elf.dodge_amp;
+                        if (elf.com - ball.pos).length_squared() > far * far {
+                            return false;
+                        }
+                        // Dodgers are followed to where they will be when the ball arrives.
+                        let dodge = self.dodger_x(elf, clock).map_or(0.0, |x| x - elf.com.x);
+                        let from_elf = ball.pos - Vec3::X * dodge;
+                        let (seg_a, seg_b) = elf.capsule_segment();
+                        let reach = ball.radius + elf.radius();
+                        let to_elf = closest_point_on_segment(from_elf, seg_a, seg_b) - from_elf;
+                        // Touching while already moving apart is not a hit, exactly as in the roll.
+                        to_elf.length_squared() < reach * reach && ball.vel.dot(to_elf) >= 0.0
+                    });
                 end = if hits_elf {
                     AimPreviewEnd::ElfImpact
                 } else if ball.fell_out {
@@ -2240,11 +2565,12 @@ fn closest_points_between_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (V
 mod tests {
     use super::*;
     use crate::perks::PerkId;
+    use crate::stages::OVERKILL_MAX_LEVEL;
 
     fn run_to_settle(sim: &mut Bowling2Sim, trigger_at_z: Option<f32>) -> Vec<SimEvent> {
         let mut all_events = Vec::new();
         let mut triggered = false;
-        for _ in 0..900 {
+        for _ in 0..1200 {
             if !triggered
                 && let Some(tz) = trigger_at_z
                 && let Some(b) = sim.primary_ball()
@@ -2499,65 +2825,436 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, SimEvent::EdgeSave { .. })));
     }
 
+    fn straight_throw() -> ThrowCommand {
+        ThrowCommand {
+            start_x: 0.0,
+            power: 0.9,
+            aim_angle: 0.0,
+            spin: 0.0,
+        }
+    }
+
+    /// A fresh sim on `stage` with `ball` selected and already rolling down the middle.
+    fn rolling(stage: StageId, perks: PerkLoadout, ball: BallKind) -> Bowling2Sim {
+        let mut sim = Bowling2Sim::new(77);
+        sim.load_stage(stage, perks);
+        sim.set_selected_ball(ball);
+        sim.launch(straight_throw());
+        sim
+    }
+
+    fn perks_of(list: &[PerkId]) -> PerkLoadout {
+        let mut perks = PerkLoadout::uncapped();
+        for &p in list {
+            perks.add(p);
+        }
+        perks
+    }
+
     #[test]
-    fn all_six_stages_are_beatable_with_skillful_lines() {
-        for &stage in &StageId::ALL {
-            let mut best_knocked = 0usize;
-            let mut total_elves = 0usize;
-            let mut sum_knocked = 0usize;
-            let mut strikes = 0usize;
-            let mut fall_outs = 0usize;
-            let mut samples = 0usize;
-            let head_z = stage.layout().head_pin_z;
-            for &ball in &[stage.recommended_ball(), BallKind::Avalanche, BallKind::CrackerBomb] {
-                for &sx in &[-0.54_f32, -0.25, 0.0, 0.25, 0.54] {
-                    for &ang in &[-0.14_f32, -0.06, 0.0, 0.06, 0.14] {
-                        for &spin in &[-0.75_f32, 0.0, 0.75] {
-                            for &t0 in &[0.0_f32, 0.85] {
-                                let mut sim = Bowling2Sim::new(1234);
-                                sim.load_stage(stage, PerkLoadout::new());
-                                sim.set_selected_ball(ball);
-                                sim.elapsed = t0;
-                                total_elves = sim.elves.len();
-                                sim.launch(ThrowCommand {
-                                    start_x: sx,
-                                    power: 0.90,
-                                    aim_angle: ang,
-                                    spin,
-                                });
-                                let trig_z = match ball {
-                                    BallKind::CrackerBomb => head_z - 0.1,
-                                    BallKind::Avalanche => head_z + 0.3,
-                                    BallKind::TripleSplit => head_z + 3.2,
-                                    BallKind::StarPinball => head_z + 2.8,
-                                };
-                                let _ = run_to_settle(&mut sim, Some(trig_z));
-                                let k = sim.knocked_this_roll();
-                                best_knocked = best_knocked.max(k);
-                                sum_knocked += k;
-                                if k == total_elves {
-                                    strikes += 1;
-                                }
-                                if sim.balls[0].fell_out || sim.balls[0].in_gutter {
-                                    fall_outs += 1;
-                                }
-                                samples += 1;
+    fn black_hole_opens_a_well_that_drags_the_rack_in_and_then_collapses() {
+        let mut sim = rolling(StageId::WorkshopKickoff, PerkLoadout::new(), BallKind::BlackHole);
+        let trigger_z = sim.layout.head_pin_z - 0.3;
+        let events = run_to_settle(&mut sim, Some(trigger_z));
+        let opened = events
+            .iter()
+            .position(|e| matches!(e, SimEvent::GravityWellOpened { .. }));
+        let collapsed = events
+            .iter()
+            .position(|e| matches!(e, SimEvent::GravityWellCollapsed { .. }));
+        assert!(opened.is_some() && collapsed > opened, "well must open, then collapse");
+        assert!(sim.wells.is_empty());
+        assert!(sim.knocked_count() >= 7, "only {} of 10 went down", sim.knocked_count());
+    }
+
+    #[test]
+    fn jumbo_jingle_more_than_doubles_in_size_on_the_fifth_tap() {
+        let mut sim = rolling(StageId::WorkshopKickoff, PerkLoadout::new(), BallKind::JumboJingle);
+        for _ in 0..40 {
+            sim.step(1.0 / 120.0);
+        }
+        let (radius, mass) = (sim.balls[0].radius, sim.balls[0].mass);
+        assert!(sim.trigger_power());
+        assert!(sim.balls[0].radius > radius * 2.0 && sim.balls[0].mass > mass * 2.0);
+        assert!(sim.balls[0].radius <= MAX_BALL_RADIUS);
+        assert!(!sim.trigger_power(), "one charge without Second Wind");
+    }
+
+    #[test]
+    fn second_wind_grants_a_second_power_charge_every_roll() {
+        let mut sim = rolling(
+            StageId::WorkshopKickoff,
+            perks_of(&[PerkId::SecondWind]),
+            BallKind::StarPinball,
+        );
+        for _ in 0..30 {
+            sim.step(1.0 / 120.0);
+        }
+        assert!(sim.trigger_power() && sim.trigger_power());
+        assert!(!sim.trigger_power());
+        let _ = run_to_settle(&mut sim, None);
+        sim.prepare_next_roll(true);
+        sim.launch(straight_throw());
+        assert_eq!(sim.powers_left, 2, "charges refill for the next roll");
+    }
+
+    #[test]
+    fn snowball_popcorn_and_parting_gift_perks_all_fire_on_a_big_rack() {
+        let stage = StageId::Overkill(3);
+        let mut sim = rolling(
+            stage,
+            perks_of(&[PerkId::SnowballEffect, PerkId::PopcornRack, PerkId::PartingGift]),
+            BallKind::TripleSplit,
+        );
+        let thrown_radius = sim.balls[0].radius;
+        let events = run_to_settle(&mut sim, None);
+        assert!(
+            sim.balls[0].radius > thrown_radius * 1.1,
+            "Snowball Effect must grow the ball"
+        );
+        assert!(events.iter().any(|e| matches!(e, SimEvent::PopcornPop { .. })));
+        assert!(events.iter().any(|e| matches!(e, SimEvent::PartingGift { .. })));
+
+        let mut plain = rolling(stage, PerkLoadout::uncapped(), BallKind::TripleSplit);
+        let events = run_to_settle(&mut plain, None);
+        assert_eq!(plain.balls[0].radius, thrown_radius);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SimEvent::PopcornPop { .. } | SimEvent::PartingGift { .. }))
+        );
+    }
+
+    #[test]
+    fn colossus_cannot_be_bowled_over_until_his_armor_is_blasted_off() {
+        let mut sim = Bowling2Sim::new(5);
+        sim.load_stage(StageId::ColossusColiseum, PerkLoadout::new());
+        let idx = sim.elves.iter().position(|e| e.kind == ElfKind::Colossus).unwrap();
+        assert_eq!((sim.elves[idx].armor, sim.elves[idx].mass()), (5, 30.0));
+        assert!(sim.boss_standing());
+
+        let settle = |sim: &mut Bowling2Sim| {
+            for _ in 0..240 {
+                sim.step_elves(1.0 / 240.0);
+                sim.resolve_elf_elf_collisions(false);
+                sim.resolve_elf_floor_and_walls(1.0 / 240.0);
+                sim.update_knocked_flags();
+            }
+        };
+        let side = Vec3::new(0.5, 0.2, 0.3);
+        for hit in 1..=4 {
+            let at = sim.elves[idx].com + side;
+            sim.apply_radial_blast(at, 2.0, 11.0, false);
+            settle(&mut sim);
+            assert_eq!(sim.elves[idx].armor, 5 - hit);
+            assert!(!sim.elves[idx].knocked, "still armored after blast {hit}");
+        }
+        // The same shoulder barge that an armored Colossus ignores...
+        let barge = |sim: &mut Bowling2Sim| {
+            let at = sim.elves[idx].com + Vec3::new(0.0, 0.9, 0.0);
+            sim.elves[idx].hit = true;
+            sim.elves[idx].apply_impulse(Vec3::new(0.0, 0.0, -42.0), at);
+        };
+        barge(&mut sim);
+        settle(&mut sim);
+        assert!(!sim.elves[idx].knocked && sim.boss_standing());
+
+        // ...bowls him over once the last plate is gone and he is hollow chocolate.
+        let at = sim.elves[idx].com + side;
+        sim.apply_radial_blast(at, 2.0, 11.0, false);
+        settle(&mut sim);
+        assert_eq!(sim.elves[idx].armor, 0);
+        assert!(sim.elves[idx].mass() < 10.0);
+        barge(&mut sim);
+        settle(&mut sim);
+        assert!(sim.elves[idx].knocked && !sim.boss_standing());
+    }
+
+    #[test]
+    fn overkill_racks_fit_on_their_decks_without_overlapping() {
+        for level in 1..=OVERKILL_MAX_LEVEL {
+            let mut sim = Bowling2Sim::new(1);
+            sim.load_stage(StageId::Overkill(level), PerkLoadout::uncapped());
+            let layout = &sim.layout;
+            for (i, a) in sim.elves.iter().enumerate() {
+                let local_x = a.com.x - layout.center_x(a.com.z);
+                assert!(
+                    local_x.abs() + a.radius() <= layout.half_width_at(a.com.z),
+                    "level {level}: elf {i} hangs over the side"
+                );
+                assert!(
+                    a.com.z - a.radius() > layout.deck_end_z,
+                    "level {level}: elf {i} off the back"
+                );
+                for b in &sim.elves[i + 1..] {
+                    let gap = Vec3::new(a.com.x - b.com.x, 0.0, a.com.z - b.com.z).length();
+                    assert!(gap > a.radius() + b.radius(), "level {level}: elves overlap ({gap})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowd_stands_firm_against_a_nudge_that_would_domino_a_small_rack() {
+        let mut sim = Bowling2Sim::new(9);
+        sim.load_stage(StageId::Overkill(4), PerkLoadout::uncapped());
+        sim.elves[0].hit = true;
+        sim.elves[0].vel = Vec3::new(0.0, 0.0, -0.3);
+        for _ in 0..1200 {
+            sim.step_elves(1.0 / 240.0);
+            sim.resolve_elf_elf_collisions(false);
+            sim.resolve_elf_floor_and_walls(1.0 / 240.0);
+            sim.update_knocked_flags();
+        }
+        assert_eq!(sim.knocked_count(), 0);
+    }
+
+    #[test]
+    fn breaking_the_lane_drops_everything_and_stays_finite_under_absurd_perk_stacks() {
+        let mut perks = PerkLoadout::uncapped();
+        for &perk in &PerkId::ALL {
+            for _ in 0..6 {
+                perks.add(perk);
+            }
+        }
+        let mut sim = rolling(StageId::Overkill(OVERKILL_MAX_LEVEL), perks, BallKind::BlackHole);
+        let trigger_z = sim.layout.head_pin_z - 1.0;
+        let mut events = run_to_settle(&mut sim, Some(trigger_z));
+        sim.break_lane();
+        sim.break_lane();
+        for _ in 0..600 {
+            sim.step(1.0 / 120.0);
+        }
+        events.extend(sim.drain_events());
+        assert_eq!(events.iter().filter(|e| matches!(e, SimEvent::LaneBroken)).count(), 1);
+        assert!(sim.lane_broken && sim.break_clock > 4.0);
+        let deck_y = sim.layout.deck_y();
+        for elf in sim.elves.iter().filter(|e| !e.removed) {
+            assert!(elf.knocked && elf.com.is_finite() && elf.vel.is_finite() && elf.rot.is_finite());
+            assert!(elf.vel.length() <= MAX_ELF_SPEED * 1.01);
+            let airborne = elf.vel.length() > 1.0;
+            assert!(
+                elf.com.y < deck_y || airborne,
+                "an elf is still standing on the broken deck"
+            );
+        }
+        for ball in &sim.balls {
+            assert!(ball.pos.is_finite() && ball.vel.is_finite() && ball.radius <= MAX_BALL_RADIUS);
+        }
+    }
+
+    /// Where the autopilot (and these tests) fire each ball's 5th-tap power.
+    fn power_trigger_z(ball: BallKind, layout: &LaneLayout) -> f32 {
+        let head_z = layout.head_pin_z;
+        match ball {
+            BallKind::CrackerBomb => head_z - 0.1,
+            BallKind::Avalanche => head_z + 0.3,
+            BallKind::TripleSplit => head_z + 3.2,
+            BallKind::StarPinball => head_z + 2.8,
+            BallKind::BlackHole => head_z - layout.deck_depth() * 0.30,
+            BallKind::JumboJingle => head_z + 1.6,
+        }
+    }
+
+    /// Best and average first-roll knockdown over a grid of lines and three balls, per stage.
+    fn survey_stage(stage: StageId, perks: &PerkLoadout) -> (usize, usize, f32) {
+        let layout = stage.layout();
+        let (mut best, mut total_elves, mut sum, mut samples) = (0usize, 0usize, 0usize, 0usize);
+        for &ball in &[stage.recommended_ball(), BallKind::Avalanche, BallKind::CrackerBomb] {
+            for &sx in &[-0.54_f32, -0.25, 0.0, 0.25, 0.54] {
+                for &ang in &[-0.14_f32, -0.06, 0.0, 0.06, 0.14] {
+                    for &spin in &[-0.75_f32, 0.0, 0.75] {
+                        for &t0 in &[0.0_f32, 0.85] {
+                            let mut sim = Bowling2Sim::new(1234);
+                            sim.load_stage(stage, perks.clone());
+                            sim.set_selected_ball(ball);
+                            sim.elapsed = t0;
+                            total_elves = sim.elves.len();
+                            sim.launch(ThrowCommand {
+                                start_x: sx,
+                                power: 0.90,
+                                aim_angle: ang,
+                                spin,
+                            });
+                            let _ = run_to_settle(&mut sim, Some(power_trigger_z(ball, &layout)));
+                            let k = sim.knocked_this_roll();
+                            best = best.max(k);
+                            sum += k;
+                            samples += 1;
+                        }
+                    }
+                }
+            }
+        }
+        (best, total_elves, sum as f32 / samples as f32)
+    }
+
+    #[test]
+    fn every_stage_is_beatable_with_skillful_lines() {
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = StageId::ALL
+                .into_iter()
+                .map(|stage| scope.spawn(move || (stage, survey_stage(stage, &PerkLoadout::new()))))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (stage, (best, total, avg)) in results {
+            eprintln!("Stage {stage:?}: best={best}/{total} | avg={avg:.1}/{total}");
+            assert!(
+                best >= total / 2,
+                "Stage {stage:?} must have skillful lines knocking at least half the rack in 1 vanilla roll (got {best}/{total})"
+            );
+        }
+    }
+
+    /// A whole round played by a patient expert: before every roll they try a grid of lines with
+    /// several balls and keep the best one. Returns `(knocked, rack size, boss still standing)`.
+    fn greedy_round(stage: StageId, perks: &PerkLoadout, rolls: usize) -> (usize, usize, bool) {
+        let layout = stage.layout();
+        let mut sim = Bowling2Sim::new(4321);
+        sim.load_stage(stage, perks.clone());
+        let total = sim.elves.len();
+        let balls = [
+            stage.recommended_ball(),
+            BallKind::CrackerBomb,
+            BallKind::BlackHole,
+            BallKind::JumboJingle,
+        ];
+        for roll in 0..rolls {
+            let mut best: Option<Bowling2Sim> = None;
+            for &ball in &balls {
+                for &sx in &[-0.5_f32, -0.25, 0.0, 0.25, 0.5] {
+                    for &ang in &[-0.08_f32, 0.0, 0.08] {
+                        for &wait in &[0usize, 50, 100, 150] {
+                            let mut trial = sim.clone();
+                            trial.set_selected_ball(ball);
+                            for _ in 0..wait {
+                                trial.step(1.0 / 120.0);
+                            }
+                            trial.launch(ThrowCommand {
+                                start_x: sx,
+                                power: 0.90,
+                                aim_angle: ang,
+                                spin: 0.0,
+                            });
+                            let _ = run_to_settle(&mut trial, Some(power_trigger_z(ball, &layout)));
+                            if best.as_ref().is_none_or(|b| trial.knocked_count() > b.knocked_count()) {
+                                best = Some(trial);
                             }
                         }
                     }
                 }
             }
-            let avg = (sum_knocked as f32) / (samples as f32);
+            sim = best.unwrap();
+            if sim.standing_count() == 0 {
+                break;
+            }
+            if roll + 1 < rolls {
+                sim.prepare_next_roll(false);
+            }
+        }
+        (sim.knocked_count(), total, sim.boss_standing())
+    }
+
+    /// First-roll knockdowns of every line in a grid that touches the rack at all, sorted.
+    fn first_roll_spread(stage: StageId, perks: &PerkLoadout, ball: BallKind) -> Vec<usize> {
+        let layout = stage.layout();
+        let mut out = Vec::new();
+        for &sx in &[-0.5_f32, -0.25, 0.0, 0.25, 0.5] {
+            for &ang in &[-0.08_f32, 0.0, 0.08] {
+                for &wait in &[0usize, 100] {
+                    let mut sim = Bowling2Sim::new(4321);
+                    sim.load_stage(stage, perks.clone());
+                    sim.set_selected_ball(ball);
+                    for _ in 0..wait {
+                        sim.step(1.0 / 120.0);
+                    }
+                    sim.launch(ThrowCommand {
+                        start_x: sx,
+                        power: 0.90,
+                        aim_angle: ang,
+                        spin: 0.0,
+                    });
+                    let _ = run_to_settle(&mut sim, Some(power_trigger_z(ball, &layout)));
+                    if sim.impacts > 0 {
+                        out.push(sim.knocked_this_roll());
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Tuning survey, not a test: `cargo test -p elf-bowling-2 survey -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn survey_mega_stages_and_overkill_levels() {
+        let draft = [
+            PerkId::GiantBoulder,
+            PerkId::BigBoom,
+            PerkId::PopcornRack,
+            PerkId::DominoFever,
+            PerkId::MegaSplit,
+            PerkId::SnowballEffect,
+            PerkId::SecondWind,
+            PerkId::PartingGift,
+            PerkId::CrackerParty,
+        ];
+        let mut jobs: Vec<(String, StageId, PerkLoadout, usize)> = Vec::new();
+        for (i, &stage) in StageId::ALL.iter().enumerate() {
+            let mut perks = PerkLoadout::new();
+            jobs.push((format!("{stage:?} vanilla"), stage, perks.clone(), 2));
+            if i >= 5 {
+                for &p in draft.iter().take(i) {
+                    perks.add(p);
+                }
+                jobs.push((format!("{stage:?} +{i} perks"), stage, perks, 2));
+            }
+        }
+        for level in 1..=OVERKILL_MAX_LEVEL {
+            jobs.push((
+                format!("Overkill {level} vanilla"),
+                StageId::Overkill(level),
+                PerkLoadout::uncapped(),
+                3,
+            ));
+            let mut perks = PerkLoadout::uncapped();
+            for k in 0..(level as usize - 1) {
+                perks.add(draft[k % draft.len()]);
+            }
+            jobs.push((format!("Overkill {level} +perks"), StageId::Overkill(level), perks, 3));
+        }
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|(name, stage, perks, rolls)| {
+                    scope.spawn(move || {
+                        let spreads: Vec<String> = BallKind::ALL
+                            .iter()
+                            .map(|&ball| {
+                                let s = first_roll_spread(*stage, perks, ball);
+                                if s.is_empty() {
+                                    "  -/  -".to_string()
+                                } else {
+                                    format!("{:3}/{:3}", s[s.len() / 2], s[s.len() - 1])
+                                }
+                            })
+                            .collect();
+                        (name, greedy_round(*stage, perks, *rolls), spreads.join(" "))
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        eprintln!(
+            "{:34} greedy round          first roll median/best: Split Aval Bomb Pinb Hole Jumbo",
+            ""
+        );
+        for (name, (knocked, total, boss_up), spreads) in results {
             eprintln!(
-                "Stage {:?}: best={}/{} | avg={:.1}/{} | strikes={}/{} | gutter/fallout={}/{}",
-                stage, best_knocked, total_elves, avg, total_elves, strikes, samples, fall_outs, samples
-            );
-            assert!(
-                best_knocked >= (total_elves / 2),
-                "Stage {:?} must have skillful lines knocking at least half the rack in 1 vanilla roll (got {}/{})",
-                stage,
-                best_knocked,
-                total_elves
+                "{name:34} {knocked:3}/{total:3} ({:3.0}%) boss_up={boss_up:5} | {spreads}",
+                100.0 * knocked as f32 / total as f32
             );
         }
     }
@@ -2592,8 +3289,25 @@ mod tests {
     /// bumper, gate, pad, gust and edge, until it reaches an elf (dodgers included) or is lost as drawn.
     #[test]
     fn aim_preview_matches_the_real_roll_on_every_stage() {
+        let stages: Vec<StageId> = StageId::ALL.into_iter().chain([StageId::Overkill(3)]).collect();
+        let tallies: Vec<(usize, usize)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = stages
+                .iter()
+                .map(|&stage| scope.spawn(move || preview_matches_roll_on(stage)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let throws: usize = tallies.iter().map(|t| t.0).sum();
+        let undecided: usize = tallies.iter().map(|t| t.1).sum();
+        assert!(
+            undecided * 100 < throws,
+            "{undecided} of {throws} previews never resolved"
+        );
+    }
+
+    fn preview_matches_roll_on(stage: StageId) -> (usize, usize) {
         let (mut throws, mut undecided) = (0, 0);
-        for &stage in &StageId::ALL {
+        {
             for &ball in &BallKind::ALL {
                 for (i, cmd) in throw_grid().into_iter().enumerate() {
                     let mut sim = Bowling2Sim::new(7);
@@ -2636,10 +3350,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            undecided * 100 < throws,
-            "{undecided} of {throws} previews never resolved"
-        );
+        (throws, undecided)
     }
 
     #[test]
@@ -2689,8 +3400,9 @@ mod tests {
     }
 
     #[test]
-    fn all_six_stages_and_four_balls_settle_without_nans() {
-        for &stage in &StageId::ALL {
+    fn every_stage_and_ball_settles_without_nans() {
+        let overkill = (1..=OVERKILL_MAX_LEVEL).map(StageId::Overkill);
+        for stage in StageId::ALL.into_iter().chain(overkill) {
             for &ball in &BallKind::ALL {
                 let mut sim = Bowling2Sim::new(9001);
                 sim.load_stage(stage, PerkLoadout::new());
@@ -2706,7 +3418,7 @@ mod tests {
                 assert!(preview.points.iter().all(|p| p.is_finite()));
 
                 sim.launch(cmd);
-                let _ = run_to_settle(&mut sim, Some(stage.layout().head_pin_z + 2.0));
+                let _ = run_to_settle(&mut sim, Some(power_trigger_z(ball, &stage.layout())));
                 assert_eq!(sim.phase, Phase::Result, "stage {stage:?} with {ball:?} did not settle");
                 assert!(sim.balls.iter().all(|b| b.pos.is_finite() && b.vel.is_finite()));
                 assert!(sim.elves.iter().all(|e| e.com.is_finite() && e.rot.is_finite()));

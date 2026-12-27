@@ -267,7 +267,7 @@ impl ChatterDirector {
 
         let (elf_id, kind) = chosen;
         let (pool, tone) = match kind {
-            ElfKind::Kingpin => (KINGPIN_QUIPS, BubbleTone::Boss),
+            ElfKind::Kingpin | ElfKind::Colossus => (KINGPIN_QUIPS, BubbleTone::Boss),
             ElfKind::Dodger => (DODGER_QUIPS, BubbleTone::Quip),
             ElfKind::Heavy => (HEAVY_QUIPS, BubbleTone::Quip),
             ElfKind::Cracker => (CRACKER_QUIPS, BubbleTone::Quip),
