@@ -23,7 +23,7 @@ pub const KW_PER_GLOW: f64 = 0.05;
 /// A bare-handed tap hangs one bulb: a fifth of a string of fairy lights.
 pub const TAP_STRINGS: f64 = 0.2;
 /// The crews keep working, and the tin keeps filling, for this long while the game is closed.
-pub const OFFLINE_CAP_SECS: f64 = 12.0 * 3600.0;
+pub const OFFLINE_CAP_SECS: f64 = 24.0 * 3600.0;
 /// What the player starts with: enough to hire one nephew.
 pub const START_COINS: f64 = 15.0;
 
@@ -209,7 +209,8 @@ pub fn kit_cost(index: usize, level: u32) -> f64 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UpgradeKind {
-    /// Better tools for hanging lights by hand: each tap hangs this many times more.
+    /// Better ways of hanging lights by hand. The first makes a tap hang a whole string; the
+    /// later ones are a whistle, at which every crew hangs a little extra on the spot.
     Tap,
     /// Publicity: a bigger crowd for the same glow. Unlocked by visibility tier.
     Fame { tier: usize },
@@ -225,8 +226,10 @@ pub struct UpgradeDef {
     pub cost: f64,
 }
 
-/// Each tap upgrade multiplies what a tap hangs by this.
+/// With a staple gun of your own, a tap hangs this many times more: a whole string.
 pub const TAP_MULT: f64 = 5.0;
+/// Seconds of every crew's work that a tap calls forth, by number of tap upgrades owned.
+pub const WHISTLE_SECS: [f64; 4] = [0.0, 0.0, 0.01, 0.03];
 
 /// Every one-off upgrade in the game, in a stable order (save files index into it).
 pub fn upgrades() -> &'static [UpgradeDef] {
@@ -235,10 +238,14 @@ pub fn upgrades() -> &'static [UpgradeDef] {
         let mut defs = Vec::new();
         for (name, blurb, cost) in [
             ("Your Own Staple Gun", "A whole string with every tap.", 300.0),
-            ("Pre-Lit Netting", "Unroll it over a hedge. Done.", 40_000.0),
             (
-                "Cherry Picker of Your Own",
-                "You hang them by the armful now.",
+                "Foreman's Whistle",
+                "One blast and everybody finds another light to hang.",
+                40_000.0,
+            ),
+            (
+                "Megaphone",
+                "\"FASTER.\" It carries as far as the launch pads.",
                 6_000_000.0,
             ),
         ] {
@@ -260,6 +267,9 @@ pub fn upgrades() -> &'static [UpgradeDef] {
                 "They waved. You think. It was far away.",
             ),
             (7, "Lunar Postcard", "Wish you were here. We can see you from here."),
+            (8, "Martian Tourist Board", "Twinned with Olympus Mons."),
+            (9, "Interstellar Travel Guide", "\"Mostly harmless. Extremely bright.\""),
+            (10, "Galactic Listing", "Grade I. Do not attempt to dim."),
         ] {
             defs.push(UpgradeDef {
                 name,
@@ -273,7 +283,7 @@ pub fn upgrades() -> &'static [UpgradeDef] {
             name: "Standing Order",
             blurb: "The electricity board stops asking and just sends the van.",
             kind: UpgradeKind::AutoPower,
-            cost: 250_000.0,
+            cost: 1_500.0,
         });
         defs
     })
@@ -289,7 +299,9 @@ pub enum Offer {
 }
 
 /// Glow needed to be visible from each distance (see `flavour::VISIBLE_FROM`).
-pub const TIER_GLOW: [f64; 10] = [0.0, 30.0, 3.0e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21];
+pub const TIER_GLOW: [f64; 12] = [
+    0.0, 30.0, 3.0e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21, 1.0e24, 1.0e27,
+];
 /// The tier at which the game earns its title.
 pub const SPACE_TIER: usize = 6;
 
@@ -309,8 +321,8 @@ const GRID_NAMES: [&str; 11] = [
 /// Each named supply is upgraded in this many steps, every step doubling the capacity.
 pub const GRID_STAGES: u32 = 4;
 const GRID_BASE_KW: f64 = 3.0;
-const GRID_BASE_COST: f64 = 60.0;
-const GRID_COST_GROWTH: f64 = 2.3;
+const GRID_BASE_COST: f64 = 15.0;
+const GRID_COST_GROWTH: f64 = 2.38;
 
 pub fn grid_name(level: u32) -> String {
     let i = (level / GRID_STAGES) as usize;
@@ -337,9 +349,9 @@ pub fn grid_cost(level: u32) -> f64 {
 /// Glow of the first rivals on the ladder, spaced so that each takes about twice as long to
 /// outshine as the one before. After these, every rival is `RIVAL_STEP` times the last.
 const RIVAL_GLOW: [f64; 11] = [
-    1.5e3, 1.5e4, 8.0e5, 4.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
+    3.0e3, 6.0e4, 1.5e6, 4.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
 ];
-const RIVAL_STEP: f64 = 50.0;
+const RIVAL_STEP: f64 = 30.0;
 
 /// Glow of each rival on the ladder.
 pub fn rival_glow(index: u32) -> f64 {
@@ -617,18 +629,37 @@ impl Sim {
 
     // ---- Hanging lights by hand ----------------------------------------------------------------
 
-    /// Strings of fairy lights one tap hangs. A bare-handed tap is a single bulb.
-    pub fn tap_strings(&self) -> f64 {
-        let gear = self.count_upgrades(|k| matches!(k, UpgradeKind::Tap));
-        TAP_STRINGS * TAP_MULT.powi(gear as i32)
+    fn tap_level(&self) -> usize {
+        self.count_upgrades(|k| matches!(k, UpgradeKind::Tap)) as usize
     }
 
+    /// Strings of fairy lights one tap hangs by hand. A bare-handed tap is a single bulb.
+    pub fn tap_strings(&self) -> f64 {
+        if self.tap_level() > 0 {
+            TAP_STRINGS * TAP_MULT
+        } else {
+            TAP_STRINGS
+        }
+    }
+
+    /// Seconds of work every crew does on the spot when you tap (0 without a whistle).
+    pub fn whistle_secs(&self) -> f64 {
+        WHISTLE_SECS[self.tap_level().min(WHISTLE_SECS.len() - 1)]
+    }
+
+    /// Hang lights by hand. Returns the glow of what went up.
     pub fn tap(&mut self) -> f64 {
-        let n = self.tap_strings();
-        self.lights[0] += n;
+        let before = self.glow_hung();
+        self.lights[0] += self.tap_strings();
+        let whistle = self.whistle_secs();
+        if whistle > 0.0 {
+            for i in 0..GEN_COUNT {
+                self.lights[i] += self.install_rate(i) * whistle;
+            }
+        }
         self.taps += 1;
         self.after_change(false);
-        n * GENS[0].glow
+        self.glow_hung() - before
     }
 
     // ---- Crews ---------------------------------------------------------------------------------
@@ -667,6 +698,12 @@ impl Sim {
         }
     }
 
+    /// Lights a new hire of a kind brings along: half a minute's work, and never less than one
+    /// whole light.
+    pub fn vanload(&self, index: usize) -> f64 {
+        (self.member_rate(index) * VANLOAD_SECS).max(1.0)
+    }
+
     /// Hire crew. Each arrives with a vanload of lights and puts them straight up.
     pub fn buy_gen(&mut self, index: usize, amount: BuyAmount) -> u32 {
         if !self.gen_unlocked(index) {
@@ -679,7 +716,7 @@ impl Sim {
         }
         self.coins -= cost;
         self.crew[index] += count;
-        self.lights[index] += count as f64 * self.member_rate(index) * VANLOAD_SECS;
+        self.lights[index] += count as f64 * self.vanload(index);
         self.events.push(Event::Hired { index, count });
         self.after_change(false);
         count
@@ -696,29 +733,25 @@ impl Sim {
         (1..=count).map(|k| grid_cost(self.grid_level + k)).sum()
     }
 
-    /// How many supply upgrades a press would buy (at least 1, to price the button). Max stops
-    /// once nothing hangs dark: there is no sense in paying for power nobody is using.
-    pub fn grid_buy_count(&self, amount: BuyAmount) -> u32 {
-        match amount {
-            BuyAmount::One => 1,
-            BuyAmount::Ten => 10,
-            BuyAmount::Max => {
-                let mut n = 0;
-                let mut cost = 0.0;
-                while n < 200 && grid_capacity(self.grid_level + n) < self.load_kw() {
-                    cost += grid_cost(self.grid_level + n + 1);
-                    if cost > self.coins {
-                        break;
-                    }
-                    n += 1;
-                }
-                n.max(1)
+    /// How many supply upgrades a press of the power button buys: as many doublings as it
+    /// takes to light everything hung, or as many of those as the tin covers. At least 1, to
+    /// price the button; there is no sense in paying for power nobody is using.
+    pub fn grid_buy_count(&self) -> u32 {
+        let mut n = 0;
+        let mut cost = 0.0;
+        while self.grid_level + n < MAX_GRID_LEVEL && grid_capacity(self.grid_level + n) < self.load_kw() {
+            cost += grid_cost(self.grid_level + n + 1);
+            if cost > self.coins {
+                break;
             }
+            n += 1;
         }
+        n.max(1)
     }
 
-    pub fn buy_grid(&mut self, amount: BuyAmount) -> u32 {
-        let count = self.grid_buy_count(amount);
+    /// Upgrade the supply. Returns the number of doublings bought.
+    pub fn buy_grid(&mut self) -> u32 {
+        let count = self.grid_buy_count();
         let cost = self.grid_cost_for(count);
         if cost > self.coins || self.grid_level + count > MAX_GRID_LEVEL {
             return 0;
@@ -741,7 +774,7 @@ impl Sim {
 
     /// The next piece of kit for a crew is on offer.
     pub fn kit_available(&self, index: usize) -> bool {
-        self.crew[index] >= KIT_EVERY * (self.kit[index] + 1)
+        self.kit[index] < MAX_KIT && self.crew[index] >= KIT_EVERY * (self.kit[index] + 1)
     }
 
     pub fn next_kit_cost(&self, index: usize) -> f64 {
@@ -893,7 +926,7 @@ impl Sim {
             let rate = self.hang_rate();
             let room = self.glow_capacity() - self.glow_hung();
             if room > 0.0 && rate > 0.0 && room / rate < h {
-                h = (room / rate).max(1e-6);
+                h = (room / rate).max(1e-6).min(h);
             }
             self.step(h);
             left -= h;
@@ -939,8 +972,8 @@ impl Sim {
         self.visitors_caught += 1;
         Some(match visitor.kind {
             VisitorKind::Car => {
-                // A coachload tips what the gate crowd would in a minute.
-                let lump = (self.coin_rate() / self.buff_mult() * 60.0).max(10.0);
+                // A coachload tips what the gate crowd would in forty seconds.
+                let lump = (self.coin_rate() / self.buff_mult() * 40.0).max(10.0);
                 self.earn(lump);
                 Reward::Coins(lump)
             }
@@ -961,8 +994,9 @@ impl Sim {
         let (hung, lit, coins) = (self.glow_hung(), self.glow(), self.lifetime_coins);
         let (rivals, grid) = (self.rivals_beaten, self.grid_level);
         if secs > 0.0 {
-            // The cameras left with you.
+            // The cameras left with you, and whoever was driving past drove on.
             self.buff_left = 0.0;
+            self.visitor = None;
             self.run(secs);
         }
         AwayReport {
@@ -1044,7 +1078,8 @@ impl Sim {
         if sim.grid_level > MAX_GRID_LEVEL
             || sim.rivals_beaten > MAX_RIVALS
             || sim.crew.iter().any(|&n| n > 100_000)
-            || (0..GEN_COUNT).any(|i| sim.kit[i] > sim.crew[i] / KIT_EVERY)
+            || (0..GEN_COUNT).any(|i| sim.kit[i] > sim.crew[i] / KIT_EVERY || sim.kit[i] > MAX_KIT)
+            || sim.glow_hung() > MAX_GLOW
         {
             return None;
         }
@@ -1064,8 +1099,7 @@ impl Sim {
             (v.is_finite() && v >= 0.0).then_some(v)
         };
         let mut sim = Self::new(seed);
-        sim.coins = num(1)?;
-        sim.lifetime_coins = num(2)?.max(sim.coins);
+        let banked = num(1)?;
         let street: u32 = parts[4].parse().ok()?;
         let grid_tier: u32 = parts[6].parse().ok()?;
         let owned: Vec<u32> = parts[9].split(',').map(|s| s.parse().ok()).collect::<Option<_>>()?;
@@ -1092,6 +1126,10 @@ impl Sim {
             sim.grid_level += 1;
         }
         sim.settle();
+        // Banked glow was worth far less than coins are: carry over ten minutes of the tin at
+        // most, so an old save resumes rather than buying the whole shop.
+        sim.coins = banked.min(START_COINS + sim.coin_rate() * 600.0);
+        sim.lifetime_coins = num(2)?.max(sim.coins).min(sim.coins * 100.0 + 1e3);
         Some(sim)
     }
 
@@ -1105,6 +1143,9 @@ impl Sim {
 /// Supply upgrades and rivals beyond these would overflow the price curves.
 pub const MAX_GRID_LEVEL: u32 = 600;
 pub const MAX_RIVALS: u32 = 150;
+/// A crew cannot be given more kit than this, nor a save hold more glow.
+pub const MAX_KIT: u32 = 400;
+pub const MAX_GLOW: f64 = 1e250;
 
 /// See `Sim::shown`.
 pub fn shown_units(lights: f64) -> u32 {
@@ -1156,14 +1197,16 @@ pub fn fmt_num(x: f64) -> String {
 
 /// Kilowatts as a power reading: `300 W`, `4.5 kW`, `12 MW`, ...
 pub fn fmt_power(kw: f64) -> String {
-    const UNITS: [&str; 8] = ["W", "kW", "MW", "GW", "TW", "PW", "EW", "ZW"];
+    const UNITS: [&str; 11] = ["W", "kW", "MW", "GW", "TW", "PW", "EW", "ZW", "YW", "RW", "QW"];
     let mut value = kw.max(0.0) * 1000.0;
     let mut unit = 0;
     while value >= 999.5 && unit + 1 < UNITS.len() {
         value /= 1000.0;
         unit += 1;
     }
-    let text = if value < 9.95 && (value - value.round()).abs() > 0.049 {
+    let text = if value >= 999.5 {
+        fmt_num(value)
+    } else if value < 9.95 && (value - value.round()).abs() > 0.049 {
         format!("{value:.1}")
     } else {
         format!("{value:.0}")
@@ -1232,13 +1275,13 @@ mod tests {
         check(&sim, "kit", false);
         for i in 0..upgrades().len() {
             sim.lifetime_coins = 1e12;
-            sim.tier = 9;
+            sim.tier = TIER_GLOW.len() - 1;
             assert!(sim.buy_upgrade(i));
             check(&sim, upgrades()[i].name, false);
         }
         sim.advance(600.0);
         check(&sim, "time", true);
-        sim.buy_grid(BuyAmount::One);
+        sim.buy_grid();
         check(&sim, "power", true);
         sim.tap();
         check(&sim, "a tap", true);
@@ -1268,6 +1311,10 @@ mod tests {
         sim.buy_gen(1, BuyAmount::One);
         let want = VANLOAD_SECS * (GENS[0].glow / GENS[0].secs + GENS[1].glow / GENS[1].secs);
         assert!((sim.glow() - before - want).abs() < 1e-6);
+        // Slow crews still bring one whole light, never a quarter of a mirror.
+        sim.lifetime_coins = 1e30;
+        sim.buy_gen(9, BuyAmount::One);
+        assert_eq!(sim.lights[9], 1.0);
     }
 
     #[test]
@@ -1317,7 +1364,8 @@ mod tests {
             b.advance(0.1);
         }
         assert!(a.in_the_dark(), "the test should run into the supply limit");
-        assert!((a.lifetime_coins - b.lifetime_coins).abs() / a.lifetime_coins < 1e-6);
+        // A rival is outshone on the way, and the crowd it brings arrives within the slice.
+        assert!((a.lifetime_coins - b.lifetime_coins).abs() / a.lifetime_coins < 1e-3);
         assert!((a.glow_hung() - b.glow_hung()).abs() / a.glow_hung() < 1e-9);
         assert_eq!(a.buff_left, 0.0);
     }
@@ -1331,14 +1379,18 @@ mod tests {
         assert!(sim.in_the_dark());
         assert!(sim.take_events().contains(&Event::DarkStart));
         assert_eq!(sim.glow(), 60.0);
-        assert_eq!(sim.buy_grid(BuyAmount::One), 1);
-        assert_eq!(sim.glow(), 120.0);
-        // Max buys just enough to light everything, and no more.
-        assert_eq!(sim.buy_grid(BuyAmount::Max), 1);
+        // One press buys every doubling needed to light the lot, and no more.
+        assert_eq!(sim.grid_buy_count(), 2);
+        assert_eq!(sim.buy_grid(), 2);
         assert!(!sim.in_the_dark());
         assert!((sim.glow() - 200.2).abs() < 1e-9);
         assert!(sim.take_events().contains(&Event::DarkEnd));
-        assert_eq!(sim.grid_buy_count(BuyAmount::Max), 1);
+        assert_eq!(sim.grid_buy_count(), 1);
+        // Short of coins, it buys what the tin covers.
+        sim.lights[0] = 1e6;
+        sim.coins = sim.grid_cost_for(3) + 1.0;
+        assert_eq!(sim.buy_grid(), 3);
+        assert!(sim.in_the_dark());
     }
 
     #[test]
@@ -1384,11 +1436,18 @@ mod tests {
         sim.coins = 1e9;
         sim.lifetime_coins = 1e9;
         let before = sim.lights[0];
-        assert_eq!(sim.tap(), TAP_STRINGS);
+        assert!((sim.tap() - TAP_STRINGS).abs() < 1e-12);
         assert!((sim.lights[0] - before - TAP_STRINGS).abs() < 1e-12);
         assert!(sim.buy_upgrade(0));
         assert!((sim.tap() - TAP_STRINGS * TAP_MULT).abs() < 1e-12);
         assert_eq!(sim.taps, 2);
+        // With a whistle, every crew hangs a hundredth of a second's work as well.
+        sim.grid_level = 20;
+        sim.buy_gen(0, BuyAmount::Ten);
+        sim.buy_gen(1, BuyAmount::Ten);
+        assert!(sim.buy_upgrade(1));
+        let want = TAP_STRINGS * TAP_MULT + 0.01 * sim.hang_rate();
+        assert!((sim.tap() - want).abs() < 1e-9);
     }
 
     #[test]
@@ -1427,7 +1486,7 @@ mod tests {
         assert_eq!(sim.buy_gen(0, BuyAmount::Ten), 0);
         assert_eq!(sim.buy_gen(0, BuyAmount::One), 1);
         assert_eq!(sim.buy_gen(0, BuyAmount::One), 0);
-        assert_eq!(sim.buy_grid(BuyAmount::One), 0);
+        assert_eq!(sim.buy_grid(), 0);
         sim.coins = 1e30;
         assert!(!sim.gen_unlocked(5));
         assert_eq!(sim.buy_gen(5, BuyAmount::One), 0);
@@ -1496,16 +1555,22 @@ mod tests {
     #[test]
     fn saves_round_trip() {
         let mut sim = busy();
-        sim.buy_kit(0);
-        sim.buy_upgrade(0);
+        sim.lifetime_coins = 1e9;
+        sim.lights[2] = 20.0;
+        sim.tap();
+        assert!(sim.buy_kit(0) && sim.buy_upgrade(0) && sim.buy_upgrade(3));
         sim.advance(33.3);
         sim.tap();
+        sim.buff_left = 7.5;
+        assert!(sim.rivals_beaten > 0 && sim.tier() >= 2);
         let loaded = Sim::load(&sim.save(), 1).expect("own save loads");
         assert_eq!(loaded.save(), sim.save());
         assert_eq!(loaded.glow(), sim.glow());
         assert_eq!(loaded.tier(), sim.tier());
         assert_eq!(loaded.rivals_beaten, sim.rivals_beaten);
         assert_eq!(loaded.in_the_dark(), sim.in_the_dark());
+        assert!(loaded.has_upgrade(0) && loaded.has_upgrade(3) && !loaded.has_upgrade(1));
+        assert_eq!((loaded.kit[0], loaded.buff_left), (1, 7.5));
         assert!(loaded.events.is_empty());
     }
 
@@ -1526,6 +1591,9 @@ mod tests {
             &good.replacen("|0,0,0,0,0,0,0,0,0,0|0,", "|0,0,0,0,0,0,0,0,0,0|3,", 1),
             &good.replacen("|10,0,", "|-10,0,", 1),
             &good.replacen("|10,0,", "|NaN,0,", 1),
+            &good.replacen("|10,0,", "|1e300,0,", 1),
+            // More kit than any crew could carry: the pace would be infinite.
+            &good.replacen("|0,0,0,0,0,0,0,0,0,0|0,", "|100000,0,0,0,0,0,0,0,0,0|9000,", 1),
             &format!("{good}|extra"),
         ] {
             assert!(Sim::load(bad, 1).is_none(), "accepted {bad:?}");
@@ -1540,7 +1608,7 @@ mod tests {
             0b11 | (1u64 << 30)
         );
         let sim = Sim::load(&old, 1).expect("old save loads");
-        assert_eq!(sim.coins, 5000.0);
+        assert!(sim.coins > START_COINS && sim.coins <= 5000.0);
         assert_eq!((sim.crew[0], sim.crew[1]), (30, 12));
         assert_eq!((sim.kit[0], sim.kit[1]), (2, 0));
         assert!(sim.has_upgrade(0) && !sim.has_upgrade(1));
@@ -1591,6 +1659,8 @@ mod tests {
             (4.5, "4.5 kW"),
             (80.0, "80 kW"),
             (1.2e6, "1.2 GW"),
+            (2.0e27, "2 QW"),
+            (3.0e33, "3.00M QW"),
         ] {
             assert_eq!(fmt_power(kw), want, "{kw}");
         }
@@ -1609,6 +1679,12 @@ mod tests {
         }
         assert_eq!(grid_name(0), "One Wall Socket");
         assert_eq!(grid_name(5), "Daisy-Chained Power Boards +1");
+        let mut sim = Sim::new(1);
+        sim.coins = f64::MAX;
+        sim.grid_level = MAX_GRID_LEVEL - 5;
+        sim.lights[0] = 1e300;
+        assert_eq!(sim.buy_grid(), 5);
+        assert_eq!(sim.buy_grid(), 0);
         assert!(rival_glow(MAX_RIVALS).is_finite());
     }
 }

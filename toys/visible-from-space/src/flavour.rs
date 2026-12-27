@@ -1,7 +1,7 @@
 //! Names and newspaper headlines: everything in the game that is only words.
 
 /// How far away the display can be seen from, by visibility tier.
-pub const VISIBLE_FROM: [&str; 10] = [
+pub const VISIBLE_FROM: [&str; 12] = [
     "the front step",
     "across the road",
     "the end of the street",
@@ -12,6 +12,8 @@ pub const VISIBLE_FROM: [&str; 10] = [
     "the Moon",
     "Mars",
     "a neighbouring star",
+    "the far side of the galaxy",
+    "the next galaxy over",
 ];
 
 /// The name of the street. Nobody is leaving it.
@@ -145,6 +147,6 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
 /// Shown while lights hang dark for want of power.
 pub const DARK_HEADLINES: [&str; 3] = [
     "More lights are up than the supply can light. Upgrade the power to switch the rest on.",
-    "Crews \"still hanging them\" despite half the house being dark",
+    "Crews \"still hanging them\" in the dark, by torchlight",
     "Fuse box making \"a noise\"",
 ];

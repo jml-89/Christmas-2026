@@ -2,8 +2,8 @@
 //! minutes move quickly, that the ladder never turns into a wall, and that nothing on it is dead.
 
 use crate::sim::{
-    BuyAmount, CROWD_PER_GLOW, GEN_COUNT, Offer, SPACE_TIER, Sim, TIER_GLOW, TIP_PER_HEAD, fmt_duration, fmt_num,
-    rival_glow,
+    BuyAmount, CROWD_PER_GLOW, GEN_COUNT, Offer, SPACE_TIER, Sim, TIER_GLOW, TIP_PER_HEAD, UpgradeKind, fmt_duration,
+    fmt_num, rival_glow, upgrades,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -16,7 +16,7 @@ enum Buy {
 fn apply(sim: &mut Sim, buy: Buy) -> bool {
     match buy {
         Buy::Gen(i) => sim.buy_gen(i, BuyAmount::One) == 1,
-        Buy::Grid => sim.buy_grid(BuyAmount::One) == 1,
+        Buy::Grid => sim.buy_grid() >= 1,
         Buy::Offer(o) => sim.buy_offer(o),
     }
 }
@@ -51,13 +51,21 @@ fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
         }
         let cost = match buy {
             Buy::Gen(i) => sim.gen_cost(i, 1),
-            Buy::Grid => sim.next_grid_cost(),
+            Buy::Grid => sim.grid_cost_for(sim.grid_buy_count()),
             Buy::Offer(o) => sim.offer_cost(o),
         };
         let gain = projected(&trial, horizon) - now;
         if gain > 0.0 {
             scored.push((buy, cost, gain / cost));
         }
+    }
+    // The standing order earns nothing by itself, but nobody sensible turns it down.
+    if let Some(i) = upgrades()
+        .iter()
+        .position(|u| u.kind == UpgradeKind::AutoPower)
+        .filter(|&i| sim.upgrade_available(i) && upgrades()[i].cost <= sim.coins)
+    {
+        return Some((Buy::Offer(Offer::Named(i)), upgrades()[i].cost));
     }
     let best = scored.iter().map(|s| s.2).fold(0.0, f64::max);
     // Take the best thing; failing that, something affordable that is not much worse.

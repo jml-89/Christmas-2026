@@ -14,7 +14,7 @@ use crate::flavour;
 use crate::scene::{self, BULB_GROUPS};
 use crate::sim::{
     AwayReport, BUFF_MULT, BuyAmount, Event, FAME_MULT, GEN_COUNT, GENS, OFFLINE_CAP_SECS, Offer, RIVAL_CROWD, Reward,
-    SPACE_TIER, Sim, TAP_MULT, TIER_GLOW, UpgradeKind, VANLOAD_SECS, VisitorKind, fmt_duration, fmt_num, fmt_power,
+    SPACE_TIER, Sim, TAP_MULT, TIER_GLOW, UpgradeKind, VisitorKind, WHISTLE_SECS, fmt_duration, fmt_num, fmt_power,
     grid_capacity, grid_name, kit_name, rival_glow, upgrades,
 };
 
@@ -202,7 +202,7 @@ fn framing(css_w: f32, css_h: f32) -> Framing {
     let fov = fov.to_radians();
     let tan = (fov * 0.5).tan();
     let dist = (half_w / (tan * aspect * free_x))
-        .max(9.0 / (tan * free_y))
+        .max(10.5 / (tan * free_y))
         .clamp(12.0, 80.0);
     Framing {
         aspect,
@@ -296,7 +296,13 @@ fn panel_html() -> String {
     }
     for (i, def) in upgrades().iter().enumerate() {
         let effect = match def.kind {
-            UpgradeKind::Tap => format!("Each tap hangs {TAP_MULT}× the bulbs"),
+            UpgradeKind::Tap => match WHISTLE_SECS[(i + 1).min(WHISTLE_SECS.len() - 1)] {
+                w if w > 0.0 => format!(
+                    "At each tap, every crew hangs {:.0}% of a second's work on the spot",
+                    w * 100.0
+                ),
+                _ => format!("Each tap hangs a whole string: {TAP_MULT} bulbs"),
+            },
             UpgradeKind::Fame { .. } => format!("Crowd ×{FAME_MULT}"),
             UpgradeKind::AutoPower => "Power is upgraded for you whenever lights hang dark".to_string(),
         };
@@ -382,26 +388,26 @@ fn upload_display(renderer: &Renderer, shown: &[u32; GEN_COUNT]) -> Result<Displ
 
 /// How many onlookers a display of this visibility draws.
 fn crowd_for(tier: usize) -> usize {
-    [0, 0, 3, 8, 16, 26, 40, 40, 40, 40][tier.min(9)]
+    [0, 0, 4, 10, 18, 28, 40][tier.min(6)]
 }
 
 /// How fast lights of a kind go up: "one every 6.0s", "3.2 a second", "965M a second".
 fn fmt_pace(per_sec: f64) -> String {
     if per_sec >= 1.0 {
         format!("{} a second", fmt_num(per_sec))
-    } else if per_sec >= 0.1 {
+    } else if per_sec > 0.1 {
         format!("one every {:.1}s", 1.0 / per_sec)
     } else {
-        format!("one every {}", fmt_duration(1.0 / per_sec))
+        format!("one every {}", fmt_duration((1.0 / per_sec).round()))
     }
 }
 
-/// "a third", "1/200th": how one glow compares with a brighter one.
-fn fmt_ratio(x: f64) -> String {
-    if x >= 0.095 {
-        format!("{:.0}%", (x * 100.0).min(99.0))
+/// "1.4×", "12×", "5.98Qi×": how many times brighter a rival is.
+fn fmt_times(x: f64) -> String {
+    if x < 9.95 {
+        format!("{x:.1}×")
     } else {
-        format!("1/{}", fmt_num((1.0 / x.max(1e-300)).round()))
+        format!("{}×", fmt_num(x.round()))
     }
 }
 
@@ -564,7 +570,7 @@ impl AppState {
         state.hud.reset_btn.text("Wipe save");
         state.hud.buy_btn.text("Buy ×1");
         if let Some(el) = &state.hud.buy_btn.el {
-            let _ = el.set_attribute("title", "How many lights each press buys (B)");
+            let _ = el.set_attribute("title", "How many each press hires or buys (B)");
         }
         state.sim.take_events();
         state.hud.card.show(false);
@@ -573,6 +579,7 @@ impl AppState {
                 "<h3>Visible From Space</h3><p>{} next door has put up a bigger display than yours. This cannot stand.</p>\
                  <p><b>Tap the house</b> to hang a bulb. <b>Hire crews</b> and they hang lights for ever. \
                  The glow draws a <b>crowd</b>; the crowd fills the <b>tin</b>; the tin pays for everything.</p>\
+                 <p>Lights need <b>power</b>: any more than the supply can run hang dark until you upgrade it.</p>\
                  <p class=\"vfs-dim\">Your crews keep working while you are away.</p><small>tap to begin</small>",
                 flavour::rival_name(0)
             ));
@@ -659,7 +666,7 @@ impl AppState {
         let dark = self.sim.glow_hung() - self.sim.glow();
         if dark > 0.0 {
             html.push_str(&format!(
-                "<p><b>{} glow is hanging dark</b>: the supply is full. Buy power and it all comes on at once.</p>",
+                "<p><b>{} glow is hanging dark</b>: the supply is full. Upgrade the power to switch it on.</p>",
                 fmt_num(dark)
             ));
         }
@@ -693,7 +700,7 @@ impl AppState {
 
     fn buy_grid(&mut self) {
         self.audio.unlock();
-        if self.sim.buy_grid(self.buy_amount) == 0 {
+        if self.sim.buy_grid() == 0 {
             self.deny();
         }
         self.panel_timer = 1.0;
@@ -754,12 +761,11 @@ impl AppState {
         self.flick_pulse = 1.0;
         self.audio
             .play_note(3, 1500.0 + self.fx_rng.range_f32(-80.0, 80.0), 700.0, 0.0, 0.035, 0.035);
-        let text = if self.sim.in_the_dark() {
-            "+💡 (dark: no power)".to_string()
-        } else {
-            format!("+{} 💡", fmt_num(glow))
-        };
-        self.popup(x, y, text, "vfs-pop");
+        if !self.sim.in_the_dark() {
+            self.popup(x, y, format!("+{} 💡", fmt_num(glow)), "vfs-pop");
+        } else if self.popups.is_empty() {
+            self.popup(x, y, "hung dark: needs power".to_string(), "vfs-pop");
+        }
     }
 
     fn collect_visitor(&mut self, x: f32, y: f32) {
@@ -858,11 +864,11 @@ impl AppState {
                     };
                     self.burst(origin, 6, 2.5, [1.0, 0.9, 0.5]);
                     let def = &GENS[index];
-                    let load = count as f64 * self.sim.member_rate(index) * VANLOAD_SECS;
+                    let load = count as f64 * self.sim.vanload(index);
                     self.announce(format!(
                         "{} on site, with {} {} in the van.",
                         capitalise(if count == 1 { def.maker } else { def.makers }),
-                        fmt_num(load.max(1.0).floor()),
+                        fmt_num(load.floor()),
                         def.name
                     ));
                 }
@@ -896,6 +902,8 @@ impl AppState {
                     self.burst(scene::POLE + Vec3::Y * scene::POLE_TOP, 10, 3.0, [0.6, 0.85, 1.0]);
                     // Everything that was hanging dark comes on at once.
                     self.flick_pulse = 1.0;
+                    self.flash = 0.5;
+                    self.shake = 0.12;
                 }
                 Event::TierUp(tier) => {
                     for (i, f) in [523.0_f32, 659.0, 784.0, 1047.0, 1319.0].into_iter().enumerate() {
@@ -920,6 +928,15 @@ impl AppState {
                     if index < flavour::NEIGHBOUR_RIVALS {
                         self.rival_dark = 5.0;
                     }
+                    let vw = self.canvas.client_width() as f32 - if self.frame.shift_x < 0.0 { PANEL_PX } else { 0.0 };
+                    let vh = self.canvas.client_height() as f32 * (1.0 - self.frame.shift_y);
+                    self.popup(
+                        vw * 0.5,
+                        vh * 0.55,
+                        format!("OUTSHONE: {}", flavour::rival_name(index)),
+                        "vfs-pop vfs-pop-big",
+                    );
+                    self.burst(Vec3::new(0.0, 7.5, 2.0), 40, 7.0, [1.0, 0.85, 0.3]);
                 }
                 Event::DarkStart => {
                     self.audio.play_note(2, 140.0, 60.0, 0.0, 0.45, 0.09);
@@ -1048,9 +1065,9 @@ impl AppState {
         hud.glow.text(&fmt_num(sim.glow().floor()));
         let hanging = sim.hang_rate();
         let mut rate = if hanging > 0.0 {
-            format!("💡 +{}/s going up", fmt_num(hanging))
+            format!("💡 +{} glow/s being hung", fmt_num(hanging))
         } else {
-            "💡 nobody is hanging lights".to_string()
+            "💡 no crews yet: hire a nephew".to_string()
         };
         if dark {
             rate.push_str(&format!(
@@ -1060,11 +1077,18 @@ impl AppState {
         }
         hud.rate.text(&rate);
         hud.rate.class(if dark { "vfs-rate is-brown" } else { "vfs-rate" });
+        // There are only so many people. Past that, they come round again.
+        const EVERYONE: f64 = 8.0e9;
+        let crowd = sim.crowd();
         let mut tin = format!(
-            "🪙 {} · +{}/s from {} onlookers",
+            "🪙 {} · +{}/s from {}",
             fmt_num(sim.coins.floor()),
             fmt_num(sim.coin_rate()),
-            fmt_num(sim.crowd().floor())
+            if crowd <= EVERYONE {
+                format!("{} onlookers", fmt_num(crowd.floor()))
+            } else {
+                format!("everyone on Earth ×{}", fmt_num(crowd / EVERYONE))
+            }
         );
         if sim.buff_left > 0.0 {
             tin.push_str(&format!(" · 📺 ×{BUFF_MULT} for {:.0}s", sim.buff_left.ceil()));
@@ -1106,7 +1130,7 @@ impl AppState {
         }
         let lights: f64 = sim.lights.iter().map(|n| n.floor()).sum();
         hud.sub
-            .text(&format!("{} • {} lights up", flavour::STREET, fmt_num(lights)));
+            .text(&format!("{} • {} lights hung", flavour::STREET, fmt_num(lights)));
 
         // The shop only needs refreshing a few times a second.
         self.panel_timer += dt;
@@ -1127,28 +1151,31 @@ impl AppState {
         } else {
             ""
         });
-        let steps = sim.grid_buy_count(self.buy_amount);
+        let steps = sim.grid_buy_count();
         let to = sim.grid_level + steps;
         hud.grid_name.text(&grid_name(to));
         hud.grid_sub.text(&if dark {
+            let lit_after = (grid_capacity(to) / load).min(1.0) * 100.0;
             format!(
-                "Lights {} of what is hung, up from {}",
-                fmt_power(grid_capacity(to)),
-                fmt_power(cap)
+                "Lights {:.0}% of your display (now {:.0}%)",
+                lit_after.floor(),
+                (sim.lit_fraction() * 100.0).floor()
             )
         } else {
             format!("Supply {} → {}", fmt_power(cap), fmt_power(grid_capacity(to)))
         });
         let grid_cost = sim.grid_cost_for(steps);
-        hud.grid_cost.text(&if steps > 1 {
-            format!("🪙 {} for {steps}", fmt_num(grid_cost))
-        } else {
-            format!("🪙 {}", fmt_num(grid_cost))
-        });
+        hud.grid_cost.text(&format!("🪙 {}", fmt_num(grid_cost)));
         hud.grid_btn.class(&format!(
             "vfs-row{}{}",
             afford(grid_cost),
-            if load > cap * 0.8 { " is-wanted" } else { "" }
+            if dark {
+                " is-wanted is-urgent"
+            } else if load > cap * 0.8 {
+                " is-wanted"
+            } else {
+                ""
+            }
         ));
 
         // Only the three cheapest things on offer are listed, so the crews stay in reach.
@@ -1191,23 +1218,25 @@ impl AppState {
             let count = sim.buy_count(i, self.buy_amount);
             let cost = sim.gen_cost(i, count);
             row.root.class(&format!("vfs-row{}", afford(cost)));
-            row.count.text(&fmt_num(sim.lights[i].floor()));
+            row.count.text(&format!("{} up", fmt_num(sim.lights[i].floor())));
             row.cost.text(&if count > 1 {
-                format!("🪙 {} for {count}", fmt_num(cost))
+                format!("Hire {count}: 🪙 {}", fmt_num(cost))
             } else {
-                format!("🪙 {}", fmt_num(cost))
+                format!("Hire: 🪙 {}", fmt_num(cost))
             });
             let crew = sim.crew[i];
-            row.rate.text(&if crew == 0 {
+            row.rate.text(&if dark {
+                "New lights hang dark until you add power".to_string()
+            } else if crew == 0 {
                 format!(
-                    "Hire a {}: {}, {} glow each",
+                    "A {} hangs {}, {} glow each",
                     def.maker,
                     fmt_pace(sim.member_rate(i)),
                     fmt_num(def.glow)
                 )
             } else {
                 format!(
-                    "{crew} {} · {}",
+                    "{crew} {} hang {}",
                     if crew == 1 { def.maker } else { def.makers },
                     fmt_pace(sim.install_rate(i))
                 )
@@ -1221,17 +1250,17 @@ impl AppState {
         } else {
             rival_glow(sim.rivals_beaten - 1)
         };
-        hud.rival.text(&format!("{rival}: {} glow", fmt_num(target)));
+        hud.rival.text(&format!("{} outshone", sim.rivals_beaten));
         // The rungs are far apart, so the bar measures the climb in doublings.
         let share = ((sim.glow().max(from) / from).ln() / (target / from).ln()).clamp(0.0, 1.0);
         hud.rival_bar.style(&format!("width:{:.1}%", share * 100.0));
-        hud.rival_sub.text(&format!(
-            "You are {} as bright as they are. Outshine them and their audience is yours: crowd ×{RIVAL_CROWD}. {} outshone so far.",
-            fmt_ratio(sim.glow() / target),
-            sim.rivals_beaten
+        hud.rival_sub.html(&format!(
+            "Next: <b>{rival}</b>, at {} glow ({} yours). Outshine them and their audience is yours: crowd ×{RIVAL_CROWD}.",
+            fmt_num(target),
+            fmt_times(target / sim.glow().max(1e-9)),
         ));
         hud.stats.text(&format!(
-            "{} lights up · 🪙 {} collected in all · {} taps · {} played",
+            "{} lights hung · 🪙 {} collected in all · {} taps · {} played",
             fmt_num(lights),
             fmt_num(sim.lifetime_coins),
             sim.taps,
@@ -1316,7 +1345,7 @@ impl AppState {
         let shake = Vec3::new((t * 61.0).sin(), (t * 53.0).cos(), 0.0) * self.shake;
         let sway = (t * 0.11).sin() * 0.8;
         let cam_pos = Vec3::new(f.cx + sway, 7.0, f.dist) + shake;
-        let cam_target = Vec3::new(f.cx, 6.0, 0.0) + shake * 0.5;
+        let cam_target = Vec3::new(f.cx, 4.6, 0.0) + shake * 0.5;
         let proj = glam::camera::rh::proj::opengl::perspective(f.fov, f.aspect, 0.5, 260.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = Mat4::from_translation(Vec3::new(f.shift_x, f.shift_y, 0.0)) * proj * view;
@@ -1430,15 +1459,15 @@ impl AppState {
             r.draw_mesh(
                 &self.snowman,
                 m,
-                mul(WHITE, 0.5 + 0.6 * bright.min(1.5)),
+                mul(WHITE, 0.5 + 0.6 * bright.min(1.5) * lit),
                 0.2,
-                0.55 * bright.min(1.0),
+                0.55 * bright.min(1.0) * lit,
             );
         }
         if owned[8] > 0 {
             let m = Mat4::from_translation(scene::DRONES_CENTRE + Vec3::Y * (0.3 * (t * 0.7).sin()))
                 * Mat4::from_rotation_y(0.55 * (t * 0.3).sin());
-            let b = 0.85 + 0.15 * (t * 3.0).sin();
+            let b = (0.85 + 0.15 * (t * 3.0).sin()) * (0.15 + 0.85 * lit);
             r.draw_mesh(&self.drones, m, mul(WHITE, 0.1 + b), 0.0, b.clamp(0.0, 1.0));
         }
         let mirror_dir = Vec3::new(0.0, 4.0, 0.0) - scene::MIRROR;
@@ -1506,7 +1535,7 @@ impl AppState {
                 -0.55 + 0.25 * (t * 0.9 + k).cos(),
             );
             let m = beam_model(scene::LASER_ORIGIN, dir, 70.0, 0.035);
-            r.draw_translucent(&self.beam, m, lasers[k as usize % 3], 1.0, 0.6);
+            r.draw_translucent(&self.beam, m, lasers[k as usize % 3], 1.0, 0.6 * lit);
         }
         for (k, base) in scene::SEARCHLIGHTS.iter().take(owned[7] as usize).enumerate() {
             let k = k as f32;
@@ -1516,7 +1545,7 @@ impl AppState {
                 (t * 0.21 + k * 1.1).cos() * 0.35 - 0.25,
             );
             let m = beam_model(*base, dir, 80.0, 0.32);
-            r.draw_translucent(&self.cone, m, [0.85, 0.92, 1.0], 1.0, 0.07);
+            r.draw_translucent(&self.cone, m, [0.85, 0.92, 1.0], 1.0, 0.07 * lit);
         }
         if owned[9] > 0 {
             let m = beam_model(scene::MIRROR, mirror_dir, mirror_dir.length(), 1.0);
@@ -1577,8 +1606,12 @@ pub fn run() -> Result<(), String> {
     // Save whenever the page is put away, so time away is counted from the right moment.
     {
         let st = Rc::clone(&state);
+        let doc = document.clone();
         let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Ok(st) = st.try_borrow() {
+            // Only on the way out: on the way back in, the time away has not been credited yet.
+            if doc.hidden()
+                && let Ok(st) = st.try_borrow()
+            {
                 st.save();
             }
         });
