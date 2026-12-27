@@ -16,41 +16,41 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BOUNCE_RADIUS, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, NIGHT_SECS, ORE_CAP,
-    PARTS_GOAL, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
+    Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, GREMLIN_DEMAND, Goal, Item, Kind,
+    ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
-const BEST_KEY: &str = "twelve-nights-best-spare";
+const BEST_KEY: &str = "twelve-nights-best-clear";
 const WINS_KEY: &str = "twelve-nights-wins";
-/// Milliseconds after the night ends before a tap starts the next one.
+/// Milliseconds after the sleigh launches before a tap starts the next valley.
 const RETRY_DELAY_MS: f64 = 900.0;
 
 const HUD_HTML: &str = r#"
-<div class="tn-row tn-clock" title="The night">
-  <span class="tn-moon"></span>
-  <div class="tn-track tn-night"><i id="tn-night-fill"></i></div>
-  <span class="tn-sun"></span>
-  <b id="tn-clock-label">9:00</b>
+<div class="tn-row tn-journey" title="Spatial valley progression">
+  <span id="tn-step-0" class="tn-pip is-on">Camp</span>
+  <span id="tn-step-1" class="tn-pip">Gremlin</span>
+  <span id="tn-step-2" class="tn-pip">Yeti</span>
+  <b id="tn-clock-label">0:00</b>
 </div>
 <div class="tn-row"><label>Warmth</label><div id="tn-warm" class="tn-track tn-warm"><i id="tn-warm-fill"></i></div></div>
-<div class="tn-row"><label>Sleigh</label><div class="tn-track tn-sleigh"><i id="tn-sleigh-fill"></i><span id="tn-sleigh-label">0 / 36 runners</span></div></div>
+<div class="tn-row"><label>Sleigh</label><div class="tn-track tn-sleigh"><i id="tn-sleigh-fill"></i><span id="tn-sleigh-label">0 / 40 baubles</span></div></div>
 <div class="tn-pockets">
   <span class="tn-chip tn-c-wood"><i></i><b id="tn-wood">0</b><small>/16 wood</small></span>
   <span class="tn-chip tn-c-ore"><i></i><b id="tn-ore">0</b><small>/8 ore</small></span>
-  <span class="tn-chip tn-c-part"><i></i><b id="tn-part">0</b><small>/8 runners</small></span>
+  <span class="tn-chip tn-c-part"><i></i><b id="tn-part">0</b><small>/8 baubles</small></span>
 </div>
 "#;
 
 const INTRO_HTML: &str = r#"
 <h2>Twelve Nights</h2>
-<p class="tn-intro-sub">Night One &mdash; the sleigh is down.</p>
+<p class="tn-intro-sub">One long polar night &mdash; push outward into the dark.</p>
 <ul>
-  <li><b>Stay warm.</b> Fires keep you alive and thaw your wind-up toys. Fires eat wood.</li>
-  <li><b>Wake the toys.</b> Nutcrackers chop pines, Tin-Bots mine star ore, Teddies hammer runners, and Trampolines auto-bounce cargo across their ring to wherever it&rsquo;s needed.</li>
-  <li><b>Fit 36 runners</b> to the sleigh before dawn. Star ore glows out in the cold.</li>
+  <li><b>String Christmas lights.</b> Lit fires within reach link up with glowing garlands that warm the snow between outposts.</li>
+  <li><b>Craft luminous Baubles.</b> Wake Nutcrackers, Tin-Bots, Teddies, and springy Trampolines to bounce supplies across the valley.</li>
+  <li><b>Satisfy the Gremlin &amp; Yeti.</b> Meet their demands to open deeper rings, turn them into friendly helpers, chase live <b>Starfalls</b>, and light the Sleigh with 40 Baubles.</li>
 </ul>
-<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &amp; trampolines &bull; X pack up</p>
+<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &amp; braziers &bull; X pack up</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
 "#;
 
@@ -126,7 +126,7 @@ struct Hud {
     layer: Dom,
     card: Dom,
     mute: Dom,
-    night_fill: Dom,
+    steps: [Dom; 3],
     clock: Dom,
     warm: Dom,
     warm_fill: Dom,
@@ -134,13 +134,14 @@ struct Hud {
     sleigh_label: Dom,
     wood: Dom,
     ore: Dom,
-    part: Dom,
+    bauble: Dom,
     tools: Vec<Dom>,
     del: Dom,
     frost: Dom,
     intro: Dom,
     mark_ore: Dom,
     mark_camp: Dom,
+    mark_gate: Dom,
 }
 
 struct Meshes {
@@ -170,7 +171,11 @@ struct Meshes {
     tinbot_arm: GpuMesh,
     wood: GpuMesh,
     ore_item: GpuMesh,
-    part: GpuMesh,
+    bauble: GpuMesh,
+    gremlin: GpuMesh,
+    yeti: GpuMesh,
+    gate_barrier: GpuMesh,
+    wire_seg: GpuMesh,
     elf_body: GpuMesh,
     elf_leg: GpuMesh,
     elf_arm: GpuMesh,
@@ -243,6 +248,7 @@ struct AppState {
     toast: String,
     toast_ttl: f32,
     deliver_flash: f32,
+    starfall_flash: f32,
     last_bounce_sfx: f32,
     hud: Hud,
     best: Option<u32>,
@@ -263,7 +269,7 @@ fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
 }
 
 fn clock(secs: f32) -> String {
-    let s = secs.max(0.0).ceil() as u32;
+    let s = secs.max(0.0).floor() as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
 
@@ -271,7 +277,7 @@ fn item_name(item: Item) -> &'static str {
     match item {
         Item::Wood => "wood",
         Item::Ore => "ore",
-        Item::Part => "runner",
+        Item::Bauble => "bauble",
     }
 }
 
@@ -310,7 +316,11 @@ impl AppState {
             layer: Dom::new(get_el("hud-bubbles")),
             card: Dom::new(get_el("hud-scoreboard")),
             mute: Dom::new(get_el("btn-mute")),
-            night_fill: Dom::new(get_el("tn-night-fill")),
+            steps: [
+                Dom::new(get_el("tn-step-0")),
+                Dom::new(get_el("tn-step-1")),
+                Dom::new(get_el("tn-step-2")),
+            ],
             clock: Dom::new(get_el("tn-clock-label")),
             warm: Dom::new(get_el("tn-warm")),
             warm_fill: Dom::new(get_el("tn-warm-fill")),
@@ -318,7 +328,7 @@ impl AppState {
             sleigh_label: Dom::new(get_el("tn-sleigh-label")),
             wood: Dom::new(get_el("tn-wood")),
             ore: Dom::new(get_el("tn-ore")),
-            part: Dom::new(get_el("tn-part")),
+            bauble: Dom::new(get_el("tn-part")),
             tools: (0..Kind::BUILDABLE.len())
                 .map(|i| Dom::new(get_el(&format!("tn-tool-{i}"))))
                 .collect(),
@@ -327,6 +337,7 @@ impl AppState {
             intro: Dom::new(get_el("tn-intro")),
             mark_ore: Dom::new(get_el("tn-mark-ore")),
             mark_camp: Dom::new(get_el("tn-mark-camp")),
+            mark_gate: Dom::new(get_el("tn-mark-gate")),
         };
 
         let renderer = Renderer::from_canvas(&canvas)?;
@@ -358,7 +369,11 @@ impl AppState {
             tinbot_arm: up(scene::build_tinbot_arm())?,
             wood: up(scene::build_item(Item::Wood))?,
             ore_item: up(scene::build_item(Item::Ore))?,
-            part: up(scene::build_item(Item::Part))?,
+            bauble: up(scene::build_item(Item::Bauble))?,
+            gremlin: up(scene::build_gremlin())?,
+            yeti: up(scene::build_yeti())?,
+            gate_barrier: up(scene::build_gate_barrier())?,
+            wire_seg: up(scene::build_wire_seg())?,
             elf_body: up(scene::build_elf_body())?,
             elf_leg: up(scene::build_elf_leg())?,
             elf_arm: up(scene::build_elf_arm())?,
@@ -393,10 +408,11 @@ impl AppState {
             .collect();
 
         let mut sim = Sim::new(seed);
-        // `?sandbox`: start with full pockets, for trying out toys & trampolines (and UI testing).
+        // `?sandbox`: start with full pockets, for trying out toys, lights & gates.
         if url_param(&url, "sandbox").is_some() {
             sim.player.wood = WOOD_CAP;
             sim.player.ore = ORE_CAP;
+            sim.player.baubles = 6;
         }
         let start = sim.world.point(sim.player.pos);
         let n_chunks = (CHUNKS_PER_SIDE * CHUNKS_PER_SIDE) as usize;
@@ -436,17 +452,18 @@ impl AppState {
             toast: String::new(),
             toast_ttl: 0.0,
             deliver_flash: 0.0,
+            starfall_flash: 0.0,
             last_bounce_sfx: -1.0,
             hud,
         };
         if skip > 0.0 {
-            let steps = (skip.min(NIGHT_SECS) * 60.0) as u32;
+            let steps = (skip.min(900.0) * 60.0) as u32;
             for _ in 0..steps {
                 if let Some(bot) = app.bot.as_mut() {
                     bot.update(&mut app.sim);
                 }
                 app.sim.step(1.0 / 60.0);
-                app.sim.events.retain(|e| matches!(e, Event::Won | Event::Lost));
+                app.sim.events.retain(|e| matches!(e, Event::Won));
             }
             app.started = true;
             app.cam_target = app.sim.world.point(app.sim.player.pos);
@@ -636,7 +653,9 @@ impl AppState {
                     .unwrap_or(Tile::of(flat));
                 if !self.sim.remove(tile) {
                     match self.sim.structure_at(tile).map(|s| s.kind) {
-                        Some(Kind::Sleigh | Kind::Campfire) => self.say("That stays where it is"),
+                        Some(Kind::Sleigh | Kind::Campfire | Kind::GremlinGate | Kind::YetiGate) => {
+                            self.say("That stays where it is");
+                        }
                         Some(_) => self.sim.set_goal(Goal::Walk(tile.center())),
                         None => self.sim.set_goal(Goal::Walk(flat)),
                     }
@@ -665,7 +684,7 @@ impl AppState {
     }
 
     fn wheel(&mut self, delta: f32) {
-        self.zoom = (self.zoom * (1.0 + delta.signum() * 0.1)).clamp(0.55, 1.7);
+        self.zoom = (self.zoom * (1.0 + delta.signum() * 0.1)).clamp(0.55, 1.85);
     }
 
     fn on_key(&mut self, ev: &KeyboardEvent, down: bool) {
@@ -750,14 +769,14 @@ impl AppState {
             pos,
             text,
             class,
-            ttl: 1.1,
-            max_ttl: 1.1,
+            ttl: 1.2,
+            max_ttl: 1.2,
         });
     }
 
     fn near_camera(&self, tile: Tile) -> bool {
         let p = tile.center();
-        Vec2::new(self.cam_target.x, self.cam_target.z).distance(p) < 16.0
+        Vec2::new(self.cam_target.x, self.cam_target.z).distance(p) < 18.0
     }
 
     fn handle_events(&mut self) {
@@ -817,8 +836,8 @@ impl AppState {
                 }
                 Event::Removed { .. } => self.audio.play_note(1, 520.0, 300.0, 0.0, 0.1, 0.05),
                 Event::Produced { tile, item } => {
-                    if item == Item::Part && self.near_camera(tile) {
-                        self.audio.play_stone_clack(0.35, true);
+                    if item == Item::Bauble && self.near_camera(tile) {
+                        self.audio.play_note(0, 880.0, 1320.0, 0.0, 0.09, 0.032);
                     }
                 }
                 Event::Bounce { from, item, .. } => {
@@ -827,25 +846,72 @@ impl AppState {
                         let (lo, hi) = match item {
                             Item::Wood => (240.0, 440.0),
                             Item::Ore => (340.0, 660.0),
-                            Item::Part => (420.0, 820.0),
+                            Item::Bauble => (520.0, 980.0),
                         };
                         self.audio.play_note(0, lo, hi, 0.0, 0.085, 0.032);
                     }
                 }
+                Event::GateOffered {
+                    tile, offered, demand, ..
+                } => {
+                    self.audio.play_chimney_chime(offered.min(12), offered == demand);
+                    self.pop(
+                        tile.center(),
+                        1.7,
+                        format!("{offered} / {demand}"),
+                        "tn-pop tn-pop-gate",
+                    );
+                }
+                Event::GateOpened { tile, kind } => {
+                    self.audio.play_fanfare(FanfareKind::Strike);
+                    if kind == Kind::GremlinGate {
+                        self.say(
+                            "The Gremlin cheers and opens the Mid-Valley pass! He now warms & boosts nearby toys.",
+                        );
+                        self.pop(tile.center(), 2.0, "GREMLIN FRIEND!".into(), "tn-pop tn-pop-gate");
+                    } else {
+                        self.say(
+                            "The Yeti grins and opens the Starfall Basin! He now belly-bounces cargo 10 tiles home!",
+                        );
+                        self.pop(tile.center(), 2.2, "YETI FRIEND!".into(), "tn-pop tn-pop-gate");
+                    }
+                }
+                Event::GateBlocked { zone } => {
+                    if zone == 1 {
+                        self.say("Gremlin Pass is sealed — bounce or hand 6 Baubles to the Gremlin first!");
+                    } else {
+                        self.say("Yeti Crossing is sealed — string Christmas lights to the Yeti and bring 10 Baubles!");
+                    }
+                    self.audio.play_note(2, 220.0, 170.0, 0.0, 0.10, 0.05);
+                }
+                Event::StarfallStarted { zone, .. } => {
+                    self.audio.play_note(0, 1560.0, 620.0, 0.0, 0.45, 0.045);
+                    if zone == 1 {
+                        self.say("Starfall! A glowing comet streaks beyond the Gremlin Pass!");
+                    } else {
+                        self.say("Starfall! Fresh fallen stars rain into the Outer Basin!");
+                    }
+                }
+                Event::StarfallLanded { tile, .. } => {
+                    self.starfall_flash = 1.0;
+                    self.audio.play_stone_clack(0.8, false);
+                    self.audio.play_chimney_chime(9, true);
+                    self.pop(tile.center(), 1.9, "\u{2605} STARFALL!".into(), "tn-pop tn-pop-ore");
+                }
                 Event::Delivered { total, .. } => {
                     self.deliver_flash = 1.0;
-                    let milestone = total % 6 == 0;
-                    self.audio.play_chimney_chime((total / 3).min(12), milestone);
+                    let milestone = total % 8 == 0;
+                    self.audio.play_chimney_chime((total / 4).min(12), milestone);
                     let at = self.sim.structure_at(self.sim.sleigh_tile).map(Structure::centre);
                     if let Some(at) = at {
-                        self.pop(at, 1.7, format!("{total} / {PARTS_GOAL}"), "tn-pop tn-pop-part");
+                        self.pop(at, 1.7, format!("{total} / {BAUBLES_GOAL}"), "tn-pop tn-pop-part");
                     }
                 }
                 Event::PocketsFull { item } => {
                     self.say(match item {
                         Item::Wood => "Pockets full of wood \u{2014} feed a fire or place a toybox",
                         Item::Ore => "Pockets full of ore \u{2014} take it to a Teddy Toybox",
-                        Item::Part => "Arms full of runners \u{2014} take them to the sleigh",
+                        Item::Bauble => "Arms full of baubles \u{2014} offer them to a gatekeeper or the Sleigh",
                     });
                     self.audio.play_note(2, 240.0, 200.0, 0.0, 0.08, 0.04);
                 }
@@ -853,7 +919,7 @@ impl AppState {
                     if tile == self.sim.campfire_tile {
                         self.say("The campfire is burning low!");
                     } else {
-                        self.say("A Yule Brazier is burning low");
+                        self.say("A Yule Brazier is burning low \u{2014} its Christmas lights may blink out");
                     }
                     self.audio.play_creak_warning();
                 }
@@ -861,13 +927,13 @@ impl AppState {
                     if tile == self.sim.campfire_tile {
                         self.say("The campfire is down to embers \u{2014} feed it wood!");
                     } else {
-                        self.say("A Yule Brazier has gone out");
+                        self.say("A Yule Brazier went out and its Christmas lights went dark");
                     }
                     self.audio.play_wind_gust(0.7);
                 }
                 Event::Blackout => {
                     self.say(
-                        "You froze. The reindeer dragged you back to the fire \u{2014} pockets emptied, time lost.",
+                        "You froze in the dark. The reindeer dragged you back to the fire \u{2014} pockets emptied.",
                     );
                     self.audio.play_wind_gust(1.0);
                     self.audio.play_fanfare(FanfareKind::Gutter);
@@ -876,20 +942,15 @@ impl AppState {
                 Event::Won => {
                     self.over_at_ms = self.now_ms;
                     self.audio.play_fanfare(FanfareKind::Strike);
-                    let spare = self.sim.stats.time_to_spare.floor() as u32;
+                    let secs = self.sim.stats.clear_secs.round() as u32;
                     if !self.demo {
                         self.wins += 1;
                         save_u32(&self.window, WINS_KEY, self.wins);
-                        if self.best.is_none_or(|b| spare > b) {
-                            self.best = Some(spare);
-                            save_u32(&self.window, BEST_KEY, spare);
+                        if self.best.is_none_or(|b| secs < b) {
+                            self.best = Some(secs);
+                            save_u32(&self.window, BEST_KEY, secs);
                         }
                     }
-                    self.show_card();
-                }
-                Event::Lost => {
-                    self.over_at_ms = self.now_ms;
-                    self.audio.play_fanfare(FanfareKind::GameOver);
                     self.show_card();
                 }
             }
@@ -898,48 +959,28 @@ impl AppState {
 
     fn show_card(&mut self) {
         let s = &self.sim.stats;
-        let has = |kind: Kind| self.sim.structures().any(|st| st.kind == kind);
+        let lit_strands = self.sim.light_links().iter().filter(|l| l.lit).count();
         let mut html = String::new();
-        if self.sim.phase == Phase::Won {
-            html.push_str("<h3>The runners are on!</h3>");
-            html.push_str(&format!(
-                "<p class=\"tn-card-big\">{} <small>to spare</small></p>",
-                clock(s.time_to_spare)
-            ));
-            if let Some(best) = self.best {
-                html.push_str(&format!("<p>Best: {} to spare</p>", clock(best as f32)));
-            }
-        } else {
-            html.push_str("<h3>Dawn broke too soon</h3>");
-            html.push_str(&format!(
-                "<p class=\"tn-card-big\">{} <small>/ {PARTS_GOAL} runners</small></p>",
-                self.sim.delivered
-            ));
-            let tip = if !has(Kind::NutcrackerBox) {
-                "Tip: a Nutcracker Toybox bouncing logs into the campfire keeps it fed all night."
-            } else if !has(Kind::Workshop) {
-                "Tip: place a Teddy Toybox beside the sleigh (or linked by Trampolines) and feed it wood and star ore."
-            } else if !has(Kind::MinerBox) {
-                "Tip: a Tin-Bot Toybox by the fallen star, bounced home on Trampolines, hauls ore for you."
-            } else {
-                "Tip: another Nutcracker Toybox, or a second Teddy Toybox, makes runners faster."
-            };
-            html.push_str(&format!("<p>{tip}</p>"));
+        html.push_str("<h3>The Sleigh lifts into the Aurora!</h3>");
+        html.push_str(&format!(
+            "<p class=\"tn-card-big\">{} <small>polar night clear</small></p>",
+            clock(s.clear_secs)
+        ));
+        if let Some(best) = self.best {
+            html.push_str(&format!("<p>Best time: {}</p>", clock(best as f32)));
         }
         html.push_str(&format!(
-            "<p class=\"tn-card-stats\">Wood {} by hand, {} by Nutcrackers &bull; Ore {} by hand, {} by Tin-Bots &bull; {} bounces{}</p>",
+            "<p class=\"tn-card-stats\">{} lit light strands &bull; {} starfalls &bull; {} bounces &bull; Wood {}/{} &bull; Ore {}/{}{}</p>",
+            lit_strands,
+            s.starfalls,
+            s.bounces,
             s.wood_by_hand,
             s.wood_by_toy,
             s.ore_by_hand,
             s.ore_by_toy,
-            s.bounces,
             if s.blackouts > 0 { format!(" &bull; froze {}&times;", s.blackouts) } else { String::new() },
         ));
-        html.push_str(if self.sim.phase == Phase::Won {
-            "<p class=\"tn-card-go\">Tap for a new valley<br><small>Night Two is still snowed in &mdash; more nights to come.</small></p>"
-        } else {
-            "<p class=\"tn-card-go\">Tap to try this valley again &bull; <b>New Night</b> for another</p>"
-        });
+        html.push_str("<p class=\"tn-card-go\">Tap for a new valley &bull; <b>T</b> to replay this seed</p>");
         self.hud.card.html(&html);
     }
 
@@ -959,10 +1000,33 @@ impl AppState {
         let s = self.sim.structure_at(tile)?;
         let name = s.kind.name();
         Some(match s.kind {
+            Kind::GremlinGate if !s.unlocked => format!(
+                "Gremlin Gatekeeper \u{2014} demands {}/{} Baubles to open the Mid-Valley pass (bounce or hand them over)",
+                s.offered, GREMLIN_DEMAND
+            ),
+            Kind::GremlinGate => {
+                "Friendly Gremlin Tinker \u{2014} radiates warmth, relays cargo, and speeds up nearby toys 1.6\u{00d7}!"
+                    .into()
+            }
+            Kind::YetiGate if !s.unlocked => {
+                let light_note = if self.sim.yeti_lit {
+                    "Christmas lights connected \u{2713}"
+                } else {
+                    "needs a lit Christmas-light chain from camp"
+                };
+                format!(
+                    "Slumbering Yeti \u{2014} {}/{} Baubles, {light_note}",
+                    s.offered, YETI_DEMAND
+                )
+            }
+            Kind::YetiGate => {
+                "Friendly Yeti Belly-Bouncer \u{2014} radiates warmth and flings cargo 10.5 tiles across the snow!"
+                    .into()
+            }
             Kind::Trampoline => {
                 let links = self.sim.linked_structures(tile);
                 if links.is_empty() {
-                    "Trampoline \u{2014} nothing inside its bounce ring yet. Place a toybox, fire, or Trampoline nearby"
+                    "Trampoline \u{2014} nothing inside its bounce ring yet. Place a toybox, fire, gate, or Trampoline nearby"
                         .into()
                 } else {
                     format!(
@@ -971,18 +1035,27 @@ impl AppState {
                     )
                 }
             }
-            Kind::Sleigh => format!("Sleigh \u{2014} {} of {PARTS_GOAL} runners fitted", self.sim.delivered),
+            Kind::Sleigh => format!(
+                "Sleigh \u{2014} {} of {BAUBLES_GOAL} glowing Baubles hung",
+                self.sim.delivered
+            ),
             Kind::Campfire | Kind::Brazier if s.fuel > 0.0 => {
                 format!(
-                    "{name} \u{2014} {} of {} logs, burns one every 10s",
+                    "{name} \u{2014} {} of {} logs; auto-strings Christmas lights to fires within 12 tiles",
                     s.fuel.ceil(),
                     FUEL_CAP
                 )
             }
-            Kind::Campfire => "Campfire \u{2014} embers only. Feed it wood!".into(),
-            Kind::Brazier => "Yule Brazier \u{2014} out. Feed it wood to light it".into(),
+            Kind::Campfire => {
+                "Campfire \u{2014} embers only. Feed it wood to relight your Christmas-light chains!".into()
+            }
+            Kind::Brazier => {
+                "Yule Brazier \u{2014} out. Feed it wood to light it and power its Christmas lights".into()
+            }
             Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop => match s.status {
-                Status::Cold => format!("{name} \u{2014} springs frozen shut: needs a lit fire or glowing star nearby"),
+                Status::Cold => {
+                    format!("{name} \u{2014} springs frozen shut: needs a lit fire, Christmas lights, or glowing star")
+                }
                 Status::Blocked if sim_dead_end(&self.sim, s) => {
                     format!(
                         "{name} \u{2014} chute full: no Trampoline path to storage. Place a Trampoline nearby, or take it by hand"
@@ -1001,7 +1074,7 @@ impl AppState {
                 ),
                 _ if s.kind == Kind::Workshop => {
                     format!(
-                        "{name} \u{2014} Teddy hammering runners ({} wood, {} ore in)",
+                        "{name} \u{2014} Teddy crafting luminous Baubles ({} wood, {} ore in)",
                         s.wood, s.ore
                     )
                 }
@@ -1018,13 +1091,11 @@ impl AppState {
         let sim = &self.sim;
         let p = &sim.player;
         let has = |kind: Kind| sim.structures().any(|s| s.kind == kind);
-        match sim.phase {
-            Phase::Won => return "Christmas is back on. Tap for a new valley.".into(),
-            Phase::Lost => return "Tap to try this valley again, or press N for a new one.".into(),
-            Phase::Playing => {}
+        if sim.phase == Phase::Won {
+            return "The Sleigh has launched into the Aurora! Tap for a new valley.".into();
         }
         if !p.in_warmth && p.warmth < 40.0 {
-            return "You are freezing \u{2014} get back to a fire or a glowing star!".into();
+            return "You are freezing \u{2014} get back to a fire, lit Christmas lights, or a glowing star!".into();
         }
         if let Tool::Build(kind) = self.tool {
             let (wood, ore) = kind.cost();
@@ -1043,14 +1114,27 @@ impl AppState {
                     }
                 });
                 return format!(
-                    "Trampoline ({cost}) \u{2014} auto-bounces cargo anywhere inside its green ring. Tap or click to place.{}",
+                    "Trampoline ({cost}) \u{2014} auto-bounces cargo anywhere inside its ring (gates get Baubles first!).{}",
                     preview.unwrap_or_default()
+                );
+            }
+            if kind == Kind::Brazier {
+                let lights = self.hover_tile().map(|tile| {
+                    let links = sim.light_preview_links(tile);
+                    if links.is_empty() {
+                        " Place within 12 tiles of a fire to string Christmas lights.".to_string()
+                    } else {
+                        format!(" Strings {} Christmas-light strand(s)!", links.len())
+                    }
+                });
+                return format!(
+                    "Yule Brazier ({cost}) \u{2014} warmth & glowing Christmas-light corridor between fires.{}",
+                    lights.unwrap_or_default()
                 );
             }
             let hint = match kind {
                 Kind::NutcrackerBox => "Nutcrackers chop pines and bounce logs through nearby Trampolines",
-                Kind::Brazier => "warmth for you and your toys; nearby Trampolines auto-feed it wood",
-                Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 runner",
+                Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 luminous Bauble",
                 Kind::MinerBox => "Tin-Bots chip star ore; the glowing star keeps them wound",
                 _ => "",
             };
@@ -1058,8 +1142,6 @@ impl AppState {
                 let links = sim.bounce_links_for(kind, tile);
                 let link_note = if !links.is_empty() {
                     format!("Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
-                } else if kind == Kind::Brazier {
-                    String::new()
                 } else {
                     "Place a Trampoline nearby to bounce cargo.".to_string()
                 };
@@ -1072,7 +1154,6 @@ impl AppState {
                         let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
                         format!(" Reaches {ore_near} boulders. {link_note}")
                     }
-                    Kind::Brazier if link_note.is_empty() => String::new(),
                     _ => format!(" {link_note}"),
                 }
             });
@@ -1089,24 +1170,39 @@ impl AppState {
             return if p.wood < 6 {
                 "Chop pines for wood: tap a tree, or walk up and hold Space.".into()
             } else {
-                "Place a Nutcracker Toybox [2] beside the pines inside the fire's ring, and link it to the fire with a Trampoline [1].".into()
+                "Place a Nutcracker Toybox [2] beside pines in the fire's ring, and link it with a Trampoline [1]."
+                    .into()
             };
         }
         if !has(Kind::Workshop) {
             return if p.ore < 2 {
-                "Star ore glows out past the firelight \u{2014} follow the gold marker, mine some, hurry back.".into()
+                "Star ore glows nearby \u{2014} follow the gold STAR marker, mine some, hurry back.".into()
             } else {
-                "Place a Teddy Toybox [4] beside the sleigh, or within a Trampoline's ring.".into()
+                "Place a Teddy Toybox [4] beside the Sleigh to craft glowing Baubles.".into()
             };
         }
-        if sim.delivered == 0 {
-            return "Give the Teddy Toybox wood and ore (tap it) \u{2014} or link it with Trampolines.".into();
+        if !sim.gremlin_unlocked() {
+            let g = sim.gremlin();
+            return format!(
+                "Follow the GREMLIN marker \u{2014} bounce or carry {}/{} Baubles to open the Mid-Valley pass.",
+                g.offered, GREMLIN_DEMAND
+            );
         }
-        if !has(Kind::MinerBox) {
-            return "A Tin-Bot Toybox [5] by the fallen star and a chain of Trampolines [1] will bounce ore all the way home.".into();
+        if !sim.yeti_unlocked() {
+            let y = sim.yeti();
+            if !sim.yeti_lit {
+                return format!(
+                    "Push into Mid-Valley: string Yule Braziers [3] to bring Christmas lights to the Yeti ({}/{} Baubles).",
+                    y.offered, YETI_DEMAND
+                );
+            }
+            return format!(
+                "Christmas lights reached the Yeti! Bounce or hand {}/{} Baubles to open the Starfall Basin.",
+                y.offered, YETI_DEMAND
+            );
         }
         format!(
-            "{} of {PARTS_GOAL} runners fitted. Keep the toys wound and the trampolines hopping!",
+            "Outer Starfall Basin is open! {} of {BAUBLES_GOAL} Baubles hung on the Sleigh \u{2014} use the Yeti's 10-tile Belly-Bounce!",
             sim.delivered
         )
     }
@@ -1114,18 +1210,34 @@ impl AppState {
     fn sync_hud(&mut self, dt: f32) {
         let sim = &self.sim;
         let p = &sim.player;
+        let zone_name = match sim.unlocked_zone() {
+            0 => "Inner Clearing",
+            1 => "Mid-Valley",
+            _ => "Starfall Basin",
+        };
         self.hud.sub.text(&format!(
-            "Night 1 \u{2022} Valley #{} \u{2022} {}",
+            "{zone_name} \u{2022} Valley #{} \u{2022} {}",
             self.seed,
             match self.best {
-                Some(b) => format!("Best: {} spare", clock(b as f32)),
-                None => "Best: \u{2014}".into(),
+                Some(b) => format!("Best: {}", clock(b as f32)),
+                None => "Endless Night".into(),
             }
         ));
 
-        let night = sim.night_progress();
-        self.hud.night_fill.style(&format!("width:{:.1}%", night * 100.0));
-        self.hud.clock.text(&clock(sim.time_left()));
+        self.hud.steps[0].class("tn-pip is-done");
+        self.hud.steps[1].class(if sim.gremlin_unlocked() {
+            "tn-pip is-done"
+        } else {
+            "tn-pip is-next"
+        });
+        self.hud.steps[2].class(if sim.yeti_unlocked() {
+            "tn-pip is-done"
+        } else if sim.gremlin_unlocked() {
+            "tn-pip is-next"
+        } else {
+            "tn-pip"
+        });
+        self.hud.clock.text(&clock(sim.time));
         self.hud.warm_fill.style(&format!("width:{:.0}%", p.warmth));
         self.hud.warm.class(if p.in_warmth {
             "tn-track tn-warm is-warming"
@@ -1134,14 +1246,14 @@ impl AppState {
         } else {
             "tn-track tn-warm"
         });
-        let frac = sim.delivered as f32 / PARTS_GOAL as f32;
+        let frac = (sim.delivered as f32 / BAUBLES_GOAL as f32).min(1.0);
         self.hud.sleigh_fill.style(&format!("width:{:.1}%", frac * 100.0));
         self.hud
             .sleigh_label
-            .text(&format!("{} / {PARTS_GOAL} runners", sim.delivered));
+            .text(&format!("{} / {BAUBLES_GOAL} baubles", sim.delivered));
         self.hud.wood.text(&p.wood.to_string());
         self.hud.ore.text(&p.ore.to_string());
-        self.hud.part.text(&p.parts.to_string());
+        self.hud.bauble.text(&p.baubles.to_string());
 
         for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
             let (wood, ore) = kind.cost();
@@ -1167,7 +1279,7 @@ impl AppState {
 
         self.toast_ttl = (self.toast_ttl - dt).max(0.0);
         let line = if self.demo {
-            "Attract mode: a bot is playing. Remove ?demo from the address to play yourself.".to_string()
+            "Attract mode: a bot is playing the full spatial progression. Remove ?demo to play yourself.".to_string()
         } else if self.toast_ttl > 0.0 {
             self.toast.clone()
         } else {
@@ -1193,7 +1305,7 @@ impl AppState {
         self.sync_markers();
     }
 
-    /// Floating numbers and fuel/stock tags over fires and Teddy toyboxes.
+    /// Floating numbers and fuel/stock/demand tags over fires, workshops, and gatekeepers.
     fn sync_layer(&mut self, dt: f32) {
         for p in &mut self.popups {
             p.ttl -= dt;
@@ -1203,7 +1315,8 @@ impl AppState {
         let mut html = String::new();
         let here = self.sim.player.pos;
         for s in self.sim.structures() {
-            if s.centre().distance(here) > 15.0 {
+            let max_d = if s.kind.is_gate() { 24.0 } else { 15.0 };
+            if s.centre().distance(here) > max_d {
                 continue;
             }
             let (text, class, lift) = match s.kind {
@@ -1219,6 +1332,33 @@ impl AppState {
                     (format!("{logs}"), class, 1.45)
                 }
                 Kind::Workshop => (format!("{}w {}o", s.wood, s.ore), "tn-tag tn-tag-bench", 1.55),
+                Kind::GremlinGate => {
+                    if !s.unlocked {
+                        (
+                            format!("Gremlin {}/{GREMLIN_DEMAND}", s.offered),
+                            "tn-tag tn-tag-gate",
+                            1.85,
+                        )
+                    } else {
+                        ("Tinker 1.6\u{00d7}".into(), "tn-tag tn-tag-friend", 1.85)
+                    }
+                }
+                Kind::YetiGate => {
+                    if !s.unlocked {
+                        let light = if self.sim.yeti_lit {
+                            "Lit \u{2713}"
+                        } else {
+                            "Needs lights"
+                        };
+                        (
+                            format!("Yeti {}/{YETI_DEMAND} \u{2022} {light}", s.offered),
+                            "tn-tag tn-tag-gate",
+                            2.15,
+                        )
+                    } else {
+                        ("Yeti Relay".into(), "tn-tag tn-tag-friend", 2.25)
+                    }
+                }
                 _ => continue,
             };
             let Some(at) = self.project(self.sim.world.point(s.centre()) + Vec3::Y * lift) else {
@@ -1243,7 +1383,7 @@ impl AppState {
         self.hud.layer.html(&html);
     }
 
-    /// Edge-of-screen pointers to the nearest live star and back to camp.
+    /// Edge-of-screen pointers to the nearest live unlocked star, camp, and next gatekeeper.
     fn sync_markers(&mut self) {
         let w = self.canvas.client_width().max(1) as f32;
         let h = self.canvas.client_height().max(1) as f32;
@@ -1254,10 +1394,17 @@ impl AppState {
             .ore_nodes
             .iter()
             .map(|id| &self.sim.world.nodes[*id as usize])
-            .filter(|n| n.amount > 0)
+            .filter(|n| n.amount > 0 && self.sim.tile_unlocked(n.tile))
             .map(|n| n.tile.center())
             .min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
         let camp = Some(self.sim.campfire().centre());
+        let (gate_pos, gate_label) = if !self.sim.gremlin_unlocked() {
+            (Some(self.sim.gremlin_tile.center()), "GREMLIN")
+        } else if !self.sim.yeti_unlocked() {
+            (Some(self.sim.yeti_tile.center()), "YETI")
+        } else {
+            (None, "")
+        };
         let playing = self.started && self.sim.phase == Phase::Playing;
 
         let place = |target: Option<Vec2>, label: &str, this: &AppState| -> (String, String) {
@@ -1286,12 +1433,15 @@ impl AppState {
                 ),
             )
         };
-        let (style, html) = place(star, "ORE", self);
+        let (style, html) = place(star, "STAR", self);
         self.hud.mark_ore.style(&style);
         self.hud.mark_ore.html(&html);
         let (style, html) = place(camp, "CAMP", self);
         self.hud.mark_camp.style(&style);
         self.hud.mark_camp.html(&html);
+        let (style, html) = place(gate_pos, gate_label, self);
+        self.hud.mark_gate.style(&style);
+        self.hud.mark_gate.html(&html);
     }
 
     // --------------------------------------------------------------- frame
@@ -1329,44 +1479,59 @@ impl AppState {
 
         self.walk_phase += self.sim.player.vel.length() * raw_dt * 3.4;
         self.deliver_flash = (self.deliver_flash - raw_dt * 1.6).max(0.0);
+        self.starfall_flash = (self.starfall_flash - raw_dt * 1.1).max(0.0);
 
         self.render(raw_dt);
         self.sync_hud(raw_dt);
     }
 
     fn lighting(&self) -> LightingEnv {
-        let p = self.sim.night_progress();
+        let p = self.sim.spatial_progress();
+        let aurora_wave = 0.5 + 0.5 * (self.time * 0.45).sin();
+        // Endless polar night: Indigo Dusk -> Emerald Aurora -> Deep Solstice Starlight -> Festival Gold.
         let dusk = (
-            [0.12, 0.09, 0.23],
-            [0.52, 0.40, 0.50],
-            [0.33, 0.31, 0.60],
-            [0.13, 0.12, 0.25],
+            [0.065, 0.065, 0.175],
+            [0.44, 0.42, 0.62],
+            [0.27, 0.29, 0.56],
+            [0.09, 0.10, 0.22],
         );
-        let deep = (
-            [0.018, 0.035, 0.10],
-            [0.29, 0.37, 0.62],
-            [0.19, 0.27, 0.54],
-            [0.06, 0.09, 0.21],
+        let aurora = (
+            [0.022, 0.068 + 0.016 * aurora_wave, 0.105],
+            [0.32, 0.52 + 0.06 * aurora_wave, 0.58],
+            [0.16, 0.44 + 0.08 * aurora_wave, 0.46],
+            [0.05, 0.12, 0.18],
         );
-        let dawn = (
-            [0.30, 0.20, 0.27],
-            [0.86, 0.60, 0.50],
-            [0.42, 0.38, 0.58],
-            [0.20, 0.16, 0.24],
+        let solstice = (
+            [0.028, 0.036, 0.125],
+            [0.46, 0.46, 0.72],
+            [0.24, 0.34, 0.66],
+            [0.07, 0.09, 0.22],
         );
-        let (a, b, t) = if p < 0.3 {
-            (dusk, deep, p / 0.3)
-        } else if p < 0.82 {
-            (deep, deep, 0.0)
+        let festival = (
+            [0.07, 0.08, 0.18],
+            [0.74, 0.66, 0.54],
+            [0.28, 0.50, 0.56],
+            [0.12, 0.14, 0.22],
+        );
+        let (a, b, t) = if self.sim.phase == Phase::Won {
+            (solstice, festival, 1.0)
+        } else if p < 0.45 {
+            (dusk, aurora, p / 0.45)
         } else {
-            (deep, dawn, (p - 0.82) / 0.18)
+            (aurora, solstice, (p - 0.45) / 0.55)
         };
+        let flash = self.starfall_flash * 0.18;
         let clear = lerp3(a.0, b.0, t);
+        let key_base = lerp3(a.1, b.1, t);
         let mut env = LightingEnv {
-            clear_color: clear,
-            fog_color: scale3(clear, 1.25),
+            clear_color: [clear[0] + flash * 0.4, clear[1] + flash * 0.3, clear[2] + flash * 0.1],
+            fog_color: scale3(clear, 1.28),
             light_dir: Vec3::new(0.38, 0.86, 0.34).normalize(),
-            key_color: lerp3(a.1, b.1, t),
+            key_color: [
+                key_base[0] + flash,
+                key_base[1] + flash * 0.8,
+                key_base[2] + flash * 0.3,
+            ],
             sky_color: lerp3(a.2, b.2, t),
             ground_color: lerp3(a.3, b.3, t),
             point_pos: [Vec3::ZERO; 4],
@@ -1375,29 +1540,39 @@ impl AppState {
 
         let elf = self.sim.world.point(self.sim.player.pos);
         env.point_pos[0] = elf + Vec3::Y * 1.3;
-        env.point_col[0] = [0.34, 0.29, 0.21];
+        env.point_col[0] = [0.36, 0.31, 0.22];
         let focus = Vec2::new(self.cam_target.x, self.cam_target.z);
         let mut lights: Vec<(f32, Vec3, [f32; 3])> = Vec::new();
         for s in self.sim.structures() {
-            if !s.kind.is_fire() {
-                continue;
-            }
             let c = s.centre();
-            let flick = 0.86 + 0.14 * (self.time * 9.0 + c.x * 3.1).sin() * (self.time * 5.3 + c.y).cos();
-            let power = if s.fuel > 0.0 {
-                (0.75 + 0.5 * (s.fuel / 6.0).min(1.0)) * if s.kind == Kind::Campfire { 1.25 } else { 0.9 }
-            } else if s.kind == Kind::Campfire {
-                0.28
-            } else {
-                0.0
-            };
-            if power > 0.0 {
-                lights.push((
-                    c.distance(focus),
-                    self.sim.world.point(c) + Vec3::Y * 1.1,
-                    scale3([1.3, 0.62, 0.22], power * flick),
-                ));
+            if s.kind.is_fire() {
+                let flick = 0.86 + 0.14 * (self.time * 9.0 + c.x * 3.1).sin() * (self.time * 5.3 + c.y).cos();
+                let power = if s.fuel > 0.0 {
+                    (0.75 + 0.5 * (s.fuel / 6.0).min(1.0)) * if s.kind == Kind::Campfire { 1.25 } else { 0.95 }
+                } else if s.kind == Kind::Campfire {
+                    0.28
+                } else {
+                    0.0
+                };
+                if power > 0.0 {
+                    lights.push((
+                        c.distance(focus),
+                        self.sim.world.point(c) + Vec3::Y * 1.1,
+                        scale3([1.3, 0.62, 0.22], power * flick),
+                    ));
+                }
+            } else if s.friendly() {
+                let col = if s.kind == Kind::GremlinGate {
+                    [0.95, 0.88, 0.36]
+                } else {
+                    [0.72, 0.92, 1.25]
+                };
+                lights.push((c.distance(focus), self.sim.world.point(c) + Vec3::Y * 1.6, col));
             }
+        }
+        for star in self.sim.falling_stars() {
+            let p = star.world_pos(&self.sim.world);
+            lights.push((Vec2::new(p.x, p.z).distance(focus) * 0.35, p, [1.8, 1.45, 0.65]));
         }
         for d in &self.sim.world.deposits {
             let alive = self.sim.world.ore_nodes.iter().any(|id| {
@@ -1439,9 +1614,70 @@ impl AppState {
         let (mesh, glow) = match item {
             Item::Wood => (&self.meshes.wood, 0.0),
             Item::Ore => (&self.meshes.ore_item, 0.55),
-            Item::Part => (&self.meshes.part, 0.28),
+            Item::Bauble => (&self.meshes.bauble, 0.72),
         };
-        self.renderer.draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.4, glow);
+        self.renderer.draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.5, glow);
+    }
+
+    /// Draw a sagging garland of multicolor Christmas lights between two tiles.
+    fn draw_light_strand(&self, a: Tile, b: Tile, lit: bool, preview: bool) {
+        let pa = self.sim.world.point(a.center()) + Vec3::Y * 1.48;
+        let pb = self.sim.world.point(b.center()) + Vec3::Y * 1.48;
+        let dist = a.center().distance(b.center()).max(1.0);
+        let segs = (dist.ceil() as usize).clamp(5, 13);
+        let sag = (0.34 + dist * 0.042).min(0.92);
+        let pt = |i: usize| -> Vec3 {
+            let u = i as f32 / segs as f32;
+            let p = pa.lerp(pb, u);
+            let ground = self.sim.world.height_at(Vec2::new(p.x, p.z)) + 0.55;
+            let y = (p.y - 4.0 * u * (1.0 - u) * sag).max(ground);
+            Vec3::new(p.x, y, p.z)
+        };
+        const PALETTE: [[f32; 3]; 4] = [
+            [1.0, 0.24, 0.22],  // ruby red
+            [1.0, 0.84, 0.26],  // warm gold
+            [0.24, 0.96, 0.44], // emerald
+            [0.34, 0.76, 1.0],  // frost blue
+        ];
+
+        for i in 0..segs {
+            let p0 = pt(i);
+            let p1 = pt(i + 1);
+            let d = p1 - p0;
+            let len = d.length();
+            if len > 1e-3 && !preview {
+                let rot = Quat::from_rotation_arc(Vec3::Y, d / len);
+                let wm = Mat4::from_translation(p0) * Mat4::from_quat(rot) * Mat4::from_scale(Vec3::new(1.0, len, 1.0));
+                self.renderer
+                    .draw_mesh(&self.meshes.wire_seg, wm, [1.0, 1.0, 1.0], 0.1, 0.0);
+            }
+            if i == 0 {
+                continue;
+            }
+            let base_col = PALETTE[(i + (a.x + a.z).unsigned_abs() as usize) % PALETTE.len()];
+            let twinkle = 0.84 + 0.16 * (self.time * 3.6 - i as f32 * 0.75).sin();
+            if preview {
+                let bm = Mat4::from_translation(p0) * Mat4::from_scale(Vec3::splat(0.085));
+                self.renderer
+                    .draw_translucent(&self.meshes.gem, bm, base_col, 1.0, 0.78);
+            } else if lit {
+                let col = scale3(base_col, twinkle);
+                let bm = Mat4::from_translation(p0) * Mat4::from_scale(Vec3::splat(0.082));
+                self.renderer.draw_mesh(&self.meshes.gem, bm, col, 0.0, 1.0);
+                // Soft warm glow pool on the snow corridor under every second lit bulb.
+                if i % 2 == 1 {
+                    let snow_y = self.sim.world.height_at(Vec2::new(p0.x, p0.z)) + 0.09;
+                    let gm = Mat4::from_translation(Vec3::new(p0.x, snow_y, p0.z))
+                        * Mat4::from_scale(Vec3::new(0.85, 0.02, 0.85));
+                    self.renderer
+                        .draw_translucent(&self.meshes.gem, gm, [1.0, 0.76, 0.34], 1.0, 0.14);
+                }
+            } else {
+                let bm = Mat4::from_translation(p0) * Mat4::from_scale(Vec3::splat(0.068));
+                self.renderer
+                    .draw_mesh(&self.meshes.gem, bm, [0.24, 0.28, 0.36], 0.2, 0.04);
+            }
+        }
     }
 
     /// Draw a glowing beaded parabolic arc from `from` to `to` (for bounce network previews).
@@ -1450,7 +1686,7 @@ impl AppState {
         let a = self.sim.world.point(from.center()) + Vec3::Y * 0.26;
         let b = self.sim.world.point(to.center()) + Vec3::Y * 0.26;
         let dist = from.center().distance(to.center()).max(1.0);
-        let beads = (dist.ceil() as i32 * 3 + 3).min(18);
+        let beads = (dist.ceil() as i32 * 3 + 3).min(20);
         let flow = (self.time * 1.4).fract();
         for i in 1..beads {
             let u = ((i as f32 + flow) / beads as f32).min(0.98);
@@ -1524,7 +1760,7 @@ impl AppState {
         let reach = if portrait { 1.15 } else { 1.0 } * self.zoom;
         let look = self.cam_target + Vec3::new(0.0, 0.4, -1.2);
         self.cam_pos = look + Vec3::new(0.0, 13.5, 10.0) * reach;
-        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, 200.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, 220.0);
         let view = glam::camera::rh::view::look_at_mat4(self.cam_pos, look, Vec3::Y);
         self.view_proj = proj * view;
 
@@ -1558,24 +1794,132 @@ impl AppState {
             self.renderer.draw_mesh(&self.meshes.ore, m, white, 0.6, glow);
         }
 
-        // --- structures
-        let goal_frac = (self.sim.delivered as f32 / PARTS_GOAL as f32).min(1.0);
+        // --- locked frost barriers sealing unopened passes
+        for (zone, unlocked) in [(1u8, self.sim.gremlin_unlocked()), (2u8, self.sim.yeti_unlocked())] {
+            if unlocked {
+                continue;
+            }
+            for bt in self.sim.world.gate_barrier_tiles(zone) {
+                let base = self.sim.world.point(bt.center());
+                let turn = crate::world::tile_hash(self.sim.world.seed, bt, 77) * TAU;
+                let pulse = 0.96 + 0.04 * (t * 2.5 + bt.x as f32).sin();
+                let m = Mat4::from_translation(base)
+                    * Mat4::from_rotation_y(turn)
+                    * Mat4::from_scale(Vec3::new(1.0, pulse, 1.0));
+                self.renderer.draw_shadow(&self.meshes.gate_barrier, m, base.y);
+                self.renderer.draw_mesh(&self.meshes.gate_barrier, m, white, 0.65, 0.28);
+            }
+        }
+
+        // --- structures (including Gremlin & Yeti gatekeepers/helpers)
+        let goal_frac = (self.sim.delivered as f32 / BAUBLES_GOAL as f32).min(1.0);
         let won = self.sim.phase == Phase::Won;
         let mut flames: Vec<(Mat4, bool)> = Vec::new();
         let mut gems: Vec<(Vec3, [f32; 3])> = Vec::new();
         let mut bay: Option<Mat4> = None;
         let show_network = self.tool == Tool::Build(Kind::Trampoline);
-        let mut trampoline_tiles: Vec<Tile> = Vec::new();
+        let mut relay_rings: Vec<(Tile, f32)> = Vec::new();
 
         for s in self.sim.structures() {
             let ground = self.sim.world.point(s.centre());
             match s.kind {
+                Kind::GremlinGate => {
+                    let base_m = self.tile_model(s.tile, s.dir);
+                    let spring = if s.since_output < 0.45 {
+                        (-s.since_output * 11.0).exp() * (s.since_output * 24.0).sin()
+                    } else {
+                        0.0
+                    };
+                    let hop = if s.unlocked {
+                        (t * 3.4).sin().abs() * 0.07
+                    } else {
+                        (t * 5.2).sin().abs() * 0.05
+                    };
+                    let m = base_m
+                        * Mat4::from_translation(Vec3::Y * hop)
+                        * Mat4::from_scale(Vec3::new(1.0 - spring * 0.08, 1.0 + spring * 0.16, 1.0 - spring * 0.08));
+                    self.renderer.draw_shadow(&self.meshes.gremlin, m, ground.y);
+                    self.renderer.draw_mesh(
+                        &self.meshes.gremlin,
+                        m,
+                        white,
+                        0.28,
+                        if s.unlocked { 0.18 } else { 0.08 },
+                    );
+                    // Baubles piled in his offering bowl while locked.
+                    if !s.unlocked {
+                        for i in 0..s.offered.min(4) {
+                            let ox = -0.10 + 0.08 * (i % 2) as f32;
+                            let oz = -0.34 + 0.06 * (i / 2) as f32;
+                            let bm = base_m
+                                * Mat4::from_translation(Vec3::new(ox, 0.14 + 0.07 * (i / 2) as f32, oz))
+                                * Mat4::from_scale(Vec3::splat(0.72));
+                            self.draw_item(Item::Bauble, bm);
+                        }
+                    } else {
+                        // Glowing warm brass lantern orb atop his post!
+                        let lantern = (base_m * Vec4::new(0.36, 1.44, 0.18, 1.0)).truncate();
+                        gems.push((lantern, [1.0, 0.88, 0.34]));
+                        for (slot_i, slot) in s.pad.iter().take(2).enumerate() {
+                            let pos = ground + Vec3::Y * (1.2 + slot_i as f32 * 0.25);
+                            let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(t * 2.0);
+                            self.draw_item(slot.item, im);
+                        }
+                        if show_network && self.near_camera(s.tile) {
+                            relay_rings.push((s.tile, BOUNCE_RADIUS));
+                        }
+                    }
+                }
+                Kind::YetiGate => {
+                    let base_m = self.tile_model(s.tile, s.dir);
+                    let spring = if s.since_output < 0.50 {
+                        (-s.since_output * 9.0).exp() * (s.since_output * 22.0).sin()
+                    } else {
+                        0.0
+                    };
+                    let breathe = 0.03 * (t * 2.0).sin();
+                    let (sx, sy, sz) = if s.unlocked {
+                        (
+                            1.12 - spring * 0.14,
+                            1.12 + spring * 0.22 + breathe,
+                            1.12 - spring * 0.14,
+                        )
+                    } else {
+                        (1.08, 0.84 + breathe * 0.6, 1.08)
+                    };
+                    let m = base_m * Mat4::from_scale(Vec3::new(sx, sy, sz));
+                    self.renderer.draw_shadow(&self.meshes.yeti, m, ground.y);
+                    self.renderer
+                        .draw_mesh(&self.meshes.yeti, m, white, 0.32, if s.unlocked { 0.22 } else { 0.08 });
+                    // Glowing star orb atop his pole when Christmas lights reach him or he's awakened!
+                    if self.sim.yeti_lit || s.unlocked {
+                        let pole_top = (base_m * Vec4::new(0.56, 1.74, -0.14, 1.0)).truncate();
+                        gems.push((pole_top, [1.0, 0.86, 0.32]));
+                    }
+                    if !s.unlocked {
+                        for i in 0..s.offered.min(5) {
+                            let ang = (i as f32 / 5.0) * TAU + t * 0.35;
+                            let bm = base_m
+                                * Mat4::from_translation(Vec3::new(ang.cos() * 0.44, 0.12, -0.52 + ang.sin() * 0.14))
+                                * Mat4::from_scale(Vec3::splat(0.75));
+                            self.draw_item(Item::Bauble, bm);
+                        }
+                    } else {
+                        for (slot_i, slot) in s.pad.iter().take(2).enumerate() {
+                            let pos = ground + Vec3::Y * (1.75 + slot_i as f32 * 0.25);
+                            let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(t * 2.2);
+                            self.draw_item(slot.item, im);
+                        }
+                        if show_network && self.near_camera(s.tile) {
+                            relay_rings.push((s.tile, YETI_BOUNCE_RADIUS));
+                        }
+                    }
+                }
                 Kind::Trampoline => {
                     let m = self.pad_model(s.tile);
                     self.renderer.draw_shadow(&self.meshes.trampoline_base, m, ground.y);
                     self.renderer
                         .draw_mesh(&self.meshes.trampoline_base, m, white, 0.35, 0.0);
-                    // Springy boing oscillation on landing & launch!
                     let spring = if s.since_output < 0.45 {
                         (-s.since_output * 11.0).exp() * (s.since_output * 26.0).sin()
                     } else {
@@ -1608,12 +1952,12 @@ impl AppState {
                         self.draw_item(slot.item, im);
                     }
                     if show_network && self.near_camera(s.tile) {
-                        trampoline_tiles.push(s.tile);
+                        relay_rings.push((s.tile, BOUNCE_RADIUS));
                     }
                 }
                 Kind::Sleigh => {
                     let lean = 1.0 - goal_frac;
-                    let lift = if won { 0.25 + 0.08 * (t * 2.0).sin() } else { 0.0 };
+                    let lift = if won { 0.32 + 0.10 * (t * 2.0).sin() } else { 0.0 };
                     let m = Mat4::from_translation(ground + Vec3::Y * (lift - 0.07 * lean))
                         * Mat4::from_rotation_x(-0.12 * lean)
                         * Mat4::from_rotation_z(0.16 * lean);
@@ -1623,10 +1967,19 @@ impl AppState {
                         m,
                         white,
                         0.5,
-                        0.12 * self.deliver_flash + if won { 0.2 } else { 0.0 },
+                        0.15 * goal_frac + 0.18 * self.deliver_flash + if won { 0.25 } else { 0.0 },
                     );
                     let gm = Mat4::from_translation(ground);
                     self.renderer.draw_mesh(&self.meshes.gifts, gm, white, 0.3, 0.0);
+                    // Hanging festive baubles light up along the sleigh rim as you deliver them!
+                    let hung = (self.sim.delivered / 4).min(10);
+                    for i in 0..hung {
+                        let fx = -0.95 + (i % 5) as f32 * 0.47;
+                        let fz = if i < 5 { -0.58 } else { 0.58 };
+                        let bm =
+                            m * Mat4::from_translation(Vec3::new(fx, 0.72, fz)) * Mat4::from_scale(Vec3::splat(0.72));
+                        self.draw_item(Item::Bauble, bm);
+                    }
                     bay = Some(Mat4::from_translation(ground + Vec3::Y * 0.05));
                 }
                 Kind::Campfire | Kind::Brazier => {
@@ -1697,7 +2050,6 @@ impl AppState {
                         _ => {
                             self.renderer.draw_shadow(&self.meshes.workshop, body, ground.y);
                             self.renderer.draw_mesh(&self.meshes.workshop, body, white, 0.25, 0.0);
-                            // Clockwork Teddy Bear behind the workbench!
                             let bounce = if working { (phase * 8.0).sin().abs() * 0.04 } else { 0.0 };
                             let cold_slump = if s.status == Status::Cold { -0.22 } else { 0.0 };
                             let teddy_m = body
@@ -1719,10 +2071,9 @@ impl AppState {
                                 * Mat4::from_translation(Vec3::new(0.18, 0.24, -0.02))
                                 * Mat4::from_rotation_x(swing);
                             self.renderer.draw_mesh(&self.meshes.hammer, hammer, white, 0.65, 0.05);
-                            // Finished runners wait on the bench.
                             for i in 0..s.out.min(3) {
                                 let pm = m * Mat4::from_translation(Vec3::new(-0.26 + 0.2 * i as f32, 0.47, -0.24));
-                                self.draw_item(Item::Part, pm);
+                                self.draw_item(Item::Bauble, pm);
                             }
                         }
                     }
@@ -1752,6 +2103,11 @@ impl AppState {
                     }
                 }
             }
+        }
+
+        // --- sagging Christmas-light garlands connecting outposts!
+        for link in self.sim.light_links() {
+            self.draw_light_strand(link.a, link.b, link.lit, false);
         }
 
         // --- live wind-up toys marching, chopping, mining, and carrying cargo!
@@ -1815,7 +2171,6 @@ impl AppState {
                     self.renderer.draw_mesh(&self.meshes.tinbot_arm, arm, white, 0.55, 0.22);
                 }
             }
-            // Spinning wind-up key on every toy's back!
             let key_m = root
                 * Mat4::from_translation(Vec3::new(0.0, 0.34, 0.11))
                 * Mat4::from_rotation_z(key_spin)
@@ -1823,12 +2178,35 @@ impl AppState {
             self.renderer
                 .draw_mesh(&self.meshes.windup_key, key_m, white, 0.7, 0.12);
 
-            // Cargo carried proudly overhead!
             if let Some(cargo) = toy.carrying {
                 let cm =
                     root * Mat4::from_translation(Vec3::new(0.0, 0.90, -0.04)) * Mat4::from_scale(Vec3::splat(0.85));
                 self.draw_item(cargo, cm);
             }
+        }
+
+        // --- live Starfall meteors streaking down across the night sky!
+        for star in self.sim.falling_stars() {
+            let pos = star.world_pos(&self.sim.world);
+            let core_m =
+                Mat4::from_translation(pos) * Mat4::from_rotation_y(t * 7.0) * Mat4::from_scale(Vec3::splat(0.42));
+            self.renderer
+                .draw_mesh(&self.meshes.gem, core_m, [1.0, 0.94, 0.62], 0.0, 1.0);
+            for step in 1..=6 {
+                let mut prev = *star;
+                prev.t = (star.t - step as f32 * 0.04).max(0.0);
+                let tp = prev.world_pos(&self.sim.world);
+                let s = 0.28 * (1.0 - step as f32 / 7.5);
+                let tm = Mat4::from_translation(tp) * Mat4::from_scale(Vec3::splat(s));
+                let col = lerp3([1.0, 0.85, 0.36], [1.0, 0.42, 0.18], step as f32 / 6.0);
+                self.renderer
+                    .draw_translucent(&self.meshes.gem, tm, col, 1.0, 0.85 - step as f32 * 0.11);
+            }
+            let ring_pos = self.sim.world.point(star.target.center()) + Vec3::Y * 0.24;
+            let pulse = 1.4 + 0.5 * (t * 8.0).sin().abs();
+            let rm = Mat4::from_translation(ring_pos) * Mat4::from_scale(Vec3::splat(pulse));
+            self.renderer
+                .draw_overlay(&self.meshes.landing_ring, rm, [1.0, 0.86, 0.32], 1.0);
         }
 
         // --- flying items bouncing in parabolic arcs across the snow!
@@ -1837,7 +2215,7 @@ impl AppState {
             let dir_v = f.to.center() - f.from.center();
             let yaw = (-dir_v.x).atan2(-dir_v.y);
             let spin = match f.item {
-                Item::Part => Mat4::from_rotation_x((0.5 - f.t) * 1.1),
+                Item::Bauble => Mat4::from_rotation_y(f.t * TAU * 2.0),
                 _ => Mat4::from_rotation_x(f.t * TAU * 1.5) * Mat4::from_rotation_z(f.t * 3.0),
             };
             let m = Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw) * spin;
@@ -1845,27 +2223,35 @@ impl AppState {
             let shadow_mesh = match f.item {
                 Item::Wood => &self.meshes.wood,
                 Item::Ore => &self.meshes.ore_item,
-                Item::Part => &self.meshes.part,
+                Item::Bauble => &self.meshes.bauble,
             };
             self.renderer.draw_shadow(shadow_mesh, m, ground_y);
             self.draw_item(f.item, m);
 
-            // Sparkle trail beads behind mid-air items!
             let trail_col = match f.item {
                 Item::Wood => [1.0, 0.90, 0.65],
                 Item::Ore => [1.0, 0.86, 0.38],
-                Item::Part => [1.0, 0.78, 0.30],
+                Item::Bauble => [1.0, 0.36, 0.34],
             };
-            for back in [0.09f32, 0.18] {
+            for back in [0.08f32, 0.16, 0.24] {
+                if back > 0.20 && f.item != Item::Bauble {
+                    continue;
+                }
                 let u = f.t - back;
                 if u > 0.02 {
                     let mut ghost_f = *f;
                     ghost_f.t = u;
                     let tp = ghost_f.world_pos(&self.sim.world);
-                    let s = if back < 0.12 { 0.055 } else { 0.036 };
+                    let s = if back < 0.12 {
+                        0.068
+                    } else if back < 0.20 {
+                        0.046
+                    } else {
+                        0.032
+                    };
                     let tm = Mat4::from_translation(tp) * Mat4::from_scale(Vec3::splat(s));
                     self.renderer
-                        .draw_translucent(&self.meshes.gem, tm, trail_col, 1.0, 0.72);
+                        .draw_translucent(&self.meshes.gem, tm, trail_col, 1.0, 0.78);
                 }
             }
         }
@@ -1898,7 +2284,7 @@ impl AppState {
         let arm = root * Mat4::from_translation(Vec3::new(0.2, 0.55, 0.0)) * Mat4::from_rotation_x(swing);
         self.renderer.draw_mesh(&self.meshes.elf_arm, arm, white, 0.3, 0.22);
 
-        // --- fire
+        // --- fire & status gems
         for (m, lit) in &flames {
             if *lit {
                 self.renderer.draw_mesh(&self.meshes.flame, *m, white, 0.0, 1.0);
@@ -1920,7 +2306,7 @@ impl AppState {
                 .draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
         }
 
-        // --- existing trampoline network links (when placing trampolines)
+        // --- existing bounce network links (when placing trampolines)
         if show_network {
             for (from, to) in self.sim.active_network_links() {
                 if self.near_camera(from) || self.near_camera(to) {
@@ -1929,40 +2315,55 @@ impl AppState {
             }
         }
 
-        // --- warmth & trampoline bounce-radius rings
+        // --- warmth & bounce-radius rings
         for entry in self.rings.values_mut() {
             entry.1 = false;
         }
         let mut ring_draws: Vec<((i32, i32, i32), [f32; 3], f32)> = Vec::new();
-        let fires: Vec<(Vec2, f32, bool)> = self
+        let warm_hubs: Vec<(Vec2, f32, [f32; 3])> = self
             .sim
             .structures()
             .filter(|s| s.heat_radius() > 0.0)
-            .map(|s| (s.centre(), s.heat_radius(), s.fuel > 0.0))
+            .map(|s| {
+                let col = match s.kind {
+                    Kind::GremlinGate => [0.55, 1.0, 0.52],
+                    Kind::YetiGate => [0.55, 0.88, 1.0],
+                    _ if s.fuel > 0.0 => [1.0, 0.62, 0.22],
+                    _ => [1.0, 0.35, 0.2],
+                };
+                (s.centre(), s.heat_radius(), col)
+            })
             .collect();
-        for (centre, radius, lit) in fires {
+        for (centre, radius, col) in warm_hubs {
             if let Some(key) = self.ring_mesh(centre, radius) {
-                let col = if lit { [1.0, 0.62, 0.22] } else { [1.0, 0.35, 0.2] };
-                ring_draws.push((key, col, 0.5 + 0.12 * (t * 2.2).sin()));
+                ring_draws.push((key, col, 0.48 + 0.12 * (t * 2.2).sin()));
             }
         }
-        // When placing trampolines, show existing trampolines' bounce rings softly so mobile players
-        // can immediately see where their current chain reaches before tapping.
         if show_network {
-            for tile in trampoline_tiles {
-                if let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS) {
-                    ring_draws.push((key, [0.35, 1.0, 0.62], 0.28));
+            for (tile, radius) in relay_rings {
+                if let Some(key) = self.ring_mesh(tile.center(), radius) {
+                    let col = if radius > BOUNCE_RADIUS + 1.0 {
+                        [0.52, 0.90, 1.0]
+                    } else {
+                        [0.35, 1.0, 0.62]
+                    };
+                    ring_draws.push((key, col, 0.30));
                 }
             }
         } else if self.tool == Tool::None && !self.demo && self.sim.phase == Phase::Playing {
-            let hovered_pad = self
+            let hovered_relay = self
                 .pointer
                 .filter(|_| !self.pointer_down)
                 .and_then(|s| self.pick_ground(s).and_then(|g| self.pick_object(s, g)))
                 .or_else(|| self.sim.focus())
-                .filter(|t| self.sim.structure_at(*t).is_some_and(|s| s.kind == Kind::Trampoline));
-            if let Some(tile) = hovered_pad
-                && let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS)
+                .and_then(|t| {
+                    self.sim
+                        .structure_at(t)
+                        .filter(|s| s.is_relay())
+                        .map(|s| (t, s.bounce_radius()))
+                });
+            if let Some((tile, radius)) = hovered_relay
+                && let Some(key) = self.ring_mesh(tile.center(), radius)
             {
                 ring_draws.push((key, [0.35, 1.0, 0.62], 0.45));
             }
@@ -1973,10 +2374,14 @@ impl AppState {
             }
             _ => None,
         };
-        if let Some((Kind::Brazier, tile)) = ghost
-            && let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS)
-        {
-            ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
+        if let Some((Kind::Brazier, tile)) = ghost {
+            if let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS) {
+                ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
+            }
+            // Preview glowing Christmas-light garlands to every anchor within 12.5 tiles!
+            for (anchor, _) in self.sim.light_preview_links(tile) {
+                self.draw_light_strand(tile, anchor, true, true);
+            }
         }
         if let Some((Kind::Trampoline, tile)) = ghost
             && let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS)
@@ -2065,6 +2470,8 @@ impl AppState {
                     None => match self.sim.structure_at(tile).map(|s| s.kind) {
                         Some(Kind::Trampoline) => 0.75,
                         Some(Kind::Sleigh) => 1.9,
+                        Some(Kind::GremlinGate) => 1.9,
+                        Some(Kind::YetiGate) => 2.3,
                         _ => 1.75,
                     },
                 };
@@ -2075,12 +2482,12 @@ impl AppState {
             }
         }
 
-        // --- snow, heavier as the night wears on
-        let night = self.sim.night_progress();
-        let count = (50.0 + 100.0 * night) as usize;
-        let wind = 0.6 + 1.6 * night;
+        // --- snow, brisker in deeper spatial rings
+        let zone_k = self.sim.world.zone_of(self.sim.player.pos) as f32 * 0.45;
+        let count = ((65.0 + 75.0 * zone_k) as usize).min(self.snow.len());
+        let wind = 0.7 + 1.1 * zone_k;
         for flake in self.snow.iter_mut().take(count) {
-            flake.pos.y -= flake.fall * raw_dt * (1.0 + night);
+            flake.pos.y -= flake.fall * raw_dt * (1.0 + zone_k * 0.6);
             flake.pos.x += ((t * 0.7 + flake.phase).sin() * 0.5 + wind) * raw_dt;
             if flake.pos.y < 0.0 {
                 flake.pos.y += 12.0;
@@ -2151,6 +2558,7 @@ fn build_dom(document: &Document) {
     add("tn-hud", "tn-hud", HUD_HTML);
     add("tn-mark-ore", "tn-mark tn-mark-ore", "");
     add("tn-mark-camp", "tn-mark tn-mark-camp", "");
+    add("tn-mark-gate", "tn-mark tn-mark-gate", "");
     add("tn-intro", "tn-intro", INTRO_HTML);
 
     let mut bar = String::new();

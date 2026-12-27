@@ -1,22 +1,36 @@
-//! The crash site: a seeded valley of snow, frozen lakes, pine groves and fallen-star ore,
-//! ringed by mountains. Pure data + maths so it runs (and is tested) natively.
+//! The crash site: a seeded valley of snow, frozen lakes, pine groves, concentric mountain
+//! ridges with Gremlin and Yeti passes, and fallen-star ore. Pure data + maths so it runs
+//! (and is tested) natively.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use engine::sim::Rng;
 use glam::{Vec2, Vec3};
 
 /// The valley is `MAP` x `MAP` tiles, one world unit each.
 pub const MAP: i32 = 96;
-/// The player can roam this far from the centre before the mountains turn them back.
+/// The player can roam this far from the centre before the outer mountains turn them back.
 pub const WALK_RADIUS: f32 = 41.0;
 /// Machines reach this many tiles in every direction (a 5x5 square).
 pub const HARVEST_REACH: i32 = 2;
 
+/// Radial boundary between Zone 0 (Inner Camp) and Zone 1 (Mid-Valley), ringed by Ridge 1.
+pub const INNER_RIDGE_R: f32 = 18.5;
+/// Radial boundary between Zone 1 (Mid-Valley) and Zone 2 (Outer Starfall Basin), ringed by Ridge 2.
+pub const OUTER_RIDGE_R: f32 = 30.5;
+/// Angular half-width of the carved Gremlin Pass through Ridge 1.
+pub const GREMLIN_PASS_HALF_ANG: f32 = 0.24;
+/// Angular half-width of the carved Yeti Crossing through Ridge 2.
+pub const YETI_PASS_HALF_ANG: f32 = 0.18;
+
 pub const PINE_WOOD: u8 = 5;
 pub const PINE_REGROW_SECS: f32 = 70.0;
-pub const NEAR_ORE: u8 = 12;
-pub const FAR_ORE: u8 = 18;
+/// Starter vein inside Zone 0: 5 boulders x 4 = 20 ore (enough to bootstrap and unlock Gate 1).
+pub const STARTER_ORE: u8 = 4;
+/// Mid-Valley natural vein in Zone 1: 3 boulders x 4 = 12 ore (+ 12 from Starfall #1).
+pub const MID_ORE: u8 = 4;
+/// Outer Starfall Basin veins in Zone 2: 6 boulders x 12 = 72 ore each.
+pub const OUTER_ORE: u8 = 12;
 /// Fallen-star ore glows warm for as long as there is any left in the boulder.
 pub const ORE_HEAT_RADIUS: f32 = 3.0;
 
@@ -167,13 +181,20 @@ pub struct World {
     heights: Vec<f32>,
     ground: Vec<Ground>,
     buildable: Vec<bool>,
+    ridge_wall: Vec<bool>,
     pub nodes: Vec<Node>,
     node_grid: Vec<u16>,
     /// Indices of the star-ore nodes (they are heat sources, so the sim walks them every step).
     pub ore_nodes: Vec<u16>,
-    /// Centres of the ore deposits, nearest first.
+    /// Centres of the ore deposits (index 0 = Zone 0 starter, 1 = Zone 1 mid, 2.. = Zone 2 outer / starfalls).
     pub deposits: Vec<Tile>,
     pub camp: Tile,
+    /// Pass tile where the Gremlin Gate sits between Zone 0 and Zone 1.
+    pub gremlin_tile: Tile,
+    pub gremlin_angle: f32,
+    /// Pass tile where the Yeti Crossing sits between Zone 1 and Zone 2.
+    pub yeti_tile: Tile,
+    pub yeti_angle: f32,
 }
 
 fn hash2(seed: u64, x: i32, z: i32) -> f32 {
@@ -191,6 +212,16 @@ fn hash2(seed: u64, x: i32, z: i32) -> f32 {
 /// A stable 0..1 hash of a tile, for cosmetic variety (tree size, boulder turn).
 pub fn tile_hash(seed: u64, tile: Tile, salt: u64) -> f32 {
     hash2(seed ^ salt.wrapping_mul(0xD6E8_FEB8_6659_FD93), tile.x, tile.z)
+}
+
+pub fn angle_diff(a: f32, b: f32) -> f32 {
+    let mut d = (a - b) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d.abs()
 }
 
 fn smooth(t: f32) -> f32 {
@@ -240,20 +271,58 @@ impl World {
         let centre = Vec2::splat(MAP as f32 * 0.5);
         let n1 = MAP + 1;
 
+        // Pick the two pass angles: Gremlin Pass anywhere around the inner ring,
+        // Yeti Crossing offset along the mid-valley so the journey feels like an expedition.
+        let gremlin_angle = rng.range_f32(0.0, TAU);
+        let side = if rng.next_u64().is_multiple_of(2) { 1.0 } else { -1.0 };
+        let yeti_angle = (gremlin_angle + side * rng.range_f32(0.32, 0.58)).rem_euclid(TAU);
+
+        let gremlin_pos = centre + Vec2::new(gremlin_angle.cos(), gremlin_angle.sin()) * (INNER_RIDGE_R - 0.7);
+        let yeti_pos = centre + Vec2::new(yeti_angle.cos(), yeti_angle.sin()) * (OUTER_RIDGE_R - 0.7);
+        let gremlin_tile = Tile::of(gremlin_pos);
+        let yeti_tile = Tile::of(yeti_pos);
+
         let mut heights = vec![0.0f32; (n1 * n1) as usize];
         for cz in 0..n1 {
             for cx in 0..n1 {
                 let p = Vec2::new(cx as f32, cz as f32);
-                let d = p.distance(centre);
+                let rel = p - centre;
+                let d = rel.length();
+                let ang = rel.y.atan2(rel.x);
                 let n = fbm(seed, p.x * 0.05, p.y * 0.05, 4);
-                let mut h = (n - 0.5) * 8.5;
-                // The sleigh ploughed a flat shelf into the snow.
-                let camp_k = 1.0 - smoothstep(5.5, 12.0, d);
-                h *= 1.0 - camp_k;
+                let mut h = (n - 0.5) * 6.8;
+
+                // Flatten the crash shelf and smooth snow aprons through both passes.
+                let camp_k = 1.0 - smoothstep(5.8, 11.5, d);
+                let g_apron = 1.0 - smoothstep(3.2, 6.2, p.distance(gremlin_pos));
+                let y_apron = 1.0 - smoothstep(3.5, 6.8, p.distance(yeti_pos));
+                let g_pass = 1.0
+                    - smoothstep(
+                        GREMLIN_PASS_HALF_ANG * 0.55,
+                        GREMLIN_PASS_HALF_ANG * 1.2,
+                        angle_diff(ang, gremlin_angle),
+                    );
+                let y_pass = 1.0
+                    - smoothstep(
+                        YETI_PASS_HALF_ANG * 0.55,
+                        YETI_PASS_HALF_ANG * 1.2,
+                        angle_diff(ang, yeti_angle),
+                    );
+                let g_corr = g_pass * (1.0 - smoothstep(2.0, 4.2, (d - INNER_RIDGE_R).abs()));
+                let y_corr = y_pass * (1.0 - smoothstep(2.0, 4.2, (d - OUTER_RIDGE_R).abs()));
+                let flat_k = camp_k.max(g_apron).max(y_apron).max(g_corr).max(y_corr);
+                h *= 1.0 - flat_k;
                 h = h.max(LAKE_LEVEL);
-                // Mountains close the valley in.
-                let edge = smoothstep(39.5, 48.0, d);
+
+                // Concentric snow-rock ridges dividing the valley into three rings, carved open at the passes.
                 let crag = hash2(seed ^ 0xABCD, cx, cz);
+                let r1 = 1.0 - smoothstep(0.0, 1.75, (d - INNER_RIDGE_R).abs());
+                let r2 = 1.0 - smoothstep(0.0, 1.75, (d - OUTER_RIDGE_R).abs());
+                let wall = (r1 * (1.0 - g_pass)).max(r2 * (1.0 - y_pass));
+                h += wall * wall * (4.0 + crag * 1.6);
+
+                // Outer mountains close the valley in.
+                let edge = smoothstep(39.5, 48.0, d);
                 h += edge * edge * (13.0 + crag * 5.0) + edge * crag * 1.2;
                 heights[(cz * n1 + cx) as usize] = h + BASE_Y;
             }
@@ -262,22 +331,33 @@ impl World {
         let corner = |cx: i32, cz: i32| heights[(cz * n1 + cx) as usize];
         let mut ground = vec![Ground::Snow; (MAP * MAP) as usize];
         let mut buildable = vec![false; (MAP * MAP) as usize];
+        let mut ridge_wall = vec![false; (MAP * MAP) as usize];
         for z in 0..MAP {
             for x in 0..MAP {
                 let hs = [corner(x, z), corner(x + 1, z), corner(x, z + 1), corner(x + 1, z + 1)];
                 let lo = hs.iter().cloned().fold(f32::MAX, f32::min);
                 let hi = hs.iter().cloned().fold(f32::MIN, f32::max);
                 let t = Tile::new(x, z);
-                let d = t.center().distance(centre);
-                let g = if hi <= LAKE_LEVEL + BASE_Y + 1e-3 {
+                let rel = t.center() - centre;
+                let d = rel.length();
+                let ang = rel.y.atan2(rel.x);
+                let on_r1 =
+                    (d - INNER_RIDGE_R).abs() <= 1.25 && angle_diff(ang, gremlin_angle) > GREMLIN_PASS_HALF_ANG * 0.78;
+                let on_r2 =
+                    (d - OUTER_RIDGE_R).abs() <= 1.25 && angle_diff(ang, yeti_angle) > YETI_PASS_HALF_ANG * 0.78;
+                let is_wall = on_r1 || on_r2 || d > WALK_RADIUS + 0.5;
+                let g = if is_wall {
+                    Ground::Rock
+                } else if hi <= LAKE_LEVEL + BASE_Y + 1e-3 {
                     Ground::Ice
-                } else if hi - lo > 0.8 || d > WALK_RADIUS + 1.5 {
+                } else if hi - lo > 0.95 {
                     Ground::Rock
                 } else {
                     Ground::Snow
                 };
+                ridge_wall[t.idx()] = is_wall;
                 ground[t.idx()] = g;
-                buildable[t.idx()] = g == Ground::Snow && hi - lo <= BUILD_SLOPE && d < WALK_RADIUS;
+                buildable[t.idx()] = !is_wall && g == Ground::Snow && hi - lo <= BUILD_SLOPE && d < WALK_RADIUS;
             }
         }
 
@@ -286,33 +366,72 @@ impl World {
             heights,
             ground,
             buildable,
+            ridge_wall,
             nodes: Vec::new(),
             node_grid: vec![NO_NODE; (MAP * MAP) as usize],
             ore_nodes: Vec::new(),
             deposits: Vec::new(),
             camp,
+            gremlin_tile,
+            gremlin_angle,
+            yeti_tile,
+            yeti_angle,
         };
 
-        // Tiles nothing natural may grow on: the camp itself and the ore deposits.
+        // Tiles nothing natural may grow on: camp shelf, both passes/gates, and deposits.
         let mut reserved = vec![false; (MAP * MAP) as usize];
         for z in 0..MAP {
             for x in 0..MAP {
                 let t = Tile::new(x, z);
-                if t.center().distance(centre) < 4.6 {
+                let c = t.center();
+                if c.distance(centre) < 4.6
+                    || c.distance(gremlin_tile.center()) < 3.4
+                    || c.distance(yeti_tile.center()) < 3.6
+                {
                     reserved[t.idx()] = true;
                 }
             }
         }
 
-        // One deposit within a brisk (cold) walk, richer ones further out.
-        world.place_deposit(&mut rng, &mut reserved, 15.0, 18.5, 5, NEAR_ORE);
-        for _ in 0..4 {
-            world.place_deposit(&mut rng, &mut reserved, 25.0, 37.0, 6, FAR_ORE);
-        }
+        // Zone 0 starter fallen star: close to camp, modest ore (5 x 4 = 20 ore).
+        world.place_deposit(&mut rng, &mut reserved, 11.0, 14.2, None, 5, STARTER_ORE, 0);
+        // Zone 1 mid-valley deposit: along the expedition arc between Gremlin Pass and Yeti Crossing (3 x 4 = 12 ore).
+        let mid_ang = gremlin_angle + side * 0.28;
+        world.place_deposit(
+            &mut rng,
+            &mut reserved,
+            22.5,
+            26.2,
+            Some((mid_ang, 0.85)),
+            3,
+            MID_ORE,
+            1,
+        );
+        // Zone 2 outer Starfall Basin deposits: rich veins right behind the Yeti and deeper in the basin.
+        world.place_deposit(
+            &mut rng,
+            &mut reserved,
+            34.0,
+            36.8,
+            Some((yeti_angle, 0.34)),
+            6,
+            OUTER_ORE,
+            2,
+        );
+        world.place_deposit(
+            &mut rng,
+            &mut reserved,
+            34.5,
+            38.0,
+            Some((yeti_angle + side * 0.55, 0.45)),
+            6,
+            OUTER_ORE,
+            2,
+        );
 
-        // Two guaranteed pine groves inside the campfire's glow so a woodcutter always has a home.
+        // Two guaranteed pine groves inside the campfire's glow so a Nutcracker box always has a home.
         let a0 = rng.range_f32(0.0, TAU);
-        let a1 = a0 + rng.range_f32(0.6, 1.4) * TAU * 0.5;
+        let a1 = a0 + rng.range_f32(0.6, 1.4) * PI;
         for a in [a0, a1] {
             let c = Tile::of(centre + Vec2::new(a.cos(), a.sin()) * 7.6);
             let mut spots: Vec<Tile> = Vec::new();
@@ -324,7 +443,6 @@ impl World {
                     }
                 }
             }
-            // Shuffle deterministically, then plant most of them.
             for i in (1..spots.len()).rev() {
                 let j = (rng.next_u64() % (i as u64 + 1)) as usize;
                 spots.swap(i, j);
@@ -353,12 +471,49 @@ impl World {
         world
     }
 
+    /// Spatial ring index: 0 = Inner Clearing, 1 = Mid-Valley, 2 = Outer Starfall Basin.
+    pub fn zone_of(&self, pos: Vec2) -> u8 {
+        let d = pos.distance(self.centre());
+        if d < INNER_RIDGE_R {
+            0
+        } else if d < OUTER_RIDGE_R {
+            1
+        } else {
+            2
+        }
+    }
+
+    pub fn is_ridge_wall(&self, tile: Tile) -> bool {
+        !tile.in_bounds() || self.ridge_wall[tile.idx()]
+    }
+
+    /// Barrier tiles physically spanning the mouth of Gate `zone` (1 = Gremlin Pass, 2 = Yeti Crossing)
+    /// while that gate is still locked.
+    pub fn gate_barrier_tiles(&self, zone: u8) -> Vec<Tile> {
+        let (angle, r, half_ang) = if zone == 1 {
+            (self.gremlin_angle, INNER_RIDGE_R + 0.55, GREMLIN_PASS_HALF_ANG * 0.78)
+        } else {
+            (self.yeti_angle, OUTER_RIDGE_R + 0.55, YETI_PASS_HALF_ANG * 0.78)
+        };
+        let centre = self.centre();
+        let mut tiles = Vec::new();
+        for i in -2..=2 {
+            let a = angle + (i as f32 / 2.4) * half_ang;
+            let t = Tile::of(centre + Vec2::new(a.cos(), a.sin()) * r);
+            if t.in_bounds() && !tiles.contains(&t) {
+                tiles.push(t);
+            }
+        }
+        tiles
+    }
+
     fn can_grow(&self, t: Tile, reserved: &[bool]) -> bool {
         t.in_bounds()
             && !reserved[t.idx()]
+            && !self.ridge_wall[t.idx()]
             && self.ground[t.idx()] == Ground::Snow
             && self.node_grid[t.idx()] == NO_NODE
-            && t.center().distance(Vec2::splat(MAP as f32 * 0.5)) < WALK_RADIUS + 3.0
+            && t.center().distance(Vec2::splat(MAP as f32 * 0.5)) < WALK_RADIUS + 2.5
     }
 
     fn add_node(&mut self, kind: NodeKind, tile: Tile, amount: u8) {
@@ -376,21 +531,27 @@ impl World {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_deposit(
         &mut self,
         rng: &mut Rng,
         reserved: &mut [bool],
         min_d: f32,
         max_d: f32,
+        arc: Option<(f32, f32)>,
         boulders: usize,
         amount: u8,
+        want_zone: u8,
     ) {
         let centre = Vec2::splat(MAP as f32 * 0.5);
         let ok_site = |w: &World, c: Tile, strict: bool| -> bool {
+            if w.zone_of(c.center()) != want_zone {
+                return false;
+            }
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let t = c.offset(dx, dz);
-                    if !t.in_bounds() || reserved[t.idx()] {
+                    if !t.in_bounds() || reserved[t.idx()] || w.ridge_wall[t.idx()] {
                         return false;
                     }
                     if strict && !w.buildable[t.idx()] {
@@ -398,20 +559,22 @@ impl World {
                     }
                 }
             }
-            w.ground[c.idx()] == Ground::Snow && w.deposits.iter().all(|d| d.dist(c) >= 11.0)
+            w.ground[c.idx()] == Ground::Snow && w.deposits.iter().all(|d| d.dist(c) >= 8.5)
         };
 
         let mut site = None;
-        for attempt in 0..400 {
-            let a = rng.range_f32(0.0, TAU);
+        for attempt in 0..450 {
+            let a = match arc {
+                Some((mid, spread)) if attempt < 300 => mid + rng.range_f32(-spread, spread),
+                _ => rng.range_f32(0.0, TAU),
+            };
             let d = rng.range_f32(min_d, max_d);
             let c = Tile::of(centre + Vec2::new(a.cos(), a.sin()) * d);
-            if ok_site(self, c, attempt < 300) {
+            if ok_site(self, c, attempt < 320) {
                 site = Some(c);
                 break;
             }
         }
-        // Pathological seed (lakes everywhere): take the first workable tile in the ring.
         if site.is_none() {
             'scan: for z in 0..MAP {
                 for x in 0..MAP {
@@ -430,7 +593,7 @@ impl World {
             .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
             .filter(|&(dx, dz)| (dx, dz) != (0, 0))
             .map(|(dx, dz)| c.offset(dx, dz))
-            .filter(|t| self.ground[t.idx()] == Ground::Snow)
+            .filter(|t| t.in_bounds() && !self.ridge_wall[t.idx()] && self.ground[t.idx()] == Ground::Snow)
             .collect();
         for i in (1..ring.len()).rev() {
             let j = (rng.next_u64() % (i as u64 + 1)) as usize;
@@ -449,6 +612,102 @@ impl World {
             }
         }
         self.deposits.push(c);
+    }
+
+    /// Find an open snow landing site for a live Starfall meteor inside `zone` (1 or 2).
+    pub fn find_starfall_site(&self, zone: u8, salt: u64, occupied: impl Fn(Tile) -> bool) -> Option<Tile> {
+        let mut rng = Rng::new(self.seed ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let centre = self.centre();
+        let (min_d, max_d, pref_ang, spread) = if zone == 1 {
+            (21.5, 27.5, self.gremlin_angle, 0.55)
+        } else {
+            (33.5, 38.2, self.yeti_angle, 0.50)
+        };
+        let ok = |c: Tile| -> bool {
+            if !c.in_bounds()
+                || self.zone_of(c.center()) != zone
+                || !self.buildable_ground(c)
+                || c.dist(self.gremlin_tile) < 4.0
+                || c.dist(self.yeti_tile) < 4.0
+                || self.deposits.iter().any(|d| d.dist(c) < 5.5)
+            {
+                return false;
+            }
+            let mut free = 0;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let t = c.offset(dx, dz);
+                    if t.in_bounds() && self.buildable_ground(t) && !occupied(t) {
+                        free += 1;
+                    }
+                }
+            }
+            !occupied(c) && free >= 4
+        };
+        for attempt in 0..320 {
+            let a = if attempt < 220 {
+                pref_ang + rng.range_f32(-spread, spread)
+            } else {
+                rng.range_f32(0.0, TAU)
+            };
+            let d = rng.range_f32(min_d, max_d);
+            let c = Tile::of(centre + Vec2::new(a.cos(), a.sin()) * d);
+            if ok(c) {
+                return Some(c);
+            }
+        }
+        for z in 4..MAP - 4 {
+            for x in 4..MAP - 4 {
+                let c = Tile::new(x, z);
+                if ok(c) {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
+    /// Spawn a live Starfall crater of glowing Star-Ore boulders around `center`, skipping any
+    /// tile that already holds a structure or node. Returns the tiles where new boulders appeared.
+    pub fn spawn_starfall_crater(
+        &mut self,
+        center: Tile,
+        boulders: usize,
+        amount: u8,
+        occupied: impl Fn(Tile) -> bool,
+    ) -> Vec<Tile> {
+        let mut spawned = Vec::new();
+        let candidates = [
+            (0, 0),
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+        ];
+        for (dx, dz) in candidates {
+            if spawned.len() >= boulders {
+                break;
+            }
+            let t = center.offset(dx, dz);
+            if !t.in_bounds()
+                || self.ridge_wall[t.idx()]
+                || self.ground[t.idx()] != Ground::Snow
+                || self.node_grid[t.idx()] != NO_NODE
+                || occupied(t)
+            {
+                continue;
+            }
+            self.add_node(NodeKind::StarOre, t, amount);
+            spawned.push(t);
+        }
+        if !spawned.is_empty() {
+            self.deposits.push(center);
+        }
+        spawned
     }
 
     pub fn centre(&self) -> Vec2 {
@@ -500,9 +759,10 @@ impl World {
         tile.in_bounds() && self.buildable[tile.idx()]
     }
 
-    /// Trampolines cope with slopes and lake ice; only bare rock stops them.
+    /// Trampolines cope with slopes and lake ice; only bare rock and ridge walls stop them.
     pub fn trampoline_ground(&self, tile: Tile) -> bool {
         tile.in_bounds()
+            && !self.ridge_wall[tile.idx()]
             && self.ground[tile.idx()] != Ground::Rock
             && tile.center().distance(self.centre()) < WALK_RADIUS
     }
