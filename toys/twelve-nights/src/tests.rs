@@ -549,6 +549,144 @@ fn keyboard_use_picks_what_is_in_front() {
     assert!(sim.campfire().fuel > fuel + 1.5);
 }
 
+#[test]
+fn sleigh_baubles_can_be_taken_back_empty_handed_for_gremlin() {
+    let mut sim = workshop(7);
+    let sleigh = sim.sleigh_tile;
+    sim.player.pos = sleigh.offset(0, 2).center();
+    sim.player.baubles = GREMLIN_DEMAND;
+
+    // Depositing baubles into the Sleigh stops cleanly once pockets are empty (no oscillation).
+    sim.set_goal(Goal::Use(sleigh));
+    run(&mut sim, 3.0);
+    assert_eq!(sim.delivered, GREMLIN_DEMAND);
+    assert_eq!(sim.player.baubles, 0);
+    assert_eq!(sim.goal, Goal::None);
+
+    // Tapping the Sleigh empty-handed pulls those baubles back out (up to BAUBLE_CAP).
+    assert!(sim.usable(sleigh));
+    sim.set_goal(Goal::Use(sleigh));
+    run(&mut sim, 3.0);
+    assert_eq!(sim.delivered, 0);
+    assert_eq!(sim.player.baubles, GREMLIN_DEMAND);
+    assert_eq!(sim.goal, Goal::None);
+
+    // Handing the retrieved baubles to the Gremlin opens Zone 1!
+    sim.player.pos =
+        sim.gremlin_tile.center() - Vec2::new(sim.world.gremlin_angle.cos(), sim.world.gremlin_angle.sin()) * 1.2;
+    sim.player.warmth = 100.0;
+    sim.set_goal(Goal::Use(sim.gremlin_tile));
+    run(&mut sim, 3.0);
+    assert!(sim.gremlin_unlocked());
+}
+
+#[test]
+fn rescue_starfall_prevents_softlock_when_zone_0_ore_is_lost() {
+    let mut sim = Sim::new(17);
+    // Simulate all Zone 0 star-ore being mined and lost (e.g. to blackouts) before opening Gremlin.
+    for id in sim.world.ore_nodes.clone() {
+        let tile = sim.world.nodes[id as usize].tile;
+        if sim.world.zone_of(tile.center()) == 0 {
+            while sim.world.nodes[id as usize].amount > 0 {
+                sim.world.take_from(id);
+            }
+        }
+    }
+    assert_eq!(sim.player.ore, 0);
+    assert_eq!(sim.player.baubles, 0);
+    assert_eq!(sim.delivered, 0);
+
+    run(&mut sim, STARFALL_FLIGHT_SECS + 1.0);
+    let z0_ore: u32 = sim
+        .world
+        .ore_nodes
+        .iter()
+        .map(|id| &sim.world.nodes[*id as usize])
+        .filter(|n| sim.world.zone_of(n.tile.center()) == 0)
+        .map(|n| n.amount as u32)
+        .sum();
+    assert!(
+        z0_ore >= GREMLIN_DEMAND + 2,
+        "rescue Starfall should restore enough Zone 0 ore to unlock Gremlin (got {z0_ore})"
+    );
+    assert!(
+        sim.events
+            .iter()
+            .any(|e| matches!(e, Event::StarfallLanded { zone: 0, .. }))
+    );
+}
+
+#[test]
+fn buildings_can_be_moved_preserving_state_and_updating_links() {
+    let mut sim = workshop(5);
+    let a = open_tile(&sim);
+    let b = (-6..=6)
+        .flat_map(|dz| (-6..=6).map(move |dx| sim.campfire_tile.offset(dx, dz)))
+        .find(|t| *t != a && t.dist(a) >= 3.0 && sim.site_free(*t))
+        .expect("second open tile near camp");
+
+    // Workshop preserves stocked wood/ore when moved even if the elf walks far away.
+    sim.player.pos = a.center();
+    sim.build(Kind::Workshop, a).unwrap();
+    sim.player.wood = 4;
+    sim.player.ore = 3;
+    sim.set_goal(Goal::Use(a));
+    run(&mut sim, 2.0);
+    let (w_before, o_before) = {
+        let s = sim.structure_at(a).unwrap();
+        (s.wood, s.ore)
+    };
+    assert!(w_before > 0 && o_before > 0);
+    // Stand beyond BUILD_REACH — moving still works freely anywhere in unlocked zones!
+    sim.player.pos = sim.gremlin_tile.center();
+    assert!(a.center().distance(sim.player.pos) > BUILD_REACH || b.center().distance(sim.player.pos) > BUILD_REACH);
+    assert_eq!(sim.move_structure(a, b), Ok(()));
+    assert!(sim.structure_at(a).is_none());
+    let moved = sim.structure_at(b).expect("workshop at new tile");
+    assert_eq!(moved.kind, Kind::Workshop);
+    assert_eq!((moved.wood, moved.ore), (w_before, o_before));
+    assert!(sim.events.contains(&Event::Moved {
+        from: a,
+        to: b,
+        kind: Kind::Workshop
+    }));
+
+    // NutcrackerBox moves its wind-up toys' home_tile along with it.
+    sim.player.pos = a.center();
+    sim.player.wood = WOOD_CAP;
+    sim.build(Kind::NutcrackerBox, a).unwrap();
+    let c = (-6..=6)
+        .flat_map(|dz| (-6..=6).map(move |dx| sim.campfire_tile.offset(dx, dz)))
+        .find(|t| *t != a && *t != b && sim.site_free(*t))
+        .expect("third open tile");
+    assert_eq!(sim.move_structure(a, c), Ok(()));
+    assert!(sim.toys().iter().all(|t| t.home_tile == c));
+
+    // Preview links ignore the source tile being dragged (no self-link ghost).
+    sim.player.pos = a.center();
+    sim.player.wood = WOOD_CAP;
+    sim.build(Kind::Trampoline, a).unwrap();
+    let pad_dest = (-3..=3)
+        .flat_map(|dz| (-3..=3).map(move |dx| a.offset(dx, dz)))
+        .find(|t| *t != a && sim.trampoline_free(*t))
+        .expect("nearby trampoline tile");
+    let preview = sim.bounce_links_for_ignoring(Kind::Trampoline, pad_dest, Some(a));
+    assert!(
+        preview.iter().all(|(from, to, _)| *from != a && *to != a),
+        "dragging a trampoline must not preview a bounce arc to its own old tile"
+    );
+
+    // Fixed landmarks and locked zones cannot be moved / moved into.
+    assert!(sim.move_structure(sim.campfire_tile, pad_dest).is_err());
+    assert!(sim.move_structure(sim.sleigh_tile, pad_dest).is_err());
+    assert!(sim.move_structure(sim.gremlin_tile, pad_dest).is_err());
+    assert_eq!(sim.move_structure(a, b), Err(BuildError::Occupied));
+    assert_eq!(
+        sim.move_structure(a, sim.world.deposits[1]),
+        Err(BuildError::ZoneLocked)
+    );
+}
+
 // ---------------------------------------------------------------- spatial progression balance
 
 #[test]

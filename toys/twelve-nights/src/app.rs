@@ -16,8 +16,9 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, GREMLIN_DEMAND, Goal, Item, Kind,
-    ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND,
+    Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, Event, FUEL_CAP, GREMLIN_DEMAND,
+    Goal, Item, Kind, ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS,
+    YETI_DEMAND,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -25,6 +26,10 @@ const BEST_KEY: &str = "twelve-nights-best-clear";
 const WINS_KEY: &str = "twelve-nights-wins";
 /// Milliseconds after the sleigh launches before a tap starts the next valley.
 const RETRY_DELAY_MS: f64 = 900.0;
+/// Pointer movement in CSS pixels before a press on a building or build button becomes a drag.
+const DRAG_THRESHOLD_PX: f32 = 12.0;
+/// Upward screen offset while touch-dragging a building so the fingertip does not hide the target tile.
+const TOUCH_AIM_LIFT_PX: f32 = 46.0;
 
 const HUD_HTML: &str = r#"
 <div class="tn-row tn-journey" title="Spatial valley progression">
@@ -50,7 +55,7 @@ const INTRO_HTML: &str = r#"
   <li><b>Craft luminous Baubles.</b> Wake Nutcrackers, Tin-Bots, Teddies, and springy Trampolines to bounce supplies across the valley.</li>
   <li><b>Satisfy the Gremlin &amp; Yeti.</b> Meet their demands to open deeper rings, turn them into friendly helpers, chase live <b>Starfalls</b>, and light the Sleigh with 40 Baubles.</li>
 </ul>
-<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &amp; braziers &bull; X pack up</p>
+<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; Drag buildings to move &bull; Drag from bar to place &bull; WASD + Space &bull; 1&ndash;5 build &bull; X pack up</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
 "#;
 
@@ -59,6 +64,34 @@ enum Tool {
     None,
     Build(Kind),
     Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DragState {
+    None,
+    /// Dragging on open ground to steer the elf continuously.
+    Walk,
+    /// Pressed on an existing movable building: short tap uses it, dragging moves it.
+    PendingMove {
+        from: Tile,
+        kind: Kind,
+        start: Vec2,
+    },
+    /// Actively dragging an existing building from `from` to a new tile (or onto Pack up).
+    MoveBuilding {
+        from: Tile,
+        kind: Kind,
+    },
+    /// Pressed on a build-bar button: short tap toggles the tool, dragging places onto the snow.
+    PendingBarBuild {
+        kind: Kind,
+        start: Vec2,
+    },
+    /// Actively aiming a new building ghost; releasing commits the build.
+    PlaceBuilding {
+        kind: Kind,
+        from_bar: bool,
+    },
 }
 
 /// A DOM element whose text/style/class we only touch when they actually change.
@@ -135,6 +168,7 @@ struct Hud {
     wood: Dom,
     ore: Dom,
     bauble: Dom,
+    build_bar: Dom,
     tools: Vec<Dom>,
     del: Dom,
     frost: Dom,
@@ -230,7 +264,10 @@ struct AppState {
     tool: Tool,
     pointer: Option<Vec2>,
     pointer_down: bool,
-    drag_walk: bool,
+    pointer_is_touch: bool,
+    drag: DragState,
+    /// Queued walk-and-build target when the player places a building slightly beyond BUILD_REACH.
+    pending_build: Option<(Kind, Tile)>,
 
     cam_target: Vec3,
     cam_pos: Vec3,
@@ -329,6 +366,7 @@ impl AppState {
             wood: Dom::new(get_el("tn-wood")),
             ore: Dom::new(get_el("tn-ore")),
             bauble: Dom::new(get_el("tn-part")),
+            build_bar: Dom::new(get_el("tn-build")),
             tools: (0..Kind::BUILDABLE.len())
                 .map(|i| Dom::new(get_el(&format!("tn-tool-{i}"))))
                 .collect(),
@@ -437,7 +475,9 @@ impl AppState {
             tool: Tool::None,
             pointer: None,
             pointer_down: false,
-            drag_walk: false,
+            pointer_is_touch: false,
+            drag: DragState::None,
+            pending_build: None,
             cam_target: start,
             cam_pos: start + Vec3::new(0.0, 12.0, 9.0),
             zoom: 1.0,
@@ -480,6 +520,8 @@ impl AppState {
         self.timestep.reset();
         self.started = true;
         self.tool = Tool::None;
+        self.drag = DragState::None;
+        self.pending_build = None;
         self.popups.clear();
         self.toast_ttl = 0.0;
         self.dirty.iter_mut().for_each(|d| *d = true);
@@ -506,6 +548,7 @@ impl AppState {
     fn select(&mut self, tool: Tool) {
         self.audio.unlock();
         self.start();
+        self.pending_build = None;
         self.tool = if self.tool == tool { Tool::None } else { tool };
         self.audio.play_note(1, 520.0, 640.0, 0.0, 0.05, 0.05);
     }
@@ -592,9 +635,85 @@ impl AppState {
         best.map(|(_, t)| t)
     }
 
+    fn screen_over_el(el: &Option<HtmlElement>, screen: Vec2, pad: f32) -> bool {
+        let Some(el) = el else {
+            return false;
+        };
+        let rect = el.get_bounding_client_rect();
+        let x = screen.x as f64;
+        let y = screen.y as f64;
+        let p = pad as f64;
+        x >= rect.left() - p && x <= rect.right() + p && y >= rect.top() - p && y <= rect.bottom() + p
+    }
+
+    fn aim_screen(&self) -> Option<Vec2> {
+        let s = self.pointer?;
+        let lifted = self.pointer_is_touch
+            && matches!(
+                self.drag,
+                DragState::MoveBuilding { .. } | DragState::PlaceBuilding { .. }
+            );
+        if lifted {
+            Some(Vec2::new(s.x, (s.y - TOUCH_AIM_LIFT_PX).max(8.0)))
+        } else {
+            Some(s)
+        }
+    }
+
+    fn aim_tile(&self) -> Option<Tile> {
+        let ground = self.pick_ground(self.aim_screen()?)?;
+        Some(Tile::of(Vec2::new(ground.x, ground.z)))
+    }
+
     fn hover_tile(&self) -> Option<Tile> {
         let ground = self.pick_ground(self.pointer?)?;
         Some(Tile::of(Vec2::new(ground.x, ground.z)))
+    }
+
+    /// Pick a player-built movable structure under the pointer (body hit or footprint tile).
+    fn pick_movable_building(&self, screen: Vec2, ground: Vec3) -> Option<(Tile, Kind)> {
+        if let Some(tile) = self.pick_object(screen, ground)
+            && let Some(s) = self.sim.structure_at(tile)
+            && s.kind.is_movable()
+        {
+            return Some((s.tile, s.kind));
+        }
+        let tile = Tile::of(Vec2::new(ground.x, ground.z));
+        self.sim
+            .structure_at(tile)
+            .filter(|s| s.kind.is_movable())
+            .map(|s| (s.tile, s.kind))
+    }
+
+    /// Active placement/relocation preview: `(kind, target_tile, moving_from)`.
+    fn ghost_preview(&self) -> Option<(Kind, Tile, Option<Tile>)> {
+        if self.demo || self.sim.phase != Phase::Playing {
+            return None;
+        }
+        match self.drag {
+            DragState::MoveBuilding { from, kind } => {
+                if self
+                    .pointer
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+                {
+                    return None;
+                }
+                self.aim_tile().map(|t| (kind, t, Some(from)))
+            }
+            DragState::PlaceBuilding { kind, .. } => {
+                if self
+                    .pointer
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+                {
+                    return None;
+                }
+                self.aim_tile().map(|t| (kind, t, None))
+            }
+            _ => match self.tool {
+                Tool::Build(kind) if !self.pointer_is_touch => self.hover_tile().map(|t| (kind, t, None)),
+                _ => self.pending_build.map(|(kind, tile)| (kind, tile, None)),
+            },
+        }
     }
 
     // --------------------------------------------------------------- input
@@ -602,16 +721,22 @@ impl AppState {
     fn try_build(&mut self, kind: Kind, tile: Tile) -> bool {
         match self.sim.build(kind, tile) {
             Ok(()) => {
+                self.pending_build = None;
                 if kind != Kind::Trampoline {
                     self.tool = Tool::None;
                 }
                 true
             }
             Err(BuildError::TooFar) => {
-                self.sim.set_goal(Goal::Walk(tile.center()));
+                self.pending_build = Some((kind, tile));
+                let to = tile.center() - self.sim.player.pos;
+                let stop = tile.center() - to.normalize_or_zero() * (BUILD_REACH - 1.8).max(1.0);
+                self.sim.set_goal(Goal::Walk(stop));
+                self.say("Walking closer to place\u{2026}");
                 false
             }
             Err(err) => {
+                self.pending_build = None;
                 self.say(err.message());
                 self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
                 false
@@ -619,7 +744,7 @@ impl AppState {
         }
     }
 
-    fn pointer_down(&mut self, screen: Vec2) {
+    fn pointer_down(&mut self, screen: Vec2, is_touch: bool) {
         self.audio.unlock();
         if !self.started {
             self.start();
@@ -630,21 +755,45 @@ impl AppState {
         }
         self.pointer = Some(screen);
         self.pointer_down = true;
-        self.drag_walk = false;
+        self.pointer_is_touch = is_touch;
+        self.drag = DragState::None;
+        self.pending_build = None;
         let Some(ground) = self.pick_ground(screen) else {
             return;
         };
         let flat = Vec2::new(ground.x, ground.z);
         match self.tool {
-            Tool::None => match self.pick_object(screen, ground) {
-                Some(tile) if self.sim.usable(tile) => self.sim.set_goal(Goal::Use(tile)),
-                _ => {
+            Tool::None => {
+                if let Some((from, kind)) = self.pick_movable_building(screen, ground) {
+                    self.drag = DragState::PendingMove {
+                        from,
+                        kind,
+                        start: screen,
+                    };
+                } else if let Some(tile) = self.pick_object(screen, ground)
+                    && self.sim.usable(tile)
+                {
+                    self.sim.set_goal(Goal::Use(tile));
+                } else {
                     self.sim.set_goal(Goal::Walk(flat));
-                    self.drag_walk = true;
+                    self.drag = DragState::Walk;
                 }
-            },
+            }
             Tool::Build(kind) => {
-                self.try_build(kind, Tile::of(flat));
+                // Pressing directly on an existing movable building lets you drag-adjust it
+                // right away without leaving build mode!
+                let tile = Tile::of(flat);
+                if let Some(s) = self.sim.structure_at(tile)
+                    && s.kind.is_movable()
+                {
+                    self.drag = DragState::PendingMove {
+                        from: s.tile,
+                        kind: s.kind,
+                        start: screen,
+                    };
+                } else {
+                    self.drag = DragState::PlaceBuilding { kind, from_bar: false };
+                }
             }
             Tool::Remove => {
                 let tile = self
@@ -664,23 +813,124 @@ impl AppState {
         }
     }
 
-    fn pointer_move(&mut self, screen: Vec2) {
+    fn bar_pointer_down(&mut self, kind: Kind, screen: Vec2, is_touch: bool) {
+        self.audio.unlock();
+        if !self.started {
+            self.start();
+        }
+        if self.maybe_retry() || self.demo {
+            return;
+        }
         self.pointer = Some(screen);
+        self.pointer_down = true;
+        self.pointer_is_touch = is_touch;
+        self.pending_build = None;
+        self.drag = DragState::PendingBarBuild { kind, start: screen };
+    }
+
+    fn pointer_move(&mut self, screen: Vec2, is_touch: bool) {
+        self.pointer = Some(screen);
+        self.pointer_is_touch = is_touch;
         if !self.pointer_down || self.demo || self.sim.phase != Phase::Playing {
             return;
         }
-        let Some(ground) = self.pick_ground(screen) else {
-            return;
-        };
-        let flat = Vec2::new(ground.x, ground.z);
-        if self.tool == Tool::None && self.drag_walk {
-            self.sim.set_goal(Goal::Walk(flat));
+        match self.drag {
+            DragState::Walk => {
+                if self.tool == Tool::None
+                    && let Some(ground) = self.pick_ground(screen)
+                {
+                    self.sim.set_goal(Goal::Walk(Vec2::new(ground.x, ground.z)));
+                }
+            }
+            DragState::PendingMove { from, kind, start } => {
+                if screen.distance(start) >= DRAG_THRESHOLD_PX
+                    && self.sim.structure_at(from).is_some_and(|s| s.kind == kind)
+                {
+                    self.drag = DragState::MoveBuilding { from, kind };
+                    self.audio.play_note(1, 420.0, 560.0, 0.0, 0.04, 0.04);
+                }
+            }
+            DragState::PendingBarBuild { kind, start } => {
+                if screen.distance(start) >= DRAG_THRESHOLD_PX
+                    || !Self::screen_over_el(&self.hud.build_bar.el, screen, 0.0)
+                {
+                    self.drag = DragState::PlaceBuilding { kind, from_bar: true };
+                    self.tool = Tool::Build(kind);
+                    self.audio.play_note(1, 520.0, 660.0, 0.0, 0.045, 0.045);
+                }
+            }
+            DragState::MoveBuilding { .. } | DragState::PlaceBuilding { .. } | DragState::None => {}
         }
     }
 
-    fn pointer_up(&mut self) {
+    fn pointer_up(&mut self, screen: Option<Vec2>, cancelled: bool) {
+        if let Some(s) = screen {
+            self.pointer = Some(s);
+        }
+        let target_tile = self.aim_tile();
+        let drag = self.drag;
         self.pointer_down = false;
-        self.drag_walk = false;
+        self.drag = DragState::None;
+        if cancelled || self.demo || self.sim.phase != Phase::Playing {
+            if let DragState::PlaceBuilding { from_bar: true, .. } = drag {
+                self.tool = Tool::None;
+            }
+            return;
+        }
+        match drag {
+            DragState::PendingMove { from, .. } => match self.tool {
+                Tool::None => {
+                    if self.sim.usable(from) {
+                        self.sim.set_goal(Goal::Use(from));
+                    } else {
+                        self.sim.set_goal(Goal::Walk(from.center()));
+                    }
+                }
+                Tool::Build(kind) => {
+                    self.try_build(kind, from);
+                }
+                Tool::Remove => {}
+            },
+            DragState::MoveBuilding { from, .. } => {
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0)) {
+                    if self.sim.remove(from) {
+                        self.say("Packed up \u{2014} full refund!");
+                    }
+                    return;
+                }
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0)) {
+                    return;
+                }
+                let Some(to) = target_tile else {
+                    return;
+                };
+                if to == from {
+                    return;
+                }
+                if let Err(err) = self.sim.move_structure(from, to) {
+                    self.say(err.message());
+                    self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
+                }
+            }
+            DragState::PendingBarBuild { kind, .. } => {
+                self.select(Tool::Build(kind));
+            }
+            DragState::PlaceBuilding { kind, from_bar } => {
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0)) {
+                    if from_bar {
+                        self.tool = Tool::None;
+                    }
+                    return;
+                }
+                if let Some(tile) = target_tile {
+                    self.try_build(kind, tile);
+                }
+                if from_bar {
+                    self.tool = Tool::None;
+                }
+            }
+            DragState::Walk | DragState::None => {}
+        }
     }
 
     fn wheel(&mut self, delta: f32) {
@@ -718,6 +968,9 @@ impl AppState {
         };
         if handled {
             ev.prevent_default();
+            if down {
+                self.pending_build = None;
+            }
         }
         if !down || ev.repeat() {
             return;
@@ -746,6 +999,8 @@ impl AppState {
             "x" | "delete" | "backspace" => self.select(Tool::Remove),
             "q" | "escape" => {
                 self.tool = Tool::None;
+                self.pending_build = None;
+                self.drag = DragState::None;
             }
             "=" | "+" => self.wheel(-1.0),
             "-" => self.wheel(1.0),
@@ -755,7 +1010,7 @@ impl AppState {
 
     fn release_keys(&mut self) {
         self.keys = Keys::default();
-        self.pointer_up();
+        self.pointer_up(None, true);
     }
 
     // -------------------------------------------------------------- events
@@ -834,6 +1089,16 @@ impl AppState {
                         self.pop(tile.center(), 1.3, kind.name().into(), "tn-pop tn-pop-build");
                     }
                 }
+                Event::Moved { to, kind, .. } => {
+                    if kind == Kind::Trampoline {
+                        self.audio.play_note(1, 360.0, 620.0, 0.0, 0.09, 0.055);
+                        self.pop(to.center(), 1.0, "Boing!".into(), "tn-pop tn-pop-build");
+                    } else {
+                        self.audio.play_wood_thump(0.65);
+                        self.audio.play_note(1, 523.25, 659.25, 0.02, 0.09, 0.05);
+                        self.pop(to.center(), 1.25, "Moved".into(), "tn-pop tn-pop-build");
+                    }
+                }
                 Event::Removed { .. } => self.audio.play_note(1, 520.0, 300.0, 0.0, 0.1, 0.05),
                 Event::Produced { tile, item } => {
                     if item == Item::Bauble && self.near_camera(tile) {
@@ -886,7 +1151,9 @@ impl AppState {
                 }
                 Event::StarfallStarted { zone, .. } => {
                     self.audio.play_note(0, 1560.0, 620.0, 0.0, 0.45, 0.045);
-                    if zone == 1 {
+                    if zone == 0 {
+                        self.say("Starfall! A fresh glowing star streaks into the Inner Clearing!");
+                    } else if zone == 1 {
                         self.say("Starfall! A glowing comet streaks beyond the Gremlin Pass!");
                     } else {
                         self.say("Starfall! Fresh fallen stars rain into the Outer Basin!");
@@ -1035,6 +1302,10 @@ impl AppState {
                     )
                 }
             }
+            Kind::Sleigh if self.sim.delivered > 0 && self.sim.player.baubles == 0 => format!(
+                "Sleigh \u{2014} {} of {BAUBLES_GOAL} glowing Baubles hung (tap empty-handed to take baubles back)",
+                self.sim.delivered
+            ),
             Kind::Sleigh => format!(
                 "Sleigh \u{2014} {} of {BAUBLES_GOAL} glowing Baubles hung",
                 self.sim.delivered
@@ -1086,6 +1357,44 @@ impl AppState {
         })
     }
 
+    /// One-line live link/reach summary for placing or moving `kind` onto `tile`.
+    fn placement_preview_note(&self, kind: Kind, tile: Tile, ignore: Option<Tile>) -> String {
+        let sim = &self.sim;
+        if kind == Kind::Trampoline {
+            let links = sim.bounce_links_for_ignoring(Kind::Trampoline, tile, ignore);
+            if links.is_empty() {
+                " Nothing in its ring yet.".to_string()
+            } else {
+                format!(" Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
+            }
+        } else if kind == Kind::Brazier {
+            let links = sim.light_preview_links_ignoring(tile, ignore);
+            if links.is_empty() {
+                " Place within 12 tiles of a fire to string Christmas lights.".to_string()
+            } else {
+                format!(" Strings {} Christmas-light strand(s)!", links.len())
+            }
+        } else {
+            let links = sim.bounce_links_for_ignoring(kind, tile, ignore);
+            let link_note = if !links.is_empty() {
+                format!("Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
+            } else {
+                "Place a Trampoline nearby to bounce cargo.".to_string()
+            };
+            match kind {
+                Kind::NutcrackerBox => {
+                    let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
+                    format!(" Reaches {pines} pines. {link_note}")
+                }
+                Kind::MinerBox => {
+                    let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
+                    format!(" Reaches {ore_near} boulders. {link_note}")
+                }
+                _ => format!(" {link_note}"),
+            }
+        }
+    }
+
     /// The one-line nudge at the bottom of the screen.
     fn coach(&self) -> String {
         let sim = &self.sim;
@@ -1094,70 +1403,72 @@ impl AppState {
         if sim.phase == Phase::Won {
             return "The Sleigh has launched into the Aurora! Tap for a new valley.".into();
         }
+        if let DragState::MoveBuilding { from, kind } = self.drag {
+            if self
+                .pointer
+                .is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0))
+            {
+                return format!("Release on Pack up for a full refund of {}.", kind.name());
+            }
+            let note = self
+                .aim_tile()
+                .map(|tile| self.placement_preview_note(kind, tile, Some(from)))
+                .unwrap_or_default();
+            return format!(
+                "Moving {} \u{2014} release to drop, or drag onto Pack up.{}",
+                kind.name(),
+                note
+            );
+        }
         if !p.in_warmth && p.warmth < 40.0 {
             return "You are freezing \u{2014} get back to a fire, lit Christmas lights, or a glowing star!".into();
         }
-        if let Tool::Build(kind) = self.tool {
+        let build_kind = match self.drag {
+            DragState::PlaceBuilding { kind, .. } => Some(kind),
+            _ => match self.tool {
+                Tool::Build(kind) => Some(kind),
+                _ => None,
+            },
+        };
+        if let Some(kind) = build_kind {
+            if matches!(self.drag, DragState::PlaceBuilding { .. })
+                && self
+                    .pointer
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+            {
+                return "Release over the bar to cancel placement.".into();
+            }
             let (wood, ore) = kind.cost();
             let cost = if ore > 0 {
                 format!("{wood} wood + {ore} ore")
             } else {
                 format!("{wood} wood")
             };
-            if kind == Kind::Trampoline {
-                let preview = self.hover_tile().map(|tile| {
-                    let links = sim.bounce_links_for(Kind::Trampoline, tile);
-                    if links.is_empty() {
-                        " Nothing in its ring yet.".to_string()
+            let preview_tile = if matches!(self.drag, DragState::PlaceBuilding { .. }) {
+                self.aim_tile()
+            } else if !self.pointer_is_touch {
+                self.hover_tile()
+            } else {
+                None
+            };
+            let preview = preview_tile
+                .map(|tile| self.placement_preview_note(kind, tile, None))
+                .unwrap_or_else(|| {
+                    if self.pointer_is_touch {
+                        " Touch & drag on the snow to aim, release to place.".to_string()
                     } else {
-                        format!(" Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
+                        String::new()
                     }
                 });
-                return format!(
-                    "Trampoline ({cost}) \u{2014} auto-bounces cargo anywhere inside its ring (gates get Baubles first!).{}",
-                    preview.unwrap_or_default()
-                );
-            }
-            if kind == Kind::Brazier {
-                let lights = self.hover_tile().map(|tile| {
-                    let links = sim.light_preview_links(tile);
-                    if links.is_empty() {
-                        " Place within 12 tiles of a fire to string Christmas lights.".to_string()
-                    } else {
-                        format!(" Strings {} Christmas-light strand(s)!", links.len())
-                    }
-                });
-                return format!(
-                    "Yule Brazier ({cost}) \u{2014} warmth & glowing Christmas-light corridor between fires.{}",
-                    lights.unwrap_or_default()
-                );
-            }
             let hint = match kind {
+                Kind::Trampoline => "auto-bounces cargo anywhere inside its ring (gates get Baubles first!)",
+                Kind::Brazier => "warmth & glowing Christmas-light corridor between fires",
                 Kind::NutcrackerBox => "Nutcrackers chop pines and bounce logs through nearby Trampolines",
                 Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 luminous Bauble",
                 Kind::MinerBox => "Tin-Bots chip star ore; the glowing star keeps them wound",
                 _ => "",
             };
-            let feeds = self.hover_tile().map(|tile| {
-                let links = sim.bounce_links_for(kind, tile);
-                let link_note = if !links.is_empty() {
-                    format!("Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
-                } else {
-                    "Place a Trampoline nearby to bounce cargo.".to_string()
-                };
-                match kind {
-                    Kind::NutcrackerBox => {
-                        let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
-                        format!(" Reaches {pines} pines. {link_note}")
-                    }
-                    Kind::MinerBox => {
-                        let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
-                        format!(" Reaches {ore_near} boulders. {link_note}")
-                    }
-                    _ => format!(" {link_note}"),
-                }
-            });
-            return format!("{} ({cost}) \u{2014} {hint}.{}", kind.name(), feeds.unwrap_or_default());
+            return format!("{} ({cost}) \u{2014} {hint}.{preview}", kind.name());
         }
         if self.tool == Tool::Remove {
             return "Pack up: tap or click a toybox, brazier, or trampoline for a full refund. Q cancels.".into();
@@ -1183,6 +1494,12 @@ impl AppState {
         }
         if !sim.gremlin_unlocked() {
             let g = sim.gremlin();
+            if sim.delivered > 0 && p.baubles == 0 {
+                return format!(
+                    "Follow the GREMLIN marker \u{2014} tap the Sleigh empty-handed to take Baubles back for the Gremlin ({}/{}).",
+                    g.offered, GREMLIN_DEMAND
+                );
+            }
             return format!(
                 "Follow the GREMLIN marker \u{2014} bounce or carry {}/{} Baubles to open the Mid-Valley pass.",
                 g.offered, GREMLIN_DEMAND
@@ -1255,6 +1572,19 @@ impl AppState {
         self.hud.ore.text(&p.ore.to_string());
         self.hud.bauble.text(&p.baubles.to_string());
 
+        let dragging_building = matches!(
+            self.drag,
+            DragState::MoveBuilding { .. } | DragState::PlaceBuilding { .. }
+        );
+        let over_del = matches!(self.drag, DragState::MoveBuilding { .. })
+            && self
+                .pointer
+                .is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0));
+        self.hud.build_bar.class(if dragging_building {
+            "tn-build is-dragging"
+        } else {
+            "tn-build"
+        });
         for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
             let (wood, ore) = kind.cost();
             let afford = p.wood >= wood && p.ore >= ore;
@@ -1265,7 +1595,11 @@ impl AppState {
             };
             self.hud.tools[i].class(class);
         }
-        self.hud.del.class(if self.tool == Tool::Remove {
+        self.hud.del.class(if over_del {
+            "tn-tool tn-util is-drop-ready"
+        } else if matches!(self.drag, DragState::MoveBuilding { .. }) {
+            "tn-tool tn-util is-drop-hint"
+        } else if self.tool == Tool::Remove {
             "tn-tool tn-util is-on"
         } else {
             "tn-tool tn-util"
@@ -1280,10 +1614,10 @@ impl AppState {
         self.toast_ttl = (self.toast_ttl - dt).max(0.0);
         let line = if self.demo {
             "Attract mode: a bot is playing the full spatial progression. Remove ?demo to play yourself.".to_string()
-        } else if self.toast_ttl > 0.0 {
+        } else if self.toast_ttl > 0.0 && !dragging_building {
             self.toast.clone()
         } else {
-            let inspect = if self.tool == Tool::None && sim.phase == Phase::Playing {
+            let inspect = if self.tool == Tool::None && !dragging_building && sim.phase == Phase::Playing {
                 self.pointer
                     .filter(|_| !self.pointer_down)
                     .and_then(|s| self.pick_ground(s).and_then(|g| self.pick_object(s, g)))
@@ -1295,11 +1629,13 @@ impl AppState {
             inspect.unwrap_or_else(|| self.coach())
         };
         self.hud.status.text(&line);
-        self.hud.status.class(if self.toast_ttl > 0.0 && !self.demo {
-            "hud-banner tn-banner is-toast"
-        } else {
-            "hud-banner tn-banner"
-        });
+        self.hud
+            .status
+            .class(if self.toast_ttl > 0.0 && !self.demo && !dragging_building {
+                "hud-banner tn-banner is-toast"
+            } else {
+                "hud-banner tn-banner"
+            });
 
         self.sync_layer(dt);
         self.sync_markers();
@@ -1420,7 +1756,7 @@ impl AppState {
             }
             let d = target - Vec2::new(this.cam_target.x, this.cam_target.z);
             let dir = d.normalize_or_zero();
-            let rx = w * 0.5 - 46.0;
+            let rx = (w * 0.5 - 58.0).max(60.0);
             let ry = h * 0.5 - 130.0;
             let k = (rx / dir.x.abs().max(1e-3)).min(ry.max(60.0) / dir.y.abs().max(1e-3));
             let at = Vec2::new(w * 0.5, h * 0.5 - 10.0) + dir * k;
@@ -1471,6 +1807,29 @@ impl AppState {
                 }
                 sim.step(dt);
             });
+            if !self.demo
+                && self.sim.phase == Phase::Playing
+                && let Some((kind, tile)) = self.pending_build
+            {
+                match self.sim.build(kind, tile) {
+                    Ok(()) => {
+                        self.pending_build = None;
+                        if kind != Kind::Trampoline {
+                            self.tool = Tool::None;
+                        }
+                    }
+                    Err(BuildError::TooFar) => {
+                        if self.sim.goal == Goal::None {
+                            self.pending_build = None;
+                        }
+                    }
+                    Err(err) => {
+                        self.pending_build = None;
+                        self.say(err.message());
+                        self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
+                    }
+                }
+            }
         }
         self.handle_events();
         if self.demo && self.sim.phase != Phase::Playing && now_ms - self.over_at_ms > 10000.0 {
@@ -1817,10 +2176,19 @@ impl AppState {
         let mut flames: Vec<(Mat4, bool)> = Vec::new();
         let mut gems: Vec<(Vec3, [f32; 3])> = Vec::new();
         let mut bay: Option<Mat4> = None;
-        let show_network = self.tool == Tool::Build(Kind::Trampoline);
+        let ghost = self.ghost_preview();
+        let moving_from = match self.drag {
+            DragState::MoveBuilding { from, .. } => Some(from),
+            _ => None,
+        };
+        let show_network =
+            self.tool == Tool::Build(Kind::Trampoline) || matches!(ghost, Some((Kind::Trampoline, _, _)));
         let mut relay_rings: Vec<(Tile, f32)> = Vec::new();
 
         for s in self.sim.structures() {
+            if moving_from == Some(s.tile) {
+                continue;
+            }
             let ground = self.sim.world.point(s.centre());
             match s.kind {
                 Kind::GremlinGate => {
@@ -2306,9 +2674,9 @@ impl AppState {
                 .draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
         }
 
-        // --- existing bounce network links (when placing trampolines)
+        // --- existing bounce network links (when placing or dragging trampolines)
         if show_network {
-            for (from, to) in self.sim.active_network_links() {
+            for (from, to) in self.sim.active_network_links_ignoring(moving_from) {
                 if self.near_camera(from) || self.near_camera(to) {
                     self.draw_bounce_arc(from, to, [0.48, 1.0, 0.72], 0.40, 0.042, false);
                 }
@@ -2323,7 +2691,7 @@ impl AppState {
         let warm_hubs: Vec<(Vec2, f32, [f32; 3])> = self
             .sim
             .structures()
-            .filter(|s| s.heat_radius() > 0.0)
+            .filter(|s| s.heat_radius() > 0.0 && moving_from != Some(s.tile))
             .map(|s| {
                 let col = match s.kind {
                     Kind::GremlinGate => [0.55, 1.0, 0.52],
@@ -2350,7 +2718,7 @@ impl AppState {
                     ring_draws.push((key, col, 0.30));
                 }
             }
-        } else if self.tool == Tool::None && !self.demo && self.sim.phase == Phase::Playing {
+        } else if self.tool == Tool::None && moving_from.is_none() && !self.demo && self.sim.phase == Phase::Playing {
             let hovered_relay = self
                 .pointer
                 .filter(|_| !self.pointer_down)
@@ -2368,25 +2736,23 @@ impl AppState {
                 ring_draws.push((key, [0.35, 1.0, 0.62], 0.45));
             }
         }
-        let ghost = match self.tool {
-            Tool::Build(kind) if !self.demo && self.sim.phase == Phase::Playing => {
-                self.hover_tile().map(|tile| (kind, tile))
-            }
-            _ => None,
-        };
-        if let Some((Kind::Brazier, tile)) = ghost {
+        if let Some((Kind::Brazier, tile, move_from)) = ghost {
             if let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS) {
                 ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
             }
             // Preview glowing Christmas-light garlands to every anchor within 12.5 tiles!
-            for (anchor, _) in self.sim.light_preview_links(tile) {
+            for (anchor, _) in self.sim.light_preview_links_ignoring(tile, move_from) {
                 self.draw_light_strand(tile, anchor, true, true);
             }
         }
-        if let Some((Kind::Trampoline, tile)) = ghost
+        if let Some((Kind::Trampoline, tile, move_from)) = ghost
             && let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS)
         {
-            let col = match self.sim.can_build(Kind::Trampoline, tile) {
+            let check = match move_from {
+                Some(from) => self.sim.can_move(from, tile),
+                None => self.sim.can_build(Kind::Trampoline, tile),
+            };
+            let col = match check {
                 Ok(()) => [0.38, 1.0, 0.65],
                 Err(BuildError::TooFar) => [1.0, 0.85, 0.35],
                 Err(_) => [1.0, 0.35, 0.35],
@@ -2405,21 +2771,43 @@ impl AppState {
             }
         }
 
-        // --- build ghost
-        if let Some((kind, tile)) = ghost {
-            let ok = self.sim.can_build(kind, tile);
+        // --- origin footprint when dragging an existing building
+        if let Some(from) = moving_from {
+            let m = Mat4::from_translation(self.sim.world.point(from.center()) + Vec3::Y * 0.22);
+            self.renderer
+                .draw_overlay(&self.meshes.tile_outline, m, [0.75, 0.85, 1.0], 0.65);
+        }
+
+        // --- build / move ghost
+        if let Some((kind, tile, move_from)) = ghost {
+            let ok = match move_from {
+                Some(from) => self.sim.can_move(from, tile),
+                None => self.sim.can_build(kind, tile),
+            };
             let tint = match ok {
                 Ok(()) => [0.55, 1.5, 0.75],
                 Err(BuildError::TooFar) => [1.5, 1.2, 0.45],
                 Err(_) => [1.7, 0.4, 0.4],
             };
+            let actively_dragging = matches!(
+                self.drag,
+                DragState::MoveBuilding { .. } | DragState::PlaceBuilding { .. }
+            );
+            let lift = if actively_dragging {
+                0.18 + 0.04 * (t * 6.0).sin()
+            } else {
+                0.0
+            };
+            let lift_m = Mat4::from_translation(Vec3::Y * lift);
+            let tile_m = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.24);
+            self.renderer.draw_overlay(&self.meshes.tile_outline, tile_m, tint, 1.0);
             if kind == Kind::Trampoline {
-                let m = self.pad_model(tile);
+                let m = lift_m * self.pad_model(tile);
                 self.renderer
                     .draw_translucent(&self.meshes.trampoline_base, m, tint, 0.55, 0.62);
                 self.renderer
                     .draw_translucent(&self.meshes.trampoline_pad, m, tint, 0.55, 0.68);
-                for (from, to, other_kind) in self.sim.bounce_links_for(Kind::Trampoline, tile) {
+                for (from, to, other_kind) in self.sim.bounce_links_for_ignoring(Kind::Trampoline, tile, move_from) {
                     let arc_col = if ok.is_err() {
                         tint
                     } else if other_kind == Kind::Trampoline {
@@ -2431,7 +2819,7 @@ impl AppState {
                 }
             } else {
                 let dir = self.sim.preview_dir(kind, tile);
-                let m = self.tile_model(tile, dir);
+                let m = lift_m * self.tile_model(tile, dir);
                 let mesh = match kind {
                     Kind::NutcrackerBox => &self.meshes.nutcracker_box,
                     Kind::MinerBox => &self.meshes.miner_box,
@@ -2443,7 +2831,7 @@ impl AppState {
                 if matches!(kind, Kind::NutcrackerBox | Kind::MinerBox) {
                     self.renderer.draw_overlay(&self.meshes.reach, flat, tint, 1.0);
                 }
-                for (from, to, _) in self.sim.bounce_links_for(kind, tile) {
+                for (from, to, _) in self.sim.bounce_links_for_ignoring(kind, tile, move_from) {
                     let arc_col = if ok.is_err() { tint } else { [1.0, 0.90, 0.35] };
                     self.draw_bounce_arc(from, to, arc_col, 0.82, 0.06, true);
                 }
@@ -2458,7 +2846,7 @@ impl AppState {
         }
 
         // --- what the hands would use
-        if !self.demo && self.sim.phase == Phase::Playing && self.tool == Tool::None {
+        if !self.demo && self.sim.phase == Phase::Playing && self.tool == Tool::None && moving_from.is_none() {
             let target = match self.sim.goal {
                 Goal::Use(tile) => Some(tile),
                 _ => self.sim.focus(),
@@ -2624,11 +3012,14 @@ pub fn run() -> Result<(), String> {
             if ev.button() == 2 {
                 let mut st = st.borrow_mut();
                 st.tool = Tool::None;
+                st.pending_build = None;
+                st.drag = DragState::None;
                 return;
             }
             if ev.button() == 0 && active.get().is_none() {
                 active.set(Some(ev.pointer_id()));
-                st.borrow_mut().pointer_down(point(&ev));
+                let is_touch = ev.pointer_type() != "mouse";
+                st.borrow_mut().pointer_down(point(&ev), is_touch);
             }
         });
         canvas
@@ -2641,32 +3032,31 @@ pub fn run() -> Result<(), String> {
         let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             if active.get().is_none_or(|id| id == ev.pointer_id()) {
-                st.borrow_mut().pointer_move(point(&ev));
+                let is_touch = ev.pointer_type() != "mouse";
+                st.borrow_mut().pointer_move(point(&ev), is_touch);
             }
         });
-        canvas
+        window
             .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
         cb.forget();
     }
-    {
+    for (name, cancelled) in [("pointerup", false), ("pointercancel", true)] {
         let st = Rc::clone(&state);
         let active = Rc::clone(&active_pointer);
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             if active.get() == Some(ev.pointer_id()) {
                 active.set(None);
                 let mut st = st.borrow_mut();
-                st.pointer_up();
+                st.pointer_up(Some(point(&ev)), cancelled);
                 if ev.pointer_type() != "mouse" && st.tool == Tool::None {
                     st.pointer = None;
                 }
             }
         });
-        for name in ["pointerup", "pointercancel"] {
-            window
-                .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-        }
+        window
+            .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("{name} bind failed: {e:?}"))?;
         cb.forget();
     }
     {
@@ -2744,10 +3134,26 @@ pub fn run() -> Result<(), String> {
     bind_button("btn-mute", Box::new(AppState::toggle_mute))?;
     bind_button("tn-del", Box::new(|st| st.select(Tool::Remove)))?;
     for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
-        bind_button(
-            &format!("tn-tool-{i}"),
-            Box::new(move |st| st.select(Tool::Build(kind))),
-        )?;
+        let id = format!("tn-tool-{i}");
+        if let Some(btn) = document.get_element_by_id(&id) {
+            let st = Rc::clone(&state);
+            let active = Rc::clone(&active_pointer);
+            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
+            let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+                ev.prevent_default();
+                if let Some(el) = &btn_el {
+                    let _ = el.blur();
+                }
+                if ev.button() == 0 && active.get().is_none() {
+                    active.set(Some(ev.pointer_id()));
+                    let is_touch = ev.pointer_type() != "mouse";
+                    st.borrow_mut().bar_pointer_down(kind, point(&ev), is_touch);
+                }
+            });
+            btn.add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
+                .map_err(|e| format!("{id} pointerdown bind failed: {e:?}"))?;
+            cb.forget();
+        }
     }
 
     let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
