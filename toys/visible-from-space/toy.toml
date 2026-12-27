@@ -1,0 +1,8 @@
+slug = "visible-from-space"
+crate = "visible-from-space"
+title = "Visible From Space"
+tagline = "Gary next door put up a bigger display than yours. An idle game of suburban escalation: string up fairy lights, inflate snowmen, overload the grid, blow the street transformer — and keep going until the astronauts complain."
+badge = "WebGL2 • Idle Game • Keeps Glowing While You're Away"
+accent = "#ffd166"
+controls_hint = "Tap the house: flick the switch • Tap passing cars • 1-0 Buy lights • P Power • U Upgrade • B Buy ×1/×10/Max • M Mute"
+order = 14
