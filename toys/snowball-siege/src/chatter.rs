@@ -222,7 +222,8 @@ pub struct SiegeChatterDirector {
     materials: u32,
     /// A gingerbread roof currently stands over at least one elf.
     has_roof: bool,
-    /// True while a shot is landing / rubble is settling: one bubble at a time, slower pace.
+    /// True from launch until the shot resolves: lines are voiced but no bubble is shown, so
+    /// nothing covers the action.
     action_mode: bool,
     /// Seconds since the last bubble appeared (global rate limit).
     since_last_bubble: f32,
@@ -284,12 +285,13 @@ impl SiegeChatterDirector {
         self.materials & (1u32 << (m.index() as u32).min(31)) != 0
     }
 
-    /// While a shot is landing or rubble is settling only one bubble may be up at a time.
+    /// While a shot is in the air or rubble is settling no bubble is shown at all: they covered
+    /// the very thing the player is watching. Reactions are still voiced (the triggers report a
+    /// speaker), at the slower action pace.
     pub fn set_action_mode(&mut self, active: bool) {
         self.action_mode = active;
-        if active && self.bubbles.len() > 1 {
-            let keep_from = self.bubbles.len() - 1;
-            self.bubbles.drain(..keep_from);
+        if active {
+            self.bubbles.clear();
         }
     }
 
@@ -588,7 +590,8 @@ impl SiegeChatterDirector {
         let _ = self.push_bubble(elf_id, speaker, text, tone, ttl);
     }
 
-    /// Add a line if the rate limit allows it. Returns whether it was shown.
+    /// Add a line if the rate limit allows it. Returns whether it was spoken (in action mode it
+    /// is heard but not shown).
     fn push_bubble(
         &mut self,
         elf_id: usize,
@@ -606,6 +609,9 @@ impl SiegeChatterDirector {
             return false;
         }
         self.since_last_bubble = 0.0;
+        if self.action_mode {
+            return true;
+        }
         self.bubbles.retain(|b| b.elf_id != elf_id);
         while self.bubbles.len() >= self.max_bubbles() {
             self.bubbles.remove(0);
@@ -749,25 +755,36 @@ mod tests {
     }
 
     #[test]
-    fn action_mode_shows_one_bubble_and_rate_limits() {
+    fn action_mode_voices_reactions_without_showing_bubbles() {
         let mut dir = SiegeChatterDirector::new(11);
         let elves = sample_elves();
         dir.trigger_hit_yelp(0, "Crumb");
-        dir.tick(0.6);
-        dir.trigger_hit_yelp(1, "Capt. Pip");
         assert_eq!(dir.bubbles().len(), 1);
-        // Impact begins: only the newest bubble survives.
+        // The shot is away: whatever was up comes down, and nothing new covers the action.
         dir.set_action_mode(true);
-        assert_eq!(dir.bubbles().len(), 1);
-        assert_eq!(dir.bubbles()[0].elf_id, 1);
-        // Nothing else squeezes in for most of a second, and never a second bubble.
-        dir.tick(0.5);
-        assert_eq!(dir.trigger_block_broken(&elves, BlockMaterial::Ice), None);
+        assert!(dir.bubbles().is_empty());
+        dir.tick(1.0);
+        dir.trigger_hit_yelp(1, "Capt. Pip");
+        dir.trigger_helmet_popped(1, "Capt. Pip");
+        assert!(dir.bubbles().is_empty());
+        // Reactions are still voiced (a speaker is reported), but rate limited.
+        dir.reset_for_new_shot();
+        dir.tick(1.0);
+        assert!(dir.trigger_block_broken(&elves, BlockMaterial::Ice).is_some());
+        assert!(dir.bubbles().is_empty());
         dir.reset_for_new_shot();
         dir.tick(0.5);
+        assert_eq!(dir.trigger_block_broken(&elves, BlockMaterial::Ice), None);
+        assert!(dir.bubbles().is_empty());
+        // Once the shot has resolved the survivors may heckle again.
+        dir.set_action_mode(false);
+        dir.reset_for_new_shot();
+        dir.tick(2.0);
         assert!(dir.trigger_block_broken(&elves, BlockMaterial::Ice).is_some());
         assert_eq!(dir.bubbles().len(), 1);
         assert!(ICE_BREAK_SHOUTS.contains(&dir.bubbles()[0].text));
+        assert!(dir.trigger_miss_taunt(&elves, false).is_some());
+        assert_eq!(dir.bubbles().len(), 1);
         // Materials with no line stay silent.
         dir.reset_for_new_shot();
         dir.tick(2.0);
