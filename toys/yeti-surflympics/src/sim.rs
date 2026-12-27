@@ -7,6 +7,12 @@
 //! near-vertical kickers, long flat runways, loop-the-loops, humps, swoops, and dive bombs
 //! that aim back at the sea.
 //!
+//! The sky is stacked in eight bands of rails, and the three above Santa's flight path each
+//! change the rules ([`Zone`]): the **Jet Stream** is a tailwind, **Low Orbit** has thin
+//! gravity and giant loops, and the **Comet Belt**'s rails are drifting comets that sling
+//! their own speed onto every launch. Thin air carries far more speed than the thick air by
+//! the sea, so momentum is something to climb for.
+//!
 //! [`Action::Trick`] (two-beat **Spin & Stick**, **Breach Spin**, mid-rail **Star Pop**,
 //! **Wave/Crest Spin**) is still simulated and tested here, but it is switched off in the
 //! front end and no bot uses it.
@@ -20,9 +26,11 @@ pub const GRAVITY: f32 = 14.0;
 /// Base paddling/hydrofoil cruise speed under water, m/s.
 pub const CRUISE: f32 = 15.0;
 /// Maximum attainable speed, m/s.
-pub const MAX_SPEED: f32 = 84.0;
-/// Soft aerodynamic drag kicks in above this speed, m/s.
-pub const SOFT_DRAG_SPEED: f32 = 62.0;
+pub const MAX_SPEED: f32 = 160.0;
+/// Soft aerodynamic drag kicks in above this speed at sea level, m/s...
+pub const SOFT_DRAG_SPEED: f32 = 76.0;
+/// ...and that threshold rises this much for every metre of altitude (see [`soft_drag_speed`]).
+pub const SOFT_DRAG_PER_METRE: f32 = 0.11;
 
 const WATER_THRUST: f32 = 22.0;
 const WATER_DRAG_BASE: f32 = 0.14;
@@ -107,16 +115,128 @@ pub const SKIM_CREST_END: f32 = 0.95;
 /// Time-to-splash gate (seconds) for forgiving high-speed Water Skim capture.
 pub const SKIM_TIME_WINDOW: f32 = 0.28;
 
+/// Altitude bands of Star Rails, sea to space.
+pub const BANDS: usize = 8;
+/// The three bands above Santa's flight path, each with its own trick (see [`Zone`]).
+pub const BAND_JET: usize = 5;
+pub const BAND_ORBIT: usize = 6;
+pub const BAND_COMET: usize = 7;
 /// Per altitude band: how much bigger rails get, where they start, and the gap between them.
-const BAND_SCALE: [f32; 5] = [1.0, 1.4, 1.9, 2.3, 2.8];
-const BAND_ALTITUDE: [(f32, f32); 5] = [(5.5, 9.2), (18.0, 33.0), (48.0, 74.0), (95.0, 130.0), (155.0, 188.0)];
-const BAND_SPACING: [(f32, f32); 5] = [
+const BAND_SCALE: [f32; BANDS] = [1.0, 1.4, 1.9, 2.3, 2.8, 3.3, 3.6, 4.0];
+const BAND_ALTITUDE: [(f32, f32); BANDS] = [
+    (5.5, 9.2),
+    (18.0, 33.0),
+    (48.0, 74.0),
+    (95.0, 130.0),
+    (155.0, 188.0),
+    (225.0, 262.0),
+    (335.0, 385.0),
+    (462.0, 515.0),
+];
+const BAND_SPACING: [(f32, f32); BANDS] = [
     (30.0, 42.0),
     (52.0, 72.0),
     (75.0, 100.0),
     (100.0, 135.0),
     (120.0, 160.0),
+    (110.0, 160.0),
+    (130.0, 180.0),
+    (120.0, 170.0),
 ];
+
+/// The Jet Stream: a screaming tailwind between these altitudes. It shoves an airborne yeti
+/// forward at `JET_TAILWIND` m/s² (up to `JET_SPEED`), rails inside it grind `JET_RAIL_ACCEL`
+/// m/s² harder, and nothing in it feels the soft speed drag.
+pub const JET_STREAM: (f32, f32) = (205.0, 300.0);
+pub const JET_TAILWIND: f32 = 16.0;
+pub const JET_SPEED: f32 = 135.0;
+pub const JET_RAIL_ACCEL: f32 = 12.0;
+/// Low Orbit: from here up to the Comet Belt gravity drops to `LOW_ORBIT_GRAVITY` of normal
+/// and arcs go long and floaty. Loops ridden up here whip twice as hard and pay double.
+pub const LOW_ORBIT_FLOOR: f32 = 310.0;
+pub const LOW_ORBIT_GRAVITY: f32 = 0.5;
+/// The Comet Belt: every rail above this is a comet drifting along at `COMET_DRIFT` m/s. Its
+/// own speed is slung on top of whatever launch the yeti makes off it, and it pays
+/// `COMET_GRIND_MULT` times the grind points.
+pub const COMET_BELT_FLOOR: f32 = 440.0;
+pub const COMET_DRIFT: (f32, f32) = (14.0, 24.0);
+pub const COMET_GRIND_MULT: f32 = 2.5;
+/// The top of the sky: above this the yeti is hauled back down, and no rail throws it higher.
+pub const SKY_CEILING: f32 = 590.0;
+/// The fastest a rail in the Comet Belt launches the yeti upward, m/s; the rest goes forward.
+pub const COMET_MAX_CLIMB: f32 = 30.0;
+
+/// Speed every completed loop-the-loop whips on, m/s (double in Low Orbit).
+pub const LOOP_WHIP: f32 = 3.5;
+/// At speed the white-hot tip stretches back so it always lasts at least this long, seconds.
+pub const TIP_MIN_SECONDS: f32 = 0.15;
+
+/// The gimmick the air has at an altitude.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    /// Sea level to Santa's flight path: plain polar night.
+    Sky,
+    JetStream,
+    LowOrbit,
+    CometBelt,
+}
+
+impl Zone {
+    pub fn at(y: f32) -> Zone {
+        if y >= COMET_BELT_FLOOR {
+            Zone::CometBelt
+        } else if y >= LOW_ORBIT_FLOOR {
+            Zone::LowOrbit
+        } else if y >= JET_STREAM.0 && y < JET_STREAM.1 {
+            Zone::JetStream
+        } else {
+            Zone::Sky
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Zone::Sky => "POLAR SKY",
+            Zone::JetStream => "JET STREAM",
+            Zone::LowOrbit => "LOW ORBIT",
+            Zone::CometBelt => "COMET BELT",
+        }
+    }
+}
+
+/// Gravity at altitude `y`, m/s²: thin through Low Orbit, full above and below it, and
+/// hauling hard on anything that overshoots the top of the sky.
+pub fn gravity_at(y: f32) -> f32 {
+    if (LOW_ORBIT_FLOOR..COMET_BELT_FLOOR).contains(&y) {
+        GRAVITY * LOW_ORBIT_GRAVITY
+    } else {
+        GRAVITY + ((y - SKY_CEILING) * 1.6).clamp(0.0, 60.0)
+    }
+}
+
+/// The speed above which the air starts to drag at altitude `y`, m/s: thick down by the sea,
+/// thin enough up high to carry far more momentum.
+pub fn soft_drag_speed(y: f32) -> f32 {
+    (SOFT_DRAG_SPEED + SOFT_DRAG_PER_METRE * y.max(0.0)).min(MAX_SPEED - 15.0)
+}
+
+/// Seconds a free fall from altitude `y` with vertical speed `vy` takes to reach the sea,
+/// through whatever gravity each altitude has on the way.
+pub fn fall_time(y: f32, vy: f32) -> f32 {
+    const STEP: f32 = 0.02;
+    let (mut y, mut vy, mut t) = (y.max(0.0), vy, 0.0);
+    while t < 60.0 {
+        if y < LOW_ORBIT_FLOOR && (vy <= 0.0 || y + vy * vy / (2.0 * GRAVITY) < LOW_ORBIT_FLOOR) {
+            // Full gravity all the way down from here.
+            return t + (vy + (vy * vy + 2.0 * GRAVITY * y).sqrt()) / GRAVITY;
+        }
+        let v1 = vy - gravity_at(y) * STEP;
+        y += 0.5 * (vy + v1) * STEP;
+        vy = v1;
+        t += STEP;
+    }
+    t
+}
 
 /// Maximum unbanked combo multiplier.
 pub const MAX_COMBO_MULT: f32 = 16.0;
@@ -147,7 +267,12 @@ pub const SNATCH_LOCKOUT: f32 = 1.0;
 /// Launching from the white-hot tip of a lip: points, multiplier and boost.
 pub const MEGA_LIP_POINTS: u32 = 650;
 pub const MEGA_LIP_MULT: f32 = 1.0;
-pub const MEGA_LIP_BOOST: f32 = 9.0;
+pub const MEGA_LIP_BOOST: f32 = 11.0;
+/// Boost off the golden lip short of the tip, and extra boost a Thunderclap adds.
+pub const SUPER_LIP_BOOST: f32 = 5.5;
+/// Every lip launch is this much bigger for each altitude band the rail is up.
+pub const LIP_BOOST_PER_TIER: f32 = 1.6;
+pub const THUNDERCLAP_BOOST: f32 = 10.0;
 /// Riding off the end of a rail without launching derails the yeti: multiplier lost, share of
 /// speed kept, and seconds before it can grab anything again.
 pub const DERAIL_MULT_LOSS: f32 = 1.0;
@@ -157,18 +282,21 @@ pub const DERAIL_LOCKOUT: f32 = 0.45;
 pub const DERAIL_MIN_RIDE: f32 = 0.6;
 /// Per altitude band: the chance a rail is a crackling Thunder Rail (Mega Lip doubles the pot,
 /// a derail halves it).
-pub const THUNDER_CHANCE: [f32; 5] = [0.0, 0.10, 0.14, 0.18, 0.22];
+pub const THUNDER_CHANCE: [f32; BANDS] = [0.0, 0.10, 0.14, 0.18, 0.22, 0.16, 0.20, 0.24];
 
 /// Sky landmarks: altitude in metres, name, one-off bonus.
-pub const LANDMARKS: [(f32, &str, u32); 4] = [
+pub const LANDMARKS: [(f32, &str, u32); 7] = [
     (22.0, "Cloud deck", 500),
     (55.0, "Northern lights", 1500),
     (110.0, "The Moon", 4000),
     (175.0, "Santa's flight path", 10000),
+    (JET_STREAM.0 + 15.0, "The jet stream", 20000),
+    (LOW_ORBIT_FLOOR + 15.0, "Low orbit", 35000),
+    (COMET_BELT_FLOOR + 15.0, "The comet belt", 60000),
 ];
 
 /// Heat score needed for each medal: Bronze, Silver, Gold, Platinum.
-pub const MEDAL_SCORES: [u32; 4] = [15_000, 80_000, 200_000, 420_000];
+pub const MEDAL_SCORES: [u32; 4] = [20_000, 110_000, 280_000, 520_000];
 
 /// Default deterministic world seed.
 pub const DEFAULT_SEED: u64 = 2026_1225;
@@ -293,12 +421,14 @@ impl RailKind {
 #[derive(Clone, Debug)]
 pub struct StarRail {
     pub id: u32,
-    /// Altitude tier 0..=4 (Sea-Spray .. Santa's Golden Starway).
+    /// Altitude tier 0..=7 (Sea-Spray .. the Comet Belt).
     pub tier: u8,
     pub ridden: bool,
     pub kind: RailKind,
     /// A crackling Thunder Rail: a Mega Lip off it doubles the pot, a derail halves it.
     pub charged: bool,
+    /// A comet: the whole rail drifts rightward at this speed, m/s (0 for a fixed rail).
+    pub drift: f32,
     pts: Vec<Vec2>,
     /// Arc length from the start to each point of `pts`.
     cum: Vec<f32>,
@@ -333,7 +463,9 @@ impl StarRail {
         }
         // The white-hot tip is a fixed stretch at the very end; the gold lip before it is
         // stretched back (never into a loop) so there is always room to see the tip coming.
-        let tip_len = (3.0 + 2.0 * tier as f32).min(0.2 * total);
+        let tip_len = (3.0 + 2.0 * tier as f32 + 2.0 * tier.saturating_sub(4) as f32)
+            .min(20.0)
+            .min(0.2 * total);
         let last_loop = loop_marks.iter().fold(0.0_f32, |m, &l| m.max(l));
         let earliest = (0.35 * total).max(last_loop + 0.5);
         let lip_s = cum[lip_index.min(pts.len() - 2)]
@@ -347,6 +479,7 @@ impl StarRail {
             ridden: false,
             kind,
             charged: false,
+            drift: 0.0,
             pts,
             cum,
             lip_s,
@@ -403,6 +536,22 @@ impl StarRail {
     /// Arc length where the white-hot Mega Lip tip begins.
     pub fn tip_s(&self) -> f32 {
         self.tip_s
+    }
+
+    /// Where the white-hot tip begins for a yeti grinding at `speed`: the faster the grind,
+    /// the further back it reaches, so the tip never flashes by in less than
+    /// [`TIP_MIN_SECONDS`] (but it never swallows more than the golden lip).
+    pub fn tip_s_at(&self, speed: f32) -> f32 {
+        self.tip_s.min(self.len() - speed * TIP_MIN_SECONDS).max(self.lip_s)
+    }
+
+    /// Slide the whole rail `dx` metres along the sky (comets drift).
+    fn shift(&mut self, dx: f32) {
+        for p in self.pts.iter_mut().chain(self.loop_centres.iter_mut()) {
+            p.x += dx;
+        }
+        self.min.x += dx;
+        self.max.x += dx;
     }
 
     /// Arc lengths at which each loop-the-loop is completed.
@@ -654,6 +803,11 @@ pub enum SurfEvent {
         pos: Vec2,
         bonus: u32,
     },
+    /// Left a comet, which slung its own `speed` on top of the launch.
+    CometSling {
+        pos: Vec2,
+        speed: f32,
+    },
     /// The multiplier got hot enough to wake Krampus.
     KrampusWake,
     /// Krampus caught the yeti in the open and took the whole pot.
@@ -800,7 +954,7 @@ pub struct SurfSim {
 
     // Procedural Star Rails.
     pub rails: Vec<StarRail>,
-    band_cursor: [f32; 5],
+    band_cursor: [f32; BANDS],
     next_rail_id: u32,
     rng: Rng,
 
@@ -822,6 +976,7 @@ pub struct SurfSim {
     pub mega_lips: u32,
     pub derails: u32,
     pub thunderclaps: u32,
+    pub comet_slings: u32,
     pub krampus_escapes: u32,
     pub krampus_snatches: u32,
     pub best_streak: u32,
@@ -890,7 +1045,7 @@ impl SurfSim {
             skim_time: 0.0,
             krampus: Krampus::default(),
             rails: Vec::with_capacity(64),
-            band_cursor: [0.0; 5],
+            band_cursor: [0.0; BANDS],
             next_rail_id: 1,
             rng: Rng::new(seed),
             jumps: 0,
@@ -910,6 +1065,7 @@ impl SurfSim {
             mega_lips: 0,
             derails: 0,
             thunderclaps: 0,
+            comet_slings: 0,
             krampus_escapes: 0,
             krampus_snatches: 0,
             best_streak: 0,
@@ -931,7 +1087,7 @@ impl SurfSim {
         // Jump 1 breaches around x≈11-12 m and arcs to apex ~6.0 m at x≈18-20 m.
         let id = self.alloc_rail_id();
         self.rails.push(StarRail::scoop(id, 0, 14.0, 5.5, 36.0, 11.2, -1.6));
-        self.band_cursor = [68.0, 56.0, 95.0, 140.0, 190.0];
+        self.band_cursor = [68.0, 56.0, 95.0, 140.0, 190.0, 230.0, 290.0, 330.0];
         self.stream_rails();
     }
 
@@ -941,7 +1097,29 @@ impl SurfSim {
         id
     }
 
-    fn roll_rail_kind(&mut self) -> RailKind {
+    fn roll_rail_kind(&mut self, band: usize) -> RailKind {
+        // The Jet Stream is runways to build speed on and kickers up into orbit, Low Orbit is
+        // all loops, and comets are long sweeping tails.
+        const JET: [(RailKind, f32); 4] = [
+            (RailKind::Runway, 0.40),
+            (RailKind::Scoop, 0.22),
+            (RailKind::Wave, 0.18),
+            (RailKind::Kicker, 0.20),
+        ];
+        const ORBIT: [(RailKind, f32); 5] = [
+            (RailKind::Loop, 0.32),
+            (RailKind::DoubleLoop, 0.26),
+            (RailKind::Corkscrew, 0.16),
+            (RailKind::Scoop, 0.10),
+            (RailKind::Kicker, 0.16),
+        ];
+        const COMET: [(RailKind, f32); 5] = [
+            (RailKind::Scoop, 0.34),
+            (RailKind::Runway, 0.26),
+            (RailKind::Wave, 0.20),
+            (RailKind::Swoop, 0.10),
+            (RailKind::DiveBomb, 0.10),
+        ];
         const WEIGHTS: [(RailKind, f32); 9] = [
             (RailKind::Corkscrew, 0.04),
             (RailKind::Scoop, 0.18),
@@ -953,8 +1131,14 @@ impl SurfSim {
             (RailKind::Swoop, 0.08),
             (RailKind::DiveBomb, 0.05),
         ];
+        let weights: &[(RailKind, f32)] = match band {
+            BAND_JET => &JET,
+            BAND_ORBIT => &ORBIT,
+            BAND_COMET => &COMET,
+            _ => &WEIGHTS,
+        };
         let mut roll = self.rng.next_f32();
-        for (kind, weight) in WEIGHTS {
+        for &(kind, weight) in weights {
             if roll < weight {
                 return kind;
             }
@@ -966,7 +1150,9 @@ impl SurfSim {
     /// Lay one rail of `kind` for altitude `band`, starting at `(x0, y0)`.
     fn build_rail(&mut self, band: usize, kind: RailKind, x0: f32, y0: f32) -> StarRail {
         // Rails grow with altitude: `unit` is the length of a plain scoop in this band.
-        let scale = BAND_SCALE[band.min(4)];
+        let scale = BAND_SCALE[band.min(BANDS - 1)];
+        // Low Orbit's loops are huge.
+        let loop_scale = scale.powf(0.8) * if band == BAND_ORBIT { 1.7 } else { 1.0 };
         let unit = 21.0 * scale;
         let id = self.alloc_rail_id();
         let rng = &mut self.rng;
@@ -998,7 +1184,7 @@ impl SurfSim {
                     .bend(rng.range_f32(0.15, 0.45), unit * 0.45);
             }
             RailKind::Loop => {
-                let radius = 3.3 * scale.powf(0.8) * rng.range_f32(0.85, 1.3);
+                let radius = 3.3 * loop_scale * rng.range_f32(0.85, 1.3);
                 path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.1, 0.12));
                 path.line(unit * 0.3)
                     .loop_the_loop(radius)
@@ -1007,7 +1193,7 @@ impl SurfSim {
                     .bend(rng.range_f32(0.45, 1.25), unit * rng.range_f32(0.35, 0.5));
             }
             RailKind::DoubleLoop => {
-                let radius = 3.3 * scale.powf(0.8) * rng.range_f32(0.9, 1.25);
+                let radius = 3.3 * loop_scale * rng.range_f32(0.9, 1.25);
                 let second = radius * rng.range_f32(0.65, 0.9);
                 path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.05, 0.1));
                 path.line(unit * 0.25)
@@ -1019,7 +1205,7 @@ impl SurfSim {
                     .bend(rng.range_f32(0.6, 1.2), unit * 0.4);
             }
             RailKind::Corkscrew => {
-                let radius = 3.6 * scale.powf(0.8) * rng.range_f32(0.95, 1.2);
+                let radius = 3.6 * loop_scale * rng.range_f32(0.95, 1.2);
                 path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(0.0, 0.1));
                 path.line(unit * 0.25)
                     .loop_the_loop(radius)
@@ -1068,16 +1254,19 @@ impl SurfSim {
         self.rails.retain(|r| r.max.x >= prune_x || active_id == Some(r.id));
 
         let horizon = self.pos.x + 340.0;
-        for band in 0..5usize {
+        for band in 0..BANDS {
             while self.band_cursor[band] < horizon {
                 let x0 = self.band_cursor[band];
                 let (y_lo, y_hi) = BAND_ALTITUDE[band];
                 let (gap_lo, gap_hi) = BAND_SPACING[band];
                 let y0 = self.rng.range_f32(y_lo, y_hi);
                 let spacing = self.rng.range_f32(gap_lo, gap_hi);
-                let kind = self.roll_rail_kind();
+                let kind = self.roll_rail_kind(band);
                 let mut rail = self.build_rail(band, kind, x0, y0);
                 rail.charged = self.rng.next_f32() < THUNDER_CHANCE[band];
+                if band == BAND_COMET {
+                    rail.drift = self.rng.range_f32(COMET_DRIFT.0, COMET_DRIFT.1);
+                }
                 let (end, mut far_x) = (rail.end(), rail.max.x);
                 let climbs = rail.end_angle() > 0.4;
                 self.rails.push(rail);
@@ -1250,7 +1439,32 @@ impl SurfSim {
 
     /// True when on a Star Rail's white-hot tip, where a launch is a Mega Lip.
     pub fn in_rail_tip_zone(&self) -> bool {
-        self.rail_time >= RAIL_GRACE && self.current_rail().is_some_and(|r| self.rail_s >= r.tip_s())
+        self.rail_time >= RAIL_GRACE
+            && self
+                .current_rail()
+                .is_some_and(|r| self.rail_s >= r.tip_s_at(self.rail_speed))
+    }
+
+    /// The gimmick of the air the yeti is in right now.
+    pub fn zone(&self) -> Zone {
+        Zone::at(self.pos.y)
+    }
+
+    /// Seconds it would take to fall to the sea after launching off the very end of `rail` at
+    /// `speed`.
+    pub fn lip_fall_time(rail: &StarRail, speed: f32) -> f32 {
+        let end = rail.end();
+        let mut vy = rail.end_angle().sin() * speed;
+        if end.y > COMET_BELT_FLOOR {
+            vy = vy.min(COMET_MAX_CLIMB);
+        }
+        fall_time(end.y, vy)
+    }
+
+    /// Where the yeti will be `t` seconds from now if it just flies (gravity only), for arc
+    /// previews.
+    pub fn arc_point(&self, t: f32) -> Vec2 {
+        self.pos + self.vel * t - Vec2::new(0.0, 0.5 * gravity_at(self.pos.y) * t * t)
     }
 
     /// Seconds it would take to reach the sea by letting go of everything right now.
@@ -1258,10 +1472,7 @@ impl SurfSim {
         match self.motion {
             MotionState::Water => 0.0,
             MotionState::Air => self.time_to_splash(),
-            MotionState::Rail { .. } | MotionState::Skim => {
-                let vy = self.vel.y.min(0.0);
-                (vy + (vy * vy + 2.0 * GRAVITY * self.pos.y.max(0.0)).sqrt()) / GRAVITY
-            }
+            MotionState::Rail { .. } | MotionState::Skim => fall_time(self.pos.y, self.vel.y.min(0.0)),
         }
     }
 
@@ -1291,9 +1502,7 @@ impl SurfSim {
         if self.motion != MotionState::Air {
             return 0.0;
         }
-        let vy = self.vel.y;
-        let disc = vy * vy + 2.0 * GRAVITY * self.pos.y.max(0.0);
-        (vy + disc.sqrt()) / GRAVITY
+        fall_time(self.pos.y, self.vel.y)
     }
 
     /// Vertical capture half-tolerance for snapping onto a Star Rail at current speed.
@@ -1618,7 +1827,8 @@ impl SurfSim {
                     return TapOutcome::Ignored;
                 };
                 let in_lip = self.rail_s >= rail.lip_s();
-                let (in_tip, charged) = (self.rail_s >= rail.tip_s(), rail.charged);
+                let (in_tip, charged) = (self.rail_s >= rail.tip_s_at(self.rail_speed), rail.charged);
+                let tier_boost = LIP_BOOST_PER_TIER * rail.tier as f32;
                 let (end_angle, here_angle) = (rail.end_angle(), rail.angle_at(self.rail_s));
                 self.flipping = false;
                 self.flip_angle = 0.0;
@@ -1628,7 +1838,10 @@ impl SurfSim {
                 self.affix_elapsed = 0.0;
                 if in_tip {
                     // MEGA LIP: held on to the white-hot tip. Biggest launch, and Krampus eats sparks.
-                    self.leave_rail(end_angle, MEGA_LIP_BOOST);
+                    self.leave_rail(
+                        end_angle,
+                        MEGA_LIP_BOOST + tier_boost + if charged { THUNDERCLAP_BOOST } else { 0.0 },
+                    );
                     self.combo_pts += MEGA_LIP_POINTS as f32;
                     self.combo_mult = (self.combo_mult + MEGA_LIP_MULT).min(MAX_COMBO_MULT);
                     self.line_style += 2.6;
@@ -1655,7 +1868,7 @@ impl SurfSim {
                     }
                 } else if in_lip {
                     // SUPER LIP LAUNCH: fired off the end of the lip, wherever this rail aims it.
-                    self.leave_rail(end_angle, 4.5);
+                    self.leave_rail(end_angle, SUPER_LIP_BOOST + tier_boost);
                     self.combo_pts += 300.0;
                     self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
                     self.line_style += 1.6;
@@ -1670,7 +1883,7 @@ impl SurfSim {
                 } else if here_angle.sin() >= RAIL_FLING_MIN_RISE {
                     // EARLY RAIL LAUNCH: let go and fly wherever the rail points right now
                     // (straight up off the side of a loop, if you time it).
-                    self.leave_rail(here_angle, 1.5);
+                    self.leave_rail(here_angle, 3.0);
                     self.combo_pts += 80.0;
                     self.events.push(SurfEvent::RailLaunch {
                         pos: self.pos,
@@ -1709,14 +1922,25 @@ impl SurfSim {
     }
 
     /// Fly off the current rail along `angle` with `boost` m/s on top of the grind speed.
-    /// The yeti always keeps drifting rightward, even when a loop points it backwards.
+    /// The yeti always keeps drifting rightward, even when a loop points it backwards, and a
+    /// comet slings its own speed on top.
     fn leave_rail(&mut self, angle: f32, boost: f32) {
         let speed = (self.rail_speed + boost).min(MAX_SPEED);
         let mut v = Vec2::from_angle(angle) * speed;
         v.x = v.x.abs().max(4.0);
-        if self.pos.y > 155.0 && v.y > 25.0 {
-            v.y = 25.0;
+        if self.pos.y > COMET_BELT_FLOOR && v.y > COMET_MAX_CLIMB {
+            // Nothing throws the yeti out of the top of the sky: the climb goes into speed.
+            v.y = COMET_MAX_CLIMB;
             v.x = (speed * speed - v.y * v.y).max(100.0).sqrt();
+        }
+        let sling = self.current_rail().map_or(0.0, |r| r.drift);
+        if sling > 0.0 {
+            v.x += sling;
+            self.comet_slings += 1;
+            self.events.push(SurfEvent::CometSling {
+                pos: self.pos,
+                speed: sling,
+            });
         }
         self.vel = v;
         self.heading = v.y.atan2(v.x);
@@ -1732,16 +1956,16 @@ impl SurfSim {
             self.combo_mult = (self.combo_mult + 1.0).min(MAX_COMBO_MULT);
             self.crest_launches += 1;
             self.line_style += 2.2;
-            (8.5, 350u32, 1.08)
+            (14.0, 350u32, 1.08)
         } else if crest && with_flip {
             self.combo_mult = (self.combo_mult + 0.75).min(MAX_COMBO_MULT);
             self.crest_launches += 1;
             self.line_style += 1.8;
-            (4.5, 280u32, 0.94)
+            (7.0, 280u32, 0.94)
         } else if with_flip {
             (1.5, 90u32, 0.92)
         } else {
-            (2.0, 60u32, 0.98)
+            (3.0, 60u32, 0.98)
         };
         // Guard against bare micro-skim farming (3rd+ consecutive skim without diving or railing).
         let farm_diminished = self.consecutive_skims > 2 && !crest;
@@ -1813,7 +2037,7 @@ impl SurfSim {
                 r.ridden = true;
             }
             let tight = self.affix_elapsed <= STAR_LOCK_WINDOW;
-            let boost = if tight { 4.5 } else { 2.0 };
+            let boost = if tight { 6.0 } else { 3.0 };
             let pts = if tight { 280u32 } else { 150u32 };
             let new_speed = (speed.max(CRUISE + 4.0) + boost).min(MAX_SPEED);
 
@@ -1929,6 +2153,9 @@ impl SurfSim {
             self.trick_poise = (self.trick_poise - dt).max(0.0);
         }
         self.wobble *= (-7.0 * dt).exp();
+        for rail in self.rails.iter_mut().filter(|r| r.drift != 0.0) {
+            rail.shift(rail.drift * dt);
+        }
 
         match self.motion {
             MotionState::Water => self.step_water(dt),
@@ -2018,10 +2245,11 @@ impl SurfSim {
         }
     }
 
-    fn apply_soft_speed_cap(speed: f32, dt: f32) -> f32 {
+    fn apply_soft_speed_cap(speed: f32, y: f32, dt: f32) -> f32 {
         let mut s = speed;
-        if s > SOFT_DRAG_SPEED {
-            let excess = s - SOFT_DRAG_SPEED;
+        let soft = soft_drag_speed(y);
+        if s > soft {
+            let excess = s - soft;
             s -= 0.28 * excess * dt;
         }
         s.min(MAX_SPEED)
@@ -2090,18 +2318,15 @@ impl SurfSim {
     }
 
     fn step_air(&mut self, dt: f32) {
-        // Gentle thin-atmosphere upper gravity above 182 m so Band 4 Super Lips crest dramatically
-        // over Santa's Flight Path (~185–205 m) and arc smoothly back into the upper rail bands.
-        let upper_g = if self.pos.y > 182.0 {
-            ((self.pos.y - 182.0) * 1.45).min(36.0)
-        } else {
-            0.0
-        };
-        self.vel.y -= (GRAVITY + upper_g) * dt;
-        // Soft high-speed drag above SOFT_DRAG_SPEED.
+        self.vel.y -= gravity_at(self.pos.y) * dt;
+        let in_jet = self.zone() == Zone::JetStream;
+        if in_jet && self.vel.x < JET_SPEED {
+            self.vel.x = (self.vel.x + JET_TAILWIND * dt).min(JET_SPEED);
+        }
+        // Soft high-speed drag above SOFT_DRAG_SPEED (the Jet Stream carries the yeti instead).
         let spd = self.vel.length();
-        if spd > SOFT_DRAG_SPEED {
-            let new_spd = Self::apply_soft_speed_cap(spd, dt);
+        if spd > soft_drag_speed(self.pos.y) && !in_jet {
+            let new_spd = Self::apply_soft_speed_cap(spd, self.pos.y, dt);
             self.vel *= new_spd / spd;
         }
         // Always rightward flow safeguard.
@@ -2176,10 +2401,21 @@ impl SurfSim {
             return;
         };
         let (len, tier, end_angle, charged) = (rail.len(), rail.tier as f32, rail.end_angle(), rail.charged);
+        let drift = rail.drift;
+        let zone = self.zone();
 
-        // Accelerating starlight grind: faster down the dives, a touch slower up the climbs.
-        let accel = 4.0 + 1.2 * tier - RAIL_GRAVITY_SHARE * GRAVITY * rail.angle_at(self.rail_s).sin();
-        let speed = Self::apply_soft_speed_cap(self.rail_speed + accel * dt, dt).max(CRUISE + 2.0);
+        // Accelerating starlight grind: faster down the dives, a touch slower up the climbs,
+        // and flat out in the Jet Stream.
+        let in_jet = zone == Zone::JetStream;
+        let accel = 4.5 + 1.6 * tier + if in_jet { JET_RAIL_ACCEL } else { 0.0 }
+            - RAIL_GRAVITY_SHARE * gravity_at(self.pos.y) * rail.angle_at(self.rail_s).sin();
+        let pushed = self.rail_speed + accel * dt;
+        let speed = if in_jet {
+            pushed.min(MAX_SPEED)
+        } else {
+            Self::apply_soft_speed_cap(pushed, self.pos.y, dt)
+        }
+        .max(CRUISE + 2.0);
         let s = self.rail_s + speed * dt;
         let loops_done = rail.loop_marks().iter().filter(|&&m| m <= s).count() as u32;
         let (pos, angle) = (rail.point_at(s), rail.angle_at(s));
@@ -2189,29 +2425,34 @@ impl SurfSim {
         self.rail_s = s.min(len);
         self.pos = pos;
         self.heading = angle;
-        self.vel = Vec2::from_angle(angle) * speed;
+        self.vel = Vec2::from_angle(angle) * speed + Vec2::new(drift, 0.0);
         self.arc_apex = self.arc_apex.max(pos.y);
         self.line_apex = self.line_apex.max(pos.y);
         self.max_apex = self.max_apex.max(pos.y);
-        self.combo_pts += (140.0 + 40.0 * tier) * dt;
+        let grind = if drift > 0.0 { COMET_GRIND_MULT } else { 1.0 };
+        self.combo_pts += (140.0 + 40.0 * tier) * grind * dt;
         self.check_landmarks();
 
+        // Every loop whips the yeti faster; Low Orbit's giant loops count double.
+        let orbit = if zone == Zone::LowOrbit { 2 } else { 1 };
         while self.rail_loops < loops_done {
             self.rail_loops += 1;
             self.total_loops += 1;
-            self.combo_pts += RAIL_LOOP_POINTS as f32;
+            let points = RAIL_LOOP_POINTS * orbit;
+            self.combo_pts += points as f32;
             self.combo_mult = (self.combo_mult + RAIL_LOOP_MULT).min(MAX_COMBO_MULT);
+            self.rail_speed = (self.rail_speed + LOOP_WHIP * orbit as f32).min(MAX_SPEED);
             self.line_style += 1.5;
             self.events.push(SurfEvent::RailLoop {
                 pos,
                 count: self.rail_loops,
-                points: RAIL_LOOP_POINTS,
+                points,
             });
         }
 
         if s >= len && self.rail_time < DERAIL_MIN_RIDE {
             // Caught it too late to do anything about the lip: a plain launch off the end.
-            self.leave_rail(end_angle, 2.0);
+            self.leave_rail(end_angle, 3.0);
             self.combo_pts += 120.0;
             self.events.push(SurfEvent::RailLaunch {
                 pos: self.pos,
@@ -2359,7 +2600,7 @@ impl SurfSim {
             Entry::Clean => {
                 self.clean_entries += 1;
                 self.last_entry_clean = true;
-                let boost = (1.4 + 0.45 * flips as f32).min(3.5);
+                let boost = (2.5 + 0.45 * flips as f32).min(4.5);
                 let spd_after = if zero_trick_dive {
                     (speed + boost).min(CRUISE + 2.0)
                 } else {
@@ -2509,6 +2750,218 @@ mod tests {
         assert!(sim.on_rail(), "{kind:?} could not be caught at its start");
         sim.drain_events();
         sim
+    }
+
+    /// A yeti in empty sky at `altitude`, flying level at `speed`.
+    fn adrift(altitude: f32, speed: f32) -> SurfSim {
+        let mut sim = started();
+        sim.rails.clear();
+        sim.band_cursor = [f32::MAX; BANDS];
+        sim.motion = MotionState::Air;
+        sim.pos = Vec2::new(500.0, altitude);
+        sim.vel = Vec2::new(speed, 0.0);
+        sim
+    }
+
+    #[test]
+    fn the_jet_stream_is_a_tailwind_and_thin_air_carries_more_speed() {
+        // The same second of level flight, below the Jet Stream and inside it.
+        let (mut calm, mut jet) = (adrift(150.0, 60.0), adrift(JET_STREAM.0 + 60.0, 60.0));
+        assert_eq!((calm.zone(), jet.zone()), (Zone::Sky, Zone::JetStream));
+        for _ in 0..120 {
+            calm.step(DT);
+            jet.step(DT);
+        }
+        assert!(
+            (calm.vel.x - 60.0).abs() < 0.5,
+            "calm air changed speed: {}",
+            calm.vel.x
+        );
+        assert!(
+            jet.vel.x > 60.0 + 0.9 * JET_TAILWIND,
+            "tailwind only gave {}",
+            jet.vel.x
+        );
+
+        // It never blows past its own speed, and a rail inside it grinds harder.
+        let mut fast = adrift(JET_STREAM.0 + 80.0, JET_SPEED + 10.0);
+        fast.step(DT);
+        assert!(fast.vel.x <= JET_SPEED + 10.0);
+        let (mut low, mut high) = (
+            on_fresh_rail(RailKind::Runway, 4),
+            on_fresh_rail(RailKind::Runway, BAND_JET),
+        );
+        for sim in [&mut low, &mut high] {
+            let lift = if sim.current_rail().unwrap().tier as usize == BAND_JET {
+                200.0
+            } else {
+                0.0
+            };
+            sim.rails[0].pts.iter_mut().for_each(|p| p.y += lift);
+            for _ in 0..60 {
+                sim.step(DT);
+            }
+        }
+        assert!(high.rail_speed > low.rail_speed + 4.0);
+
+        // Drag bites far later up high than down by the sea.
+        assert!(soft_drag_speed(COMET_BELT_FLOOR) > soft_drag_speed(0.0) + 40.0);
+        let (mut sea, mut sky) = (adrift(20.0, 130.0), adrift(COMET_BELT_FLOOR + 60.0, 130.0));
+        sea.vel.y = 20.0;
+        for _ in 0..60 {
+            sea.step(DT);
+            sky.step(DT);
+        }
+        assert!(sky.vel.x > sea.vel.x + 5.0, "sea {} sky {}", sea.vel.x, sky.vel.x);
+    }
+
+    #[test]
+    fn low_orbit_floats_and_fall_time_knows_it() {
+        let (mut heavy, mut light) = (adrift(200.0, 30.0), adrift(LOW_ORBIT_FLOOR + 60.0, 30.0));
+        for _ in 0..60 {
+            heavy.step(DT);
+            light.step(DT);
+        }
+        assert!((light.vel.y / heavy.vel.y - LOW_ORBIT_GRAVITY).abs() < 0.02);
+
+        // The predicted fall matches flying it, from every zone, going up or down.
+        for (y, vy) in [
+            (60.0, 0.0),
+            (250.0, 70.0),
+            (380.0, -20.0),
+            (380.0, 40.0),
+            (520.0, 25.0),
+            (560.0, 90.0),
+        ] {
+            let mut sim = adrift(y, 4.0);
+            sim.vel.y = vy;
+            let predicted = sim.time_to_sea();
+            let mut flown = 0.0;
+            while sim.in_air() {
+                sim.step(DT);
+                flown += DT;
+            }
+            assert!(
+                (predicted - flown).abs() < 0.2,
+                "from {y} m at {vy} m/s: predicted {predicted:.2}, flew {flown:.2}"
+            );
+        }
+
+        // Nothing leaves through the top of the sky.
+        let mut rocket = adrift(COMET_BELT_FLOOR + 20.0, 20.0);
+        rocket.vel.y = 150.0;
+        while rocket.vel.y > 0.0 {
+            rocket.step(DT);
+        }
+        assert!(rocket.pos.y < SKY_CEILING + 140.0, "peaked at {}", rocket.pos.y);
+    }
+
+    #[test]
+    fn loops_whip_the_yeti_faster_and_orbit_loops_count_double() {
+        let ride_loops = |band: usize, lift: f32| {
+            let mut sim = on_fresh_rail(RailKind::DoubleLoop, band);
+            sim.rails[0].pts.iter_mut().for_each(|p| p.y += lift);
+            let mut whips = Vec::new();
+            while sim.rail_loops < 2 {
+                let before = sim.rail_speed;
+                sim.step(DT);
+                assert!(sim.on_rail());
+                for e in sim.drain_events() {
+                    if let SurfEvent::RailLoop { points, .. } = e {
+                        whips.push((sim.rail_speed - before, points));
+                    }
+                }
+            }
+            whips
+        };
+        for (gain, points) in ride_loops(2, 0.0) {
+            assert!((gain - LOOP_WHIP).abs() < 1.0, "whip {gain}");
+            assert_eq!(points, RAIL_LOOP_POINTS);
+        }
+        for (gain, points) in ride_loops(BAND_ORBIT, LOW_ORBIT_FLOOR) {
+            assert!((gain - 2.0 * LOOP_WHIP).abs() < 1.5, "orbit whip {gain}");
+            assert_eq!(points, 2 * RAIL_LOOP_POINTS);
+        }
+    }
+
+    #[test]
+    fn comets_drift_and_sling_their_speed_onto_the_launch() {
+        // The streamed Comet Belt is all comets, and nothing below it moves.
+        let sim = started();
+        assert!(sim.rails.iter().any(|r| r.tier as usize == BAND_COMET));
+        for r in &sim.rails {
+            assert_eq!(
+                r.drift > 0.0,
+                r.tier as usize == BAND_COMET,
+                "tier {} drift {}",
+                r.tier,
+                r.drift
+            );
+        }
+
+        let ride = |drift: f32| {
+            let mut sim = on_fresh_rail(RailKind::Scoop, 3);
+            sim.rails[0].drift = drift;
+            let start = sim.rails[0].start();
+            for _ in 0..30 {
+                sim.step(DT);
+            }
+            // The yeti is carried along with the rail it stands on.
+            let rail = sim.current_rail().unwrap();
+            assert!((rail.start().x - start.x - drift * 0.25).abs() < 0.05);
+            assert!(rail.point_at(sim.rail_s).distance(sim.pos) < 0.01);
+            assert!(rail.min.x <= sim.pos.x && sim.pos.x <= rail.max.x);
+            let pot = sim.combo_pts;
+            sim.step(DT);
+            let grind = sim.combo_pts - pot;
+            while !sim.in_rail_tip_zone() {
+                sim.step(DT);
+            }
+            sim.drain_events();
+            sim.tap(Action::Affix);
+            let slung = sim
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::CometSling { speed, .. } if *speed == drift));
+            (sim.vel, grind, slung)
+        };
+        let (fixed, fixed_grind, fixed_slung) = ride(0.0);
+        let (comet, comet_grind, comet_slung) = ride(20.0);
+        assert!((comet.x - fixed.x - 20.0).abs() < 0.5, "fixed {fixed} comet {comet}");
+        assert!((comet.y - fixed.y).abs() < 0.5);
+        assert!((comet_grind / fixed_grind - COMET_GRIND_MULT).abs() < 0.05);
+        assert!(comet_slung && !fixed_slung);
+    }
+
+    #[test]
+    fn the_hot_tip_stretches_with_speed_and_boosts_grow_with_altitude() {
+        let mut sim = on_fresh_rail(RailKind::Runway, 2);
+        let rail = sim.current_rail().unwrap().clone();
+        assert_eq!(rail.tip_s_at(20.0), rail.tip_s());
+        let fast = rail.tip_s_at(80.0);
+        assert!((rail.len() - fast - 80.0 * TIP_MIN_SECONDS).abs() < 0.01);
+        assert_eq!(rail.tip_s_at(1000.0), rail.lip_s());
+        // At full tilt the stretched tip still counts as a Mega Lip.
+        sim.rail_speed = 80.0;
+        while sim.rail_s < fast + 1.0 {
+            sim.step(DT);
+        }
+        assert!(sim.rail_s < rail.tip_s() && sim.in_rail_tip_zone());
+        sim.tap(Action::Affix);
+        assert_eq!(sim.mega_lips, 1);
+
+        let mega_gain = |band: usize| {
+            let mut sim = on_fresh_rail(RailKind::Scoop, band);
+            while !sim.in_rail_tip_zone() {
+                sim.step(DT);
+            }
+            let before = sim.rail_speed;
+            sim.tap(Action::Affix);
+            sim.speed() - before
+        };
+        let (low, high) = (mega_gain(0), mega_gain(4));
+        assert!((low - MEGA_LIP_BOOST).abs() < 0.01, "sea-level mega gave {low}");
+        assert!((high - low - 4.0 * LIP_BOOST_PER_TIER).abs() < 0.01);
     }
 
     #[test]
@@ -2767,7 +3220,7 @@ mod tests {
     fn hot_line_at(altitude: f32) -> SurfSim {
         let mut sim = started();
         sim.rails.clear();
-        sim.band_cursor = [f32::MAX; 5];
+        sim.band_cursor = [f32::MAX; BANDS];
         sim.motion = MotionState::Air;
         sim.pos = Vec2::new(500.0, altitude);
         sim.vel = Vec2::new(30.0, 0.0);
@@ -2797,18 +3250,19 @@ mod tests {
         assert!(!low.krampus.hunting);
         assert_eq!((low.krampus_escapes, low.krampus_snatches), (1, 0));
 
-        // Thrown two kilometres up with him already hunting, there is no getting down in time.
+        // Up in the Comet Belt with him five seconds behind, there is no getting down in time.
         let mut high = hot_line_at(60.0);
         high.step(DT);
-        high.pos.y = 2_000.0;
+        high.pos.y = COMET_BELT_FLOOR + 100.0;
+        high.krampus.fuse = 5.0;
         assert!(high.dive_margin().is_some_and(|m| m < 0.0));
         let mut lost = None;
-        for _ in 0..(KRAMPUS_FUSE / DT) as usize + 2 {
+        while lost.is_none() {
             high.step(DT);
-            lost = lost.or(high.drain_events().into_iter().find_map(|e| match e {
+            lost = high.drain_events().into_iter().find_map(|e| match e {
                 SurfEvent::KrampusSnatch { lost_points, .. } => Some(lost_points),
                 _ => None,
-            }));
+            });
         }
         assert_eq!(lost, Some(25_000));
         assert_eq!((high.unbanked_value(), high.streak, high.krampus_snatches), (0, 0, 1));
@@ -3231,7 +3685,7 @@ mod tests {
         let mut sim_wipe = sim.clone();
         let mut sim_left = sim.clone();
 
-        // Branch 1: Right Crest Launch gives maximum rocket speed (+8.5 m/s) & level exit.
+        // Branch 1: Right Crest Launch gives maximum rocket speed (+14 m/s) & level exit.
         while !sim.in_skim_crest_zone() {
             sim.step(DT);
         }
@@ -3240,11 +3694,11 @@ mod tests {
         sim.tap(Action::Affix);
         assert!(sim.in_air());
         assert!(!sim.flipping);
-        assert!(sim.speed() >= spd + 8.0);
+        assert!(sim.speed() >= spd + 13.0);
         assert!(sim.combo_mult >= (mult_before + 0.99).min(MAX_COMBO_MULT));
         assert_eq!(sim.crest_launches, 1);
 
-        // Branch 1b: Left Crest Spin gives moderate boost (+4.5 m/s) + enters Spin & Stick.
+        // Branch 1b: Left Crest Spin gives moderate boost (+7 m/s) + enters Spin & Stick.
         while !sim_left.in_skim_crest_zone() {
             sim_left.step(DT);
         }
@@ -3253,7 +3707,7 @@ mod tests {
         assert!(sim_left.in_air());
         assert!(sim_left.flipping);
         assert!(
-            sim_left.speed() < spd_l + 6.0 && sim_left.speed() >= spd_l + 4.0,
+            sim_left.speed() < spd_l + 9.0 && sim_left.speed() >= spd_l + 6.5,
             "Left Crest Spin should have distinct moderate boost vs Right Crest Launch"
         );
 

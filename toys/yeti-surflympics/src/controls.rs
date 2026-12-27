@@ -9,7 +9,7 @@
 use engine::sim::Rng;
 use glam::Vec2;
 
-use crate::sim::{Action, GRAVITY, MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, SurfSim};
+use crate::sim::{Action, MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, SurfSim};
 
 /// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
     let steps = (horizon / 0.04).ceil() as i32;
     for i in 1..=steps {
         let t = i as f32 * 0.04;
-        let p = sim.pos + sim.vel * t - Vec2::new(0.0, 0.5 * GRAVITY * t * t);
+        let p = sim.arc_point(t);
         if p.y <= 1.0 {
             break;
         }
@@ -80,9 +80,7 @@ fn rail_is_affordable(sim: &SurfSim) -> bool {
     };
     let speed = sim.speed().max(20.0);
     let ride = (rail.len() - s) / speed;
-    let launch = Vec2::from_angle(rail.end_angle()) * (speed + 14.0);
-    let vy = launch.y;
-    let fall = (vy + (vy * vy + 2.0 * GRAVITY * rail.end().y).sqrt()) / GRAVITY;
+    let fall = SurfSim::lip_fall_time(rail, speed + 24.0);
     sim.krampus.fuse - ride - fall > BANK_SLACK
 }
 
@@ -120,13 +118,18 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             let rail = sim.current_rail()?;
             // Krampus is too close to finish the ride: let go wherever the rail is not
             // throwing us upward.
-            let must_bail = sim.dive_margin().is_some_and(|m| m < BANK_SLACK);
+            let left = (rail.len() - sim.rail_s) / sim.rail_speed.max(1.0);
+            // Nor is there any point hanging on for a lip that throws us higher than he
+            // gives us time to fall back from (he may have woken mid-ride).
+            let lip_fall = SurfSim::lip_fall_time(rail, sim.rail_speed + 20.0);
+            let must_bail = sim.krampus.hunting
+                && (sim.dive_margin().is_some_and(|m| m < BANK_SLACK)
+                    || sim.krampus.fuse - left - lip_fall < BANK_SLACK);
             let lets_go_downward = rail.angle_at(sim.rail_s).sin() < 0.15;
             if must_bail && sim.rail_time >= RAIL_GRACE && lets_go_downward {
                 return Some(Action::Affix);
             }
-            let left = (rail.len() - sim.rail_s) / sim.rail_speed.max(1.0);
-            let tip_time = (rail.len() - rail.tip_s()) / sim.rail_speed.max(1.0);
+            let tip_time = (rail.len() - rail.tip_s_at(sim.rail_speed)) / sim.rail_speed.max(1.0);
             let go = if tip_time >= 0.07 {
                 sim.in_rail_tip_zone() && left <= tip_time * 0.75
             } else {
@@ -252,7 +255,7 @@ impl NoisyHumanBot {
                 // average reaction lands just inside it; a slow one derails.
                 if sim
                     .current_rail()
-                    .is_some_and(|r| sim.rail_s >= r.tip_s() - sim.rail_speed * 0.11)
+                    .is_some_and(|r| sim.rail_s >= r.tip_s_at(sim.rail_speed) - sim.rail_speed * 0.11)
                 {
                     self.schedule();
                 }
@@ -415,7 +418,7 @@ mod tests {
         }
         assert!(
             runs.iter().any(|(_, t)| t.landmarks == LANDMARKS.len()),
-            "nobody reached Santa's flight path"
+            "nobody reached the comet belt"
         );
         let skims: u32 = runs.iter().map(|(_, t)| t.skims).sum();
         // It only skims while Krampus is asleep, so less than once a heat.
