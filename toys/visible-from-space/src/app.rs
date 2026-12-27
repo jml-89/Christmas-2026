@@ -447,10 +447,9 @@ impl AppState {
             .filter(|g| g.is_finite() && *g > 0.0);
 
         let storage = window.local_storage().ok().flatten();
-        let saved = storage
-            .as_ref()
-            .and_then(|s| s.get_item(SAVE_KEY).ok().flatten())
-            .and_then(|text| Sim::load(&text, seed));
+        let saved_text = storage.as_ref().and_then(|s| s.get_item(SAVE_KEY).ok().flatten());
+        let rewired = saved_text.as_ref().is_some_and(|t| t.starts_with("VFS1"));
+        let saved = saved_text.and_then(|text| Sim::load(&text, seed));
         let fresh = saved.is_none();
         let mut sim = saved.unwrap_or_else(|| Sim::new(seed));
         let away = storage
@@ -583,6 +582,13 @@ impl AppState {
                  <p class=\"vfs-dim\">Your crews keep working while you are away.</p><small>tap to begin</small>",
                 flavour::rival_name(0)
             ));
+        } else if rewired {
+            state.open_card(
+                "<h3>The house has been rewired</h3><p>Glow is no longer something you bank: it is simply how bright \
+                 the house is. Your old lights have become the <b>crews</b> that hang them, and they have made a \
+                 start. The crowd's <b>tin</b> pays for everything now.</p><p>Nobody moves street any more. Gary \
+                 is still next door.</p><small>tap to carry on</small>",
+            );
         } else if let Some(report) = report.filter(|r| r.glow_hung > 0.0 || r.coins > 0.0) {
             let capped = if away > OFFLINE_CAP_SECS {
                 format!(" (the crews clocked off after {})", fmt_duration(OFFLINE_CAP_SECS))
@@ -1006,7 +1012,7 @@ impl AppState {
             self.sim.take_events();
             let card = format!(
                 "<h3>The crews kept at it</h3><p>You were away for {}.</p>{}<small>tap to carry on</small>",
-                fmt_duration(wall_dt),
+                fmt_duration(report.secs),
                 self.away_lines(&report)
             );
             self.open_card(&card);
@@ -1607,9 +1613,9 @@ pub fn run() -> Result<(), String> {
     {
         let st = Rc::clone(&state);
         let doc = document.clone();
-        let cb = Closure::<dyn FnMut()>::new(move || {
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
             // Only on the way out: on the way back in, the time away has not been credited yet.
-            if doc.hidden()
+            if (ev.type_() == "pagehide" || doc.hidden())
                 && let Ok(st) = st.try_borrow()
             {
                 st.save();

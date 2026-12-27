@@ -23,7 +23,7 @@ pub const KW_PER_GLOW: f64 = 0.05;
 /// A bare-handed tap hangs one bulb: a fifth of a string of fairy lights.
 pub const TAP_STRINGS: f64 = 0.2;
 /// The crews keep working, and the tin keeps filling, for this long while the game is closed.
-pub const OFFLINE_CAP_SECS: f64 = 24.0 * 3600.0;
+pub const OFFLINE_CAP_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// What the player starts with: enough to hire one nephew.
 pub const START_COINS: f64 = 15.0;
 
@@ -300,7 +300,7 @@ pub enum Offer {
 
 /// Glow needed to be visible from each distance (see `flavour::VISIBLE_FROM`).
 pub const TIER_GLOW: [f64; 12] = [
-    0.0, 30.0, 3.0e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21, 1.0e24, 1.0e27,
+    0.0, 30.0, 1.5e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21, 1.0e24, 1.0e27,
 ];
 /// The tier at which the game earns its title.
 pub const SPACE_TIER: usize = 6;
@@ -351,7 +351,7 @@ pub fn grid_cost(level: u32) -> f64 {
 const RIVAL_GLOW: [f64; 11] = [
     3.0e3, 6.0e4, 1.5e6, 4.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
 ];
-const RIVAL_STEP: f64 = 30.0;
+const RIVAL_STEP: f64 = 15.0;
 
 /// Glow of each rival on the ladder.
 pub fn rival_glow(index: u32) -> f64 {
@@ -804,7 +804,15 @@ impl Sim {
             return false;
         }
         match def.kind {
-            UpgradeKind::Tap | UpgradeKind::AutoPower => self.lifetime_coins >= def.cost * 0.25,
+            // Tap upgrades build on one another: no megaphone before the whistle.
+            UpgradeKind::Tap => {
+                self.lifetime_coins >= def.cost * 0.25
+                    && upgrades()[..index]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, d)| d.kind != UpgradeKind::Tap || self.has_upgrade(i))
+            }
+            UpgradeKind::AutoPower => self.lifetime_coins >= def.cost * 0.25,
             UpgradeKind::Fame { tier } => self.tier() >= tier,
         }
     }
@@ -1424,9 +1432,15 @@ mod tests {
         let events = sim.take_events();
         assert!(events.contains(&Event::RivalBeaten(0)) && events.contains(&Event::RivalBeaten(1)));
         assert!((sim.reach() - reach * RIVAL_CROWD * RIVAL_CROWD).abs() < 1e-12);
+        assert!(
+            sim.reach() > reach * 2.0,
+            "an outshone rival must bring a crowd worth having"
+        );
         assert_eq!(sim.rival_glow(), rival_glow(2));
         for i in 0..40 {
             assert!(rival_glow(i + 1) > rival_glow(i) * 5.0);
+            // A new view and a beaten rival never land on the same glow: each gets its headline.
+            assert!(TIER_GLOW.iter().all(|&t| t != rival_glow(i)));
         }
     }
 
@@ -1438,6 +1452,10 @@ mod tests {
         let before = sim.lights[0];
         assert!((sim.tap() - TAP_STRINGS).abs() < 1e-12);
         assert!((sim.lights[0] - before - TAP_STRINGS).abs() < 1e-12);
+        assert!(
+            !sim.upgrade_available(1) && !sim.buy_upgrade(2),
+            "no megaphone before the staple gun"
+        );
         assert!(sim.buy_upgrade(0));
         assert!((sim.tap() - TAP_STRINGS * TAP_MULT).abs() < 1e-12);
         assert_eq!(sim.taps, 2);

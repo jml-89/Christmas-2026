@@ -59,12 +59,13 @@ fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
             scored.push((buy, cost, gain / cost));
         }
     }
-    // The standing order earns nothing by itself, but nobody sensible turns it down.
-    if let Some(i) = upgrades()
-        .iter()
-        .position(|u| u.kind == UpgradeKind::AutoPower)
-        .filter(|&i| sim.upgrade_available(i) && upgrades()[i].cost <= sim.coins)
-    {
+    // The standing order and the tap upgrades do nothing for this sum, but nobody sensible
+    // turns them down once they are small change.
+    if let Some(i) = (0..upgrades().len()).find(|&i| {
+        let def = &upgrades()[i];
+        let share = if def.kind == UpgradeKind::AutoPower { 1.0 } else { 0.1 };
+        !matches!(def.kind, UpgradeKind::Fame { .. }) && sim.upgrade_available(i) && def.cost <= sim.coins * share
+    }) {
         return Some((Buy::Offer(Offer::Named(i)), upgrades()[i].cost));
     }
     let best = scored.iter().map(|s| s.2).fold(0.0, f64::max);
@@ -131,7 +132,7 @@ fn the_first_minutes_move_quickly() {
     assert!(kinds >= 2, "only {kinds} crews after 3 minutes");
     play(&mut sim, &ACTIVE, 120.0, |_| false);
     assert!(sim.grid_level >= 1, "never needed more power in 5 minutes");
-    assert!(sim.glow() > 150.0, "only {:.0} glow after 5 minutes", sim.glow());
+    assert!(sim.glow() > 1500.0, "only {:.0} glow after 5 minutes", sim.glow());
 }
 
 #[test]
@@ -139,7 +140,7 @@ fn nobody_has_to_tap() {
     let mut sim = Sim::new(13);
     let secs = play(&mut sim, &IDLE, 3.0 * 3600.0, |s| s.rivals_beaten >= 1).expect("Gary outshone without tapping");
     println!("idle minutes to beat Gary: {:.0}", secs / 60.0);
-    assert!(secs < 40.0 * 60.0, "took {secs:.0} s");
+    assert!(secs < 20.0 * 60.0, "took {secs:.0} s");
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn gary_falls_in_minutes_not_seconds() {
 fn the_ladder_never_turns_into_a_wall() {
     let mut sim = Sim::new(14);
     let mut times = Vec::new();
-    for rung in 1..=9 {
+    for rung in 1..=12 {
         let secs = play(&mut sim, &ACTIVE, 400.0 * 3600.0, |s| s.rivals_beaten >= rung)
             .unwrap_or_else(|| panic!("rival {rung} never outshone"));
         times.push(secs);
@@ -166,7 +167,7 @@ fn the_ladder_never_turns_into_a_wall() {
     );
     for pair in times.windows(2) {
         let ratio = pair[1] / pair[0];
-        assert!((0.8..=4.0).contains(&ratio), "rung-time ratio {ratio:.2} in {times:?}");
+        assert!((0.9..=3.2).contains(&ratio), "rung-time ratio {ratio:.2} in {times:?}");
     }
 }
 
@@ -176,7 +177,7 @@ fn the_title_can_be_earned_in_an_evening_or_two() {
     let secs = play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| s.tier() >= SPACE_TIER).expect("visible from space");
     println!("visible from space after {}", fmt_duration(secs));
     assert!(
-        (1.5 * 3600.0..=10.0 * 3600.0).contains(&secs),
+        (1.5 * 3600.0..=4.0 * 3600.0).contains(&secs),
         "took {}",
         fmt_duration(secs)
     );
@@ -186,6 +187,10 @@ fn the_title_can_be_earned_in_an_evening_or_two() {
         "unused kit: {:?}",
         sim.kit
     );
+    for (i, def) in upgrades().iter().enumerate() {
+        let due = !matches!(def.kind, UpgradeKind::Fame { tier } if tier >= SPACE_TIER);
+        assert!(!due || sim.has_upgrade(i), "{} still not bought", def.name);
+    }
 }
 
 /// Nothing bought goes to waste: the crews hired first are still being hired at the end.
@@ -219,7 +224,7 @@ fn a_night_away_helps_without_playing_the_game_for_you() {
         "8 h away: glow x{gain:.1}; 8 h played: glow x{:.0}",
         played_on.glow() / glow
     );
-    assert!(gain > 3.0, "a night away only gave x{gain:.2}");
+    assert!(gain > 20.0, "a night away only gave x{gain:.2}");
     assert!(sim.glow() < played_on.glow() * 0.5, "idling beat playing");
 }
 
