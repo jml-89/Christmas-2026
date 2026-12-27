@@ -100,13 +100,6 @@ impl FourTapMeter {
         0.5 - 0.5 * self.phase.cos()
     }
 
-    pub fn normalized_needle(&self) -> f32 {
-        match self.stage {
-            TapStage::Position | TapStage::Direction | TapStage::Spin => self.osc_signed() * 0.5 + 0.5,
-            TapStage::Power => self.osc_unit(),
-        }
-    }
-
     pub fn current_x(&self) -> f32 {
         match self.stage {
             TapStage::Position => self.osc_signed() * Self::MAX_X,

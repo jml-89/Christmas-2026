@@ -98,47 +98,6 @@ impl StageId {
         }
     }
 
-    pub fn subtitle(self) -> String {
-        let fixed = match self {
-            StageId::WorkshopKickoff => "10 Elves • Black Ice Strip & Sweeping Gift",
-            StageId::GingerbreadPinball => "12 Elves • Half-Pipe Dogleg & Orbit Bumpers",
-            StageId::FrostyTwinSplit => "13 Elves • Twin Sky-Bridges, Center Void & Crosswind",
-            StageId::CandyLaunchCarnival => "14 Elves • Abyss Chasm, Sliding Gate & Seesaw Deck",
-            StageId::AvalancheAlpine => "16 Elves • Downhill S-Curve, Convex Spine & Snowdrifts",
-            StageId::KingpinCitadel => "16 Elves • Sky Gauntlet, Chasm Jump & Armored Kingpin!",
-            StageId::JumboJamboree => "21 Elves • Flared Stadium Deck & Twin Orbiters",
-            StageId::TinselTwister => "28 Elves • Double Chasm, Roller Coaster & Crosswind",
-            StageId::ElfpocalypseArena => "45 Elves • Downhill Charge, Two Kingpins & Cracker Lines",
-            StageId::ColossusColiseum => "38 Elves • Piston Gates, Chasm Jump & THE COLOSSUS!",
-            StageId::Overkill(level) => {
-                return format!(
-                    "{} Elves • Level {}/{} • The rack and the ball grow every round",
-                    self.formation().len(),
-                    level.clamp(1, OVERKILL_MAX_LEVEL),
-                    OVERKILL_MAX_LEVEL
-                );
-            }
-        };
-        fixed.to_string()
-    }
-
-    /// Concise course condition pills rendered in the HUD so players can read the track before throwing.
-    pub fn condition_tags(self) -> &'static [&'static str] {
-        match self {
-            StageId::WorkshopKickoff => &["BLACK ICE", "SWEEPING GIFT", "NARROW WAIST"],
-            StageId::GingerbreadPinball => &["HALF-PIPE", "DOGLEG", "CORNER RAILS", "ORBITERS"],
-            StageId::FrostyTwinSplit => &["TWIN BRIDGES", "CENTER VOID", "CROSSWIND", "SKY EDGES"],
-            StageId::CandyLaunchCarnival => &["ABYSS CHASM", "SLIDING GATE", "SEESAW TILT", "SKY EDGES"],
-            StageId::AvalancheAlpine => &["S-CURVE", "CONVEX RIDGE", "SNOWDRIFTS", "SKY EDGES"],
-            StageId::KingpinCitadel => &["CHASM JUMP", "PISTON GATE", "BANKED TILT", "ARMOR x2 BOSS"],
-            StageId::JumboJamboree => &["STADIUM DECK", "21-ELF RACK", "ORBITERS", "SKY EDGES"],
-            StageId::TinselTwister => &["DOUBLE CHASM", "ROLLER COASTER", "CROSSWIND", "28-ELF RACK"],
-            StageId::ElfpocalypseArena => &["45-ELF RACK", "DOWNHILL", "2 KINGPINS", "CRACKER LINES"],
-            StageId::ColossusColiseum => &["CHASM JUMP", "TWIN GATES", "HONOUR GUARD", "ARMOR x5 COLOSSUS"],
-            StageId::Overkill(_) => &["RACK GROWS", "BALL GROWS", "NO PERK CAPS", "BREAK THE LANE"],
-        }
-    }
-
     /// Minimum fraction of the rack that must be cleared in Championship to keep all hearts.
     pub fn clear_quota_ratio(self) -> f32 {
         match self {

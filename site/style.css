@@ -4803,123 +4803,40 @@ body {
    ============================================================ */
 
 .toy-eb2 .scoreboard-wrap {
-  max-width: 560px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 .eb2-strip {
   display: flex;
-  flex-direction: column;
-  gap: 0.34rem;
-  padding: 0.45rem 0.72rem;
-  border-radius: 14px;
-  background: rgba(11, 16, 30, 0.78);
-  border: 1px solid rgba(251, 191, 36, 0.28);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
-}
-
-.eb2-strip-top {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  font-size: 0.82rem;
+  gap: 0.4rem;
+  padding: 0.2rem 0.3rem 0.2rem 0.7rem;
+  border-radius: 999px;
+  background: rgba(11, 16, 30, 0.62);
+  border: 1px solid rgba(251, 191, 36, 0.22);
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
 }
 
+.eb2-stage-num,
 .eb2-stage-name {
+  font-size: 0.74rem;
   font-weight: 800;
   color: #fde68a;
   letter-spacing: 0.01em;
 }
 
-.eb2-stage-sub {
-  font-size: 0.72rem;
-  color: #cbd5e1;
-}
-
 .eb2-roll-pill {
-  font-size: 0.74rem;
+  font-size: 0.68rem;
   font-weight: 700;
   color: #e2e8f0;
   background: rgba(255, 255, 255, 0.10);
-  padding: 0.14rem 0.52rem;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.eb2-rounds {
-  display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 0.22rem;
-}
-
-.eb2-rounds.is-overkill {
-  grid-template-columns: repeat(9, minmax(0, 1fr));
-}
-
-.eb2-rounds.is-overkill .eb2-rpip.is-current {
-  color: #fff7ed;
-  background: linear-gradient(135deg, #f97316, #dc2626);
-  border-color: #fdba74;
-  box-shadow: 0 0 14px rgba(239, 68, 68, 0.6);
-}
-
-.eb2-rpip {
-  text-align: center;
-  white-space: nowrap;
-  font-size: 0.64rem;
-  font-weight: 800;
-  padding: 0.18rem 0.1rem;
-  border-radius: 8px;
-  color: #94a3b8;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.eb2-rpip.is-current {
-  color: #1e1b08;
-  background: linear-gradient(135deg, #fde047, #f59e0b);
-  border-color: #fef08a;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
-}
-
-.eb2-rpip.is-strike {
-  color: #ecfdf5;
-  background: rgba(16, 185, 129, 0.34);
-  border-color: rgba(52, 211, 153, 0.55);
-}
-
-.eb2-rpip.is-spare {
-  color: #e0f2fe;
-  background: rgba(56, 189, 248, 0.28);
-  border-color: rgba(56, 189, 248, 0.5);
-}
-
-.eb2-rpip.is-done {
-  color: #e2e8f0;
-  background: rgba(148, 163, 184, 0.22);
-}
-
-.eb2-rpip.is-missed {
-  color: #fecaca;
-  background: rgba(239, 68, 68, 0.26);
-  border-color: rgba(248, 113, 113, 0.55);
-}
-
-.eb2-conds-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.24rem;
-}
-
-.eb2-cond-chip {
-  font-size: 0.62rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  color: #bae6fd;
-  background: rgba(14, 116, 144, 0.30);
-  border: 1px solid rgba(56, 189, 248, 0.42);
-  padding: 0.08rem 0.38rem;
+  padding: 0.1rem 0.46rem;
   border-radius: 999px;
 }
 
@@ -4931,19 +4848,12 @@ body {
   border: 1px solid rgba(251, 191, 36, 0.45);
   padding: 0.10rem 0.46rem;
   border-radius: 999px;
-  white-space: nowrap;
 }
 
 .eb2-quota-pill.is-met {
   color: #bbf7d0;
   background: rgba(16, 185, 129, 0.24);
   border-color: rgba(52, 211, 153, 0.52);
-}
-
-.eb2-perks-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.26rem;
 }
 
 .eb2-perk-chip {
@@ -5213,9 +5123,8 @@ body {
     padding: 0.26rem 0.46rem;
     font-size: 0.68rem;
   }
-  .eb2-rounds,
-  .eb2-rounds.is-overkill {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+  .eb2-stage-name {
+    display: none;
   }
   .eb2-ball-key {
     display: none;
