@@ -7,9 +7,9 @@
 use glam::Vec2;
 
 use crate::sim::{
-    BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Kind, Phase, Sim, WALK_SPEED, WOOD_CAP, WORKSHOP_ORE_CAP,
+    BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Item, Kind, Phase, Sim, WALK_SPEED, WOOD_CAP, WORKSHOP_ORE_CAP,
 };
-use crate::world::{Dir, HARVEST_REACH, MAP, NodeKind, Tile};
+use crate::world::{HARVEST_REACH, NodeKind, Tile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strategy {
@@ -24,8 +24,6 @@ pub enum Strategy {
 struct Step {
     kind: Kind,
     tile: Tile,
-    dir: Dir,
-    reach: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -132,7 +130,7 @@ impl Bot {
 
         // 5. Nothing left to build: top up whatever the Teddy workshop is short of by hand.
         if let Some((tile, ore, wood, out)) = workshop {
-            if out > 0 && sim.structure_at(tile.step(Dir::N)).is_none() {
+            if out > 0 && !sim.has_route_from_tile(tile, Item::Part) {
                 sim.set_goal(Goal::Use(tile));
                 return;
             }
@@ -197,12 +195,7 @@ impl Bot {
                 self.mine(sim);
                 return true;
             }
-            let res = if step.kind == Kind::Trampoline {
-                sim.build_trampoline(step.tile, step.dir, step.reach)
-            } else {
-                sim.build(step.kind, step.tile, step.dir)
-            };
-            match res {
+            match sim.build(step.kind, step.tile) {
                 Ok(()) => {
                     self.step += 1;
                     continue;
@@ -263,8 +256,9 @@ impl Bot {
     fn make_plan(&mut self, sim: &Sim) -> Vec<Step> {
         let mut steps: Vec<Step> = Vec::new();
         let mut taken: Vec<Tile> = Vec::new();
+        let mut trampolines: Vec<Tile> = Vec::new();
 
-        // The Teddy Toybox sits against the sleigh and pops runners straight into it.
+        // The Teddy Toybox sits against the sleigh and drops runners straight into it.
         let sleigh = sim.sleigh_tile;
         let workshop_tile = (0..3).rev().map(|dx| sleigh.offset(dx, 2)).find(|t| sim.site_free(*t));
         self.workshop = workshop_tile;
@@ -274,8 +268,6 @@ impl Bot {
         let workshop_step = workshop_tile.map(|tile| Step {
             kind: Kind::Workshop,
             tile,
-            dir: Dir::N,
-            reach: 1,
         });
 
         if self.strategy == Strategy::HandOnly {
@@ -285,22 +277,20 @@ impl Bot {
 
         // A Nutcracker Toybox bouncing logs to keep the campfire burning.
         let fire = sim.campfire_tile;
-        if let Some(chain) = self.plan_nutcrackers(sim, fire, &taken) {
-            taken.extend(chain.iter().map(|s| s.tile));
+        if let Some(chain) = self.plan_nutcrackers(sim, fire, &taken, &trampolines) {
+            record_chain(&chain, &mut taken, &mut trampolines, &mut steps);
             self.nutcrackers.push(chain[0].tile);
-            steps.extend(chain);
         }
         steps.extend(workshop_step);
         if let Some(workshop) = workshop_tile {
-            // A second Nutcracker Toybox bouncing logs to the Teddy Toybox.
-            if let Some(chain) = self.plan_nutcrackers(sim, workshop, &taken) {
-                taken.extend(chain.iter().map(|s| s.tile));
+            // A second Nutcracker Toybox plugging into the shared trampoline network for wood.
+            if let Some(chain) = self.plan_nutcrackers(sim, workshop, &taken, &trampolines) {
+                record_chain(&chain, &mut taken, &mut trampolines, &mut steps);
                 self.nutcrackers.push(chain[0].tile);
-                steps.extend(chain);
             }
             // A Tin-Bot Toybox on the nearest fallen star, bounced all the way home by trampolines.
-            if let Some(chain) = self.plan_miners(sim, workshop, &taken) {
-                steps.extend(chain);
+            if let Some(chain) = self.plan_miners(sim, workshop, &taken, &trampolines) {
+                record_chain(&chain, &mut taken, &mut trampolines, &mut steps);
             }
         }
         steps
@@ -321,7 +311,7 @@ impl Bot {
         n
     }
 
-    fn plan_nutcrackers(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
+    fn plan_nutcrackers(&self, sim: &Sim, target: Tile, taken: &[Tile], reuse: &[Tile]) -> Option<Vec<Step>> {
         let fire = sim.campfire().centre();
         let mut sites: Vec<(u32, f32, Tile)> = Vec::new();
         let r = CAMPFIRE_RADIUS.ceil() as i32;
@@ -341,10 +331,10 @@ impl Bot {
         sites
             .into_iter()
             .take(12)
-            .find_map(|(_, _, site)| plan_feed(sim, Kind::NutcrackerBox, site, target, taken))
+            .find_map(|(_, _, site)| plan_feed(sim, Kind::NutcrackerBox, site, target, taken, reuse))
     }
 
-    fn plan_miners(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
+    fn plan_miners(&self, sim: &Sim, target: Tile, taken: &[Tile], reuse: &[Tile]) -> Option<Vec<Step>> {
         let deposit = *sim.world.deposits.first()?;
         let mut sites: Vec<(u32, f32, Tile)> = Vec::new();
         for dz in -3..=3 {
@@ -363,47 +353,37 @@ impl Bot {
         sites
             .into_iter()
             .take(12)
-            .find_map(|(_, _, site)| plan_feed(sim, Kind::MinerBox, site, target, taken))
+            .find_map(|(_, _, site)| plan_feed(sim, Kind::MinerBox, site, target, taken, reuse))
     }
 }
 
-/// A toybox on `site` plus the trampolines that bounce its output into `target`.
-fn plan_feed(sim: &Sim, kind: Kind, site: Tile, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
+/// Append a planned toybox + trampoline chain, skipping any trampolines already scheduled.
+fn record_chain(chain: &[Step], taken: &mut Vec<Tile>, trampolines: &mut Vec<Tile>, steps: &mut Vec<Step>) {
+    for &step in chain {
+        if step.kind == Kind::Trampoline {
+            if trampolines.contains(&step.tile) {
+                continue;
+            }
+            trampolines.push(step.tile);
+        }
+        if !taken.contains(&step.tile) {
+            taken.push(step.tile);
+        }
+        steps.push(step);
+    }
+}
+
+/// A toybox on `site` plus the trampolines that link its output into `target`.
+fn plan_feed(sim: &Sim, kind: Kind, site: Tile, target: Tile, taken: &[Tile], reuse: &[Tile]) -> Option<Vec<Step>> {
     let mut avoid: Vec<Tile> = taken.to_vec();
     avoid.push(site);
-    let target_id = sim.structure_id_at(target);
-    let mut best: Option<Vec<Step>> = None;
-    for dir in Dir::ALL {
-        let front = site.step(dir);
-        if !front.in_bounds() || front.x >= MAP {
-            continue;
-        }
-        let touches = match target_id {
-            Some(id) => sim.structure_id_at(front) == Some(id),
-            None => front == target,
-        };
-        let mut steps = vec![Step {
-            kind,
-            tile: site,
-            dir,
-            reach: 1,
-        }];
-        if !touches {
-            let Some(route) = sim.route_trampolines(front, target, &avoid) else {
-                continue;
-            };
-            steps.extend(route.into_iter().map(|(tile, dir, reach)| Step {
-                kind: Kind::Trampoline,
-                tile,
-                dir,
-                reach,
-            }));
-        }
-        if best.as_ref().is_none_or(|b| steps.len() < b.len()) {
-            best = Some(steps);
-        }
-    }
-    best
+    let route = sim.route_trampolines(site, target, &avoid, reuse)?;
+    let mut steps = vec![Step { kind, tile: site }];
+    steps.extend(route.into_iter().map(|tile| Step {
+        kind: Kind::Trampoline,
+        tile,
+    }));
+    Some(steps)
 }
 
 impl Bot {

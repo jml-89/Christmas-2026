@@ -16,8 +16,8 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, MAX_BOUNCE, NIGHT_SECS, ORE_CAP, PARTS_GOAL,
-    Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
+    Action, BOUNCE_RADIUS, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, NIGHT_SECS, ORE_CAP,
+    PARTS_GOAL, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -47,10 +47,10 @@ const INTRO_HTML: &str = r#"
 <p class="tn-intro-sub">Night One &mdash; the sleigh is down.</p>
 <ul>
   <li><b>Stay warm.</b> Fires keep you alive and thaw your wind-up toys. Fires eat wood.</li>
-  <li><b>Wake the toys.</b> Nutcrackers chop pines, Tin-Bots mine star ore, Teddies hammer runners, and Trampolines bounce cargo across the snow.</li>
+  <li><b>Wake the toys.</b> Nutcrackers chop pines, Tin-Bots mine star ore, Teddies hammer runners, and Trampolines auto-bounce cargo across their ring to wherever it&rsquo;s needed.</li>
   <li><b>Fit 36 runners</b> to the sleigh before dawn. Star ore glows out in the cold.</li>
 </ul>
-<p class="tn-intro-keys">Click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &bull; drag trampolines to aim &bull; R turn &bull; H hop &bull; X pack up</p>
+<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &amp; trampolines &bull; X pack up</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
 "#;
 
@@ -136,8 +136,6 @@ struct Hud {
     ore: Dom,
     part: Dom,
     tools: Vec<Dom>,
-    rot: Dom,
-    rot_label: Dom,
     del: Dom,
     frost: Dom,
     intro: Dom,
@@ -176,7 +174,6 @@ struct Meshes {
     elf_body: GpuMesh,
     elf_leg: GpuMesh,
     elf_arm: GpuMesh,
-    arrow: GpuMesh,
     landing_ring: GpuMesh,
     reach: GpuMesh,
     tile_outline: GpuMesh,
@@ -226,11 +223,6 @@ struct AppState {
 
     keys: Keys,
     tool: Tool,
-    rot: Dir,
-    /// Optional manual trampoline hop (`1..=MAX_BOUNCE`); `None` auto-snaps to receivers.
-    bounce_reach: Option<u8>,
-    /// Tile where a click-drag trampoline aim started.
-    aim_origin: Option<Tile>,
     pointer: Option<Vec2>,
     pointer_down: bool,
     drag_walk: bool,
@@ -283,15 +275,6 @@ fn item_name(item: Item) -> &'static str {
     }
 }
 
-fn dir_label(dir: Dir) -> &'static str {
-    match dir {
-        Dir::N => "\u{2191} north",
-        Dir::E => "\u{2192} east",
-        Dir::S => "\u{2193} south",
-        Dir::W => "\u{2190} west",
-    }
-}
-
 fn url_param(url: &str, key: &str) -> Option<String> {
     let query = url.split_once('?')?.1;
     let query = query.split('#').next().unwrap_or(query);
@@ -339,8 +322,6 @@ impl AppState {
             tools: (0..Kind::BUILDABLE.len())
                 .map(|i| Dom::new(get_el(&format!("tn-tool-{i}"))))
                 .collect(),
-            rot: Dom::new(get_el("tn-rot")),
-            rot_label: Dom::new(get_el("tn-rot-dir")),
             del: Dom::new(get_el("tn-del")),
             frost: Dom::new(get_el("tn-frost")),
             intro: Dom::new(get_el("tn-intro")),
@@ -381,7 +362,6 @@ impl AppState {
             elf_body: up(scene::build_elf_body())?,
             elf_leg: up(scene::build_elf_leg())?,
             elf_arm: up(scene::build_elf_arm())?,
-            arrow: up(scene::build_arrow())?,
             landing_ring: up(scene::build_landing_ring())?,
             reach: up(scene::build_square_outline((HARVEST_REACH * 2 + 1) as f32, 0.09))?,
             tile_outline: up(scene::build_square_outline(1.0, 0.07))?,
@@ -439,9 +419,6 @@ impl AppState {
             over_at_ms: 0.0,
             keys: Keys::default(),
             tool: Tool::None,
-            rot: Dir::N,
-            bounce_reach: None,
-            aim_origin: None,
             pointer: None,
             pointer_down: false,
             drag_walk: false,
@@ -486,9 +463,6 @@ impl AppState {
         self.timestep.reset();
         self.started = true;
         self.tool = Tool::None;
-        self.rot = Dir::N;
-        self.bounce_reach = None;
-        self.aim_origin = None;
         self.popups.clear();
         self.toast_ttl = 0.0;
         self.dirty.iter_mut().for_each(|d| *d = true);
@@ -516,30 +490,7 @@ impl AppState {
         self.audio.unlock();
         self.start();
         self.tool = if self.tool == tool { Tool::None } else { tool };
-        self.aim_origin = None;
-        if self.tool != Tool::Build(Kind::Trampoline) {
-            self.bounce_reach = None;
-        }
         self.audio.play_note(1, 520.0, 640.0, 0.0, 0.05, 0.05);
-    }
-
-    fn rotate(&mut self) {
-        self.rot = self.rot.cw();
-        self.audio.play_note(1, 700.0, 760.0, 0.0, 0.04, 0.04);
-    }
-
-    fn cycle_hop(&mut self) {
-        self.bounce_reach = match self.bounce_reach {
-            None => Some(2),
-            Some(r) if r < MAX_BOUNCE => Some(r + 1),
-            Some(_) => None,
-        };
-        let label = match self.bounce_reach {
-            None => "Trampoline hop: Auto (snaps to receivers, or 4 tiles)".to_string(),
-            Some(r) => format!("Trampoline hop: {r} tiles (press H for Auto)"),
-        };
-        self.say(&label);
-        self.audio.play_note(1, 560.0, 720.0, 0.0, 0.05, 0.045);
     }
 
     fn start(&mut self) {
@@ -558,29 +509,6 @@ impl AppState {
             self.restart(self.sim.phase == Phase::Won);
         }
         true
-    }
-
-    /// Effective `(dir, reach)` for a trampoline previewed or dragged at `tile`.
-    fn trampoline_aim(&self, origin: Tile) -> (Dir, u8) {
-        if self.aim_origin == Some(origin)
-            && let Some(hover) = self.hover_tile()
-            && hover != origin
-        {
-            let d = Vec2::new((hover.x - origin.x) as f32, (hover.z - origin.z) as f32);
-            let dir = Dir::nearest(d);
-            let along = match dir {
-                Dir::N => origin.z - hover.z,
-                Dir::S => hover.z - origin.z,
-                Dir::E => hover.x - origin.x,
-                Dir::W => origin.x - hover.x,
-            };
-            let reach = along.clamp(1, MAX_BOUNCE as i32) as u8;
-            return (dir, reach);
-        }
-        let reach = self
-            .bounce_reach
-            .unwrap_or_else(|| self.sim.auto_bounce_reach(origin, self.rot));
-        (self.rot, reach)
     }
 
     // ------------------------------------------------------------- picking
@@ -655,7 +583,7 @@ impl AppState {
     // --------------------------------------------------------------- input
 
     fn try_build(&mut self, kind: Kind, tile: Tile) -> bool {
-        match self.sim.build(kind, tile, self.rot) {
+        match self.sim.build(kind, tile) {
             Ok(()) => {
                 if kind != Kind::Trampoline {
                     self.tool = Tool::None;
@@ -686,7 +614,6 @@ impl AppState {
         self.pointer = Some(screen);
         self.pointer_down = true;
         self.drag_walk = false;
-        self.aim_origin = None;
         let Some(ground) = self.pick_ground(screen) else {
             return;
         };
@@ -699,22 +626,6 @@ impl AppState {
                     self.drag_walk = true;
                 }
             },
-            Tool::Build(Kind::Trampoline) => {
-                let tile = Tile::of(flat);
-                match self.sim.can_build(Kind::Trampoline, tile) {
-                    Ok(()) => {
-                        // Start aiming: releasing here places with auto-snap, dragging aims to exact tile!
-                        self.aim_origin = Some(tile);
-                    }
-                    Err(BuildError::TooFar) => {
-                        self.sim.set_goal(Goal::Walk(tile.center()));
-                    }
-                    Err(err) => {
-                        self.say(err.message());
-                        self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
-                    }
-                }
-            }
             Tool::Build(kind) => {
                 self.try_build(kind, Tile::of(flat));
             }
@@ -749,23 +660,6 @@ impl AppState {
     }
 
     fn pointer_up(&mut self) {
-        if let Some(origin) = self.aim_origin.take()
-            && self.tool == Tool::Build(Kind::Trampoline)
-            && !self.demo
-            && self.sim.phase == Phase::Playing
-        {
-            let (dir, reach) = self.trampoline_aim(origin);
-            self.rot = dir;
-            if let Err(err) = self.sim.build_trampoline(origin, dir, reach) {
-                match err {
-                    BuildError::TooFar => self.sim.set_goal(Goal::Walk(origin.center())),
-                    _ => {
-                        self.say(err.message());
-                        self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
-                    }
-                }
-            }
-        }
         self.pointer_down = false;
         self.drag_walk = false;
     }
@@ -833,10 +727,7 @@ impl AppState {
             "x" | "delete" | "backspace" => self.select(Tool::Remove),
             "q" | "escape" => {
                 self.tool = Tool::None;
-                self.aim_origin = None;
             }
-            "r" => self.rotate(),
-            "h" if self.tool == Tool::Build(Kind::Trampoline) => self.cycle_hop(),
             "=" | "+" => self.wheel(-1.0),
             "-" => self.wheel(1.0),
             _ => {}
@@ -1027,7 +918,7 @@ impl AppState {
             let tip = if !has(Kind::NutcrackerBox) {
                 "Tip: a Nutcracker Toybox bouncing logs into the campfire keeps it fed all night."
             } else if !has(Kind::Workshop) {
-                "Tip: place a Teddy Toybox facing the sleigh and feed it wood and star ore."
+                "Tip: place a Teddy Toybox beside the sleigh (or linked by Trampolines) and feed it wood and star ore."
             } else if !has(Kind::MinerBox) {
                 "Tip: a Tin-Bot Toybox by the fallen star, bounced home on Trampolines, hauls ore for you."
             } else {
@@ -1069,13 +960,15 @@ impl AppState {
         let name = s.kind.name();
         Some(match s.kind {
             Kind::Trampoline => {
-                let dest = s.landing_tile();
-                match self.sim.structure_at(dest).map(|d| d.kind) {
-                    Some(k) => format!("Trampoline \u{2014} bounces {} tiles into the {}", s.reach, k.name()),
-                    None => format!(
-                        "Trampoline \u{2014} bounces {} tiles into open snow. Place a trampoline or receiver where it lands",
-                        s.reach
-                    ),
+                let links = self.sim.linked_structures(tile);
+                if links.is_empty() {
+                    "Trampoline \u{2014} nothing inside its bounce ring yet. Place a toybox, fire, or Trampoline nearby"
+                        .into()
+                } else {
+                    format!(
+                        "Trampoline \u{2014} auto-routes cargo between {}",
+                        summarize_kinds(links.iter().map(|(_, k)| *k))
+                    )
                 }
             }
             Kind::Sleigh => format!("Sleigh \u{2014} {} of {PARTS_GOAL} runners fitted", self.sim.delivered),
@@ -1092,10 +985,10 @@ impl AppState {
                 Status::Cold => format!("{name} \u{2014} springs frozen shut: needs a lit fire or glowing star nearby"),
                 Status::Blocked if sim_dead_end(&self.sim, s) => {
                     format!(
-                        "{name} \u{2014} chute full and nothing in front. Place a Trampoline there, or take it by hand"
+                        "{name} \u{2014} chute full: no Trampoline path to storage. Place a Trampoline nearby, or take it by hand"
                     )
                 }
-                Status::Blocked => format!("{name} \u{2014} chute full: whatever it feeds is backed up"),
+                Status::Blocked => format!("{name} \u{2014} chute full: every destination in reach is stocked"),
                 Status::Starved if s.kind == Kind::NutcrackerBox => {
                     format!("{name} \u{2014} Nutcrackers waiting for pines to grow back")
                 }
@@ -1141,69 +1034,73 @@ impl AppState {
                 format!("{wood} wood")
             };
             if kind == Kind::Trampoline {
-                let preview = self.aim_origin.or_else(|| self.hover_tile()).map(|origin| {
-                    let (dir, reach) = self.trampoline_aim(origin);
-                    let (dx, dz) = dir.delta();
-                    let dest = origin.offset(dx * reach as i32, dz * reach as i32);
-                    match sim.structure_at(dest).map(|s| s.kind) {
-                        Some(k) => format!(" Hops {reach} tiles into the {}.", k.name()),
-                        None => format!(" Hops {reach} tiles into open snow."),
+                let preview = self.hover_tile().map(|tile| {
+                    let links = sim.bounce_links_for(Kind::Trampoline, tile);
+                    if links.is_empty() {
+                        " Nothing in its ring yet.".to_string()
+                    } else {
+                        format!(" Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
                     }
                 });
                 return format!(
-                    "Trampoline ({cost}) \u{2014} bounces cargo over trees and lakes. Click to place, drag to aim, R turns, H hop.{}",
+                    "Trampoline ({cost}) \u{2014} auto-bounces cargo anywhere inside its green ring. Tap or click to place.{}",
                     preview.unwrap_or_default()
                 );
             }
             let hint = match kind {
-                Kind::NutcrackerBox => "Nutcracker toys march out to chop pines and toss logs out the front",
-                Kind::Brazier => "feed it wood: warmth for you, and thaws nearby wind-up toyboxes",
-                Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 runner. Face it at the sleigh",
-                Kind::MinerBox => "Tin-Bot toys stomp out to chip star ore; the glowing star keeps them wound",
+                Kind::NutcrackerBox => "Nutcrackers chop pines and bounce logs through nearby Trampolines",
+                Kind::Brazier => "warmth for you and your toys; nearby Trampolines auto-feed it wood",
+                Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 runner",
+                Kind::MinerBox => "Tin-Bots chip star ore; the glowing star keeps them wound",
                 _ => "",
             };
-            let feeds = self.hover_tile().filter(|_| kind != Kind::Brazier).map(|tile| {
-                let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
-                let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
-                let front = match sim.structure_at(tile.step(self.rot)).map(|s| s.kind) {
-                    Some(k) => format!("Feeds the {}.", k.name()),
-                    None => "Nothing in front yet.".to_string(),
+            let feeds = self.hover_tile().map(|tile| {
+                let links = sim.bounce_links_for(kind, tile);
+                let link_note = if !links.is_empty() {
+                    format!("Links {}.", summarize_kinds(links.iter().map(|(_, _, k)| *k)))
+                } else if kind == Kind::Brazier {
+                    String::new()
+                } else {
+                    "Place a Trampoline nearby to bounce cargo.".to_string()
                 };
                 match kind {
-                    Kind::NutcrackerBox => format!(" Reaches {pines} pines. {front}"),
-                    Kind::MinerBox => format!(" Reaches {ore_near} boulders. {front}"),
-                    _ => format!(" {front}"),
+                    Kind::NutcrackerBox => {
+                        let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
+                        format!(" Reaches {pines} pines. {link_note}")
+                    }
+                    Kind::MinerBox => {
+                        let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
+                        format!(" Reaches {ore_near} boulders. {link_note}")
+                    }
+                    Kind::Brazier if link_note.is_empty() => String::new(),
+                    _ => format!(" {link_note}"),
                 }
             });
-            return format!(
-                "{} ({cost}) \u{2014} {hint}. R turns it.{}",
-                kind.name(),
-                feeds.unwrap_or_default()
-            );
+            return format!("{} ({cost}) \u{2014} {hint}.{}", kind.name(), feeds.unwrap_or_default());
         }
         if self.tool == Tool::Remove {
-            return "Pack up: click a toybox, brazier, or trampoline for a full refund. Q cancels.".into();
+            return "Pack up: tap or click a toybox, brazier, or trampoline for a full refund. Q cancels.".into();
         }
         let fire = sim.campfire();
         if fire.fuel < 2.0 && !has(Kind::NutcrackerBox) {
-            return "The campfire is dying. Chop a pine (click it), then click the fire to feed it.".into();
+            return "The campfire is dying. Chop a pine (tap it), then tap the fire to feed it.".into();
         }
         if !has(Kind::NutcrackerBox) {
             return if p.wood < 6 {
-                "Chop pines for wood: click a tree, or walk up and hold Space.".into()
+                "Chop pines for wood: tap a tree, or walk up and hold Space.".into()
             } else {
-                "Place a Nutcracker Toybox [2] beside the pines inside the fire's ring, and bounce logs to the fire with Trampolines [1].".into()
+                "Place a Nutcracker Toybox [2] beside the pines inside the fire's ring, and link it to the fire with a Trampoline [1].".into()
             };
         }
         if !has(Kind::Workshop) {
             return if p.ore < 2 {
                 "Star ore glows out past the firelight \u{2014} follow the gold marker, mine some, hurry back.".into()
             } else {
-                "Place a Teddy Toybox [4] right against the sleigh, pointing at it.".into()
+                "Place a Teddy Toybox [4] beside the sleigh, or within a Trampoline's ring.".into()
             };
         }
         if sim.delivered == 0 {
-            return "Give the Teddy Toybox wood and ore (click it). Runners pop out its front.".into();
+            return "Give the Teddy Toybox wood and ore (tap it) \u{2014} or link it with Trampolines.".into();
         }
         if !has(Kind::MinerBox) {
             return "A Tin-Bot Toybox [5] by the fallen star and a chain of Trampolines [1] will bounce ore all the way home.".into();
@@ -1261,8 +1158,6 @@ impl AppState {
         } else {
             "tn-tool tn-util"
         });
-        self.hud.rot.class("tn-tool tn-util");
-        self.hud.rot_label.text(dir_label(self.rot));
 
         let frost = ((70.0 - p.warmth) / 70.0).clamp(0.0, 1.0);
         self.hud.frost.style(&format!("opacity:{:.2}", frost * frost));
@@ -1531,15 +1426,13 @@ impl AppState {
     }
 
     /// A trampoline sits flush with the slope it is placed on.
-    fn pad_model(&self, tile: Tile, dir: Dir) -> Mat4 {
+    fn pad_model(&self, tile: Tile) -> Mat4 {
         let w = &self.sim.world;
         let c = tile.center();
         let dx = w.height_at(c + Vec2::new(0.45, 0.0)) - w.height_at(c - Vec2::new(0.45, 0.0));
         let dz = w.height_at(c + Vec2::new(0.0, 0.45)) - w.height_at(c - Vec2::new(0.0, 0.45));
         let normal = Vec3::new(-dx / 0.9, 1.0, -dz / 0.9).normalize();
-        Mat4::from_translation(w.point(c))
-            * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, normal))
-            * Mat4::from_rotation_y(dir.yaw())
+        Mat4::from_translation(w.point(c)) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, normal))
     }
 
     fn draw_item(&self, item: Item, m: Mat4) {
@@ -1551,12 +1444,13 @@ impl AppState {
         self.renderer.draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.4, glow);
     }
 
-    /// Draw a glowing beaded parabolic arc from `from` to `to` (for trampoline aiming & network view).
+    /// Draw a glowing beaded parabolic arc from `from` to `to` (for bounce network previews).
     fn draw_bounce_arc(&self, from: Tile, to: Tile, color: [f32; 3], alpha: f32, bead_scale: f32, show_ring: bool) {
         let arc = self.sim.bounce_arc_height(from, to);
         let a = self.sim.world.point(from.center()) + Vec3::Y * 0.26;
         let b = self.sim.world.point(to.center()) + Vec3::Y * 0.26;
-        let beads = (from.cheb(to).max(1) * 3 + 3).min(18);
+        let dist = from.center().distance(to.center()).max(1.0);
+        let beads = (dist.ceil() as i32 * 3 + 3).min(18);
         let flow = (self.time * 1.4).fract();
         for i in 1..beads {
             let u = ((i as f32 + flow) / beads as f32).min(0.98);
@@ -1671,13 +1565,13 @@ impl AppState {
         let mut gems: Vec<(Vec3, [f32; 3])> = Vec::new();
         let mut bay: Option<Mat4> = None;
         let show_network = self.tool == Tool::Build(Kind::Trampoline);
-        let mut network_arcs: Vec<(Tile, Tile)> = Vec::new();
+        let mut trampoline_tiles: Vec<Tile> = Vec::new();
 
         for s in self.sim.structures() {
             let ground = self.sim.world.point(s.centre());
             match s.kind {
                 Kind::Trampoline => {
-                    let m = self.pad_model(s.tile, s.dir);
+                    let m = self.pad_model(s.tile);
                     self.renderer.draw_shadow(&self.meshes.trampoline_base, m, ground.y);
                     self.renderer
                         .draw_mesh(&self.meshes.trampoline_base, m, white, 0.35, 0.0);
@@ -1687,7 +1581,7 @@ impl AppState {
                     } else {
                         0.0
                     };
-                    let dip = if s.item.is_some() && s.status != Status::Blocked {
+                    let dip = if !s.pad.is_empty() && s.status != Status::Blocked {
                         -0.045 * (s.progress * std::f32::consts::PI).sin()
                     } else {
                         0.0
@@ -1698,18 +1592,23 @@ impl AppState {
                     self.renderer
                         .draw_mesh(&self.meshes.trampoline_pad, pad_m, white, 0.35, 0.05);
 
-                    if let Some(item) = s.item {
+                    for (slot_i, slot) in s.pad.iter().take(2).enumerate() {
                         let idle_hop = if s.status == Status::Blocked {
-                            (t * 6.5 + ground.x * 1.7).sin().abs() * 0.24
+                            (t * 6.5 + ground.x * 1.7 + slot_i as f32 * 1.3).sin().abs() * 0.24
                         } else {
                             0.0
                         };
-                        let pos = ground + Vec3::Y * (0.24 + dip + idle_hop);
-                        let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(s.dir.yaw());
-                        self.draw_item(item, im);
+                        let spread = if s.pad.len() > 1 {
+                            Vec3::new(if slot_i == 0 { -0.14 } else { 0.14 }, 0.0, 0.0)
+                        } else {
+                            Vec3::ZERO
+                        };
+                        let pos = ground + spread + Vec3::Y * (0.24 + dip + idle_hop);
+                        let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(t * 1.2 + slot_i as f32);
+                        self.draw_item(slot.item, im);
                     }
                     if show_network && self.near_camera(s.tile) {
-                        network_arcs.push((s.tile, s.landing_tile()));
+                        trampoline_tiles.push(s.tile);
                     }
                 }
                 Kind::Sleigh => {
@@ -2021,12 +1920,16 @@ impl AppState {
                 .draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
         }
 
-        // --- existing trampoline network arcs (when building trampolines)
-        for (from, to) in network_arcs {
-            self.draw_bounce_arc(from, to, [0.55, 1.0, 0.72], 0.45, 0.045, false);
+        // --- existing trampoline network links (when placing trampolines)
+        if show_network {
+            for (from, to) in self.sim.active_network_links() {
+                if self.near_camera(from) || self.near_camera(to) {
+                    self.draw_bounce_arc(from, to, [0.48, 1.0, 0.72], 0.40, 0.042, false);
+                }
+            }
         }
 
-        // --- the edge of the warmth
+        // --- warmth & trampoline bounce-radius rings
         for entry in self.rings.values_mut() {
             entry.1 = false;
         }
@@ -2043,11 +1946,28 @@ impl AppState {
                 ring_draws.push((key, col, 0.5 + 0.12 * (t * 2.2).sin()));
             }
         }
+        // When placing trampolines, show existing trampolines' bounce rings softly so mobile players
+        // can immediately see where their current chain reaches before tapping.
+        if show_network {
+            for tile in trampoline_tiles {
+                if let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS) {
+                    ring_draws.push((key, [0.35, 1.0, 0.62], 0.28));
+                }
+            }
+        } else if self.tool == Tool::None && !self.demo && self.sim.phase == Phase::Playing {
+            let hovered_pad = self
+                .pointer
+                .filter(|_| !self.pointer_down)
+                .and_then(|s| self.pick_ground(s).and_then(|g| self.pick_object(s, g)))
+                .or_else(|| self.sim.focus())
+                .filter(|t| self.sim.structure_at(*t).is_some_and(|s| s.kind == Kind::Trampoline));
+            if let Some(tile) = hovered_pad
+                && let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS)
+            {
+                ring_draws.push((key, [0.35, 1.0, 0.62], 0.45));
+            }
+        }
         let ghost = match self.tool {
-            Tool::Build(Kind::Trampoline) if !self.demo && self.sim.phase == Phase::Playing => self
-                .aim_origin
-                .or_else(|| self.hover_tile())
-                .map(|tile| (Kind::Trampoline, tile)),
             Tool::Build(kind) if !self.demo && self.sim.phase == Phase::Playing => {
                 self.hover_tile().map(|tile| (kind, tile))
             }
@@ -2057,6 +1977,16 @@ impl AppState {
             && let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS)
         {
             ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
+        }
+        if let Some((Kind::Trampoline, tile)) = ghost
+            && let Some(key) = self.ring_mesh(tile.center(), BOUNCE_RADIUS)
+        {
+            let col = match self.sim.can_build(Kind::Trampoline, tile) {
+                Ok(()) => [0.38, 1.0, 0.65],
+                Err(BuildError::TooFar) => [1.0, 0.85, 0.35],
+                Err(_) => [1.0, 0.35, 0.35],
+            };
+            ring_draws.push((key, col, 0.68));
         }
         for (key, col, alpha) in ring_draws {
             if let Some((mesh, _)) = self.rings.get(&key) {
@@ -2079,25 +2009,24 @@ impl AppState {
                 Err(_) => [1.7, 0.4, 0.4],
             };
             if kind == Kind::Trampoline {
-                let (dir, reach) = self.trampoline_aim(tile);
-                let m = self.pad_model(tile, dir);
+                let m = self.pad_model(tile);
                 self.renderer
                     .draw_translucent(&self.meshes.trampoline_base, m, tint, 0.55, 0.62);
                 self.renderer
                     .draw_translucent(&self.meshes.trampoline_pad, m, tint, 0.55, 0.68);
-                let (dx, dz) = dir.delta();
-                let dest = tile.offset(dx * reach as i32, dz * reach as i32);
-                let has_target = self.sim.structure_at(dest).is_some_and(|s| s.kind.is_receiver());
-                let arc_col = if ok.is_err() {
-                    tint
-                } else if has_target {
-                    [1.0, 0.90, 0.35]
-                } else {
-                    [0.55, 1.0, 0.75]
-                };
-                self.draw_bounce_arc(tile, dest, arc_col, 0.9, 0.075, true);
+                for (from, to, other_kind) in self.sim.bounce_links_for(Kind::Trampoline, tile) {
+                    let arc_col = if ok.is_err() {
+                        tint
+                    } else if other_kind == Kind::Trampoline {
+                        [0.50, 1.0, 0.76]
+                    } else {
+                        [1.0, 0.90, 0.35]
+                    };
+                    self.draw_bounce_arc(from, to, arc_col, 0.88, 0.068, true);
+                }
             } else {
-                let m = self.tile_model(tile, self.rot);
+                let dir = self.sim.preview_dir(kind, tile);
+                let m = self.tile_model(tile, dir);
                 let mesh = match kind {
                     Kind::NutcrackerBox => &self.meshes.nutcracker_box,
                     Kind::MinerBox => &self.meshes.miner_box,
@@ -2109,12 +2038,9 @@ impl AppState {
                 if matches!(kind, Kind::NutcrackerBox | Kind::MinerBox) {
                     self.renderer.draw_overlay(&self.meshes.reach, flat, tint, 1.0);
                 }
-                if kind != Kind::Brazier {
-                    let ahead = tile.step(self.rot);
-                    let am = Mat4::from_translation(self.sim.world.point(ahead.center()) + Vec3::Y * 0.32)
-                        * Mat4::from_rotation_y(self.rot.yaw())
-                        * Mat4::from_scale(Vec3::splat(0.8));
-                    self.renderer.draw_overlay(&self.meshes.arrow, am, tint, 1.0);
+                for (from, to, _) in self.sim.bounce_links_for(kind, tile) {
+                    let arc_col = if ok.is_err() { tint } else { [1.0, 0.90, 0.35] };
+                    self.draw_bounce_arc(from, to, arc_col, 0.82, 0.06, true);
                 }
             }
         } else if self.tool == Tool::Remove
@@ -2173,9 +2099,35 @@ impl AppState {
     }
 }
 
-/// A toybox whose output has nowhere to go: nothing at all stands in front of it.
+/// Format a short human-readable list of connected structure names (deduped up to 3 entries).
+fn summarize_kinds(kinds: impl IntoIterator<Item = Kind>) -> String {
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut total = 0usize;
+    for k in kinds {
+        total += 1;
+        let n = k.name();
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    match names.len() {
+        0 => String::new(),
+        1 => {
+            if total > 1 {
+                format!("{total} {}s", names[0])
+            } else {
+                names[0].to_string()
+            }
+        }
+        2 => format!("{} & {}", names[0], names[1]),
+        _ => format!("{}, {} & {} more", names[0], names[1], names.len() - 2),
+    }
+}
+
+/// A toybox whose output has no path to any compatible storage destination.
 fn sim_dead_end(sim: &Sim, s: &Structure) -> bool {
-    sim.structure_at(s.tile.step(s.dir)).is_none()
+    s.output_item()
+        .is_some_and(|item| !sim.has_route_from_tile(s.tile, item))
 }
 
 /// Add the toy's own HUD elements to the shared page shell.
@@ -2222,7 +2174,6 @@ fn build_dom(document: &Document) {
             i + 1
         ));
     }
-    bar.push_str(r#"<button id="tn-rot" class="tn-tool tn-util" type="button" title="Turn what you place"><b>Turn</b><small id="tn-rot-dir">north</small><kbd>R</kbd></button>"#);
     bar.push_str(r#"<button id="tn-del" class="tn-tool tn-util" type="button" title="Pack a toybox or trampoline back up for a refund"><b>Pack up</b><small>refund</small><kbd>X</kbd></button>"#);
     add("tn-build", "tn-build", &bar);
 }
@@ -2265,7 +2216,6 @@ pub fn run() -> Result<(), String> {
             if ev.button() == 2 {
                 let mut st = st.borrow_mut();
                 st.tool = Tool::None;
-                st.aim_origin = None;
                 return;
             }
             if ev.button() == 0 && active.get().is_none() {
@@ -2384,7 +2334,6 @@ pub fn run() -> Result<(), String> {
     };
     bind_button("btn-reset", Box::new(AppState::new_night))?;
     bind_button("btn-mute", Box::new(AppState::toggle_mute))?;
-    bind_button("tn-rot", Box::new(AppState::rotate))?;
     bind_button("tn-del", Box::new(|st| st.select(Tool::Remove)))?;
     for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
         bind_button(
