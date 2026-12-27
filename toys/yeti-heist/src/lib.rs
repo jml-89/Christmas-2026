@@ -1,3 +1,4 @@
+pub mod framing;
 pub mod sim;
 pub mod world;
 
