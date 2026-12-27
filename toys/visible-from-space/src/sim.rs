@@ -5,6 +5,11 @@
 //! crowd fills the tin by the gate, and the tin pays for more crew. Every light draws power;
 //! ask the supply for more than it has and every bulb dims. There is no reset: the rivals are
 //! one endless ladder, and each one outshone stays outshone.
+//!
+//! Nothing here has to be done by hand for long. You hang a bulb; then you hire a nephew to hang
+//! them; then you hire an auntie to hire the nephews; then Nan rings the aunties. The same goes
+//! for the coaches in the street: flag them down yourself, or hire a niece to, or hire someone
+//! to send her more coaches.
 
 use std::sync::OnceLock;
 
@@ -135,6 +140,83 @@ pub const GENS: [GenDef; GEN_COUNT] = [
     },
 ];
 
+/// Whoever rounds up more of a crew, so that you do not have to hire them yourself.
+pub struct BossDef {
+    pub name: &'static str,
+    pub names: &'static str,
+    pub blurb: &'static str,
+}
+
+pub const BOSSES: [BossDef; GEN_COUNT] = [
+    BossDef {
+        name: "auntie",
+        names: "aunties",
+        blurb: "Knows every nephew in three counties, and what each of them owes her.",
+    },
+    BossDef {
+        name: "metalwork teacher",
+        names: "metalwork teachers",
+        blurb: "Sends the whole class round. It counts as coursework.",
+    },
+    BossDef {
+        name: "residents' association chair",
+        names: "residents' association chairs",
+        blurb: "Puts it in the minutes. Attendance is not optional.",
+    },
+    BossDef {
+        name: "bloke at the pub",
+        names: "blokes at the pub",
+        blurb: "Knows a bloke. Every time.",
+    },
+    BossDef {
+        name: "tour manager",
+        names: "tour managers",
+        blurb: "The band split up. The crew still wants feeding.",
+    },
+    BossDef {
+        name: "recruitment consultant",
+        names: "recruitment consultants",
+        blurb: "\"An exciting opportunity in the festive photonics space.\"",
+    },
+    BossDef {
+        name: "gangmaster",
+        names: "gangmasters",
+        blurb: "Has a minibus and asks no questions.",
+    },
+    BossDef {
+        name: "retired quartermaster",
+        names: "retired quartermasters",
+        blurb: "Handed in the uniform. Kept the address book.",
+    },
+    BossDef {
+        name: "venture capitalist",
+        names: "venture capitalists",
+        blurb: "Funds anything with the word \"swarm\" in it.",
+    },
+    BossDef {
+        name: "space agency",
+        names: "space agencies",
+        blurb: "A whole agency, building launch pads for one house.",
+    },
+];
+
+/// An organiser is offered once this many of the crew have been hired by hand.
+pub const BOSS_AFTER: u32 = 10;
+/// The first organiser of a crew costs this many times the crew's own first hire, and each
+/// one after it this much more than the last.
+pub const BOSS_COST: f64 = 100.0;
+pub const BOSS_GROWTH: f64 = 1.6;
+/// An organiser signs up one new crew member in the time that member takes to hang this many
+/// lights: an auntie finds a nephew every two minutes, a space agency builds a launch pad every
+/// two hours.
+pub const RECRUIT_LIGHTS: f64 = 60.0;
+/// Each of Nan's upgrades makes every organiser recruit this many times faster.
+pub const RECRUIT_MULT: f64 = 2.0;
+/// The niece in the hi-vis vest gives you this long to tap a visitor yourself.
+pub const FLAG_SECS: f64 = 3.0;
+/// With a tour operator on the books, visitors turn up this many times as often.
+pub const TOURS_MULT: f64 = 2.0;
+
 /// The three pieces of named kit for each crew (at 10, 20 and 30 hired). After those, foremen.
 const KIT: [[(&str, &str); 3]; GEN_COUNT] = [
     [
@@ -216,6 +298,12 @@ pub enum UpgradeKind {
     Fame { tier: usize },
     /// The electricity board upgrades the supply by itself whenever lights hang dark.
     AutoPower,
+    /// Somebody to chivvy the organisers: all of them recruit faster.
+    Recruit,
+    /// Somebody at the kerb to flag down coaches and news vans without being asked.
+    Steward,
+    /// Somebody to send more coaches for the steward to flag down.
+    Tours,
 }
 
 #[derive(Clone, Debug)]
@@ -285,6 +373,47 @@ pub fn upgrades() -> &'static [UpgradeDef] {
             kind: UpgradeKind::AutoPower,
             cost: 500.0,
         });
+        // Everything from here on was added after the first saves were written: new upgrades
+        // go at the end, so that old saves keep the bits they have.
+        for (name, blurb, kind, cost) in [
+            (
+                "Niece in a Hi-Vis Vest",
+                "Stands in the road with a bucket. Nothing gets past her.",
+                UpgradeKind::Steward,
+                4_000.0,
+            ),
+            (
+                "Nan",
+                "Nan rings the aunties. The aunties ring everybody.",
+                UpgradeKind::Recruit,
+                2.0e6,
+            ),
+            (
+                "Brenda's Coach Tours",
+                "Brenda sends the coaches. Your niece does the rest.",
+                UpgradeKind::Tours,
+                3.0e6,
+            ),
+            (
+                "Nan's Bridge Four",
+                "Four Nans. Nobody has ever said no to all four.",
+                UpgradeKind::Recruit,
+                1.0e11,
+            ),
+            (
+                "The Family Group Chat",
+                "Two hundred relatives. Nan is the only admin.",
+                UpgradeKind::Recruit,
+                1.0e16,
+            ),
+        ] {
+            defs.push(UpgradeDef {
+                name,
+                blurb,
+                kind,
+                cost,
+            });
+        }
         defs
     })
 }
@@ -426,6 +555,12 @@ pub enum Event {
         level: u32,
     },
     Upgraded(usize),
+    /// An organiser was taken on for this crew.
+    Organised {
+        index: usize,
+    },
+    /// The steward flagged down a visitor on your behalf.
+    Flagged(Reward),
     GridUpgraded {
         level: u32,
         auto: bool,
@@ -448,6 +583,8 @@ pub struct AwayReport {
     pub glow_hung: f64,
     pub glow_lit: f64,
     pub coins: f64,
+    /// Crew signed up by the organisers.
+    pub recruits: f64,
     pub rivals: u32,
     pub grid_levels: u32,
 }
@@ -460,6 +597,10 @@ pub struct Sim {
     pub lights: [f64; GEN_COUNT],
     /// People (or launch pads) putting each kind up.
     pub crew: [u32; GEN_COUNT],
+    /// Organisers taken on for each crew, and the crew they have signed up since. Recruits work
+    /// like anyone else but cost nothing, and do not put up the price of hiring by hand.
+    pub bosses: [u32; GEN_COUNT],
+    pub recruits: [f64; GEN_COUNT],
     /// Pieces of kit each crew has.
     pub kit: [u32; GEN_COUNT],
     /// Bit `i` set: upgrade `i` of `upgrades()` is bought.
@@ -505,6 +646,8 @@ impl Sim {
             lifetime_coins: 0.0,
             lights,
             crew: [0; GEN_COUNT],
+            bosses: [0; GEN_COUNT],
+            recruits: [0.0; GEN_COUNT],
             kit: [0; GEN_COUNT],
             upgrade_bits: 0,
             grid_level: 0,
@@ -587,9 +730,32 @@ impl Sim {
         2f64.powi(self.kit[index] as i32) / GENS[index].secs
     }
 
+    /// Everyone putting up lights of a kind: those you hired and those found for you.
+    pub fn crew_size(&self, index: usize) -> f64 {
+        self.crew[index] as f64 + self.recruits[index]
+    }
+
     /// Lights of a kind going up per second.
     pub fn install_rate(&self, index: usize) -> f64 {
-        self.crew[index] as f64 * self.member_rate(index)
+        self.crew_size(index) * self.member_rate(index)
+    }
+
+    /// Crew of a kind one organiser signs up per second.
+    pub fn boss_rate(&self, index: usize) -> f64 {
+        let nans = self.count_upgrades(|k| matches!(k, UpgradeKind::Recruit));
+        RECRUIT_MULT.powi(nans as i32) / (GENS[index].secs * RECRUIT_LIGHTS)
+    }
+
+    /// Crew of a kind being signed up per second by its organisers.
+    pub fn recruit_rate(&self, index: usize) -> f64 {
+        self.bosses[index] as f64 * self.boss_rate(index)
+    }
+
+    /// How fast `hang_rate` is itself rising, thanks to the organisers.
+    pub fn hang_accel(&self) -> f64 {
+        (0..GEN_COUNT)
+            .map(|i| self.recruit_rate(i) * self.member_glow_rate(i))
+            .sum()
     }
 
     /// Glow being hung per second by all the crews.
@@ -729,6 +895,40 @@ impl Sim {
         count
     }
 
+    // ---- Organisers ----------------------------------------------------------------------------
+
+    /// An organiser is offered once you have hired enough of the crew to know what you want.
+    pub fn boss_unlocked(&self, index: usize) -> bool {
+        self.bosses[index] > 0 || self.crew[index] >= BOSS_AFTER
+    }
+
+    pub fn boss_cost(&self, index: usize) -> f64 {
+        GENS[index].base_cost * BOSS_COST * BOSS_GROWTH.powi(self.bosses[index] as i32)
+    }
+
+    /// Take on an organiser, who will hire that crew for you from now on.
+    pub fn buy_boss(&mut self, index: usize) -> bool {
+        let cost = self.boss_cost(index);
+        if !self.boss_unlocked(index) || cost > self.coins || self.power_first() || self.bosses[index] >= MAX_BOSSES {
+            return false;
+        }
+        self.coins -= cost;
+        self.bosses[index] += 1;
+        self.events.push(Event::Organised { index });
+        true
+    }
+
+    // ---- Visitors ------------------------------------------------------------------------------
+
+    /// Somebody is flagging the coaches down for you.
+    pub fn has_steward(&self) -> bool {
+        self.count_upgrades(|k| matches!(k, UpgradeKind::Steward)) > 0
+    }
+
+    fn tours_mult(&self) -> f64 {
+        TOURS_MULT.powi(self.count_upgrades(|k| matches!(k, UpgradeKind::Tours)) as i32)
+    }
+
     // ---- Power ---------------------------------------------------------------------------------
 
     pub fn next_grid_cost(&self) -> f64 {
@@ -811,15 +1011,18 @@ impl Sim {
             return false;
         }
         match def.kind {
-            // Tap upgrades build on one another: no megaphone before the whistle.
-            UpgradeKind::Tap => {
+            // These build on one another: no megaphone before the whistle, and nobody for
+            // Nan to ring until there is an organiser.
+            UpgradeKind::Tap | UpgradeKind::Recruit => {
                 self.lifetime_coins >= def.cost * 0.25
+                    && (def.kind == UpgradeKind::Tap || self.bosses.iter().any(|&n| n > 0))
                     && upgrades()[..index]
                         .iter()
                         .enumerate()
-                        .all(|(i, d)| d.kind != UpgradeKind::Tap || self.has_upgrade(i))
+                        .all(|(i, d)| d.kind != def.kind || self.has_upgrade(i))
             }
-            UpgradeKind::AutoPower => self.lifetime_coins >= def.cost * 0.25,
+            UpgradeKind::AutoPower | UpgradeKind::Steward => self.lifetime_coins >= def.cost * 0.25,
+            UpgradeKind::Tours => self.has_steward() && self.lifetime_coins >= def.cost * 0.25,
             UpgradeKind::Fame { tier } => self.tier() >= tier,
         }
     }
@@ -912,7 +1115,10 @@ impl Sim {
     fn step(&mut self, dt: f64) {
         let before = self.coin_rate();
         for i in 0..GEN_COUNT {
-            self.lights[i] += self.install_rate(i) * dt;
+            // The crew grows through the slice, so the lights hung in it go by its middle.
+            let joined = self.recruit_rate(i) * dt;
+            self.lights[i] += (self.crew_size(i) + 0.5 * joined) * self.member_rate(i) * dt;
+            self.recruits[i] = (self.recruits[i] + joined).min(MAX_RECRUITS);
         }
         let after = self.coin_rate();
         self.earn(0.5 * (before + after) * dt);
@@ -959,13 +1165,18 @@ impl Sim {
 
         if let Some(v) = &mut self.visitor {
             v.age += dt;
-            if v.age >= v.life {
+            let (age, life) = (v.age, v.life);
+            if age >= FLAG_SECS && self.has_steward() {
+                if let Some(reward) = self.collect_visitor() {
+                    self.events.push(Event::Flagged(reward));
+                }
+            } else if age >= life {
                 self.visitor = None;
             }
         } else {
             self.visitor_timer -= dt;
             if self.visitor_timer <= 0.0 {
-                self.visitor_timer = self.rng.range_f32(40.0, 80.0) as f64;
+                self.visitor_timer = self.rng.range_f32(40.0, 80.0) as f64 / self.tours_mult();
                 // Nobody drives past a dark house.
                 if self.glow() >= 20.0 {
                     let news = self.tier() >= 3 && self.rng.next_f32() < 0.3;
@@ -1008,6 +1219,7 @@ impl Sim {
         };
         let (hung, lit, coins) = (self.glow_hung(), self.glow(), self.lifetime_coins);
         let (rivals, grid) = (self.rivals_beaten, self.grid_level);
+        let recruits: f64 = self.recruits.iter().sum();
         if secs > 0.0 {
             // The cameras left with you, and whoever was driving past drove on.
             self.buff_left = 0.0;
@@ -1019,6 +1231,7 @@ impl Sim {
             glow_hung: self.glow_hung() - hung,
             glow_lit: self.glow() - lit,
             coins: self.lifetime_coins - coins,
+            recruits: self.recruits.iter().sum::<f64>() - recruits,
             rivals: self.rivals_beaten - rivals,
             grid_levels: self.grid_level - grid,
         }
@@ -1039,7 +1252,7 @@ impl Sim {
             items.iter().map(T::to_string).collect::<Vec<_>>().join(",")
         }
         format!(
-            "VFS2|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}",
+            "VFS3|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{}|{}",
             self.coins,
             self.lifetime_coins,
             self.grid_level,
@@ -1052,6 +1265,8 @@ impl Sim {
             self.visitors_caught,
             self.played,
             self.buff_left,
+            join(&self.bosses),
+            join(&self.recruits),
         )
     }
 
@@ -1061,8 +1276,10 @@ impl Sim {
         if parts.first() == Some(&"VFS1") {
             return Self::load_v1(&parts, seed);
         }
-        if parts.len() != 13 || parts[0] != "VFS2" {
-            return None;
+        // VFS3 is VFS2 with the organisers and their recruits on the end.
+        match (parts[0], parts.len()) {
+            ("VFS2", 13) | ("VFS3", 15) => {}
+            _ => return None,
         }
         let num = |s: &str| -> Option<f64> {
             let v: f64 = s.parse().ok()?;
@@ -1089,10 +1306,19 @@ impl Sim {
         sim.visitors_caught = parts[10].parse().ok()?;
         sim.played = num(parts[11])?;
         sim.buff_left = num(parts[12])?.min(BUFF_SECS);
+        if parts.len() == 15 {
+            sim.bosses = list(parts[13])?;
+            let recruits: [f64; GEN_COUNT] = list(parts[14])?;
+            if recruits.iter().any(|v| !(0.0..=MAX_RECRUITS).contains(v)) {
+                return None;
+            }
+            sim.recruits = recruits;
+        }
         // Out-of-range values would overflow the price curves.
         if sim.grid_level > MAX_GRID_LEVEL
             || sim.rivals_beaten > MAX_RIVALS
             || sim.crew.iter().any(|&n| n > 100_000)
+            || sim.bosses.iter().any(|&n| n > MAX_BOSSES)
             || (0..GEN_COUNT).any(|i| sim.kit[i] > sim.crew[i] / KIT_EVERY || sim.kit[i] > MAX_KIT)
             || sim.glow_hung() > MAX_GLOW
         {
@@ -1161,6 +1387,9 @@ pub const MAX_RIVALS: u32 = 150;
 /// A crew cannot be given more kit than this, nor a save hold more glow.
 pub const MAX_KIT: u32 = 400;
 pub const MAX_GLOW: f64 = 1e250;
+/// Organisers of one crew, and the crew they can sign up between them.
+pub const MAX_BOSSES: u32 = 400;
+pub const MAX_RECRUITS: f64 = 1e15;
 
 /// See `Sim::shown`.
 pub fn shown_units(lights: f64) -> u32 {
@@ -1291,8 +1520,10 @@ mod tests {
         check(&sim, "hiring", true);
         sim.buy_kit(0);
         check(&sim, "kit", false);
+        sim.bosses[0] = 1;
+        check(&sim, "an organiser", false);
         for i in 0..upgrades().len() {
-            sim.lifetime_coins = 1e12;
+            sim.lifetime_coins = 1e30;
             sim.tier = TIER_GLOW.len() - 1;
             assert!(sim.buy_upgrade(i));
             check(&sim, upgrades()[i].name, false);
@@ -1389,8 +1620,114 @@ mod tests {
     }
 
     #[test]
+    fn an_auntie_hires_the_nephews_for_you() {
+        let mut sim = busy();
+        sim.crew[0] = 9;
+        assert!(
+            !sim.boss_unlocked(0) && !sim.buy_boss(0),
+            "no auntie before ten nephews"
+        );
+        sim.crew[0] = 10;
+        let price = sim.gen_cost(0, 1);
+        let first = sim.boss_cost(0);
+        assert!(sim.buy_boss(0) && sim.buy_boss(0));
+        assert!((sim.boss_cost(0) / first - BOSS_GROWTH * BOSS_GROWTH).abs() < 1e-9);
+        assert_eq!(sim.take_events(), vec![Event::Organised { index: 0 }; 2]);
+        // Two aunties find a nephew every two minutes each.
+        let lights = sim.lights[0];
+        sim.advance(600.0);
+        assert!((sim.recruits[0] - 10.0).abs() < 1e-9, "{}", sim.recruits[0]);
+        assert!((sim.crew_size(0) - 20.0).abs() < 1e-9);
+        // Ten nephews all along, and ten more who joined at an even pace: 5 on average.
+        let hung = (10.0 + 5.0) * sim.member_rate(0) * 600.0;
+        assert!((sim.lights[0] - lights - hung).abs() < 1e-6);
+        // The recruits are free, and do not count towards the price of hiring or towards kit.
+        assert_eq!(sim.gen_cost(0, 1), price);
+        assert!(!sim.kit_available(1) || sim.crew[1] >= KIT_EVERY);
+        sim.crew[0] = 19;
+        sim.recruits[0] = 500.0;
+        sim.kit[0] = 1;
+        assert!(
+            !sim.kit_available(0),
+            "kit is earned by hiring, not by being sent nephews"
+        );
+    }
+
+    #[test]
+    fn nan_rings_the_aunties() {
+        let mut sim = busy();
+        let nan = upgrades().iter().position(|d| d.kind == UpgradeKind::Recruit).unwrap();
+        sim.lifetime_coins = 1e15;
+        assert!(!sim.upgrade_available(nan), "Nan has nobody to ring yet");
+        assert!(sim.buy_boss(1));
+        let slow = sim.recruit_rate(1);
+        assert_eq!(slow, 1.0 / (GENS[1].secs * RECRUIT_LIGHTS));
+        assert!(sim.upgrade_available(nan) && !sim.upgrade_available(nan + 2));
+        assert!(sim.buy_upgrade(nan));
+        assert_eq!(sim.recruit_rate(1), slow * RECRUIT_MULT);
+        assert_eq!(sim.hang_accel(), sim.recruit_rate(1) * sim.member_glow_rate(1));
+    }
+
+    #[test]
+    fn the_niece_flags_down_what_you_do_not() {
+        let steward = upgrades().iter().position(|d| d.kind == UpgradeKind::Steward).unwrap();
+        let tours = upgrades().iter().position(|d| d.kind == UpgradeKind::Tours).unwrap();
+        let mut sim = busy();
+        sim.lifetime_coins = 1e9;
+        assert!(
+            !sim.upgrade_available(tours),
+            "no coaches to send until someone can stop them"
+        );
+        assert!(sim.buy_upgrade(steward) && sim.buy_upgrade(tours));
+        sim.take_events();
+        sim.visitor = Some(Visitor {
+            kind: VisitorKind::Car,
+            age: 0.0,
+            life: 13.0,
+        });
+        sim.advance(FLAG_SECS - 0.5);
+        assert!(sim.visitor.is_some(), "you get first go");
+        let coins = sim.lifetime_coins;
+        sim.advance(1.0);
+        assert!(sim.visitor.is_none() && sim.visitors_caught == 1 && sim.lifetime_coins > coins + 9.0);
+        assert!(
+            sim.take_events()
+                .iter()
+                .any(|e| matches!(e, Event::Flagged(Reward::Coins(_))))
+        );
+        // Brenda's coaches come twice as often.
+        let mut plain = busy();
+        let mut toured = sim.clone();
+        (plain.visitor_timer, toured.visitor_timer) = (0.5, 0.5);
+        let count = |sim: &mut Sim| {
+            sim.take_events();
+            for _ in 0..40_000 {
+                sim.advance(1.0);
+                sim.collect_visitor();
+            }
+            let events = sim.take_events();
+            events.iter().filter(|e| matches!(e, Event::VisitorArrived(_))).count() as f64
+        };
+        let ratio = count(&mut toured) / count(&mut plain);
+        assert!((1.8..=2.2).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn saves_from_before_the_organisers_still_load() {
+        let mut sim = busy();
+        sim.advance(20.0);
+        let new = sim.save();
+        let old = new.replace("VFS3", "VFS2");
+        let old = old.rsplitn(3, '|').last().unwrap();
+        let loaded = Sim::load(old, 1).expect("a VFS2 save loads");
+        assert_eq!(loaded.save(), new);
+        assert_eq!(loaded.bosses, [0; GEN_COUNT]);
+    }
+
+    #[test]
     fn advancing_in_one_leap_matches_many_small_steps() {
         let mut a = busy();
+        assert!(a.buy_boss(0) && a.buy_boss(1));
         a.grid_level = 6;
         a.buff_left = 12.0;
         let mut b = a.clone();
@@ -1604,6 +1941,7 @@ mod tests {
         sim.lights[2] = 20.0;
         sim.tap();
         assert!(sim.buy_kit(0) && sim.buy_upgrade(0) && sim.buy_upgrade(3));
+        assert!(sim.buy_boss(0) && sim.buy_boss(0));
         sim.advance(33.3);
         sim.tap();
         sim.buff_left = 7.5;
@@ -1616,6 +1954,8 @@ mod tests {
         assert_eq!(loaded.in_the_dark(), sim.in_the_dark());
         assert!(loaded.has_upgrade(0) && loaded.has_upgrade(3) && !loaded.has_upgrade(1));
         assert_eq!((loaded.kit[0], loaded.buff_left), (1, 7.5));
+        assert_eq!(loaded.bosses[0], 2);
+        assert!(loaded.recruits[0] > 0.25 && loaded.recruits[0] == sim.recruits[0]);
         assert!(loaded.events.is_empty());
     }
 
@@ -1626,7 +1966,12 @@ mod tests {
         for bad in [
             "",
             "VFS0|1|2",
-            &good.replace("VFS2", "VFS9"),
+            &good.replace("VFS3", "VFS9"),
+            // The organisers' columns are not optional in a new save, nor welcome in an old one.
+            &good.replace("VFS3", "VFS2"),
+            good.rsplitn(3, '|').last().unwrap(),
+            &format!("{}|-1,0,0,0,0,0,0,0,0,0", good.rsplit_once('|').unwrap().0),
+            &format!("{}|1e16,0,0,0,0,0,0,0,0,0", good.rsplit_once('|').unwrap().0),
             &good.replacen("15", "NaN", 1),
             &good.replacen("15", "-3", 1),
             &good.replacen("15", "inf", 1),

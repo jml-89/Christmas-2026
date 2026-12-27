@@ -13,9 +13,9 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::flavour;
 use crate::scene::{self, BULB_GROUPS};
 use crate::sim::{
-    AwayReport, BUFF_MULT, BuyAmount, Event, FAME_MULT, GEN_COUNT, GENS, OFFLINE_CAP_SECS, Offer, RIVAL_CROWD, Reward,
-    SPACE_TIER, Sim, TAP_MULT, TIER_GLOW, UpgradeKind, VisitorKind, WHISTLE_SECS, fmt_duration, fmt_num, fmt_power,
-    grid_capacity, grid_name, kit_name, rival_glow, upgrades,
+    AwayReport, BOSSES, BUFF_MULT, BuyAmount, Event, FAME_MULT, FLAG_SECS, GEN_COUNT, GENS, OFFLINE_CAP_SECS, Offer,
+    RECRUIT_MULT, RIVAL_CROWD, Reward, SPACE_TIER, Sim, TAP_MULT, TIER_GLOW, TOURS_MULT, UpgradeKind, VisitorKind,
+    WHISTLE_SECS, fmt_duration, fmt_num, fmt_power, grid_capacity, grid_name, kit_name, rival_glow, upgrades,
 };
 
 const SAVE_KEY: &str = "visible-from-space.save";
@@ -27,6 +27,7 @@ const SHEET_FRAC: f32 = 0.44;
 const WIDE_PX: f32 = 820.0;
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
 const GEN_ICONS: [&str; GEN_COUNT] = ["💡", "🦌", "⛄", "🎅", "🎵", "🚨", "🎄", "🔦", "🛸", "🛰️"];
+const BOSS_ICONS: [&str; GEN_COUNT] = ["👩", "🧑‍🏫", "📋", "🍺", "🎤", "💼", "🚐", "🎖️", "💸", "🚀"];
 
 /// A DOM node with a cache of what was last written to it, so the HUD only touches the page
 /// when something actually changed.
@@ -108,6 +109,14 @@ struct GenRow {
     count: Dom,
 }
 
+/// Whoever hires a crew for you: a smaller row tucked under the crew's own.
+struct BossRow {
+    root: Dom,
+    name: Dom,
+    sub: Dom,
+    cost: Dom,
+}
+
 /// The next piece of kit for a crew: the same button, relabelled as the crew grows.
 struct KitRow {
     root: Dom,
@@ -121,9 +130,10 @@ struct Hud {
     buy_btn: Dom,
     reset_btn: Dom,
     mute_btn: Dom,
-    glow: Dom,
-    rate: Dom,
+    crowd: Dom,
+    crowd_label: Dom,
     tin: Dom,
+    rate: Dom,
     seen: Dom,
     news: Dom,
     load: Dom,
@@ -137,6 +147,7 @@ struct Hud {
     ups: Vec<Dom>,
     kits: Vec<KitRow>,
     gens: Vec<GenRow>,
+    bosses: Vec<BossRow>,
     rival: Dom,
     rival_bar: Dom,
     rival_sub: Dom,
@@ -272,9 +283,9 @@ struct AppState {
 }
 
 const HUD_HTML: &str = r#"
-<div class="vfs-glow"><span id="vfs-glow">0</span><small>glow</small></div>
-<div id="vfs-rate" class="vfs-rate"></div>
+<div class="vfs-big"><span id="vfs-crowd">0</span><small id="vfs-crowd-label">onlookers</small></div>
 <div id="vfs-tin" class="vfs-tin"></div>
+<div id="vfs-rate" class="vfs-rate"></div>
 <div id="vfs-seen" class="vfs-seen"></div>
 <div id="vfs-news" class="vfs-news"></div>
 "#;
@@ -307,6 +318,11 @@ fn panel_html() -> String {
             },
             UpgradeKind::Fame { .. } => format!("Crowd ×{FAME_MULT}"),
             UpgradeKind::AutoPower => "Power is upgraded for you whenever lights hang dark".to_string(),
+            UpgradeKind::Recruit => format!("Every organiser hires ×{RECRUIT_MULT} as fast"),
+            UpgradeKind::Steward => {
+                format!("Coaches and news vans are flagged down for you, {FLAG_SECS:.0}s after they turn in")
+            }
+            UpgradeKind::Tours => format!("Coaches and news vans come ×{TOURS_MULT} as often"),
         };
         h.push_str(&format!(
             r#"<button id="vfs-up-{i}" class="vfs-row vfs-up" type="button" hidden><i class="vfs-ico">{}</i><span class="vfs-main"><b>{}</b><small><u>{effect}.</u> {}</small></span><span class="vfs-side"><em>🪙 {}</em></span></button>"#,
@@ -314,6 +330,9 @@ fn panel_html() -> String {
                 UpgradeKind::Tap => "👆",
                 UpgradeKind::Fame { .. } => "📰",
                 UpgradeKind::AutoPower => "🚐",
+                UpgradeKind::Recruit => "👵",
+                UpgradeKind::Steward => "🦺",
+                UpgradeKind::Tours => "🚌",
             },
             def.name,
             def.blurb,
@@ -336,6 +355,11 @@ fn panel_html() -> String {
             GEN_ICONS[i],
             def.name,
             (i + 1) % 10,
+        ));
+        h.push_str(&format!(
+            r#"<button id="vfs-boss-{i}" class="vfs-row vfs-boss" type="button" title="{}" hidden><i class="vfs-ico">{}</i><span class="vfs-main"><b id="vfs-boss-name-{i}"></b><small id="vfs-boss-sub-{i}"></small></span><span class="vfs-side"><em id="vfs-boss-cost-{i}"></em></span></button>"#,
+            BOSSES[i].blurb.replace('"', "&quot;"),
+            BOSS_ICONS[i],
         ));
     }
     h.push_str("</section>");
@@ -480,9 +504,10 @@ impl AppState {
             buy_btn: dom("btn-alley"),
             reset_btn: dom("btn-reset"),
             mute_btn: dom("btn-mute"),
-            glow: dom("vfs-glow"),
-            rate: dom("vfs-rate"),
+            crowd: dom("vfs-crowd"),
+            crowd_label: dom("vfs-crowd-label"),
             tin: dom("vfs-tin"),
+            rate: dom("vfs-rate"),
             seen: dom("vfs-seen"),
             news: dom("vfs-news"),
             load: dom("vfs-load"),
@@ -508,6 +533,14 @@ impl AppState {
                     rate: dom(&format!("vfs-gen-rate-{i}")),
                     cost: dom(&format!("vfs-gen-cost-{i}")),
                     count: dom(&format!("vfs-gen-n-{i}")),
+                })
+                .collect(),
+            bosses: (0..GEN_COUNT)
+                .map(|i| BossRow {
+                    root: dom(&format!("vfs-boss-{i}")),
+                    name: dom(&format!("vfs-boss-name-{i}")),
+                    sub: dom(&format!("vfs-boss-sub-{i}")),
+                    cost: dom(&format!("vfs-boss-cost-{i}")),
                 })
                 .collect(),
             rival: dom("vfs-rival"),
@@ -587,7 +620,8 @@ impl AppState {
         if fresh {
             state.open_card(&format!(
                 "<h3>Visible From Space</h3><p>{} next door has put up a bigger display than yours. This cannot stand.</p>\
-                 <p><b>Tap the house</b> to hang a bulb. <b>Hire crews</b> and they hang lights for ever. \
+                 <p><b>Tap the house</b> to hang a bulb. <b>Hire crews</b> and they hang lights for ever; \
+                 before long you can hire someone to do the hiring. \
                  The glow draws a <b>crowd</b>; the crowd fills the <b>tin</b>; the tin pays for everything.</p>\
                  <p>Lights need <b>power</b>: any more than the supply can run hang dark until you upgrade it.</p>\
                  <p class=\"vfs-dim\">Your crews keep working while you are away.</p><small>tap to begin</small>",
@@ -667,6 +701,12 @@ impl AppState {
             fmt_num(r.glow_hung),
             fmt_num(r.coins)
         );
+        if r.recruits >= 1.0 {
+            html.push_str(&format!(
+                "<p>Your organisers signed up <b>{}</b> more crew.</p>",
+                fmt_num(r.recruits.floor())
+            ));
+        }
         if r.rivals > 0 {
             html.push_str(&format!(
                 "<p>You outshone <b>{}</b> while you were out.</p>",
@@ -710,6 +750,15 @@ impl AppState {
     fn buy_gen(&mut self, index: usize) {
         self.audio.unlock();
         if self.sim.buy_gen(index, self.buy_amount) == 0 {
+            self.deny();
+            self.power_first_notice();
+        }
+        self.panel_timer = 1.0;
+    }
+
+    fn buy_boss(&mut self, index: usize) {
+        self.audio.unlock();
+        if !self.sim.buy_boss(index) {
             self.deny();
             self.power_first_notice();
         }
@@ -797,24 +846,39 @@ impl AppState {
 
     fn collect_visitor(&mut self, x: f32, y: f32) {
         let pos = self.visitor_pos().unwrap_or(Vec3::ZERO);
-        match self.sim.collect_visitor() {
-            Some(Reward::Coins(c)) => {
+        if let Some(reward) = self.sim.collect_visitor() {
+            self.visitor_reward(reward, x, y, pos, false);
+        }
+    }
+
+    /// The fanfare for a visitor stopped, by you or (`flagged`) by your niece at the kerb.
+    fn visitor_reward(&mut self, reward: Reward, x: f32, y: f32, pos: Vec3, flagged: bool) {
+        match reward {
+            Reward::Coins(c) => {
                 self.popup(x, y, format!("HONK! +🪙 {}", fmt_num(c)), "vfs-pop vfs-pop-big");
-                self.announce("A coach party empties its pockets into the tin.");
+                self.announce(if flagged {
+                    "Your niece flags down a coach. The party empties its pockets into the tin."
+                } else {
+                    "A coach party empties its pockets into the tin."
+                });
                 for (i, f) in [392.0_f32, 523.0, 659.0].into_iter().enumerate() {
                     self.audio.play_note(1, f, f, i as f64 * 0.07, 0.16, 0.09);
                 }
             }
-            Some(Reward::Buff) => {
+            Reward::Buff => {
                 self.popup(x, y, format!("LIVE AT SIX! crowd ×{BUFF_MULT}"), "vfs-pop vfs-pop-big");
                 self.announce(format!(
-                    "You are on the evening news. The crowd is ×{BUFF_MULT} while the cameras roll."
+                    "{} The crowd is ×{BUFF_MULT} while the cameras roll.",
+                    if flagged {
+                        "Your niece waves in the news van."
+                    } else {
+                        "You are on the evening news."
+                    }
                 ));
                 for (i, f) in [523.0_f32, 659.0, 784.0, 1047.0].into_iter().enumerate() {
                     self.audio.play_note(0, f, f, i as f64 * 0.09, 0.25, 0.09);
                 }
             }
-            None => return,
         }
         self.burst(pos + Vec3::Y * 1.2, 16, 4.0, [1.0, 0.85, 0.3]);
     }
@@ -911,6 +975,28 @@ impl AppState {
                         kit_name(index, level - 1).0,
                         GENS[index].makers
                     ));
+                }
+                Event::Organised { index } => {
+                    self.audio.play_note(0, 523.0, 523.0, 0.0, 0.1, 0.08);
+                    self.audio.play_note(0, 784.0, 784.0, 0.09, 0.18, 0.08);
+                    let n = self.sim.bosses[index];
+                    let boss = &BOSSES[index];
+                    self.announce(format!(
+                        "{} on the payroll, hiring {} so that you need not.",
+                        if n == 1 {
+                            capitalise(boss.name)
+                        } else {
+                            format!("{n} {}", boss.names)
+                        },
+                        GENS[index].makers
+                    ));
+                }
+                Event::Flagged(reward) => {
+                    // The visitor has already pulled over, about where the niece stands.
+                    let pos = Vec3::new(self.frame.cx, 0.0, scene::ROAD_Z - 1.2);
+                    if let Some((x, y)) = self.project(pos + Vec3::Y * 2.0) {
+                        self.visitor_reward(reward, x, y, pos, true);
+                    }
                 }
                 Event::Upgraded(index) => {
                     self.audio.play_note(0, 660.0, 660.0, 0.0, 0.12, 0.09);
@@ -1101,33 +1187,36 @@ impl AppState {
         let tier = sim.tier();
         let dark = sim.in_the_dark();
 
-        hud.glow.text(&fmt_num(sim.glow().floor()));
+        // The crowd comes first: it is what fills the tin. The glow is only how you get one.
+        // There are only so many people. Past that, they come round again.
+        const EVERYONE: f64 = 8.0e9;
+        let crowd = sim.crowd();
+        if crowd <= EVERYONE {
+            hud.crowd.text(&fmt_num(crowd.floor()));
+            hud.crowd_label.text("onlookers");
+        } else {
+            hud.crowd.text(&format!("{}×", fmt_num(crowd / EVERYONE)));
+            hud.crowd_label.text("everyone on Earth");
+        }
+        let glow = fmt_num(sim.glow().floor());
         let hanging = sim.hang_rate();
         let rate = if dark {
             format!(
-                "⚠ {:.0}% lit: needs power · +{}/s hanging dark",
+                "⚠ {glow} glow · {:.0}% lit: needs power · +{}/s hanging dark",
                 (sim.lit_fraction() * 100.0).floor(),
                 fmt_num(hanging)
             )
         } else if hanging > 0.0 {
-            format!("💡 +{} glow/s being hung", fmt_num(hanging))
+            format!("💡 {glow} glow · +{}/s being hung", fmt_num(hanging))
         } else {
-            "💡 no crews yet: hire a nephew".to_string()
+            format!("💡 {glow} glow · no crews yet: hire a nephew")
         };
         hud.rate.text(&rate);
         hud.rate.class(if dark { "vfs-rate is-brown" } else { "vfs-rate" });
-        // There are only so many people. Past that, they come round again.
-        const EVERYONE: f64 = 8.0e9;
-        let crowd = sim.crowd();
         let mut tin = format!(
-            "🪙 {} · +{}/s from {}",
+            "🪙 {} · +{}/s in the tin",
             fmt_num(sim.coins.floor()),
             fmt_num(sim.coin_rate()),
-            if crowd <= EVERYONE {
-                format!("{} onlookers", fmt_num(crowd.floor()))
-            } else {
-                format!("everyone on Earth ×{}", fmt_num(crowd / EVERYONE))
-            }
         );
         if sim.buff_left > 0.0 {
             tin.push_str(&format!(" · 📺 ×{BUFF_MULT} for {:.0}s", sim.buff_left.ceil()));
@@ -1288,8 +1377,8 @@ impl AppState {
             } else {
                 format!("Hire: 🪙 {}", fmt_num(cost))
             });
-            let crew = sim.crew[i];
-            row.rate.text(&if crew == 0 {
+            let crew = sim.crew_size(i).floor();
+            row.rate.text(&if crew == 0.0 {
                 format!(
                     "A {}{} hangs {}, {} glow each",
                     def.maker,
@@ -1299,11 +1388,47 @@ impl AppState {
                 )
             } else {
                 format!(
-                    "{crew} {} hang {}",
-                    if crew == 1 { def.maker } else { def.makers },
+                    "{} {} hang {}",
+                    fmt_num(crew),
+                    if crew == 1.0 { def.maker } else { def.makers },
                     fmt_pace(sim.install_rate(i))
                 )
             });
+        }
+        for (i, row) in hud.bosses.iter_mut().enumerate() {
+            let unlocked = sim.boss_unlocked(i);
+            row.root.show(unlocked);
+            if !unlocked {
+                continue;
+            }
+            let (boss, def) = (&BOSSES[i], &GENS[i]);
+            let cost = sim.boss_cost(i);
+            row.root.class(&format!(
+                "vfs-row vfs-boss{}",
+                if power_first { " is-off" } else { afford(cost) }
+            ));
+            row.cost.text(&if power_first {
+                "Power first".to_string()
+            } else {
+                format!("Hire: 🪙 {}", fmt_num(cost))
+            });
+            match sim.bosses[i] {
+                0 => {
+                    row.name.text(&capitalise(boss.name));
+                    row.sub
+                        .text(&format!("Hires {} for you, {}", def.makers, fmt_pace(sim.boss_rate(i))));
+                }
+                n => {
+                    row.name
+                        .text(&format!("{n} {}", if n == 1 { boss.name } else { boss.names }));
+                    row.sub.text(&format!(
+                        "Hiring {}, {} · {} so far",
+                        def.makers,
+                        fmt_pace(sim.recruit_rate(i)),
+                        fmt_num(sim.recruits[i].floor())
+                    ));
+                }
+            }
         }
 
         let rival = flavour::rival_name(sim.rivals_beaten);
@@ -1712,6 +1837,7 @@ pub fn run() -> Result<(), String> {
     bind_button("vfs-card", Box::new(AppState::close_card))?;
     for i in 0..GEN_COUNT {
         bind_button(&format!("vfs-gen-{i}"), Box::new(move |st| st.buy_gen(i)))?;
+        bind_button(&format!("vfs-boss-{i}"), Box::new(move |st| st.buy_boss(i)))?;
     }
     for i in 0..GEN_COUNT {
         bind_button(&format!("vfs-kit-{i}"), Box::new(move |st| st.buy_offer(Offer::Kit(i))))?;
