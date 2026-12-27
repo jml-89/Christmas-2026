@@ -18,17 +18,19 @@ use crate::world::{Stash, World};
 
 /// Gravity while floating (button released).
 pub const GRAVITY: f32 = 20.0;
-/// Gravity while diving (button held), in the air and on the snow.
-pub const DIVE_GRAVITY: f32 = 54.0;
+/// Gravity while diving (button held), in the air and on the snow: three times the float, so
+/// the tuck is where all the speed comes from.
+pub const DIVE_GRAVITY: f32 = 62.0;
 /// Gravity at full glide (flared out at speed). The lift fades as the sled slows.
 pub const GLIDE_GRAVITY: f32 = 9.0;
 /// Forward speed at which a glide has all of its lift.
 const GLIDE_FULL_SPEED: f32 = 18.0;
 /// Extra air drag while flared: hang time is bought with speed.
 const GLIDE_DRAG: f32 = 0.0060;
-/// A pop throws the sled straight up at this speed, plus `POP_PER_SPEED` of its pace.
+/// A pop throws the sled straight up at this speed, plus `POP_PER_SPEED` of its pace: the
+/// faster the sled, the more of its momentum the pop turns into air.
 pub const POP_BASE: f32 = 4.5;
-pub const POP_PER_SPEED: f32 = 0.11;
+pub const POP_PER_SPEED: f32 = 0.15;
 /// Seconds on the snow before the legs are fully loaded again; an early pop is a weak one.
 pub const POP_CHARGE_TIME: f32 = 0.35;
 const POP_MIN_CHARGE: f32 = 0.35;
@@ -42,11 +44,11 @@ pub const MIN_SPEED: f32 = 9.0;
 const SCRAMBLE_FRACTION: f32 = 0.6;
 /// Sled speed while tumbling out of a wipeout.
 const TUMBLE_TIME: f32 = 0.8;
-pub const MAX_SPEED: f32 = 46.0;
-const GROUND_DRAG: f32 = 0.0042;
+pub const MAX_SPEED: f32 = 60.0;
+const GROUND_DRAG: f32 = 0.0030;
 /// Constant snow friction: coasting alone is never fast enough to outrun the avalanche.
 const SNOW_FRICTION: f32 = 1.3;
-const AIR_DRAG: f32 = 0.0026;
+const AIR_DRAG: f32 = 0.0020;
 /// Extra braking per unit slope when diving *up* a hill: the sled's nose digs in.
 const DIG_BRAKE: f32 = 5.0;
 /// A late release is forgiven: the nose only starts to dig after this long diving uphill.
@@ -90,8 +92,8 @@ const STAGGER_TIME: f32 = 2.0;
 const STAGGER_COOLDOWN: f32 = 7.0;
 const SUBSTEPS: u32 = 2;
 
-const AVA_BASE: f32 = 16.0;
-const AVA_PER_LEG: f32 = 2.6;
+const AVA_BASE: f32 = 18.5;
+const AVA_PER_LEG: f32 = 3.6;
 
 /// Avalanche cruising speed during leg `leg` (0 = before the first stash).
 pub fn avalanche_speed(leg: u32) -> f32 {
@@ -266,7 +268,7 @@ pub fn classify_landing(vel: Vec2, slope: f32, stance: Stance, air_time: f32) ->
     }
     if diving && slope < SLICK_SLOPE && impact < speed * 0.85 && air_time >= SLICK_MIN_AIR {
         // The longer the flight, the bigger the kick out of a clean landing.
-        return (Landing::Slick, speed + 1.5 + 3.0 * air_time.min(1.6));
+        return (Landing::Slick, speed + 2.5 + 4.0 * air_time.min(1.6));
     }
     if impact > THUD_IMPACT {
         if diving {
@@ -547,7 +549,11 @@ impl HeistSim {
     pub fn autopilot(&self) -> Controls {
         let slick = |f: Option<DiveForecast>| matches!(f, Some(f) if f.kind == Landing::Slick);
         if self.grounded {
-            let pop = self.pop_charge() >= 1.0 && self.speed() > 14.0 && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT));
+            // Only pop where the dive has a wide window: slick whether it starts early or late.
+            let pop = self.pop_charge() >= 1.0
+                && self.speed() > 14.0
+                && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT - 0.15))
+                && slick(self.pop_forecast(AUTOPILOT_POP_FLOAT + 0.2));
             Controls {
                 tuck: self.world.slope(self.pos.x) < -0.03,
                 lift: pop,
