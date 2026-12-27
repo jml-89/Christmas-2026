@@ -106,13 +106,6 @@ struct HudRefs {
     scoreboard: Option<HtmlElement>,
     bubbles: Option<HtmlElement>,
     mode_btn: Option<HtmlElement>,
-    meter: Option<HtmlElement>,
-    meter_track: Option<HtmlElement>,
-    meter_needle: Option<HtmlElement>,
-    meter_left: Option<HtmlElement>,
-    meter_center: Option<HtmlElement>,
-    meter_right: Option<HtmlElement>,
-    steps: [Option<HtmlElement>; 4],
     mute_btn: Option<HtmlElement>,
     ball_rack: Option<HtmlElement>,
     ball_btns: [Option<HtmlElement>; BallKind::ALL.len()],
@@ -180,8 +173,6 @@ struct AppState {
     last_hud_status: String,
     last_scoreboard_html: String,
     last_bubbles_html: String,
-    last_meter_stage: Option<TapStage>,
-    last_meter_visible: Option<bool>,
     last_shop_visible: bool,
     last_end_visible: bool,
 }
@@ -343,8 +334,6 @@ impl AppState {
             last_hud_status: String::new(),
             last_scoreboard_html: String::new(),
             last_bubbles_html: String::new(),
-            last_meter_stage: None,
-            last_meter_visible: None,
             last_shop_visible: false,
             last_end_visible: false,
         };
@@ -1749,26 +1738,24 @@ impl AppState {
             self.last_hud_pins = pins_text;
         }
 
-        // 2. Scoreboard strip: Stage title + Quota + Course Condition Pills + Round pips + Perks
+        // 2. Scoreboard: one slim line under the top bar, so the rack stays in view.
         let stage = self.sim.stage;
         let total = self.sim.elves.len();
         let knocked_total = self.sim.knocked_count();
         let req_clears = self.run.required_clears();
-        let boss_up = self.sim.boss_standing();
         let saves_left = self.sim.primary_ball().map(|b| b.edge_saves_left).unwrap_or(0);
 
-        let mut board_html = String::with_capacity(820);
+        let mut board_html = String::with_capacity(320);
         board_html.push_str("<div class=\"eb2-strip\">");
-        board_html.push_str("<div class=\"eb2-strip-top\">");
         board_html.push_str(&format!(
-            "<span class=\"eb2-stage-name\">{}{}: {}</span>",
+            "<span class=\"eb2-stage-num\">{}{}</span><span class=\"eb2-stage-name\">{}</span>",
             if self.run.mode == GameMode::Overkill { "L" } else { "R" },
             self.run.round,
             stage.name()
         ));
         if req_clears > 0 {
             let boss_req = self.run.mode == GameMode::Championship && stage.boss_kind().is_some();
-            let met = knocked_total >= req_clears && (!boss_req || !boss_up);
+            let met = knocked_total >= req_clears && (!boss_req || !self.sim.boss_standing());
             let q_cls = if met { "eb2-quota-pill is-met" } else { "eb2-quota-pill" };
             let boss_suffix = if boss_req { " + 👑" } else { "" };
             board_html.push_str(&format!(
@@ -1789,71 +1776,6 @@ impl AppState {
         ));
         board_html.push_str("</div>");
 
-        // Super Monkey Ball Course Condition Tags!
-        board_html.push_str("<div class=\"eb2-conds-row\">");
-        for tag in stage.condition_tags() {
-            board_html.push_str(&format!("<span class=\"eb2-cond-chip\">{tag}</span>"));
-        }
-        board_html.push_str("</div>");
-
-        // Run progress: one pip per Championship round or Overkill level.
-        if let Some(total_rounds) = self.run.total_rounds() {
-            let overkill = self.run.mode == GameMode::Overkill;
-            board_html.push_str(if overkill {
-                "<div class=\"eb2-rounds is-overkill\">"
-            } else {
-                "<div class=\"eb2-rounds\">"
-            });
-            for r in 1..=total_rounds {
-                let hist = self.run.history.iter().rev().find(|h| h.round == r);
-                let idle = if overkill {
-                    if r == total_rounds { "💥" } else { "" }
-                } else if StageId::from_index(r - 1).boss_kind().is_some() {
-                    "👑"
-                } else {
-                    ""
-                };
-                let (cls, mark) = if let Some(h) = hist {
-                    if h.is_strike {
-                        ("is-strike", "X")
-                    } else if h.is_spare {
-                        ("is-spare", "/")
-                    } else if !h.quota_met {
-                        ("is-missed", "✗")
-                    } else {
-                        ("is-done", "✓")
-                    }
-                } else if r == self.run.round {
-                    ("is-current", if idle.is_empty() { "•" } else { idle })
-                } else {
-                    ("", idle)
-                };
-                let tag = if overkill { "L" } else { "R" };
-                board_html.push_str(&format!("<span class=\"eb2-rpip {cls}\">{tag}{r} {mark}</span>"));
-            }
-            board_html.push_str("</div>");
-        }
-        if self.run.mode != GameMode::Championship {
-            board_html.push_str(&format!("<div class=\"eb2-stage-sub\">{}</div>", stage.subtitle()));
-        }
-
-        if self.run.perks.total_perks() > 0 {
-            board_html.push_str("<div class=\"eb2-perks-row\">");
-            for (p, count) in self.run.perks.summary_badges() {
-                if count > 1 {
-                    board_html.push_str(&format!(
-                        "<span class=\"eb2-perk-chip\">{} x{}</span>",
-                        p.badge(),
-                        count
-                    ));
-                } else {
-                    board_html.push_str(&format!("<span class=\"eb2-perk-chip\">{}</span>", p.badge()));
-                }
-            }
-            board_html.push_str("</div>");
-        }
-        board_html.push_str("</div>");
-
         if force || board_html != self.last_scoreboard_html {
             if let Some(el) = &self.hud.scoreboard {
                 el.set_inner_html(&board_html);
@@ -1861,69 +1783,7 @@ impl AppState {
             self.last_scoreboard_html = board_html;
         }
 
-        // 3. 4-Tap Timing Meter
-        let meter_visible = self.sim.phase == Phase::Aiming && self.run.phase == RunPhase::Playing;
-        if force || self.last_meter_visible != Some(meter_visible) {
-            if let Some(m) = &self.hud.meter {
-                m.set_hidden(!meter_visible);
-            }
-            self.last_meter_visible = Some(meter_visible);
-        }
-        if meter_visible {
-            let stage_now = self.meter.stage();
-            if force || self.last_meter_stage != Some(stage_now) {
-                if let Some(m) = &self.hud.meter {
-                    let stage_cls = match stage_now {
-                        TapStage::Position => "timing-meter stage-pos",
-                        TapStage::Direction => "timing-meter stage-dir",
-                        TapStage::Spin => "timing-meter stage-spin",
-                        TapStage::Power => "timing-meter stage-power",
-                    };
-                    m.set_class_name(stage_cls);
-                }
-                if let Some(track) = &self.hud.meter_track {
-                    track.set_class_name(if stage_now == TapStage::Power {
-                        "meter-track is-power"
-                    } else {
-                        "meter-track"
-                    });
-                }
-                for (i, step_el) in self.hud.steps.iter().enumerate() {
-                    if let Some(el) = step_el {
-                        let cls = if i == stage_now as usize {
-                            "meter-step is-active"
-                        } else if i < stage_now as usize {
-                            "meter-step is-done"
-                        } else {
-                            "meter-step"
-                        };
-                        el.set_class_name(cls);
-                    }
-                }
-                let (l, c, r) = match stage_now {
-                    TapStage::Position => ("LEFT", "CENTER", "RIGHT"),
-                    TapStage::Direction => ("AIM L", "STRAIGHT", "AIM R"),
-                    TapStage::Spin => ("HOOK L", "FLAT", "HOOK R"),
-                    TapStage::Power => ("SOFT", "STRONG", "MAX PWR"),
-                };
-                if let Some(el) = &self.hud.meter_left {
-                    el.set_text_content(Some(l));
-                }
-                if let Some(el) = &self.hud.meter_center {
-                    el.set_text_content(Some(c));
-                }
-                if let Some(el) = &self.hud.meter_right {
-                    el.set_text_content(Some(r));
-                }
-                self.last_meter_stage = Some(stage_now);
-            }
-            if let Some(needle) = &self.hud.meter_needle {
-                let pct = (self.meter.normalized_needle() * 100.0).clamp(0.0, 100.0);
-                let _ = needle.set_attribute("style", &format!("left: {pct:.2}%;"));
-            }
-        }
-
-        // 4. Bottom Status / 5th-Tap Power Action Flash!
+        // 3. Bottom Status / 5th-Tap Power Action Flash!
         let power_ready = self.sim.can_trigger_power();
         let status_text = if self.lane_break_playing() {
             "💥 TOO MANY ELVES. THE LANE BROKE! 💥".to_string()
@@ -2011,7 +1871,7 @@ fn build_hud_refs(document: &Document) -> HudRefs {
             .and_then(|e| e.dyn_into::<HtmlElement>().ok())
     };
 
-    // Inject compact ball rack pill into .toy-bottom-hud above #hud-meter
+    // Inject compact ball rack pill into .toy-bottom-hud above the status banner
     let mut ball_rack: Option<HtmlElement> = None;
     let mut ball_btns: [Option<HtmlElement>; BallKind::ALL.len()] = Default::default();
     if let Some(bottom) = document.query_selector(".toy-bottom-hud").ok().flatten()
@@ -2034,8 +1894,9 @@ fn build_hud_refs(document: &Document) -> HudRefs {
                 ball_btns[i] = btn.dyn_into::<HtmlElement>().ok();
             }
         }
-        let meter_node = document.get_element_by_id("hud-meter");
-        let _ = bottom.insert_before(&rack_el, meter_node.as_ref().map(|e| e.as_ref()));
+        // The shell's timing meter stays hidden: the aim guide on the lane shows every tap's effect.
+        let status_node = document.get_element_by_id("hud-status");
+        let _ = bottom.insert_before(&rack_el, status_node.as_ref().map(|e| e.as_ref()));
         ball_rack = rack_el.dyn_into::<HtmlElement>().ok();
     }
 
@@ -2130,13 +1991,6 @@ fn build_hud_refs(document: &Document) -> HudRefs {
         scoreboard: get_el("hud-scoreboard"),
         bubbles: get_el("hud-bubbles"),
         mode_btn: get_el("btn-alley"),
-        meter: get_el("hud-meter"),
-        meter_track: get_el("meter-track"),
-        meter_needle: get_el("meter-needle"),
-        meter_left: get_el("meter-left"),
-        meter_center: get_el("meter-center"),
-        meter_right: get_el("meter-right"),
-        steps: [get_el("step-0"), get_el("step-1"), get_el("step-2"), get_el("step-3")],
         mute_btn: get_el("btn-mute"),
         ball_rack,
         ball_btns,
