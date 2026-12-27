@@ -93,6 +93,13 @@ pub const ELF_CAST: [ElfProfile; 16] = [
 ];
 
 pub fn profile_for(elf_id: usize, kind: ElfKind) -> ElfProfile {
+    if kind == ElfKind::Colossus {
+        return ElfProfile {
+            name: "THE COLOSSUS",
+            voice_pitch: -0.80,
+            idle_style: 0,
+        };
+    }
     if kind == ElfKind::Kingpin {
         return ElfProfile {
             name: "KINGPIN",
@@ -156,6 +163,13 @@ const KINGPIN_QUIPS: &[&str] = &[
     "DOUBLE ARMOR! TRY TO BUDGE ME!",
     "SURVIVE MY SKY GAUNTLET FIRST!",
     "NO BOWLER LEAVES MY CITADEL!",
+];
+
+const COLOSSUS_QUIPS: &[&str] = &[
+    "I AM THE WHOLE RACK.",
+    "FIVE PLATES OF ARMOR. COUNT THEM.",
+    "YOUR BALL IS VERY SMALL.",
+    "THE UNION SENDS ITS REGARDS.",
 ];
 
 const PANIC_SHOUTS: &[&str] = &[
@@ -255,7 +269,7 @@ impl ChatterDirector {
             return;
         }
         // Prefer spotlighting Kingpin or special elves first so players immediately notice them!
-        let chosen = if let Some(&boss) = standing.iter().find(|(_, k)| *k == ElfKind::Kingpin) {
+        let chosen = if let Some(&boss) = standing.iter().find(|(_, k)| k.is_boss()) {
             if self.pick_index(3) != 0 {
                 boss
             } else {
@@ -267,7 +281,8 @@ impl ChatterDirector {
 
         let (elf_id, kind) = chosen;
         let (pool, tone) = match kind {
-            ElfKind::Kingpin | ElfKind::Colossus => (KINGPIN_QUIPS, BubbleTone::Boss),
+            ElfKind::Kingpin => (KINGPIN_QUIPS, BubbleTone::Boss),
+            ElfKind::Colossus => (COLOSSUS_QUIPS, BubbleTone::Boss),
             ElfKind::Dodger => (DODGER_QUIPS, BubbleTone::Quip),
             ElfKind::Heavy => (HEAVY_QUIPS, BubbleTone::Quip),
             ElfKind::Cracker => (CRACKER_QUIPS, BubbleTone::Quip),
@@ -291,7 +306,7 @@ impl ChatterDirector {
     }
 
     pub fn trigger_hit_yelp(&mut self, elf_id: usize, kind: ElfKind) {
-        if kind == ElfKind::Kingpin {
+        if kind.is_boss() {
             let text = self.pick_non_repeating(KINGPIN_HIT_YELPS);
             self.push_bubble(elf_id, kind, text, BubbleTone::Boss, 2.1);
             return;

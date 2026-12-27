@@ -1009,7 +1009,7 @@ impl StageId {
                     out.push(hazard(
                         HazardKind::PeppermintBumper,
                         -7.0,
-                        -0.66,
+                        -0.86,
                         0.18,
                         0.18,
                         0.0,
@@ -1019,7 +1019,7 @@ impl StageId {
                     out.push(hazard(
                         HazardKind::PeppermintBumper,
                         -7.0,
-                        0.66,
+                        0.86,
                         0.18,
                         0.18,
                         0.0,
@@ -1028,7 +1028,8 @@ impl StageId {
                     ));
                 }
                 if level >= 5 {
-                    out.push(hazard(HazardKind::MovingGift, -8.6, 0.0, 0.23, 0.23, 0.55, 1.6, 0.0));
+                    // A wide sweep: the gift spends half its time clear of even a level 9 ball's line.
+                    out.push(hazard(HazardKind::MovingGift, -8.6, 0.0, 0.23, 0.23, 0.80, 1.6, 0.0));
                 }
                 out
             }
@@ -1245,7 +1246,7 @@ impl StageId {
                         continue;
                     } else if level >= 4 && r >= 4 && r % 4 == 0 && r + 1 < rows && r / 4 <= level - 3 && i == r / 2 {
                         Kingpin
-                    } else if r >= 3 && r % 4 == 3 && (i + level) % 5 != 0 {
+                    } else if r >= 3 && r % 4 == 3 && !(i + level).is_multiple_of(5) {
                         // Every fourth row is a bouncer line: a firebreak a lazy domino wave dies on.
                         Heavy
                     } else if r >= 2 && (r * 3 + i * 5 + level) % 11 == 3 {

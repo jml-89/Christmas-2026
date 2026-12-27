@@ -1,8 +1,8 @@
 slug = "elf-bowling-2"
 crate = "elf-bowling-2"
 title = "Elf Bowling 2: Strike Back!"
-tagline = "Super Monkey Ball-inspired sky-courses! Thread twin bridges, crosswinds, abyss chasms, live seesaws, and convex S-curves with 4 workshop balls, 5th-tap powers, stage quotas, and an Armored Kingpin Boss."
-badge = "WebGL2 • Sky-Courses • 5th-Tap Powers"
+tagline = "Bigger, better, bigger: 10 sky-course arenas up to a 45-elf stadium, 6 workshop balls with 5th-tap powers, two armored bosses, and OVERKILL mode — the rack grows to 200 elves until the lane breaks."
+badge = "WebGL2 • Sky-Courses • 200-Elf Overkill"
 accent = "#f59e0b"
-controls_hint = "Tap / Space: 4-tap swing + 5th tap MID-ROLL POWER • 1-4 Swap Ball"
+controls_hint = "Tap / Space: 4-tap swing + 5th tap MID-ROLL POWER • 1-6 Swap Ball"
 order = 2
