@@ -1,71 +1,91 @@
-//! Twelve Nights — the rules. One elf, one crashed sleigh, one very cold night.
+//! Twelve Nights — the rules. One elf, one crashed sleigh, one endless polar night.
 //!
-//! Heat is the whole economy: fires keep the elf alive *and* thaw your wind-up toyboxes, fires
-//! eat wood, and wood is also what every toybox and trampoline is built from. Automate the fuel
-//! with Nutcracker toys and bouncing trampolines so you are free to walk further and bring home
-//! the star ore the sleigh needs.
+//! Spatial progression drives the valley: fires keep the elf alive *and* thaw your wind-up
+//! toyboxes; lit fires within range string glowing chains of Christmas lights that warm the
+//! paths between outposts; Teddy Toyboxes craft luminous glass Baubles from wood and fallen-star
+//! ore; Gremlin and Yeti gatekeepers guard the deeper rings until their demands are met, then
+//! become friendly helpers while live Starfalls rain fresh star ore into the dark.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
 use glam::{Vec2, Vec3};
 
-use crate::world::{Dir, MAP, NodeKind, ORE_HEAT_RADIUS, Tile, WALK_RADIUS, World};
+use crate::world::{Dir, INNER_RIDGE_R, MAP, NodeKind, ORE_HEAT_RADIUS, OUTER_RIDGE_R, Tile, WALK_RADIUS, World};
 
-/// Real seconds from dusk to dawn.
-pub const NIGHT_SECS: f32 = 540.0;
-/// Runners the sleigh needs before sunrise.
-pub const PARTS_GOAL: u32 = 36;
+/// Luminous baubles the sleigh needs to ignite and lift off into the aurora.
+pub const BAUBLES_GOAL: u32 = 40;
+/// Baubles the Gremlin Gate demands to open the pass into Mid-Valley (Zone 1).
+pub const GREMLIN_DEMAND: u32 = 6;
+/// Baubles the Yeti Crossing demands (along with a lit Christmas-light chain) to open Zone 2.
+pub const YETI_DEMAND: u32 = 10;
 
 pub const WOOD_CAP: u32 = 16;
 pub const ORE_CAP: u32 = 8;
-pub const PART_CAP: u32 = 8;
+pub const BAUBLE_CAP: u32 = 8;
 
-pub const WALK_SPEED: f32 = 4.2;
-pub const USE_REACH: f32 = 1.3;
+pub const WALK_SPEED: f32 = 4.3;
+pub const USE_REACH: f32 = 1.45;
 pub const BUILD_REACH: f32 = 8.5;
 
 pub const CAMPFIRE_RADIUS: f32 = 7.0;
 pub const EMBER_RADIUS: f32 = 3.0;
 pub const BRAZIER_RADIUS: f32 = 5.0;
+/// Cozy warmth aura radiated by the friendly Gremlin Tinker (also super-winds nearby toys).
+pub const GREMLIN_HEAT_RADIUS: f32 = 6.0;
+/// Speed multiplier granted to toys and workshops inside the friendly Gremlin's aura.
+pub const GREMLIN_BOOST: f32 = 1.6;
+/// Cozy warmth aura radiated by the friendly Yeti Belly-Bouncer.
+pub const YETI_HEAT_RADIUS: f32 = 7.5;
+/// Maximum distance between two light anchors for a sagging Christmas-light garland.
+pub const LIGHT_CHAIN_RADIUS: f32 = 12.5;
+/// Warmth corridor half-width beneath any lit Christmas-light strand.
+pub const LIGHT_CORRIDOR_RADIUS: f32 = 2.4;
+
 pub const FUEL_CAP: f32 = 12.0;
-/// Seconds one log lasts in a fire.
-pub const BURN_SECS: f32 = 10.0;
+/// Seconds one log lasts in the main campfire.
+pub const BURN_SECS: f32 = 12.0;
+/// Seconds one log lasts in a Yule Brazier (longer so Christmas-light chains stay glowing!).
+pub const BRAZIER_BURN_SECS: f32 = 22.0;
 
 pub const CHOP_SECS: f32 = 0.7;
 pub const MINE_SECS: f32 = 1.0;
 pub const HAND_SECS: f32 = 0.16;
 
 /// Seconds a clockwork Nutcracker spends chopping one log at a pine (2 per box).
-pub const NUTCRACKER_WORK_SECS: f32 = 3.6;
+pub const NUTCRACKER_WORK_SECS: f32 = 3.5;
 /// Seconds a wind-up Tin-Bot spends chipping one star ore (2 per box).
-pub const TINBOT_WORK_SECS: f32 = 4.4;
+pub const TINBOT_WORK_SECS: f32 = 4.2;
 /// How fast wind-up toys march across the snow.
-pub const TOY_WALK_SPEED: f32 = 2.7;
+pub const TOY_WALK_SPEED: f32 = 2.8;
 /// Number of wind-up toys inside each harvester toybox.
 pub const TOYS_PER_BOX: u8 = 2;
 
-/// Seconds the Teddy Toybox takes to hammer 1 wood + 1 ore into a sleigh runner.
-pub const WORKSHOP_SECS: f32 = 4.0;
+/// Seconds the Teddy Toybox takes to craft 1 wood + 1 ore into a glowing Bauble.
+pub const WORKSHOP_SECS: f32 = 3.8;
 
-/// Radius (in tiles) a trampoline can catch from and bounce to in any direction.
+/// Radius (in tiles) a trampoline or friendly Gremlin can catch from and bounce to.
 pub const BOUNCE_RADIUS: f32 = 5.5;
-/// Soft capacity of a trampoline pad for relayed cargo (prevents head-on deadlocks).
+/// Long-range Belly-Bounce radius of the friendly Yeti once awakened.
+pub const YETI_BOUNCE_RADIUS: f32 = 10.5;
+/// Soft capacity of a relay pad for relayed cargo (prevents head-on deadlocks).
 pub const TRAMPOLINE_CAP: usize = 3;
 /// Base flight time plus per-tile duration of a trampoline arc.
 pub const BOUNCE_BASE_SECS: f32 = 0.24;
-pub const BOUNCE_PER_TILE_SECS: f32 = 0.085;
-/// Brief squash-and-launch beat on a trampoline pad before firing.
-pub const BOUNCE_DWELL_SECS: f32 = 0.14;
+pub const BOUNCE_PER_TILE_SECS: f32 = 0.075;
+/// Brief squash-and-launch beat on a pad before firing.
+pub const BOUNCE_DWELL_SECS: f32 = 0.13;
 /// Minimum spacing between items popping out of a toybox onto a trampoline.
-const TOYBOX_POP_SECS: f32 = 0.22;
+const TOYBOX_POP_SECS: f32 = 0.20;
+
+/// Flight duration of a live Starfall meteor streaking across the night sky.
+pub const STARFALL_FLIGHT_SECS: f32 = 2.4;
 
 pub const OUT_CAP: u8 = 4;
 pub const WORKSHOP_WOOD_CAP: u8 = 6;
 pub const WORKSHOP_ORE_CAP: u8 = 6;
 
-pub const WARM_RATE: f32 = 16.0;
-pub const BLACKOUT_PENALTY_SECS: f32 = 20.0;
+pub const WARM_RATE: f32 = 18.0;
 
 const PLAYER_RADIUS: f32 = 0.22;
 
@@ -73,7 +93,7 @@ const PLAYER_RADIUS: f32 = 0.22;
 pub enum Item {
     Wood,
     Ore,
-    Part,
+    Bauble,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,6 +105,8 @@ pub enum Kind {
     Workshop,
     Sleigh,
     Campfire,
+    GremlinGate,
+    YetiGate,
 }
 
 impl Kind {
@@ -105,7 +127,7 @@ impl Kind {
             Kind::Brazier => (5, 0),
             Kind::Workshop => (8, 2),
             Kind::MinerBox => (8, 2),
-            Kind::Sleigh | Kind::Campfire => (0, 0),
+            Kind::Sleigh | Kind::Campfire | Kind::GremlinGate | Kind::YetiGate => (0, 0),
         }
     }
 
@@ -118,6 +140,8 @@ impl Kind {
             Kind::Workshop => "Teddy Toybox",
             Kind::Sleigh => "Sleigh",
             Kind::Campfire => "Campfire",
+            Kind::GremlinGate => "Gremlin Gatekeeper",
+            Kind::YetiGate => "Slumbering Yeti",
         }
     }
 
@@ -136,19 +160,26 @@ impl Kind {
         matches!(self, Kind::Brazier | Kind::Campfire)
     }
 
-    pub fn is_producer(self) -> bool {
-        matches!(self, Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop)
+    pub fn is_gate(self) -> bool {
+        matches!(self, Kind::GremlinGate | Kind::YetiGate)
     }
 
-    pub fn is_sink(self) -> bool {
-        matches!(self, Kind::Campfire | Kind::Brazier | Kind::Workshop | Kind::Sleigh)
+    pub fn is_light_anchor(self) -> bool {
+        matches!(
+            self,
+            Kind::Campfire | Kind::Brazier | Kind::GremlinGate | Kind::YetiGate
+        )
+    }
+
+    pub fn is_producer(self) -> bool {
+        matches!(self, Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop)
     }
 
     pub fn output_item(self) -> Option<Item> {
         match self {
             Kind::NutcrackerBox => Some(Item::Wood),
             Kind::MinerBox => Some(Item::Ore),
-            Kind::Workshop => Some(Item::Part),
+            Kind::Workshop => Some(Item::Bauble),
             _ => None,
         }
     }
@@ -158,12 +189,12 @@ impl Kind {
             (self, item),
             (Kind::Campfire | Kind::Brazier, Item::Wood)
                 | (Kind::Workshop, Item::Wood | Item::Ore)
-                | (Kind::Sleigh, Item::Part)
+                | (Kind::Sleigh | Kind::GremlinGate | Kind::YetiGate, Item::Bauble)
         )
     }
 }
 
-/// One piece of cargo waiting on a trampoline pad for its next bounce.
+/// One piece of cargo waiting on a relay pad for its next bounce.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadItem {
     pub item: Item,
@@ -175,7 +206,7 @@ pub struct PadItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Working,
-    /// Outside every fire's glow (springs frozen stiff).
+    /// Outside every fire/light/star glow (springs frozen stiff).
     Cold,
     /// Nothing to harvest in reach, or missing ingredients.
     Starved,
@@ -195,11 +226,15 @@ pub struct Structure {
     pub ore: u8,
     pub out: u8,
     pub fuel: f32,
-    /// Trampolines hold cargo briefly on the pad before springing it along the solved route.
+    /// Baubles offered to a Gremlin or Yeti gatekeeper so far.
+    pub offered: u32,
+    /// True once a Gremlin or Yeti gatekeeper has been satisfied and turned friendly.
+    pub unlocked: bool,
+    /// Relays (trampolines & friendly gatekeepers) hold cargo briefly before springing it onward.
     pub pad: VecDeque<PadItem>,
     pub progress: f32,
     pub status: Status,
-    /// Seconds since this toybox/trampoline last launched or produced (for squash/boing kick).
+    /// Seconds since this toybox/relay last launched or produced (for squash/boing kick).
     pub since_output: f32,
     /// 0 = shut (cold), 1 = open (warm & active), for toybox lids.
     pub lid_open: f32,
@@ -216,6 +251,8 @@ impl Structure {
             ore: 0,
             out: 0,
             fuel: 0.0,
+            offered: 0,
+            unlocked: false,
             pad: VecDeque::new(),
             progress: 0.0,
             status: Status::Idle,
@@ -225,7 +262,50 @@ impl Structure {
     }
 
     pub fn lit(&self) -> bool {
-        self.kind.is_fire() && self.fuel > 0.0
+        match self.kind {
+            Kind::Campfire | Kind::Brazier => self.fuel > 0.0,
+            Kind::GremlinGate | Kind::YetiGate => self.unlocked,
+            _ => false,
+        }
+    }
+
+    pub fn friendly(&self) -> bool {
+        self.kind.is_gate() && self.unlocked
+    }
+
+    /// True if this structure relays cargo across bounce arcs (trampolines and friendly helpers).
+    pub fn is_relay(&self) -> bool {
+        self.kind == Kind::Trampoline || self.friendly()
+    }
+
+    /// Bounce catch/launch radius of this structure (0 if not a relay).
+    pub fn bounce_radius(&self) -> f32 {
+        match self.kind {
+            Kind::Trampoline => BOUNCE_RADIUS,
+            Kind::GremlinGate if self.unlocked => BOUNCE_RADIUS,
+            Kind::YetiGate if self.unlocked => YETI_BOUNCE_RADIUS,
+            _ => 0.0,
+        }
+    }
+
+    pub fn demand(&self) -> u32 {
+        match self.kind {
+            Kind::GremlinGate => GREMLIN_DEMAND,
+            Kind::YetiGate => YETI_DEMAND,
+            _ => 0,
+        }
+    }
+
+    /// Whether this structure currently wants to accept `item` as a sink.
+    pub fn accepts_sink(&self, item: Item) -> bool {
+        match (self.kind, item) {
+            (Kind::Campfire | Kind::Brazier, Item::Wood) => true,
+            (Kind::Workshop, Item::Wood | Item::Ore) => true,
+            (Kind::Sleigh, Item::Bauble) => true,
+            (Kind::GremlinGate, Item::Bauble) => !self.unlocked && self.offered < GREMLIN_DEMAND,
+            (Kind::YetiGate, Item::Bauble) => !self.unlocked && self.offered < YETI_DEMAND,
+            _ => false,
+        }
     }
 
     pub fn heat_radius(&self) -> f32 {
@@ -233,6 +313,8 @@ impl Structure {
             Kind::Campfire if self.fuel > 0.0 => CAMPFIRE_RADIUS,
             Kind::Campfire => EMBER_RADIUS,
             Kind::Brazier if self.fuel > 0.0 => BRAZIER_RADIUS,
+            Kind::GremlinGate if self.unlocked => GREMLIN_HEAT_RADIUS,
+            Kind::YetiGate if self.unlocked => YETI_HEAT_RADIUS,
             _ => 0.0,
         }
     }
@@ -264,13 +346,44 @@ impl Structure {
         best
     }
 
-    /// Front item sitting on a trampoline pad, if any.
+    /// Front item sitting on a relay pad, if any.
     pub fn item(&self) -> Option<Item> {
         self.pad.front().map(|p| p.item)
     }
 
     pub fn output_item(&self) -> Option<Item> {
         self.kind.output_item()
+    }
+}
+
+/// A sagging garland of Christmas lights strung between two fire/gate anchors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightLink {
+    pub a: Tile,
+    pub b: Tile,
+    pub lit: bool,
+}
+
+/// A live Starfall meteor streaking across the polar night to spawn a fresh star-ore crater.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallingStar {
+    pub start: Vec3,
+    pub target: Tile,
+    /// 0 at sky entry, 1 at impact.
+    pub t: f32,
+    pub duration: f32,
+    pub zone: u8,
+    pub boulders: u8,
+    pub amount_each: u8,
+}
+
+impl FallingStar {
+    pub fn world_pos(&self, world: &World) -> Vec3 {
+        let end = world.point(self.target.center()) + Vec3::Y * 0.25;
+        let u = self.t.clamp(0.0, 1.0);
+        // Slight accelerating streak into the snow.
+        let ease = u * u * 0.35 + u * 0.65;
+        self.start.lerp(end, ease)
     }
 }
 
@@ -372,7 +485,6 @@ impl Toy {
 pub enum Phase {
     Playing,
     Won,
-    Lost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -398,16 +510,18 @@ pub enum BuildError {
     TooFar,
     NeedWood,
     NeedOre,
+    ZoneLocked,
 }
 
 impl BuildError {
     pub fn message(self) -> &'static str {
         match self {
-            BuildError::OutOfBounds | BuildError::BadGround => "Too steep or icy to place here",
+            BuildError::OutOfBounds | BuildError::BadGround => "Too steep, rocky, or icy to place here",
             BuildError::Occupied => "Something is already there",
-            BuildError::TooFar => "Too far away — walk closer",
+            BuildError::TooFar => "Too far away \u{2014} walk closer",
             BuildError::NeedWood => "Not enough wood",
             BuildError::NeedOre => "Not enough star ore",
+            BuildError::ZoneLocked => "Pass is still locked \u{2014} satisfy the gatekeeper first",
         }
     }
 }
@@ -420,7 +534,7 @@ pub enum Event {
     Mine {
         tile: Tile,
     },
-    /// A node's look changed (felled, regrown, or a boulder chipped smaller).
+    /// A node's look changed (felled, regrown, mined, or spawned by Starfall).
     NodeChanged {
         tile: Tile,
     },
@@ -447,11 +561,38 @@ pub enum Event {
         tile: Tile,
         item: Item,
     },
-    /// A trampoline launched an item into the air.
+    /// A relay launched an item into the air.
     Bounce {
         from: Tile,
         to: Tile,
         item: Item,
+    },
+    /// A Bauble was offered to a Gremlin or Yeti gatekeeper.
+    GateOffered {
+        tile: Tile,
+        kind: Kind,
+        offered: u32,
+        demand: u32,
+    },
+    /// A Gremlin or Yeti gatekeeper's demands were satisfied — the pass opens and they turn friendly!
+    GateOpened {
+        tile: Tile,
+        kind: Kind,
+    },
+    /// The elf bumped against a locked pass barrier.
+    GateBlocked {
+        zone: u8,
+    },
+    /// A Starfall meteor began streaking across the night sky.
+    StarfallStarted {
+        target: Tile,
+        zone: u8,
+    },
+    /// A Starfall meteor crashed into the snow and spawned glowing star ore.
+    StarfallLanded {
+        tile: Tile,
+        zone: u8,
+        boulders: u8,
     },
     Delivered {
         total: u32,
@@ -468,7 +609,6 @@ pub enum Event {
     },
     Blackout,
     Won,
-    Lost,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -477,12 +617,13 @@ pub struct Stats {
     pub wood_by_toy: u32,
     pub ore_by_hand: u32,
     pub ore_by_toy: u32,
-    pub parts_by_hand: u32,
+    pub baubles_by_hand: u32,
     pub bounces: u32,
     pub built: u32,
     pub blackouts: u32,
-    /// Seconds left on the clock when the last runner went in.
-    pub time_to_spare: f32,
+    pub starfalls: u32,
+    /// Elapsed seconds when the sleigh ignited and lifted off.
+    pub clear_secs: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -494,7 +635,7 @@ pub struct Player {
     pub warmth: f32,
     pub wood: u32,
     pub ore: u32,
-    pub parts: u32,
+    pub baubles: u32,
     pub action: Option<Action>,
     /// Progress through the current chop/mine/hand-over, 0..1.
     pub action_t: f32,
@@ -506,7 +647,7 @@ impl Player {
         match item {
             Item::Wood => self.wood,
             Item::Ore => self.ore,
-            Item::Part => self.parts,
+            Item::Bauble => self.baubles,
         }
     }
 
@@ -514,7 +655,7 @@ impl Player {
         match item {
             Item::Wood => &mut self.wood,
             Item::Ore => &mut self.ore,
-            Item::Part => &mut self.parts,
+            Item::Bauble => &mut self.baubles,
         }
     }
 
@@ -522,7 +663,7 @@ impl Player {
         match item {
             Item::Wood => WOOD_CAP,
             Item::Ore => ORE_CAP,
-            Item::Part => PART_CAP,
+            Item::Bauble => BAUBLE_CAP,
         }
     }
 
@@ -538,7 +679,7 @@ pub struct Sim {
     pub world: World,
     pub player: Player,
     pub phase: Phase,
-    /// Seconds since dusk.
+    /// Elapsed seconds in the endless polar night.
     pub time: f32,
     pub delivered: u32,
     pub goal: Goal,
@@ -546,12 +687,23 @@ pub struct Sim {
     pub stats: Stats,
     pub sleigh_tile: Tile,
     pub campfire_tile: Tile,
+    pub gremlin_tile: Tile,
+    pub yeti_tile: Tile,
+    /// True whenever a connected chain of lit Christmas lights reaches the Yeti Crossing from camp.
+    pub yeti_lit: bool,
     structures: Vec<Option<Structure>>,
     grid: Vec<u16>,
     free_ids: Vec<u16>,
     toys: Vec<Toy>,
     flying: Vec<FlyingItem>,
+    falling_stars: Vec<FallingStar>,
     heat: Vec<(Vec2, f32)>,
+    light_links: Vec<LightLink>,
+    warm_segments: Vec<(Vec2, Vec2)>,
+    starfall_stage: u8,
+    starfall_timer: f32,
+    starfall_salt: u64,
+    gate_warn_cd: f32,
     move_input: Vec2,
     use_held: bool,
     /// What the hands are busy with, and for how long.
@@ -578,6 +730,11 @@ impl Sim {
         let camp = world.camp;
         let sleigh_tile = camp.offset(-1, -3);
         let campfire_tile = camp.offset(0, 1);
+        let gremlin_tile = world.gremlin_tile;
+        let yeti_tile = world.yeti_tile;
+        let gremlin_dir = Dir::nearest(camp.center() - gremlin_tile.center());
+        let yeti_dir = Dir::nearest(camp.center() - yeti_tile.center());
+
         let mut sim = Sim {
             player: Player {
                 pos: camp.offset(0, 2).center() + Vec2::new(0.9, 0.3),
@@ -586,7 +743,7 @@ impl Sim {
                 warmth: 100.0,
                 wood: 0,
                 ore: 0,
-                parts: 0,
+                baubles: 0,
                 action: None,
                 action_t: 0.0,
                 in_warmth: true,
@@ -600,12 +757,22 @@ impl Sim {
             stats: Stats::default(),
             sleigh_tile,
             campfire_tile,
+            gremlin_tile,
+            yeti_tile,
+            yeti_lit: false,
             structures: Vec::new(),
             grid: vec![NO_ID; (MAP * MAP) as usize],
             free_ids: Vec::new(),
             toys: Vec::new(),
             flying: Vec::new(),
+            falling_stars: Vec::new(),
             heat: Vec::new(),
+            light_links: Vec::new(),
+            warm_segments: Vec::new(),
+            starfall_stage: 0,
+            starfall_timer: 0.0,
+            starfall_salt: 1,
+            gate_warn_cd: 0.0,
             move_input: Vec2::ZERO,
             use_held: false,
             use_target: None,
@@ -625,25 +792,64 @@ impl Sim {
         let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S);
         fire.fuel = 9.0;
         sim.place(fire);
+        sim.place(Structure::new(Kind::GremlinGate, gremlin_tile, gremlin_dir));
+        sim.place(Structure::new(Kind::YetiGate, yeti_tile, yeti_dir));
         sim.rebuild_heat();
         sim
     }
 
     // ---------------------------------------------------------------- queries
 
-    pub fn time_left(&self) -> f32 {
-        (NIGHT_SECS - self.time).max(0.0)
+    pub fn gremlin(&self) -> &Structure {
+        self.structure_at(self.gremlin_tile).expect("gremlin gate")
     }
 
-    /// 0 at dusk, 1 at dawn.
-    pub fn night_progress(&self) -> f32 {
-        (self.time / NIGHT_SECS).clamp(0.0, 1.0)
+    pub fn yeti(&self) -> &Structure {
+        self.structure_at(self.yeti_tile).expect("yeti gate")
     }
 
-    /// Warmth lost per second out in the open. The small hours bite hardest.
+    pub fn gremlin_unlocked(&self) -> bool {
+        self.gremlin().unlocked
+    }
+
+    pub fn yeti_unlocked(&self) -> bool {
+        self.yeti().unlocked
+    }
+
+    /// Highest spatial ring currently open to the elf (0 = Inner, 1 = Mid-Valley, 2 = Outer Basin).
+    pub fn unlocked_zone(&self) -> u8 {
+        if self.yeti_unlocked() {
+            2
+        } else if self.gremlin_unlocked() {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// 0..1 overall spatial progression across the endless night (drives sky aurora shifts).
+    pub fn spatial_progress(&self) -> f32 {
+        let gate_p = (self.gremlin_unlocked() as u8 + self.yeti_unlocked() as u8) as f32 * 0.28;
+        let sleigh_p = (self.delivered as f32 / BAUBLES_GOAL as f32).min(1.0) * 0.44;
+        (gate_p + sleigh_p).clamp(0.0, 1.0)
+    }
+
+    pub fn tile_unlocked(&self, tile: Tile) -> bool {
+        self.world.zone_of(tile.center()) <= self.unlocked_zone()
+    }
+
+    /// Warmth lost per second out in the open at `pos`. Deeper rings bite harder.
+    pub fn chill_at(&self, pos: Vec2) -> f32 {
+        match self.world.zone_of(pos) {
+            0 => 2.4,
+            1 => 3.4,
+            _ => 4.4,
+        }
+    }
+
+    /// Warmth lost per second at the elf's current position.
     pub fn chill(&self) -> f32 {
-        let t = self.night_progress();
-        2.6 + 3.0 * t * t.sqrt()
+        self.chill_at(self.player.pos)
     }
 
     pub fn structure_id_at(&self, tile: Tile) -> Option<u16> {
@@ -671,6 +877,14 @@ impl Sim {
         &self.flying
     }
 
+    pub fn falling_stars(&self) -> &[FallingStar] {
+        &self.falling_stars
+    }
+
+    pub fn light_links(&self) -> &[LightLink] {
+        &self.light_links
+    }
+
     pub fn campfire(&self) -> &Structure {
         self.structure_at(self.campfire_tile).expect("campfire")
     }
@@ -680,16 +894,51 @@ impl Sim {
         &self.heat
     }
 
-    pub fn is_warm(&self, pos: Vec2) -> bool {
-        self.heat.iter().any(|(c, r)| c.distance_squared(pos) <= r * r)
+    /// Speed multiplier at `pos` from the friendly Gremlin Tinker's aura.
+    pub fn gremlin_speed_at(&self, pos: Vec2) -> f32 {
+        if self.gremlin_unlocked() && pos.distance(self.gremlin_tile.center()) <= GREMLIN_HEAT_RADIUS {
+            GREMLIN_BOOST
+        } else {
+            1.0
+        }
     }
 
-    /// Distance to the nearest warm spot (0 if already warm) and the source to head for.
-    pub fn nearest_warmth(&self, pos: Vec2) -> Option<(f32, Vec2)> {
-        self.heat
+    pub fn is_warm(&self, pos: Vec2) -> bool {
+        if self.heat.iter().any(|(c, r)| c.distance_squared(pos) <= r * r) {
+            return true;
+        }
+        let r2 = LIGHT_CORRIDOR_RADIUS * LIGHT_CORRIDOR_RADIUS;
+        self.warm_segments
             .iter()
-            .map(|(c, r)| ((c.distance(pos) - r).max(0.0), *c))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .any(|&(a, b)| point_segment_dist_sq(pos, a, b) <= r2)
+    }
+
+    /// Distance to the nearest warm spot (0 if already warm) and the point to head for.
+    pub fn nearest_warmth(&self, pos: Vec2) -> Option<(f32, Vec2)> {
+        let mut best: Option<(f32, Vec2)> = self
+            .heat
+            .iter()
+            .map(|&(c, r)| ((c.distance(pos) - r).max(0.0), c))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        for &(a, b) in &self.warm_segments {
+            let p = closest_point_on_segment(pos, a, b);
+            let gap = (pos.distance(p) - LIGHT_CORRIDOR_RADIUS).max(0.0);
+            if best.is_none_or(|(bg, _)| gap < bg) {
+                best = Some((gap, p));
+            }
+        }
+        best
+    }
+
+    /// Light-anchor tiles a hypothetical Brazier placed at `tile` would string Christmas lights to,
+    /// paired with whether that anchor is already connected/lit.
+    pub fn light_preview_links(&self, tile: Tile) -> Vec<(Tile, bool)> {
+        let c = tile.center();
+        self.structures()
+            .filter(|s| s.kind.is_light_anchor() && s.tile != tile)
+            .filter(|s| s.centre().distance(c) <= LIGHT_CHAIN_RADIUS)
+            .map(|s| (s.tile, s.lit() || s.kind == Kind::YetiGate))
+            .collect()
     }
 
     /// Is anything standing on this tile (structure, tree or boulder)?
@@ -699,26 +948,28 @@ impl Sim {
 
     /// Could a toybox or brazier go here, ignoring reach and cost?
     pub fn site_free(&self, tile: Tile) -> bool {
-        self.world.buildable_ground(tile) && !self.occupied(tile)
+        self.world.buildable_ground(tile) && !self.occupied(tile) && self.tile_unlocked(tile)
     }
 
-    /// Could a trampoline go here? Trampolines cope with slopes and lake ice; only bare rock stops them.
+    /// Could a trampoline go here? Trampolines cope with slopes and lake ice; only bare rock,
+    /// ridge walls, and locked zones stop them.
     pub fn trampoline_free(&self, tile: Tile) -> bool {
-        self.world.trampoline_ground(tile) && !self.occupied(tile)
+        self.world.trampoline_ground(tile) && !self.occupied(tile) && self.tile_unlocked(tile)
     }
 
-    /// Whether two structures can exchange cargo through a trampoline bounce.
+    /// Whether two structures can exchange cargo through a trampoline or friendly-helper bounce.
     fn structures_within_bounce(a: &Structure, b: &Structure) -> Option<(Tile, Tile, f32)> {
-        if a.kind != Kind::Trampoline && b.kind != Kind::Trampoline {
+        let radius = a.bounce_radius().max(b.bounce_radius());
+        if radius <= 0.0 {
             return None;
         }
         let ta = a.nearest_tile(b.centre());
         let tb = b.nearest_tile(a.centre());
         let d = ta.center().distance(tb.center());
-        (d <= BOUNCE_RADIUS).then_some((ta, tb, d))
+        (d <= radius).then_some((ta, tb, d))
     }
 
-    /// Whether a producer touches a sink closely enough for a direct hand-off without a trampoline.
+    /// Whether a producer touches a sink closely enough for a direct hand-off without a relay.
     fn can_direct_handoff(producer: &Structure, sink: &Structure) -> bool {
         let tb = sink.nearest_tile(producer.tile.center());
         producer.tile.cheb(tb) <= 1
@@ -735,12 +986,12 @@ impl Sim {
             if let Some((ta, tb, _)) = Self::structures_within_bounce(&probe, s) {
                 links.push((ta, tb, s.kind));
             } else if kind.is_producer()
-                && kind.output_item().is_some_and(|it| s.kind.accepts(it))
+                && kind.output_item().is_some_and(|it| s.accepts_sink(it))
                 && Self::can_direct_handoff(&probe, s)
             {
                 links.push((tile, s.nearest_tile(tile.center()), s.kind));
             } else if s.kind.is_producer()
-                && s.kind.output_item().is_some_and(|it| kind.accepts(it))
+                && s.kind.output_item().is_some_and(|it| probe.accepts_sink(it))
                 && Self::can_direct_handoff(s, &probe)
             {
                 links.push((s.tile, tile, s.kind));
@@ -749,7 +1000,7 @@ impl Sim {
         links
     }
 
-    /// All undirected links involving at least one trampoline, for rendering the bounce network.
+    /// All undirected links involving at least one active relay, for rendering the bounce network.
     pub fn active_network_links(&self) -> Vec<(Tile, Tile)> {
         let mut links = Vec::new();
         for (i, slot) in self.structures.iter().enumerate() {
@@ -783,10 +1034,10 @@ impl Sim {
             };
             let connected = Self::structures_within_bounce(a, b).is_some()
                 || (a.kind.is_producer()
-                    && a.kind.output_item().is_some_and(|it| b.kind.accepts(it))
+                    && a.kind.output_item().is_some_and(|it| b.accepts_sink(it))
                     && Self::can_direct_handoff(a, b))
                 || (b.kind.is_producer()
-                    && b.kind.output_item().is_some_and(|it| a.kind.accepts(it))
+                    && b.kind.output_item().is_some_and(|it| a.accepts_sink(it))
                     && Self::can_direct_handoff(b, a));
             if connected {
                 out.push((b.tile, b.kind));
@@ -817,7 +1068,7 @@ impl Sim {
             let Some(us) = self.structures[u as usize].as_ref() else {
                 continue;
             };
-            if u != start_id && us.kind != Kind::Trampoline {
+            if u != start_id && !us.is_relay() {
                 continue;
             }
             for (v, slot) in self.structures.iter().enumerate() {
@@ -829,17 +1080,17 @@ impl Sim {
                 };
                 let direct = u == start_id
                     && start.kind.is_producer()
-                    && vs.kind.accepts(item)
+                    && vs.accepts_sink(item)
                     && Self::can_direct_handoff(start, vs);
-                let bounce = Self::structures_within_bounce(us, vs).is_some()
-                    && (vs.kind == Kind::Trampoline || vs.kind.accepts(item));
+                let bounce =
+                    Self::structures_within_bounce(us, vs).is_some() && (vs.is_relay() || vs.accepts_sink(item));
                 if !direct && !bounce {
                     continue;
                 }
-                if vs.kind.accepts(item) && v != start_id as usize {
+                if vs.accepts_sink(item) && v != start_id as usize {
                     return true;
                 }
-                if vs.kind == Kind::Trampoline {
+                if vs.is_relay() {
                     seen[v] = true;
                     queue.push_back(v as u16);
                 }
@@ -877,6 +1128,9 @@ impl Sim {
     pub fn can_build(&self, kind: Kind, tile: Tile) -> Result<(), BuildError> {
         if !tile.in_bounds() {
             return Err(BuildError::OutOfBounds);
+        }
+        if !self.tile_unlocked(tile) {
+            return Err(BuildError::ZoneLocked);
         }
         let ground_ok = if kind == Kind::Trampoline {
             self.world.trampoline_ground(tile)
@@ -928,11 +1182,15 @@ impl Sim {
 
     /// Is there something on this tile the elf can interact with?
     pub fn usable(&self, tile: Tile) -> bool {
+        if !self.tile_unlocked(tile) {
+            return false;
+        }
         if let Some(n) = self.world.node_at(tile) {
             return n.amount > 0;
         }
         match self.structure_at(tile) {
             Some(s) if s.kind == Kind::Trampoline => !s.pad.is_empty(),
+            Some(s) if s.kind.is_gate() => !s.unlocked || !s.pad.is_empty(),
             Some(_) => true,
             None => false,
         }
@@ -985,14 +1243,13 @@ impl Sim {
                 Dir::S
             }
             Kind::NutcrackerBox | Kind::MinerBox => {
-                // Face a nearby trampoline if one is already waiting; otherwise face camp.
                 let nearest_pad = self
                     .structures()
-                    .filter(|s| s.kind == Kind::Trampoline)
-                    .map(|s| (s.tile.center().distance(c), s.tile.center()))
-                    .filter(|(d, _)| *d <= BOUNCE_RADIUS)
+                    .filter(|s| s.is_relay())
+                    .map(|s| (s.tile.center().distance(c), s.tile.center(), s.bounce_radius()))
+                    .filter(|(d, _, r)| *d <= *r)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, p)| p);
+                    .map(|(_, p, _)| p);
                 let aim = nearest_pad.unwrap_or_else(|| self.campfire_tile.center());
                 Dir::nearest(aim - c)
             }
@@ -1032,7 +1289,10 @@ impl Sim {
         let Some(s) = self.structures[id as usize].clone() else {
             return false;
         };
-        if matches!(s.kind, Kind::Sleigh | Kind::Campfire) {
+        if matches!(
+            s.kind,
+            Kind::Sleigh | Kind::Campfire | Kind::GremlinGate | Kind::YetiGate
+        ) {
             return false;
         }
         if s.tile.center().distance(self.player.pos) > BUILD_REACH {
@@ -1041,7 +1301,7 @@ impl Sim {
         let (wood, ore) = s.kind.cost();
         let mut wood = wood + s.wood as u32 + s.fuel.floor() as u32;
         let mut ore = ore + s.ore as u32;
-        let mut parts = 0;
+        let mut baubles = 0;
 
         for item in s.pad.iter().map(|p| p.item).chain(
             s.output_item()
@@ -1051,7 +1311,7 @@ impl Sim {
             match item {
                 Item::Wood => wood += 1,
                 Item::Ore => ore += 1,
-                Item::Part => parts += 1,
+                Item::Bauble => baubles += 1,
             }
         }
 
@@ -1063,7 +1323,7 @@ impl Sim {
                     match item {
                         Item::Wood => wood += 1,
                         Item::Ore => ore += 1,
-                        Item::Part => parts += 1,
+                        Item::Bauble => baubles += 1,
                     }
                 }
             } else {
@@ -1072,15 +1332,14 @@ impl Sim {
         }
         self.toys = kept_toys;
 
-        // Catch any mid-air items currently heading straight for the removed structure,
-        // and clear goals pointing at a removed sink so mid-route items re-route cleanly.
+        // Catch any mid-air items currently heading straight for the removed structure.
         let mut kept_flying = Vec::with_capacity(self.flying.len());
         for mut f in std::mem::take(&mut self.flying) {
             if f.to_id == id {
                 match f.item {
                     Item::Wood => wood += 1,
                     Item::Ore => ore += 1,
-                    Item::Part => parts += 1,
+                    Item::Bauble => baubles += 1,
                 }
             } else {
                 if f.goal_id == Some(id) {
@@ -1099,16 +1358,37 @@ impl Sim {
             }
         }
 
-        // A refund may overfill your pockets; you just cannot pick up more until they empty.
         self.player.wood += wood;
         self.player.ore += ore;
-        self.player.parts += parts;
+        self.player.baubles += baubles;
         self.structures[id as usize] = None;
         self.grid[tile.idx()] = NO_ID;
         self.free_ids.push(id);
         self.events.push(Event::Removed { tile, kind: s.kind });
         self.rebuild_heat();
         true
+    }
+
+    /// Manually trigger a Starfall in `zone` (1 or 2). Returns the landing tile if a site was found.
+    pub fn trigger_starfall(&mut self, zone: u8, boulders: u8, amount_each: u8) -> Option<Tile> {
+        let salt = self.starfall_salt;
+        self.starfall_salt = self.starfall_salt.wrapping_add(1);
+        let target = self.world.find_starfall_site(zone, salt, |t| self.occupied(t))?;
+        let end = self.world.point(target.center());
+        // Streak in diagonally across the night sky from high above.
+        let ang = (salt as f32 * 1.9 + self.world.seed as f32 * 0.1).sin();
+        let start = end + Vec3::new(14.0 * ang.cos(), 28.0, -12.0 + 6.0 * ang.sin());
+        self.falling_stars.push(FallingStar {
+            start,
+            target,
+            t: 0.0,
+            duration: STARFALL_FLIGHT_SECS,
+            zone,
+            boulders,
+            amount_each,
+        });
+        self.events.push(Event::StarfallStarted { target, zone });
+        Some(target)
     }
 
     fn place(&mut self, s: Structure) -> u16 {
@@ -1127,8 +1407,8 @@ impl Sim {
     }
 
     /// Shortest chain of trampoline tiles linking a producer on `from` to storage on `target`.
-    /// Returns an empty list if `from` touches `target` directly. Prefers reusing trampolines
-    /// already placed or listed in `reuse`.
+    /// Returns an empty list if `from` touches `target` directly (or already links via friendly helpers).
+    /// Prefers reusing trampolines and friendly gatekeepers already placed or listed in `reuse`.
     pub fn route_trampolines(&self, from: Tile, target: Tile, avoid: &[Tile], reuse: &[Tile]) -> Option<Vec<Tile>> {
         let target_tiles: Vec<Tile> = match self.structure_at(target) {
             Some(s) => {
@@ -1149,14 +1429,24 @@ impl Sim {
                 .map(|tt| t.center().distance(tt.center()))
                 .fold(f32::MAX, f32::min)
         };
-        let is_reusable =
-            |t: Tile| self.structure_at(t).is_some_and(|s| s.kind == Kind::Trampoline) || reuse.contains(&t);
+        let relay_radius = |t: Tile| -> f32 {
+            if let Some(s) = self.structure_at(t)
+                && s.is_relay()
+            {
+                return s.bounce_radius();
+            }
+            BOUNCE_RADIUS
+        };
+        let is_reusable = |t: Tile| self.structure_at(t).is_some_and(Structure::is_relay) || reuse.contains(&t);
         let can_step = |t: Tile| {
-            t.in_bounds() && t != from && (is_reusable(t) || (self.trampoline_free(t) && !avoid.contains(&t)))
+            t.in_bounds()
+                && t != from
+                && self.tile_unlocked(t)
+                && (is_reusable(t) || (self.trampoline_free(t) && !avoid.contains(&t)))
         };
 
         const NEW_COST: u32 = 100;
-        const REUSE_COST: u32 = 15;
+        const REUSE_COST: u32 = 12;
         let max_r = BOUNCE_RADIUS.floor() as i32;
         let max_r2 = BOUNCE_RADIUS * BOUNCE_RADIUS;
 
@@ -1168,22 +1458,25 @@ impl Sim {
                 }
             }
         }
-        // Prefer longer jumps first for clean paths.
         offsets.sort_by_key(|a| Reverse(a.0 * a.0 + a.1 * a.1));
 
+        // Also allow long-range leaps to/from the friendly Yeti Belly-Bouncer!
+        let yeti_relay = self.yeti_unlocked().then_some(self.yeti_tile);
+
         let heuristic = |t: Tile| -> u32 {
+            let r = relay_radius(t);
             let d = target_dist(t);
-            if d <= BOUNCE_RADIUS {
+            if d <= r {
                 return 0;
             }
-            let hops_direct = ((d - BOUNCE_RADIUS) / BOUNCE_RADIUS).ceil() as u32;
+            let hops_direct = ((d - r) / BOUNCE_RADIUS).ceil() as u32;
             let mut h = hops_direct * NEW_COST;
-            for &r in reuse {
-                let dr = t.center().distance(r.center());
-                let hops_r = if dr <= BOUNCE_RADIUS {
+            for &ru in reuse {
+                let dr = t.center().distance(ru.center());
+                let hops_r = if dr <= r {
                     0
                 } else {
-                    ((dr - BOUNCE_RADIUS) / BOUNCE_RADIUS).ceil() as u32
+                    ((dr - r) / BOUNCE_RADIUS).ceil() as u32
                 };
                 h = h.min(hops_r * NEW_COST + REUSE_COST);
             }
@@ -1194,34 +1487,46 @@ impl Sim {
         let mut prev = vec![-2i32; (MAP * MAP) as usize];
         let mut open: BinaryHeap<Reverse<(u32, u32, usize)>> = BinaryHeap::new();
 
-        // Seed with all valid first trampolines within BOUNCE_RADIUS of `from`.
+        let seed_step =
+            |n: Tile, best_cost: &mut [u32], prev: &mut [i32], open: &mut BinaryHeap<Reverse<(u32, u32, usize)>>| {
+                if !can_step(n) {
+                    return;
+                }
+                let step_cost = if is_reusable(n) { REUSE_COST } else { NEW_COST };
+                let tie = (from.center().distance(n.center()) * 0.5) as u32;
+                let g = step_cost + tie;
+                let idx = n.idx();
+                if g < best_cost[idx] {
+                    best_cost[idx] = g;
+                    prev[idx] = -1;
+                    open.push(Reverse((g + heuristic(n), g, idx)));
+                }
+            };
+
         for &(dx, dz) in &offsets {
-            let n = from.offset(dx, dz);
-            if !can_step(n) {
-                continue;
-            }
-            let step_cost = if is_reusable(n) { REUSE_COST } else { NEW_COST };
-            let tie = (from.center().distance(n.center()) * 0.5) as u32;
-            let g = step_cost + tie;
-            let idx = n.idx();
-            if g < best_cost[idx] {
-                best_cost[idx] = g;
-                prev[idx] = -1;
-                open.push(Reverse((g + heuristic(n), g, idx)));
-            }
+            seed_step(from.offset(dx, dz), &mut best_cost, &mut prev, &mut open);
+        }
+        if let Some(yt) = yeti_relay
+            && from.dist(yt) <= YETI_BOUNCE_RADIUS
+        {
+            seed_step(yt, &mut best_cost, &mut prev, &mut open);
         }
 
-        let mut budget = 4000;
+        let mut budget = 6000;
         while let Some(Reverse((_, g, idx))) = open.pop() {
             if g > best_cost[idx] {
                 continue;
             }
             let t = Tile::new(idx as i32 % MAP, idx as i32 / MAP);
-            if target_dist(t) <= BOUNCE_RADIUS {
+            if target_dist(t) <= relay_radius(t) {
                 let mut path = Vec::new();
                 let mut cur = idx as i32;
                 while cur >= 0 {
-                    path.push(Tile::new(cur % MAP, cur / MAP));
+                    let tile = Tile::new(cur % MAP, cur / MAP);
+                    // Skip friendly gates from the build list — they're already standing!
+                    if !self.structure_at(tile).is_some_and(Structure::friendly) {
+                        path.push(tile);
+                    }
                     cur = prev[cur as usize];
                 }
                 path.reverse();
@@ -1231,10 +1536,10 @@ impl Sim {
             if budget == 0 {
                 return None;
             }
-            for &(dx, dz) in &offsets {
-                let n = t.offset(dx, dz);
+            let cur_r = relay_radius(t);
+            let mut try_next = |n: Tile| {
                 if !can_step(n) {
-                    continue;
+                    return;
                 }
                 let step_cost = if is_reusable(n) { REUSE_COST } else { NEW_COST };
                 let tie = (t.center().distance(n.center()) * 0.5) as u32;
@@ -1244,6 +1549,27 @@ impl Sim {
                     best_cost[nidx] = ng;
                     prev[nidx] = idx as i32;
                     open.push(Reverse((ng + heuristic(n), ng, nidx)));
+                }
+            };
+            if cur_r > BOUNCE_RADIUS + 0.5 {
+                // Friendly Yeti leaps up to YETI_BOUNCE_RADIUS!
+                let yr = cur_r.floor() as i32;
+                let yr2 = cur_r * cur_r;
+                for dz in -yr..=yr {
+                    for dx in -yr..=yr {
+                        if (dx != 0 || dz != 0) && (dx * dx + dz * dz) as f32 <= yr2 {
+                            try_next(t.offset(dx, dz));
+                        }
+                    }
+                }
+            } else {
+                for &(dx, dz) in &offsets {
+                    try_next(t.offset(dx, dz));
+                }
+                if let Some(yt) = yeti_relay
+                    && t.dist(yt) <= YETI_BOUNCE_RADIUS
+                {
+                    try_next(yt);
                 }
             }
         }
@@ -1257,7 +1583,9 @@ impl Sim {
             return;
         }
         self.time += dt;
+        self.gate_warn_cd = (self.gate_warn_cd - dt).max(0.0);
         self.rebuild_heat();
+        self.step_starfalls(dt);
         self.step_flying(dt);
         self.step_toys(dt);
         self.step_structures(dt);
@@ -1272,28 +1600,179 @@ impl Sim {
 
         self.step_player(dt);
 
-        if self.delivered >= PARTS_GOAL {
+        if self.delivered >= BAUBLES_GOAL {
             self.phase = Phase::Won;
-            self.stats.time_to_spare = self.time_left();
+            self.stats.clear_secs = self.time;
             self.events.push(Event::Won);
-        } else if self.time >= NIGHT_SECS {
-            self.phase = Phase::Lost;
-            self.events.push(Event::Lost);
+        }
+    }
+
+    fn step_starfalls(&mut self, dt: f32) {
+        // Spatial story Starfall triggers!
+        match self.starfall_stage {
+            0 => {
+                // Starfall #1: Mid-Valley tease as soon as you build a Teddy Toybox (or at 40s).
+                let has_ws = self.structures().any(|s| s.kind == Kind::Workshop);
+                if has_ws || self.time >= 40.0 {
+                    self.starfall_stage = 1;
+                    self.starfall_timer = 0.0;
+                    self.trigger_starfall(1, 3, 4);
+                }
+            }
+            1 => {
+                // Starfall #2: Outer Basin beacon shortly after opening the Gremlin Pass!
+                if self.gremlin_unlocked() {
+                    self.starfall_timer += dt;
+                    if self.starfall_timer >= 3.5 {
+                        self.starfall_stage = 2;
+                        self.starfall_timer = 0.0;
+                        self.trigger_starfall(2, 4, 6);
+                    }
+                }
+            }
+            2 => {
+                // Starfall #3: Celebration shower right after awakening the Yeti!
+                if self.yeti_unlocked() {
+                    self.starfall_timer += dt;
+                    if self.starfall_timer >= 2.5 {
+                        self.starfall_stage = 3;
+                        self.starfall_timer = 0.0;
+                        self.trigger_starfall(2, 4, 8);
+                    }
+                }
+            }
+            3..=5 => {
+                // Occasional extra meteors in the Outer Basin so the night sky stays alive.
+                self.starfall_timer += dt;
+                if self.starfall_timer >= 90.0 {
+                    self.starfall_stage += 1;
+                    self.starfall_timer = 0.0;
+                    self.trigger_starfall(2, 3, 6);
+                }
+            }
+            _ => {}
+        }
+
+        // Advance active falling stars and spawn glowing craters on impact.
+        let mut landed = Vec::new();
+        let mut i = 0;
+        while i < self.falling_stars.len() {
+            self.falling_stars[i].t += dt / self.falling_stars[i].duration.max(0.2);
+            if self.falling_stars[i].t >= 1.0 {
+                landed.push(self.falling_stars.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        for star in landed {
+            let occupied_grid = &self.grid;
+            let spawned =
+                self.world
+                    .spawn_starfall_crater(star.target, star.boulders as usize, star.amount_each, |t| {
+                        t.in_bounds() && occupied_grid[t.idx()] != NO_ID
+                    });
+            if !spawned.is_empty() {
+                self.stats.starfalls += 1;
+                for tile in &spawned {
+                    self.events.push(Event::NodeChanged { tile: *tile });
+                }
+                self.events.push(Event::StarfallLanded {
+                    tile: star.target,
+                    zone: star.zone,
+                    boulders: spawned.len() as u8,
+                });
+                self.rebuild_heat();
+            }
         }
     }
 
     fn rebuild_heat(&mut self) {
         self.heat.clear();
+        self.light_links.clear();
+        self.warm_segments.clear();
+
+        // Collect all light-anchor structures (Campfire, Braziers, Gremlin, Yeti).
+        let mut anchors: Vec<(Tile, Vec2, Kind, bool)> = Vec::new();
         for s in self.structures.iter().flatten() {
             let r = s.heat_radius();
             if r > 0.0 {
                 self.heat.push((s.centre(), r));
+            }
+            if s.kind.is_light_anchor() {
+                anchors.push((s.tile, s.centre(), s.kind, s.lit()));
             }
         }
         for id in &self.world.ore_nodes {
             let n = &self.world.nodes[*id as usize];
             if n.amount > 0 {
                 self.heat.push((n.tile.center(), ORE_HEAT_RADIUS));
+            }
+        }
+
+        // BFS from the lit Campfire through lit anchors within LIGHT_CHAIN_RADIUS.
+        let n = anchors.len();
+        let mut camp_connected = vec![false; n];
+        if let Some(camp_i) = anchors.iter().position(|a| a.2 == Kind::Campfire && a.3) {
+            let mut q = VecDeque::new();
+            camp_connected[camp_i] = true;
+            q.push_back(camp_i);
+            while let Some(u) = q.pop_front() {
+                for v in 0..n {
+                    if camp_connected[v] || !anchors[v].3 {
+                        continue;
+                    }
+                    if anchors[u].1.distance(anchors[v].1) <= LIGHT_CHAIN_RADIUS {
+                        camp_connected[v] = true;
+                        q.push_back(v);
+                    }
+                }
+            }
+        }
+
+        // Check whether a connected lit Christmas-light chain reaches the Yeti Crossing!
+        self.yeti_lit = false;
+        let yeti_idx = anchors.iter().position(|a| a.2 == Kind::YetiGate);
+        if let Some(yi) = yeti_idx {
+            if anchors[yi].3 {
+                self.yeti_lit = true;
+            } else {
+                for (i, a) in anchors.iter().enumerate() {
+                    if camp_connected[i] && a.1.distance(anchors[yi].1) <= LIGHT_CHAIN_RADIUS {
+                        self.yeti_lit = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Build all visible Christmas-light strands between anchors within LIGHT_CHAIN_RADIUS.
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let a = anchors[i];
+                let b = anchors[j];
+                if a.1.distance(b.1) > LIGHT_CHAIN_RADIUS {
+                    continue;
+                }
+                let a_locked_gate = a.2.is_gate() && !a.3;
+                let b_locked_gate = b.2.is_gate() && !b.3;
+                // Don't string wires to the locked Gremlin (he only wants baubles) or between two locked gates.
+                if (a.2 == Kind::GremlinGate && !a.3)
+                    || (b.2 == Kind::GremlinGate && !b.3)
+                    || (a_locked_gate && b_locked_gate)
+                {
+                    continue;
+                }
+                let lit = if a.2 == Kind::YetiGate && !a.3 {
+                    camp_connected[j]
+                } else if b.2 == Kind::YetiGate && !b.3 {
+                    camp_connected[i]
+                } else {
+                    a.3 && b.3
+                };
+                self.light_links.push(LightLink { a: a.0, b: b.0, lit });
+                if lit {
+                    self.warm_segments.push((a.1, b.1));
+                }
             }
         }
     }
@@ -1306,7 +1785,7 @@ impl Sim {
             .count()
     }
 
-    /// Count items anywhere in the trampoline network (mid-air or waiting on pads)
+    /// Count items anywhere in the relay network (mid-air or waiting on pads)
     /// already reserved for `sink_id`, optionally excluding one item whose goal is `exclude_goal`.
     fn reserved_for(&self, sink_id: u16, item: Item, exclude_goal: Option<u16>) -> usize {
         let mut count = self
@@ -1315,7 +1794,7 @@ impl Sim {
             .filter(|f| f.item == item && f.goal_id == Some(sink_id))
             .count();
         for s in self.structures.iter().flatten() {
-            if s.kind == Kind::Trampoline {
+            if s.is_relay() {
                 count += s
                     .pad
                     .iter()
@@ -1330,11 +1809,11 @@ impl Sim {
     }
 
     /// If `sink_id` still has unreserved room for `item`, return `(priority_tier, need_tiebreak)`.
-    /// Lower tier/need is served first: urgent fires beat everything, then hungry workshops,
-    /// then healthy fires, then workshop top-ups, then full fire top-ups.
+    /// Lower tier/need is served first: urgent fires beat everything, unsatisfied gates beat the
+    /// Sleigh so connecting a trampoline chain automatically unlocks Gremlin/Yeti first!
     fn sink_priority(&self, sink_id: u16, item: Item, exclude_goal: Option<u16>) -> Option<(u8, u32)> {
         let s = self.structures.get(sink_id as usize)?.as_ref()?;
-        if !s.kind.accepts(item) {
+        if !s.accepts_sink(item) {
             return None;
         }
         let res = self.reserved_for(sink_id, item, exclude_goal);
@@ -1370,7 +1849,15 @@ impl Sim {
                 }
                 Some((0, eff as u32))
             }
-            (Kind::Sleigh, Item::Part) => Some((0, 0)),
+            (Kind::GremlinGate | Kind::YetiGate, Item::Bauble) => {
+                let eff = s.offered as usize + res;
+                if s.unlocked || eff >= s.demand() as usize {
+                    return None;
+                }
+                // Unsatisfied gatekeepers get tier 0 (higher priority than Sleigh at tier 1!).
+                Some((0, eff as u32))
+            }
+            (Kind::Sleigh, Item::Bauble) => Some((1, 0)),
             _ => None,
         }
     }
@@ -1390,7 +1877,7 @@ impl Sim {
         let mut pad_load = vec![0u32; n];
         for (i, slot) in self.structures.iter().enumerate() {
             if let Some(s) = slot
-                && s.kind == Kind::Trampoline
+                && s.is_relay()
             {
                 pad_load[i] = (s.pad.len() + self.incoming_count(i as u16, None)) as u32;
             }
@@ -1409,8 +1896,7 @@ impl Sim {
             let Some(us) = self.structures[u as usize].as_ref() else {
                 continue;
             };
-            // Only the start node (producer or trampoline) and relay trampolines expand onward.
-            if u != start_id && us.kind != Kind::Trampoline {
+            if u != start_id && !us.is_relay() {
                 continue;
             }
             for (v_idx, slot) in self.structures.iter().enumerate() {
@@ -1423,14 +1909,14 @@ impl Sim {
                 };
                 let edge_cost = if u == start_id
                     && start.kind.is_producer()
-                    && vs.kind.accepts(item)
+                    && vs.accepts_sink(item)
                     && Self::can_direct_handoff(start, vs)
                 {
                     Some(10)
                 } else if let Some((_, _, d)) = Self::structures_within_bounce(us, vs) {
-                    if vs.kind == Kind::Trampoline {
+                    if vs.is_relay() {
                         Some(100 + pad_load[v_idx] * 25 + (d * 2.0).round() as u32)
-                    } else if vs.kind.accepts(item) {
+                    } else if vs.accepts_sink(item) {
                         Some(100 + (d * 2.0).round() as u32)
                     } else {
                         None
@@ -1450,7 +1936,6 @@ impl Sim {
             }
         }
 
-        // Collect all reachable sinks that still have unreserved capacity.
         let mut best: Option<((u8, u32, u32, u16), u16, u16)> = None;
         let mut pref_candidate: Option<(u8, u16, u16)> = None;
         let mut any_critical = false;
@@ -1479,7 +1964,6 @@ impl Sim {
             }
         }
 
-        // Keep an in-transit item heading to its chosen sink unless a fire is critically low.
         if let Some((tier, dest, hop)) = pref_candidate
             && (tier == 0 || !any_critical)
         {
@@ -1504,7 +1988,11 @@ impl Sim {
             (Kind::Workshop, Item::Ore) => {
                 (s.ore as usize) + self.incoming_count(dest_id, Some(Item::Ore)) < WORKSHOP_ORE_CAP as usize
             }
-            (Kind::Sleigh, Item::Part) => true,
+            (Kind::GremlinGate | Kind::YetiGate, Item::Bauble) => {
+                !s.unlocked
+                    && (s.offered as usize) + self.incoming_count(dest_id, Some(Item::Bauble)) < s.demand() as usize
+            }
+            (Kind::Sleigh, Item::Bauble) => true,
             _ => false,
         }
     }
@@ -1514,15 +2002,15 @@ impl Sim {
         let Some(s) = self.structures.get_mut(dest_id as usize).and_then(|s| s.as_mut()) else {
             return false;
         };
-        match (s.kind, item) {
-            (Kind::Trampoline, _) => {
-                if s.pad.is_empty() {
-                    s.progress = 0.0;
-                }
-                s.pad.push_back(PadItem { item, goal });
-                s.since_output = 0.0;
-                true
+        if s.is_relay() {
+            if s.pad.is_empty() {
+                s.progress = 0.0;
             }
+            s.pad.push_back(PadItem { item, goal });
+            s.since_output = 0.0;
+            return true;
+        }
+        match (s.kind, item) {
             (Kind::Brazier | Kind::Campfire, Item::Wood) if s.fuel <= FUEL_CAP - 1.0 => {
                 s.fuel += 1.0;
                 true
@@ -1535,7 +2023,23 @@ impl Sim {
                 s.ore += 1;
                 true
             }
-            (Kind::Sleigh, Item::Part) => {
+            (Kind::GremlinGate | Kind::YetiGate, Item::Bauble) if !s.unlocked && s.offered < s.demand() => {
+                s.offered += 1;
+                s.since_output = 0.0;
+                let tile = s.tile;
+                let kind = s.kind;
+                let offered = s.offered;
+                let demand = s.demand();
+                self.events.push(Event::GateOffered {
+                    tile,
+                    kind,
+                    offered,
+                    demand,
+                });
+                self.try_unlock_gate(dest_id);
+                true
+            }
+            (Kind::Sleigh, Item::Bauble) => {
                 self.delivered += 1;
                 self.events.push(Event::Delivered {
                     total: self.delivered,
@@ -1545,6 +2049,31 @@ impl Sim {
             }
             _ => false,
         }
+    }
+
+    fn try_unlock_gate(&mut self, gate_id: u16) {
+        let Some(s) = self.structures.get(gate_id as usize).and_then(|s| s.as_ref()) else {
+            return;
+        };
+        if s.unlocked {
+            return;
+        }
+        let ready = match s.kind {
+            Kind::GremlinGate => s.offered >= GREMLIN_DEMAND,
+            Kind::YetiGate => s.offered >= YETI_DEMAND && self.yeti_lit,
+            _ => false,
+        };
+        if !ready {
+            return;
+        }
+        let (tile, kind) = {
+            let s = self.structures[gate_id as usize].as_mut().unwrap();
+            s.unlocked = true;
+            s.since_output = 0.0;
+            (s.tile, s.kind)
+        };
+        self.events.push(Event::GateOpened { tile, kind });
+        self.rebuild_heat();
     }
 
     fn launch_flight(&mut self, from_id: u16, to_id: u16, item: Item, goal_id: Option<u16>) {
@@ -1591,7 +2120,7 @@ impl Sim {
             }
             // Receiver filled up mid-air: bounce back to sender's pad/chute so nothing is lost.
             let returned = match self.structures.get_mut(f.from_id as usize).and_then(|s| s.as_mut()) {
-                Some(s) if s.kind == Kind::Trampoline => {
+                Some(s) if s.is_relay() => {
                     if s.pad.is_empty() {
                         s.progress = 0.0;
                     }
@@ -1608,7 +2137,6 @@ impl Sim {
                 _ => false,
             };
             if !returned {
-                // Ultimate safety net: nothing is ever lost even if both ends vanished.
                 *self.player.slot(f.item) += 1;
             }
         }
@@ -1624,6 +2152,8 @@ impl Sim {
             let home_tile = home.tile;
             let home_out = home.out;
             let warm = self.is_warm(home_tile.center());
+            let boost = self.gremlin_speed_at(home_tile.center());
+            let walk_boost = if boost > 1.0 { 1.25 } else { 1.0 };
             let kind = self.toys[idx].kind;
             let slot = self.toys[idx].slot;
             let (want, item) = match kind {
@@ -1642,10 +2172,9 @@ impl Sim {
                         continue;
                     }
                     if toy.rest > 0.0 {
-                        toy.rest -= dt;
+                        toy.rest -= dt * boost;
                         continue;
                     }
-                    // Prefer a different tree/boulder from our box-mate so they fan out across the grove.
                     let sibling_target = self
                         .toys
                         .iter()
@@ -1697,7 +2226,7 @@ impl Sim {
                     let toy = &mut self.toys[idx];
                     let to = toy.work_pos - toy.pos;
                     let d = to.length();
-                    let step = TOY_WALK_SPEED * dt;
+                    let step = TOY_WALK_SPEED * walk_boost * dt;
                     if d <= step + 0.04 {
                         toy.pos = toy.work_pos;
                         toy.facing = (node_c - toy.pos).normalize_or(toy.facing);
@@ -1731,7 +2260,7 @@ impl Sim {
                     let finished = {
                         let toy = &mut self.toys[idx];
                         toy.facing = (node_c - toy.pos).normalize_or(toy.facing);
-                        toy.work_timer += dt;
+                        toy.work_timer += dt * boost;
                         toy.work_timer >= toy.work_duration
                     };
                     if finished {
@@ -1752,7 +2281,7 @@ impl Sim {
                         let toy = &mut self.toys[idx];
                         let to = home_c - toy.pos;
                         let d = to.length();
-                        let step = TOY_WALK_SPEED * dt;
+                        let step = TOY_WALK_SPEED * walk_boost * dt;
                         if d <= step + 0.08 {
                             toy.pos = home_c;
                             true
@@ -1793,13 +2322,18 @@ impl Sim {
             let Some(s) = self.structures[id].as_ref() else {
                 continue;
             };
-            let (kind, tile) = (s.kind, s.tile);
+            let (kind, tile, unlocked) = (s.kind, s.tile, s.unlocked);
             match kind {
                 Kind::Campfire | Kind::Brazier => {
+                    let burn = if kind == Kind::Brazier {
+                        BRAZIER_BURN_SECS
+                    } else {
+                        BURN_SECS
+                    };
                     let s = self.structures[id].as_mut().unwrap();
                     if s.fuel > 0.0 {
                         let before = s.fuel;
-                        s.fuel = (s.fuel - dt / BURN_SECS).max(0.0);
+                        s.fuel = (s.fuel - dt / burn).max(0.0);
                         if s.fuel <= 0.0 {
                             self.events.push(Event::FireOut { tile });
                         } else if before >= 2.0 && s.fuel < 2.0 {
@@ -1838,6 +2372,7 @@ impl Sim {
                 }
                 Kind::Workshop => {
                     let warm = self.is_warm(tile.center());
+                    let boost = self.gremlin_speed_at(tile.center());
                     let s = self.structures[id].as_mut().unwrap();
                     let mut crafted = false;
                     s.status = if !warm {
@@ -1845,7 +2380,7 @@ impl Sim {
                     } else if s.out >= OUT_CAP {
                         Status::Blocked
                     } else if s.wood >= 1 && s.ore >= 1 {
-                        s.timer += dt;
+                        s.timer += dt * boost;
                         if s.timer >= WORKSHOP_SECS {
                             s.timer = 0.0;
                             s.wood -= 1;
@@ -1862,66 +2397,77 @@ impl Sim {
                     let target_lid = if warm { 1.0 } else { 0.0 };
                     s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                     if crafted {
-                        self.events.push(Event::Produced { tile, item: Item::Part });
+                        self.events.push(Event::Produced {
+                            tile,
+                            item: Item::Bauble,
+                        });
                     }
-                    self.push_output(id as u16, Item::Part);
+                    self.push_output(id as u16, Item::Bauble);
                 }
-                Kind::Trampoline => {
-                    let (front, ready, wait_secs) = {
-                        let s = self.structures[id].as_mut().unwrap();
-                        s.since_output += dt;
-                        let Some(&front) = s.pad.front() else {
-                            s.status = Status::Idle;
-                            s.progress = 0.0;
-                            s.timer = 0.0;
-                            continue;
-                        };
-                        s.progress = (s.progress + dt / BOUNCE_DWELL_SECS).min(1.0);
-                        (front, s.progress >= 1.0, s.timer)
-                    };
-                    if !ready {
-                        continue;
-                    }
-                    if let Some((dest_id, hop_id)) = self.route_item(id as u16, front.item, front.goal, front.goal) {
-                        let hop_is_tramp = self.structures[hop_id as usize]
-                            .as_ref()
-                            .is_some_and(|h| h.kind == Kind::Trampoline);
-                        let can_launch = if hop_is_tramp {
-                            let h = self.structures[hop_id as usize].as_ref().unwrap();
-                            let load = h.pad.len() + self.incoming_count(hop_id, None);
-                            let limit = if wait_secs > 0.25 {
-                                TRAMPOLINE_CAP + 2
-                            } else {
-                                TRAMPOLINE_CAP
-                            };
-                            load < limit
-                        } else {
-                            self.can_sink_receive_after_flight(hop_id, front.item)
-                        };
-                        if can_launch {
-                            let s = self.structures[id].as_mut().unwrap();
-                            s.pad.pop_front();
-                            s.progress = 0.0;
-                            s.timer = 0.0;
-                            s.since_output = 0.0;
-                            s.status = Status::Working;
-                            self.launch_flight(id as u16, hop_id, front.item, Some(dest_id));
-                        } else {
-                            let s = self.structures[id].as_mut().unwrap();
-                            s.timer += dt;
-                            s.status = Status::Blocked;
-                        }
-                    } else {
-                        let s = self.structures[id].as_mut().unwrap();
-                        if let Some(p) = s.pad.front_mut() {
-                            p.goal = None;
-                        }
-                        s.timer += dt;
-                        s.status = Status::Blocked;
-                    }
+                Kind::GremlinGate | Kind::YetiGate if !unlocked => {
+                    self.structures[id].as_mut().unwrap().since_output += dt;
+                    self.try_unlock_gate(id as u16);
+                }
+                Kind::Trampoline | Kind::GremlinGate | Kind::YetiGate => {
+                    self.step_relay(id, dt);
                 }
                 Kind::Sleigh => {}
             }
+        }
+    }
+
+    fn step_relay(&mut self, id: usize, dt: f32) {
+        let (front, ready, wait_secs) = {
+            let s = self.structures[id].as_mut().unwrap();
+            s.since_output += dt;
+            let Some(&front) = s.pad.front() else {
+                s.status = Status::Idle;
+                s.progress = 0.0;
+                s.timer = 0.0;
+                return;
+            };
+            s.progress = (s.progress + dt / BOUNCE_DWELL_SECS).min(1.0);
+            (front, s.progress >= 1.0, s.timer)
+        };
+        if !ready {
+            return;
+        }
+        if let Some((dest_id, hop_id)) = self.route_item(id as u16, front.item, front.goal, front.goal) {
+            let hop_is_relay = self.structures[hop_id as usize]
+                .as_ref()
+                .is_some_and(Structure::is_relay);
+            let can_launch = if hop_is_relay {
+                let h = self.structures[hop_id as usize].as_ref().unwrap();
+                let load = h.pad.len() + self.incoming_count(hop_id, None);
+                let limit = if wait_secs > 0.25 {
+                    TRAMPOLINE_CAP + 2
+                } else {
+                    TRAMPOLINE_CAP
+                };
+                load < limit
+            } else {
+                self.can_sink_receive_after_flight(hop_id, front.item)
+            };
+            if can_launch {
+                let s = self.structures[id].as_mut().unwrap();
+                s.pad.pop_front();
+                s.progress = 0.0;
+                s.timer = 0.0;
+                s.since_output = 0.0;
+                s.status = Status::Working;
+                self.launch_flight(id as u16, hop_id, front.item, Some(dest_id));
+            } else {
+                let s = self.structures[id].as_mut().unwrap();
+                s.timer += dt;
+                s.status = Status::Blocked;
+            }
+        } else {
+            let s = self.structures[id].as_mut().unwrap();
+            if let Some(p) = s.pad.front_mut() {
+                p.goal = None;
+            }
+            s.timer += dt;
+            s.status = Status::Blocked;
         }
     }
 
@@ -1935,20 +2481,19 @@ impl Sim {
         let Some((dest_id, hop_id)) = self.route_item(id, item, None, None) else {
             return;
         };
-        let hop_is_tramp = self.structures[hop_id as usize]
+        let hop_is_relay = self.structures[hop_id as usize]
             .as_ref()
-            .is_some_and(|s| s.kind == Kind::Trampoline);
-        if !hop_is_tramp && hop_id == dest_id {
+            .is_some_and(Structure::is_relay);
+        if !hop_is_relay && hop_id == dest_id {
             // Direct adjacent hand-off (e.g., Teddy Toybox beside the Sleigh).
             if self.give_id(dest_id, item, None) {
                 self.structures[id as usize].as_mut().unwrap().out -= 1;
             }
             return;
         }
-        if !hop_is_tramp || since_output < TOYBOX_POP_SECS {
+        if !hop_is_relay || since_output < TOYBOX_POP_SECS {
             return;
         }
-        // Only inject into an idle trampoline so producers never flood a chain.
         let load = self.structures[hop_id as usize]
             .as_ref()
             .map_or(TRAMPOLINE_CAP, |h| h.pad.len() + self.incoming_count(hop_id, None));
@@ -1961,7 +2506,6 @@ impl Sim {
     }
 
     fn step_player(&mut self, dt: f32) {
-        // --- where do the feet want to go?
         let mut wish = self.move_input;
         let mut use_tile = None;
         let manual = wish.length_squared() > 1e-4;
@@ -1969,7 +2513,6 @@ impl Sim {
             use_tile = self.focus();
         }
         if !manual && !self.use_held {
-            // Somewhere that cannot be reached (inside a boulder, past the rim): stop trying.
             if self.stuck_count >= 3 {
                 self.goal = Goal::None;
                 self.stuck_count = 0;
@@ -1996,7 +2539,6 @@ impl Sim {
             }
         }
 
-        // --- hands
         match use_tile {
             Some(tile) => {
                 if self.use_target != Some(tile) {
@@ -2025,7 +2567,6 @@ impl Sim {
             }
         }
 
-        // --- feet
         let shiver = if self.player.warmth < 25.0 { 0.72 } else { 1.0 };
         let target_vel = wish * WALK_SPEED * shiver;
         let k = (dt * 14.0).min(1.0);
@@ -2037,10 +2578,16 @@ impl Sim {
         if self.player.vel.length_squared() > 0.25 && use_tile.is_none() {
             self.player.facing = self.player.vel.normalize();
         }
-        pos = self.collide(pos);
+        let (collided, blocked_zone) = self.collide(pos);
+        pos = collided;
+        if let Some(z) = blocked_zone
+            && self.gate_warn_cd <= 0.0
+        {
+            self.gate_warn_cd = 2.8;
+            self.events.push(Event::GateBlocked { zone: z });
+        }
         self.player.pos = self.world.clamp_walk(pos);
 
-        // --- warmth
         let warm = self.is_warm(self.player.pos);
         self.player.in_warmth = warm;
         if warm {
@@ -2055,11 +2602,14 @@ impl Sim {
 
     /// Can a walker not pass through this tile?
     fn nav_blocked(&self, t: Tile) -> bool {
-        if !t.in_bounds() || t.center().distance(self.world.centre()) > WALK_RADIUS {
+        if !t.in_bounds()
+            || t.center().distance(self.world.centre()) > WALK_RADIUS
+            || self.world.is_ridge_wall(t)
+            || !self.tile_unlocked(t)
+        {
             return true;
         }
         if let Some(n) = self.world.node_at(t) {
-            // Pines only slow you down: there is room to brush past a trunk.
             return n.kind == NodeKind::StarOre;
         }
         self.structure_at(t).is_some_and(|s| s.kind != Kind::Trampoline)
@@ -2071,8 +2621,6 @@ impl Sim {
             .is_some_and(|n| n.kind == NodeKind::Pine && n.amount > 0)
     }
 
-    /// A* over the tile grid. `use_tile` set: stop beside that thing; otherwise stop at `target`.
-    /// Returns waypoints in reverse order (last one first), or `None` if there is no way.
     fn find_path(&self, target: Vec2, use_tile: Option<Tile>) -> Option<Vec<Vec2>> {
         let start = Tile::of(self.player.pos);
         if !start.in_bounds() {
@@ -2118,7 +2666,7 @@ impl Sim {
         let mut open = BinaryHeap::new();
         cost[start.idx()] = 0;
         open.push(Reverse((h(start), start.idx() as u32)));
-        let mut budget = 6000;
+        let mut budget = 8000;
         while let Some(Reverse((_, idx))) = open.pop() {
             let t = Tile::new(idx as i32 % MAP, idx as i32 / MAP);
             if beside(t) && (t == start || !self.nav_blocked(t) || use_tile.is_none()) {
@@ -2137,11 +2685,10 @@ impl Sim {
             let g = cost[idx as usize];
             for (dx, dz, step) in NEIGHBOURS {
                 let n = t.offset(dx, dz);
-                let walk_target = use_tile.is_none() && n == goal_tile;
+                let walk_target = use_tile.is_none() && n == goal_tile && self.tile_unlocked(n);
                 if self.nav_blocked(n) && !walk_target {
                     continue;
                 }
-                // No squeezing diagonally between two obstacles.
                 if dx != 0 && dz != 0 && (self.nav_blocked(t.offset(dx, 0)) || self.nav_blocked(t.offset(0, dz))) {
                     continue;
                 }
@@ -2156,7 +2703,6 @@ impl Sim {
         None
     }
 
-    /// Is the straight walk from `a` to `b` free of obstacles (with elbow room)?
     fn clear_line(&self, a: Vec2, b: Vec2) -> bool {
         let len = a.distance(b);
         let n = (len / 0.2).ceil().max(1.0) as i32;
@@ -2173,18 +2719,15 @@ impl Sim {
         true
     }
 
-    /// Pick the direction to walk in order to reach `target`, routing around obstacles.
     fn navigate(&mut self, target: Vec2, use_tile: Option<Tile>, dt: f32) -> Vec2 {
         let pos = self.player.pos;
         if !self.path_valid {
             self.path = self.find_path(target, use_tile).unwrap_or_default();
             self.path_valid = true;
         }
-        // Cut corners: skip waypoints we can already walk straight past.
         while self.path.len() >= 2 && self.clear_line(pos, self.path[self.path.len() - 2]) {
             self.path.pop();
         }
-        // A waypoint under a pine cannot be stood on (the trunk is in the way): near is enough.
         if self.path.last().is_some_and(|wp| {
             let near = if self.nav_slow(Tile::of(*wp)) { 0.6 } else { 0.22 };
             wp.distance(pos) < near
@@ -2194,14 +2737,12 @@ impl Sim {
         let aim = self.path.last().copied().unwrap_or(target);
         let dir = (aim - pos).normalize_or_zero();
 
-        // Wedged against something the plan did not know about? Step aside and re-plan.
         self.stuck_timer += dt;
         if self.stuck_timer > 0.5 {
             if pos.distance(self.stuck_anchor) < 0.3 {
                 self.sidestep = 0.45;
                 self.side_sign = -self.side_sign;
                 self.path_valid = false;
-                // Only count it against the goal if we are no nearer than we have ever been.
                 let left = pos.distance(target);
                 if left < self.stuck_best - 0.5 {
                     self.stuck_best = left;
@@ -2222,7 +2763,6 @@ impl Sim {
         }
     }
 
-    /// The point to walk at in order to use `tile` (the nearest tile of a big structure).
     fn use_point(&self, tile: Tile) -> Vec2 {
         self.use_tile_near(tile).center()
     }
@@ -2247,13 +2787,16 @@ impl Sim {
         best
     }
 
-    fn collide(&self, mut pos: Vec2) -> Vec2 {
+    fn collide(&self, mut pos: Vec2) -> (Vec2, Option<u8>) {
+        let mut blocked_zone = None;
         let here = Tile::of(pos);
         for _ in 0..2 {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let t = here.offset(dx, dz);
-                    let r = if let Some(n) = self.world.node_at(t) {
+                    let r = if self.world.is_ridge_wall(t) {
+                        0.48
+                    } else if let Some(n) = self.world.node_at(t) {
                         match n.kind {
                             NodeKind::Pine if n.amount == 0 => 0.0,
                             NodeKind::Pine => 0.12,
@@ -2263,6 +2806,7 @@ impl Sim {
                         match self.structure_at(t).map(|s| s.kind) {
                             Some(Kind::Trampoline) | None => 0.0,
                             Some(Kind::Sleigh) => 0.52,
+                            Some(Kind::GremlinGate | Kind::YetiGate) => 0.45,
                             Some(_) => 0.4,
                         }
                     };
@@ -2279,7 +2823,24 @@ impl Sim {
                 }
             }
         }
-        pos
+
+        // Enforce locked spatial rings cleanly even under manual WASD input.
+        let unlocked = self.unlocked_zone();
+        let max_r = match unlocked {
+            0 => INNER_RIDGE_R - 0.15,
+            1 => OUTER_RIDGE_R - 0.15,
+            _ => WALK_RADIUS,
+        };
+        let c = self.world.centre();
+        let rel = pos - c;
+        let dist = rel.length();
+        if dist > max_r {
+            pos = c + (rel / dist) * max_r;
+            if unlocked < 2 {
+                blocked_zone = Some(unlocked + 1);
+            }
+        }
+        (pos, blocked_zone)
     }
 
     fn pick_up(&mut self, item: Item) -> bool {
@@ -2297,7 +2858,9 @@ impl Sim {
 
     /// Spend `dt` using the thing on `tile`. Returns `false` once there is nothing left to do.
     fn use_tick(&mut self, tile: Tile, dt: f32) -> bool {
-        // Trees and boulders.
+        if !self.tile_unlocked(tile) {
+            return false;
+        }
         if let Some(nid) = self.world.node_id_at(tile) {
             let node = &self.world.nodes[nid as usize];
             let (item, period, action) = match node.kind {
@@ -2343,7 +2906,6 @@ impl Sim {
             return false;
         };
 
-        // What would one hand-over be?
         #[derive(Clone, Copy)]
         enum Move {
             Take(Item),
@@ -2356,8 +2918,8 @@ impl Sim {
             }
             Kind::NutcrackerBox | Kind::MinerBox => s.output_item().filter(|_| s.out > 0).map(Move::Take),
             Kind::Workshop => {
-                if s.out > 0 && p.room(Item::Part) {
-                    Some(Move::Take(Item::Part))
+                if s.out > 0 && p.room(Item::Bauble) {
+                    Some(Move::Take(Item::Bauble))
                 } else {
                     let want_ore = p.ore > 0 && s.ore < WORKSHOP_ORE_CAP;
                     let want_wood = p.wood > 0 && s.wood < WORKSHOP_WOOD_CAP;
@@ -2365,13 +2927,22 @@ impl Sim {
                         (true, true) if s.wood < s.ore => Some(Move::Give(Item::Wood)),
                         (true, _) => Some(Move::Give(Item::Ore)),
                         (false, true) => Some(Move::Give(Item::Wood)),
-                        (false, false) if s.out > 0 => Some(Move::Take(Item::Part)),
+                        (false, false) if s.out > 0 => Some(Move::Take(Item::Bauble)),
                         _ => None,
                     }
                 }
             }
             Kind::Trampoline => s.item().map(Move::Take),
-            Kind::Sleigh => (p.parts > 0).then_some(Move::Give(Item::Part)),
+            Kind::GremlinGate | Kind::YetiGate => {
+                if !s.unlocked && s.offered < s.demand() && p.baubles > 0 {
+                    Some(Move::Give(Item::Bauble))
+                } else if s.unlocked {
+                    s.item().map(Move::Take)
+                } else {
+                    None
+                }
+            }
+            Kind::Sleigh => (p.baubles > 0).then_some(Move::Give(Item::Bauble)),
         };
         let Some(next) = next else {
             return false;
@@ -2393,7 +2964,7 @@ impl Sim {
         match next {
             Move::Take(item) => {
                 let s = self.structures[id as usize].as_mut().unwrap();
-                if s.kind == Kind::Trampoline {
+                if s.is_relay() {
                     s.pad.pop_front();
                     s.progress = 0.0;
                 } else {
@@ -2404,19 +2975,40 @@ impl Sim {
             }
             Move::Give(item) => {
                 *self.player.slot(item) -= 1;
-                let s = self.structures[id as usize].as_mut().unwrap();
-                match (s.kind, item) {
+                let kind = self.structures[id as usize].as_ref().unwrap().kind;
+                match (kind, item) {
                     (Kind::Sleigh, _) => {
                         self.delivered += 1;
-                        self.stats.parts_by_hand += 1;
+                        self.stats.baubles_by_hand += 1;
                         self.events.push(Event::Delivered {
                             total: self.delivered,
                             by_hand: true,
                         });
                     }
-                    (Kind::Workshop, Item::Wood) => s.wood += 1,
-                    (Kind::Workshop, _) => s.ore += 1,
-                    _ => s.fuel += 1.0,
+                    (Kind::GremlinGate | Kind::YetiGate, Item::Bauble) => {
+                        let (offered, demand) = {
+                            let s = self.structures[id as usize].as_mut().unwrap();
+                            s.offered += 1;
+                            s.since_output = 0.0;
+                            (s.offered, s.demand())
+                        };
+                        self.events.push(Event::GateOffered {
+                            tile,
+                            kind,
+                            offered,
+                            demand,
+                        });
+                        self.try_unlock_gate(id);
+                    }
+                    (Kind::Workshop, Item::Wood) => {
+                        self.structures[id as usize].as_mut().unwrap().wood += 1;
+                    }
+                    (Kind::Workshop, _) => {
+                        self.structures[id as usize].as_mut().unwrap().ore += 1;
+                    }
+                    _ => {
+                        self.structures[id as usize].as_mut().unwrap().fuel += 1.0;
+                    }
                 }
                 self.events.push(Event::Gave { tile, item });
             }
@@ -2426,16 +3018,29 @@ impl Sim {
 
     fn blackout(&mut self) {
         self.stats.blackouts += 1;
-        self.player.warmth = 55.0;
+        self.player.warmth = 60.0;
         self.player.wood = 0;
         self.player.ore = 0;
-        self.player.parts = 0;
+        self.player.baubles = 0;
         self.player.vel = Vec2::ZERO;
         self.player.pos = self.campfire_tile.center() + Vec2::new(1.1, 0.6);
         self.goal = Goal::None;
-        self.time = (self.time + BLACKOUT_PENALTY_SECS).min(NIGHT_SECS);
         self.events.push(Event::Blackout);
     }
+}
+
+fn closest_point_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if len2 < 1e-6 {
+        return a;
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    a + ab * t
+}
+
+fn point_segment_dist_sq(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    p.distance_squared(closest_point_on_segment(p, a, b))
 }
 
 fn toy_work_spot(home: Vec2, node: Vec2, kind: NodeKind, slot: u8) -> Vec2 {

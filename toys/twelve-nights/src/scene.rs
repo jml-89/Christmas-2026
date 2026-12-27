@@ -701,17 +701,128 @@ pub fn build_item(item: Item) -> MeshData {
                 }
             });
         }
-        Item::Part => {
-            // A sleigh runner: a pine rail shod in star-iron.
-            mb.add_box(Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.12, 0.06, 0.4), GOLD);
-            mb.add_box_transformed(
-                Mat4::from_translation(Vec3::new(0.0, 0.11, -0.22)) * Mat4::from_rotation_x(0.8),
-                Vec3::new(0.12, 0.06, 0.18),
-                GOLD,
-            );
-            mb.add_box(Vec3::new(0.0, 0.12, 0.05), Vec3::new(0.07, 0.1, 0.07), RED);
+        Item::Bauble => {
+            // A glossy faceted Christmas bauble: crimson glass orb with a gold meridian & crown cap.
+            mb.add_icosphere_colored(Vec3::new(0.0, 0.16, 0.0), 0.145, 1, |d| {
+                if d.y.abs() < 0.22 {
+                    GOLD
+                } else if d.y > 0.55 {
+                    [1.0, 0.42, 0.36]
+                } else {
+                    RED
+                }
+            });
+            mb.add_cylinder(Vec3::new(0.0, 0.285, 0.0), 0.055, 0.048, 0.055, 6, GOLD);
+            mb.add_box(Vec3::new(0.0, 0.335, 0.0), Vec3::new(0.055, 0.045, 0.022), GOLD);
         }
     }
+    mb.build()
+}
+
+// -------------------------------------------------- gatekeepers & helpers
+
+/// Mischievous Gremlin Gatekeeper beside an offering bowl, facing -Z.
+pub fn build_gremlin() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let fur: Rgb = [0.24, 0.52, 0.30];
+    let belly: Rgb = [0.46, 0.68, 0.42];
+    let eye: Rgb = [1.0, 0.90, 0.24];
+
+    // Wooden offering bowl sitting in front of the Gremlin.
+    mb.add_cylinder(Vec3::new(0.0, 0.0, -0.34), 0.22, 0.28, 0.18, 8, WOOD);
+    mb.add_cylinder(Vec3::new(0.0, 0.14, -0.34), 0.24, 0.24, 0.05, 8, GOLD);
+
+    // Hunched goblin body & plump tummy.
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.14), 0.24, 0.19, 0.44, 7, fur);
+    mb.add_icosphere(Vec3::new(0.0, 0.26, 0.05), 0.18, 1, belly);
+    // Little scarf.
+    mb.add_cylinder(Vec3::new(0.0, 0.42, 0.12), 0.21, 0.20, 0.08, 7, RED);
+
+    // Big mischievous head & huge pointy ears.
+    mb.add_icosphere(Vec3::new(0.0, 0.64, 0.10), 0.22, 1, fur);
+    for x in [-1.0f32, 1.0] {
+        let ear = Mat4::from_translation(Vec3::new(x * 0.27, 0.66, 0.11)) * Mat4::from_rotation_z(-x * 1.15);
+        mb.add_cylinder_transformed(ear, 0.08, 0.0, 0.28, 5, fur);
+        // Oversized glowing yellow eyes.
+        mb.add_icosphere(Vec3::new(x * 0.085, 0.67, -0.09), 0.052, 0, eye);
+        mb.add_box(Vec3::new(x * 0.085, 0.67, -0.135), Vec3::new(0.024, 0.036, 0.02), BLACK);
+        // Grinning paws.
+        mb.add_box(Vec3::new(x * 0.22, 0.34, -0.04), Vec3::new(0.09, 0.10, 0.18), fur);
+    }
+    // Crooked festive knit cap with gold pom-pom.
+    mb.add_cylinder(Vec3::new(0.0, 0.78, 0.10), 0.21, 0.21, 0.06, 7, CANDY_WHITE);
+    let hat = Mat4::from_translation(Vec3::new(0.02, 0.82, 0.11))
+        * Mat4::from_rotation_z(-0.32)
+        * Mat4::from_rotation_x(0.28);
+    mb.add_cylinder_transformed(hat, 0.18, 0.0, 0.36, 7, RED);
+    mb.add_icosphere(Vec3::new(0.14, 1.14, 0.20), 0.065, 0, GOLD);
+
+    // Little brass lantern post beside him (lights up when friendly!).
+    striped_post(&mut mb, Vec3::new(0.36, 0.0, 0.18), 1.38, 0.042);
+    mb.add_box(Vec3::new(0.36, 1.44, 0.18), Vec3::new(0.14, 0.16, 0.14), GOLD);
+    mb.build()
+}
+
+/// Chunky snow-white Yeti Crossing guardian & friendly Belly-Bounce helper, facing -Z.
+pub fn build_yeti() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let fur: Rgb = [0.90, 0.95, 1.0];
+    let shade_fur: Rgb = [0.70, 0.82, 0.94];
+    let face: Rgb = [0.56, 0.74, 0.90];
+    let horn: Rgb = [0.92, 0.80, 0.56];
+
+    // Broad snowy legs & big round belly (a natural trampoline!).
+    for x in [-0.24f32, 0.24] {
+        mb.add_cylinder(Vec3::new(x, 0.0, 0.04), 0.18, 0.15, 0.44, 7, shade_fur);
+    }
+    mb.add_icosphere(Vec3::new(0.0, 0.72, 0.02), 0.48, 1, fur);
+    mb.add_icosphere(Vec3::new(0.0, 0.66, -0.22), 0.34, 1, [0.97, 0.99, 1.0]);
+    // Festive red-and-gold sash around the belly.
+    mb.add_cylinder(Vec3::new(0.0, 0.52, 0.02), 0.47, 0.48, 0.10, 10, RED);
+    mb.add_box(Vec3::new(0.0, 0.57, -0.46), Vec3::new(0.16, 0.12, 0.06), GOLD);
+
+    // Hulking furry arms.
+    for x in [-1.0f32, 1.0] {
+        let arm = Mat4::from_translation(Vec3::new(x * 0.50, 0.86, -0.02))
+            * Mat4::from_rotation_z(-x * 0.35)
+            * Mat4::from_rotation_x(-0.28);
+        mb.add_box_transformed(arm, Vec3::new(0.22, 0.56, 0.24), fur);
+        mb.add_icosphere(Vec3::new(x * 0.58, 0.54, -0.14), 0.14, 0, face);
+    }
+
+    // Friendly Yeti head, icy face, rosy nose, and curved horns.
+    mb.add_icosphere(Vec3::new(0.0, 1.28, -0.02), 0.31, 1, fur);
+    mb.add_icosphere(Vec3::new(0.0, 1.24, -0.22), 0.20, 1, face);
+    mb.add_icosphere(Vec3::new(0.0, 1.22, -0.40), 0.065, 0, [0.95, 0.45, 0.48]);
+    for x in [-1.0f32, 1.0] {
+        mb.add_icosphere(Vec3::new(x * 0.095, 1.30, -0.37), 0.042, 0, [0.10, 0.14, 0.24]);
+        let h = Mat4::from_translation(Vec3::new(x * 0.24, 1.48, 0.0)) * Mat4::from_rotation_z(-x * 0.55);
+        mb.add_cylinder_transformed(h, 0.075, 0.01, 0.24, 6, horn);
+    }
+
+    // Candy-striped Christmas-light anchor pole right beside the Yeti!
+    striped_post(&mut mb, Vec3::new(0.56, 0.0, -0.14), 1.65, 0.05);
+    mb.add_icosphere(Vec3::new(0.56, 1.72, -0.14), 0.09, 0, GOLD);
+    mb.build()
+}
+
+/// Faceted glacial crystal barricade sealing a locked pass until the gatekeeper is satisfied.
+pub fn build_gate_barrier() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let ice_a: Rgb = [0.58, 0.84, 1.0];
+    let ice_b: Rgb = [0.78, 0.93, 1.0];
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.36, 0.08, 1.35, 5, ice_a);
+    let left = Mat4::from_translation(Vec3::new(-0.28, 0.0, 0.08)) * Mat4::from_rotation_z(0.28);
+    mb.add_cylinder_transformed(left, 0.24, 0.04, 0.92, 5, ice_b);
+    let right = Mat4::from_translation(Vec3::new(0.26, 0.0, -0.06)) * Mat4::from_rotation_z(-0.24);
+    mb.add_cylinder_transformed(right, 0.22, 0.04, 0.84, 5, ice_b);
+    mb.build()
+}
+
+/// Thin dark wire segment along +Y from 0..1, stretched between sagging Christmas-light bulbs.
+pub fn build_wire_seg() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_cylinder(Vec3::ZERO, 0.018, 0.018, 1.0, 4, [0.12, 0.16, 0.22]);
     mb.build()
 }
 
