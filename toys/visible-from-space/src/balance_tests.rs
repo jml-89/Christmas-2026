@@ -1,226 +1,257 @@
 //! A bot plays the game the way a sensible person would, to check the pacing: that the opening
-//! minutes move quickly, that every street can be won, and that nothing on the ladder is dead.
+//! minutes move quickly, that the ladder never turns into a wall, and that nothing on it is dead.
 
-use crate::sim::{BuyAmount, GENS, SPACE_TIER, Sim, upgrades};
+use crate::sim::{
+    BuyAmount, CROWD_PER_GLOW, GEN_COUNT, Offer, SPACE_TIER, Sim, TIER_GLOW, TIP_PER_HEAD, fmt_duration, fmt_num,
+    rival_glow,
+};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Buy {
     Gen(usize),
     Grid,
-    Upgrade(usize),
+    Offer(Offer),
 }
 
 fn apply(sim: &mut Sim, buy: Buy) -> bool {
     match buy {
         Buy::Gen(i) => sim.buy_gen(i, BuyAmount::One) == 1,
-        Buy::Grid => sim.buy_grid(),
-        Buy::Upgrade(i) => sim.buy_upgrade(i),
+        Buy::Grid => sim.buy_grid(BuyAmount::One) == 1,
+        Buy::Offer(o) => sim.buy_offer(o),
     }
 }
 
-/// The purchase that pays for itself soonest, counting the wait to afford it. A light that the
-/// supply cannot carry is priced together with the power upgrade it needs, and the power is
-/// bought first.
+/// Coins the tin would take over the next `horizon` seconds if nothing else were bought.
+fn projected(sim: &Sim, horizon: f64) -> f64 {
+    let per_glow = CROWD_PER_GLOW * TIP_PER_HEAD * sim.reach();
+    let (hung, cap, rate) = (sim.glow_hung(), sim.glow_capacity(), sim.hang_rate());
+    if hung >= cap || rate <= 0.0 {
+        return per_glow * hung.min(cap) * horizon;
+    }
+    let t = ((cap - hung) / rate).min(horizon);
+    per_glow * (hung * t + 0.5 * rate * t * t + cap * (horizon - t))
+}
+
+/// The purchase that does most for the tin per coin, and its price. Looks further ahead the
+/// longer the game has run.
 fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
-    let gps = sim.base_gps().max(0.05);
-    let payback = |cost: f64, gain: f64| cost / gain + (cost - sim.glow).max(0.0) / gps;
-    let mut options: Vec<(Buy, f64, f64)> = Vec::new();
-    for (i, def) in GENS.iter().enumerate() {
-        if !sim.gen_unlocked(i) {
+    let horizon = 300.0 + 0.2 * sim.played;
+    let now = projected(sim, horizon);
+    let mut options: Vec<Buy> = Vec::new();
+    options.extend((0..GEN_COUNT).filter(|&i| sim.gen_unlocked(i)).map(Buy::Gen));
+    options.push(Buy::Grid);
+    options.extend(sim.offers().into_iter().map(Buy::Offer));
+    let mut scored: Vec<(Buy, f64, f64)> = Vec::new();
+    for buy in options {
+        let mut trial = sim.clone();
+        trial.coins = f64::MAX;
+        trial.lifetime_coins = sim.lifetime_coins;
+        if !apply(&mut trial, buy) {
             continue;
         }
-        let gain = sim.unit_rate(i) * sim.global_mult();
-        let cost = sim.gen_cost(i, 1);
-        if sim.load_kw() + def.base_rate > sim.capacity_kw() {
-            let grid = sim.next_grid_cost();
-            options.push((Buy::Grid, grid, payback(grid + cost, gain)));
-        } else {
-            options.push((Buy::Gen(i), cost, payback(cost, gain)));
+        let cost = match buy {
+            Buy::Gen(i) => sim.gen_cost(i, 1),
+            Buy::Grid => sim.next_grid_cost(),
+            Buy::Offer(o) => sim.offer_cost(o),
+        };
+        let gain = projected(&trial, horizon) - now;
+        if gain > 0.0 {
+            scored.push((buy, cost, gain / cost));
         }
     }
-    for i in 0..upgrades().len() {
-        if sim.upgrade_available(i) {
-            let mut trial = sim.clone();
-            trial.glow = f64::MAX;
-            trial.buy_upgrade(i);
-            let gain = trial.base_gps() - sim.base_gps();
-            if gain > 1e-12 {
-                options.push((Buy::Upgrade(i), upgrades()[i].cost, payback(upgrades()[i].cost, gain)));
-            }
-        }
-    }
-    options
-        .into_iter()
-        .min_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(buy, cost, _)| (buy, cost))
+    let best = scored.iter().map(|s| s.2).fold(0.0, f64::max);
+    // Take the best thing; failing that, something affordable that is not much worse.
+    scored
+        .iter()
+        .filter(|s| s.2 >= best * 0.999)
+        .chain(scored.iter().filter(|s| s.1 <= sim.coins && s.2 >= best * 0.4))
+        .next()
+        .map(|s| (s.0, s.1))
 }
 
-/// Play one street to the point of outshining the rival. Returns the seconds it took.
-fn play_street(sim: &mut Sim, flicks_per_sec: f64, limit: f64) -> Option<f64> {
+struct Player {
+    taps_per_sec: f64,
+    /// Seconds between looks at the shop.
+    attention: f64,
+}
+
+/// Play until `done`, or `limit` seconds. Returns the seconds it took.
+fn play(sim: &mut Sim, player: &Player, limit: f64, done: impl Fn(&Sim) -> bool) -> Option<f64> {
     let start = sim.played;
-    let mut flick_debt = 0.0;
+    let mut tap_debt = 0.0;
     while sim.played - start < limit {
         while let Some((buy, cost)) = best_buy(sim) {
-            if cost > sim.glow || !apply(sim, buy) {
+            if cost > sim.coins || !apply(sim, buy) {
                 break;
             }
         }
-        if sim.rival_beaten {
+        if done(sim) {
             return Some(sim.played - start);
         }
-        sim.advance(1.0);
-        flick_debt += flicks_per_sec;
-        while flick_debt >= 1.0 {
-            sim.flick();
-            flick_debt -= 1.0;
-        }
-        if sim.visitor.is_some() {
-            sim.collect_visitor();
+        let mut left = player.attention;
+        while left > 0.0 {
+            sim.advance(1.0);
+            left -= 1.0;
+            tap_debt += player.taps_per_sec;
+            while tap_debt >= 1.0 {
+                sim.tap();
+                tap_debt -= 1.0;
+            }
+            if player.taps_per_sec > 0.0 && sim.visitor.is_some() {
+                sim.collect_visitor();
+            }
         }
     }
     None
 }
 
+const ACTIVE: Player = Player {
+    taps_per_sec: 2.0,
+    attention: 1.0,
+};
+/// Looks in every couple of minutes, buys, and never taps.
+const IDLE: Player = Player {
+    taps_per_sec: 0.0,
+    attention: 120.0,
+};
+
 #[test]
 fn the_first_minutes_move_quickly() {
     let mut sim = Sim::new(11);
-    let mut owned_kinds_at_3_min = 0;
-    for t in 0..300 {
-        while let Some((buy, cost)) = best_buy(&sim) {
-            if cost > sim.glow || !apply(&mut sim, buy) {
-                break;
-            }
-        }
-        sim.advance(1.0);
-        for _ in 0..3 {
-            sim.flick();
-        }
-        if t == 180 {
-            owned_kinds_at_3_min = sim.owned.iter().filter(|&&n| n > 0).count();
-        }
-    }
-    assert!(
-        owned_kinds_at_3_min >= 2,
-        "only {owned_kinds_at_3_min} kinds of light after 3 minutes"
-    );
-    assert!(sim.grid_tier >= 1, "never needed more power in 5 minutes");
-    assert!(
-        sim.base_gps() > 10.0,
-        "only {:.1} glow/s after 5 minutes",
-        sim.base_gps()
-    );
+    play(&mut sim, &ACTIVE, 180.0, |_| false);
+    let kinds = sim.crew.iter().filter(|&&n| n > 0).count();
+    assert!(kinds >= 2, "only {kinds} crews after 3 minutes");
+    play(&mut sim, &ACTIVE, 120.0, |_| false);
+    assert!(sim.grid_level >= 1, "never needed more power in 5 minutes");
+    assert!(sim.glow() > 150.0, "only {:.0} glow after 5 minutes", sim.glow());
 }
 
 #[test]
-fn an_attentive_player_wins_five_streets_in_a_sitting_or_two() {
+fn nobody_has_to_tap() {
+    let mut sim = Sim::new(13);
+    let secs = play(&mut sim, &IDLE, 3.0 * 3600.0, |s| s.rivals_beaten >= 1).expect("Gary outshone without tapping");
+    println!("idle minutes to beat Gary: {:.0}", secs / 60.0);
+    assert!(secs < 40.0 * 60.0, "took {secs:.0} s");
+}
+
+#[test]
+fn gary_falls_in_minutes_not_seconds() {
     let mut sim = Sim::new(12);
+    let secs = play(&mut sim, &ACTIVE, 3600.0, |s| s.rivals_beaten >= 1).expect("Gary outshone");
+    assert!((3.0 * 60.0..=15.0 * 60.0).contains(&secs), "Gary took {secs:.0} s");
+}
+
+/// The march: every rung of the rival ladder takes longer than the last, but never so much
+/// longer that it reads as a wall. There is no reset to climb out of one.
+#[test]
+fn the_ladder_never_turns_into_a_wall() {
+    let mut sim = Sim::new(14);
     let mut times = Vec::new();
-    for street in 0..5 {
-        let secs = play_street(&mut sim, 2.0, 6.0 * 3600.0).unwrap_or_else(|| panic!("street {street} not won"));
+    for rung in 1..=9 {
+        let secs = play(&mut sim, &ACTIVE, 400.0 * 3600.0, |s| s.rivals_beaten >= rung)
+            .unwrap_or_else(|| panic!("rival {rung} never outshone"));
         times.push(secs);
-        assert!(sim.move_street() > 0);
-        assert_eq!(sim.street, street + 1);
     }
     println!(
-        "minutes per street (active): {:?}",
-        times.iter().map(|s| (s / 60.0).round()).collect::<Vec<_>>()
-    );
-    assert!(
-        (4.0 * 60.0..=20.0 * 60.0).contains(&times[0]),
-        "Gary took {:.0} s",
-        times[0]
+        "rungs: {:?}",
+        times.iter().map(|s| fmt_duration(*s)).collect::<Vec<_>>()
     );
     for pair in times.windows(2) {
-        assert!(
-            pair[1] < pair[0] * 6.0,
-            "a street took far longer than the last: {times:?}"
-        );
+        let ratio = pair[1] / pair[0];
+        assert!((0.8..=4.0).contains(&ratio), "rung-time ratio {ratio:.2} in {times:?}");
     }
-    assert!(times.iter().sum::<f64>() < 4.0 * 3600.0, "five streets took {times:?}");
 }
 
 #[test]
-fn an_idle_player_still_beats_gary() {
-    // Buys when they look in, never flicks the switch after the first string.
-    let mut sim = Sim::new(13);
-    let secs = play_street(&mut sim, 0.0, 3.0 * 3600.0).expect("Gary outshone without flicking");
-    println!("idle minutes to beat Gary: {:.0}", secs / 60.0);
-    assert!(secs < 45.0 * 60.0, "took {secs:.0} s");
-}
-
-#[test]
-fn the_title_can_be_earned() {
-    let mut sim = Sim::new(14);
-    let mut total = 0.0;
-    while sim.tier() < SPACE_TIER {
-        total += play_street(&mut sim, 2.0, 12.0 * 3600.0).expect("street won");
-        // Linger on each street until the lights stop paying, as a keen player would.
-        if sim.tier() < SPACE_TIER {
-            sim.move_street();
-        }
-        assert!(sim.street < 12, "still not visible from space on street {}", sim.street);
-    }
-    println!(
-        "visible from space after {:.0} min, on street {}",
-        total / 60.0,
-        sim.street + 1
-    );
-    assert!(total < 8.0 * 3600.0);
-}
-
-#[test]
-fn every_light_and_most_upgrades_get_used() {
+fn the_title_can_be_earned_in_an_evening_or_two() {
     let mut sim = Sim::new(15);
-    for street in 0..6 {
-        play_street(&mut sim, 2.0, 12.0 * 3600.0).unwrap_or_else(|| panic!("street {street} not won"));
-        if street < 5 {
-            sim.move_street();
-        }
-    }
-    assert!(sim.owned.iter().all(|&n| n > 0), "unused lights: {:?}", sim.owned);
-    let bought = sim.upgrade_bits.count_ones() as usize;
+    let secs = play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| s.tier() >= SPACE_TIER).expect("visible from space");
+    println!("visible from space after {}", fmt_duration(secs));
     assert!(
-        bought * 4 >= upgrades().len() * 3,
-        "only {bought} of {} upgrades bought",
-        upgrades().len()
+        (1.5 * 3600.0..=10.0 * 3600.0).contains(&secs),
+        "took {}",
+        fmt_duration(secs)
     );
+    assert!(sim.crew.iter().all(|&n| n > 0), "unused crews: {:?}", sim.crew);
+    assert!(
+        sim.kit.iter().filter(|&&k| k > 0).count() >= 8,
+        "unused kit: {:?}",
+        sim.kit
+    );
+}
+
+/// Nothing bought goes to waste: the crews hired first are still being hired at the end.
+#[test]
+fn old_crews_stay_worth_hiring() {
+    let mut sim = Sim::new(16);
+    play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| s.crew[9] >= 10);
+    let before = sim.crew;
+    play(&mut sim, &ACTIVE, 3.0 * 3600.0, |_| false);
+    let grown = (0..GEN_COUNT).filter(|&i| sim.crew[i] > before[i]).count();
+    assert!(
+        grown >= 7,
+        "only {grown} crews still growing: {before:?} -> {:?}",
+        sim.crew
+    );
+}
+
+/// Coming back after a night away is a boost, not a win button and not a punishment.
+#[test]
+fn a_night_away_helps_without_playing_the_game_for_you() {
+    let mut sim = Sim::new(17);
+    play(&mut sim, &ACTIVE, 3600.0, |_| false);
+    let glow = sim.glow();
+    let mut played_on = sim.clone();
+    play(&mut played_on, &ACTIVE, 8.0 * 3600.0, |_| false);
+    let report = sim.credit_offline(8.0 * 3600.0);
+    assert!(report.coins > 0.0 && report.glow_hung > 0.0);
+    play(&mut sim, &ACTIVE, 60.0, |_| false);
+    let gain = sim.glow() / glow;
+    println!(
+        "8 h away: glow x{gain:.1}; 8 h played: glow x{:.0}",
+        played_on.glow() / glow
+    );
+    assert!(gain > 3.0, "a night away only gave x{gain:.2}");
+    assert!(sim.glow() < played_on.glow() * 0.5, "idling beat playing");
 }
 
 #[test]
 #[ignore]
 fn survey() {
-    let mut sim = Sim::new(12);
-    for street in 0..6 {
-        let start = sim.played;
+    for (name, player) in [("active", &ACTIVE), ("idle", &IDLE)] {
+        let mut sim = Sim::new(12);
+        let (mut next_rival, mut next_tier) = (1, 1);
+        let mut dark_secs = 0.0;
         let mut next_print = 0.0;
-        while !sim.rival_beaten && sim.played - start < 8.0 * 3600.0 {
-            while let Some((buy, cost)) = best_buy(&sim) {
-                if cost > sim.glow || !apply(&mut sim, buy) {
-                    break;
-                }
+        while sim.played < 200.0 * 3600.0 && next_rival <= 12 {
+            play(&mut sim, player, player.attention, |_| false);
+            if sim.in_the_dark() {
+                dark_secs += player.attention;
             }
-            sim.advance(1.0);
-            sim.flick();
-            sim.flick();
-            sim.collect_visitor();
-            if sim.played - start >= next_print {
-                next_print += 300.0;
+            let mut note = String::new();
+            if sim.rivals_beaten >= next_rival {
+                note = format!("RIVAL {next_rival} ({})", fmt_num(rival_glow(next_rival - 1)));
+                next_rival = sim.rivals_beaten + 1;
+            } else if sim.tier() >= next_tier {
+                note = format!("TIER {next_tier} ({})", fmt_num(TIER_GLOW[next_tier]));
+                next_tier = sim.tier() + 1;
+            } else if sim.played >= next_print {
+                note = "-".into();
+                next_print = (sim.played * 1.5).max(120.0);
+            }
+            if !note.is_empty() {
                 println!(
-                    "s{street} t={:>5.0}m gps={:>9} grid={} thr={:.2} owned={:?} ups={}",
-                    (sim.played - start) / 60.0,
-                    crate::sim::fmt_num(sim.base_gps()),
-                    sim.grid_tier,
-                    sim.throttle(),
-                    sim.owned,
-                    sim.upgrade_bits.count_ones()
+                    "{name} {:>9} glow={:>7} hang={:>7}/s coins/s={:>7} grid={:>2} dark={:.0}% crew={:?} kit={:?} {note}",
+                    fmt_duration(sim.played),
+                    fmt_num(sim.glow()),
+                    fmt_num(sim.hang_rate()),
+                    fmt_num(sim.coin_rate()),
+                    sim.grid_level,
+                    100.0 * dark_secs / sim.played,
+                    sim.crew,
+                    sim.kit,
                 );
             }
         }
-        println!(
-            "== street {street} won after {:.0} min, rep +{}",
-            (sim.played - start) / 60.0,
-            sim.rep_on_move()
-        );
-        sim.move_street();
     }
 }

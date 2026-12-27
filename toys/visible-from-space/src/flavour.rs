@@ -14,39 +14,66 @@ pub const VISIBLE_FROM: [&str; 10] = [
     "a neighbouring star",
 ];
 
-const STREETS: [&str; 6] = [
-    "Maple Close",
-    "Birchwood Avenue",
-    "Summit Ridge Estates",
-    "Grand Boulevard",
-    "Regent's Crescent",
-    "Billionaires' Row",
+/// The name of the street. Nobody is leaving it.
+pub const STREET: &str = "Maple Close";
+
+/// The rival ladder: who, and what becomes of their audience when they are outshone.
+const RIVALS: [(&str, &str); 11] = [
+    ("Gary", "Gary's lights go off. His visitors cross the road to yours."),
+    (
+        "Gary, back from the shops",
+        "Gary returns the receipts. The dog walkers are yours now.",
+    ),
+    (
+        "Gary and his brother-in-law",
+        "Keith goes home. Their combined audience does not.",
+    ),
+    (
+        "Gary (second mortgage)",
+        "Gary switches off for good, and brings a folding chair to your gate.",
+    ),
+    (
+        "The garden centre",
+        "The garden centre's grotto queue re-forms outside your house.",
+    ),
+    (
+        "The shopping centre",
+        "The shopping centre's car park empties in your direction.",
+    ),
+    (
+        "The seaside illuminations",
+        "Six miles of promenade lights concede. The coaches re-route.",
+    ),
+    ("The Strip", "A desert city dims respectfully. The tourists follow."),
+    (
+        "The aurora",
+        "The northern lights are now a support act. Their watchers turn round.",
+    ),
+    (
+        "The Moon",
+        "The Moon is outshone. Everyone who was looking at it looks at you.",
+    ),
+    (
+        "The Sun",
+        "Daytime is now a matter of opinion. Sunbathers face the house.",
+    ),
 ];
 
-const RIVALS: [&str; 6] = [
-    "Gary",
-    "The Hendersons",
-    "Councillor Pryce",
-    "Brenda from the HOA",
-    "Sir Nigel",
-    "A Hedge Fund",
-];
+/// How many of the rivals are Gary, whose house is next door and can be seen.
+pub const NEIGHBOUR_RIVALS: u32 = 4;
 
-pub fn street_name(street: u32) -> String {
-    let i = street as usize;
-    if i < STREETS.len() {
-        STREETS[i].to_string()
-    } else {
-        format!("Orbital Habitat, Ring {}", i - STREETS.len() + 1)
+pub fn rival_name(index: u32) -> String {
+    match RIVALS.get(index as usize) {
+        Some((name, _)) => name.to_string(),
+        None => format!("Gary's new star (No. {})", index as usize - RIVALS.len() + 1),
     }
 }
 
-pub fn rival_name(street: u32) -> String {
-    let i = street as usize;
-    if i < RIVALS.len() {
-        RIVALS[i].to_string()
-    } else {
-        "Gary (he followed you)".to_string()
+/// What the news says when a rival is outshone.
+pub fn rival_defeat(index: u32) -> String {
+    match RIVALS.get(index as usize) {
+        Some((_, line)) => line.to_string(),
+        None => "Gary's star is outshone. Its planets apply to orbit your house.".to_string(),
     }
 }
 
@@ -54,7 +81,7 @@ pub fn rival_name(street: u32) -> String {
 pub fn headlines(tier: usize) -> &'static [&'static str] {
     match tier {
         0 => &[
-            "Tap the house to flick the switch. Buy a string of lights. Show Gary.",
+            "Tap the house to hang a bulb. Hire a nephew to hang more. Show Gary.",
             "LOCAL MAN FINDS BOX OF LIGHTS IN GARAGE, \"HAS IDEAS\"",
             "Gary's display described as \"tasteful\". You can do better than tasteful.",
         ],
@@ -68,7 +95,7 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
             "CUL-DE-SAC DISPLAY \"NOTICEABLE\", SAY DOG WALKERS",
             "Children ask to be driven past \"the bright house\" again",
             "Inflatable snowman \"watching us\", claims resident at number 9",
-            "Street's shared fuse described as \"warm to the touch\"",
+            "Collection tin by the gate described as \"heavy\"",
         ],
         3 => &[
             "SUBURB DIVIDED OVER \"THE HOUSE\"",
@@ -80,7 +107,7 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
             "TRAFFIC REPORT: DELAYS ON THE MOTORWAY NEAR \"THAT GLOW\"",
             "Estate agent lists nearby home as \"naturally well lit\"",
             "Roosters three towns over now crowing at 11pm",
-            "Family confirms dad \"hasn't come down off the roof since Tuesday\"",
+            "Nephews confirm they \"haven't been home since Tuesday\"",
         ],
         5 => &[
             "PILOTS ASKED TO STOP USING SUBURBAN HOUSE AS A WAYPOINT",
@@ -115,9 +142,9 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
     }
 }
 
-/// Shown while the grid is overloaded.
-pub const BROWNOUT_HEADLINES: [&str; 3] = [
-    "BROWNOUT: your lights are drawing more than the supply can give. Upgrade the power.",
-    "Street's lights dip every time your snowman inflates",
+/// Shown while lights hang dark for want of power.
+pub const DARK_HEADLINES: [&str; 3] = [
+    "More lights are up than the supply can light. Upgrade the power to switch the rest on.",
+    "Crews \"still hanging them\" despite half the house being dark",
     "Fuse box making \"a noise\"",
 ];

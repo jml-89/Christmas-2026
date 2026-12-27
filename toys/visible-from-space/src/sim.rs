@@ -1,165 +1,220 @@
 //! Visible From Space: the whole idle economy, in pure Rust.
 //!
-//! Glow is the currency. Lights earn glow every second, and draw power. Draw more than the
-//! supply gives and the whole display browns out, earning proportionally less. Outshine the
-//! rival next door and you may throw the Big Switch: the street transformer blows, and you move
-//! to a grander street with your reputation (a permanent bonus) and nothing else.
+//! Glow is not a currency: it is how bright the display is, and the only way to get more of it
+//! is to put up more lights. Crews do that, steadily, for ever. The glow draws a crowd, the
+//! crowd fills the tin by the gate, and the tin pays for more crew. Every light draws power;
+//! ask the supply for more than it has and every bulb dims. There is no reset: the rivals are
+//! one endless ladder, and each one outshone stays outshone.
 
 use std::sync::OnceLock;
 
 use engine::sim::Rng;
 
 pub const GEN_COUNT: usize = 10;
-/// Each light costs this much more than the last of its kind.
+/// Each hire costs this much more than the last of its kind.
 pub const COST_GROWTH: f64 = 1.13;
-/// Glow bonus per point of reputation.
-pub const REP_BONUS: f64 = 0.25;
-/// Glow multiplier of each fame upgrade.
+/// Crowd multiplier of each fame upgrade.
 pub const FAME_MULT: f64 = 1.5;
-/// Glow multiplier while the display is on the evening news.
+/// Crowd multiplier while the display is on the evening news.
 pub const BUFF_MULT: f64 = 3.0;
 pub const BUFF_SECS: f64 = 30.0;
-/// Glow keeps accruing for this long while the game is closed.
-pub const OFFLINE_CAP_SECS: f64 = 8.0 * 3600.0;
-/// What the player starts each street with: enough for one string of lights.
-pub const START_GLOW: f64 = 15.0;
+/// Kilowatts drawn per unit of glow.
+pub const KW_PER_GLOW: f64 = 0.05;
+/// A bare-handed tap hangs one bulb: a fifth of a string of fairy lights.
+pub const TAP_STRINGS: f64 = 0.2;
+/// The crews keep working, and the tin keeps filling, for this long while the game is closed.
+pub const OFFLINE_CAP_SECS: f64 = 12.0 * 3600.0;
+/// What the player starts with: enough to hire one nephew.
+pub const START_COINS: f64 = 15.0;
 
 pub struct GenDef {
+    /// The light.
     pub name: &'static str,
+    /// Who puts it up (singular, plural).
+    pub maker: &'static str,
+    pub makers: &'static str,
     pub blurb: &'static str,
+    /// Price of the first hire.
     pub base_cost: f64,
-    /// Glow per second, and kilowatts drawn, of one unit before upgrades.
-    pub base_rate: f64,
+    /// Glow of one of these lights before upgrades.
+    pub glow: f64,
+    /// Seconds one crew member takes to put one up.
+    pub secs: f64,
 }
 
 pub const GENS: [GenDef; GEN_COUNT] = [
     GenDef {
         name: "Fairy Lights",
+        maker: "nephew with a staple gun",
+        makers: "nephews with staple guns",
         blurb: "A string of bulbs, stapled wherever there is still house showing.",
         base_cost: 15.0,
-        base_rate: 0.2,
+        glow: 1.0,
+        secs: 2.0,
     },
     GenDef {
         name: "Light-Up Reindeer",
+        maker: "wire-bender in the garage",
+        makers: "wire-benders in the garage",
         blurb: "Wire-frame, slightly startled, grazing on the lawn.",
-        base_cost: 110.0,
-        base_rate: 1.0,
+        base_cost: 150.0,
+        glow: 25.0,
+        secs: 6.0,
     },
     GenDef {
         name: "Inflatable Snowman",
+        maker: "neighbour with a foot pump",
+        makers: "neighbours with foot pumps",
         blurb: "Lit from within. Each one is bigger than the last.",
-        base_cost: 1_100.0,
-        base_rate: 8.0,
+        base_cost: 4_000.0,
+        glow: 400.0,
+        secs: 10.0,
     },
     GenDef {
         name: "Rooftop Santa",
+        maker: "roofer, cash in hand",
+        makers: "roofers, cash in hand",
         blurb: "Sleigh, reindeer and a structural engineer's letter of concern.",
-        base_cost: 12_000.0,
-        base_rate: 47.0,
+        base_cost: 120_000.0,
+        glow: 5_500.0,
+        secs: 15.0,
     },
     GenDef {
         name: "Music Sync Rig",
+        maker: "roadie",
+        makers: "roadies",
         blurb: "Every bulb pulses to the beat. The beat does not stop.",
-        base_cost: 130_000.0,
-        base_rate: 260.0,
+        base_cost: 4_000_000.0,
+        glow: 65_000.0,
+        secs: 20.0,
     },
     GenDef {
         name: "Laser Projector",
+        maker: "laser technician",
+        makers: "laser technicians",
         blurb: "Sweeps festive beams across the house, the clouds and Gary's bedroom.",
-        base_cost: 1_400_000.0,
-        base_rate: 1_400.0,
+        base_cost: 1.5e8,
+        glow: 900_000.0,
+        secs: 30.0,
     },
     GenDef {
         name: "Mega Tree",
+        maker: "rigging gang",
+        makers: "rigging gangs",
         blurb: "A spiral of light on a pole. It grows.",
-        base_cost: 20_000_000.0,
-        base_rate: 7_800.0,
+        base_cost: 6.0e9,
+        glow: 11_000_000.0,
+        secs: 40.0,
     },
     GenDef {
         name: "Searchlight",
+        maker: "army surplus dealer",
+        makers: "army surplus dealers",
         blurb: "Ex-military. Tells the whole county where Christmas is.",
-        base_cost: 330_000_000.0,
-        base_rate: 44_000.0,
+        base_cost: 2.5e11,
+        glow: 140_000_000.0,
+        secs: 60.0,
     },
     GenDef {
         name: "Drone Swarm",
+        maker: "drone hangar",
+        makers: "drone hangars",
         blurb: "Hundreds of drones holding a tree-shaped formation over the roof.",
-        base_cost: 5_100_000_000.0,
-        base_rate: 260_000.0,
+        base_cost: 1.0e13,
+        glow: 1.9e9,
+        secs: 90.0,
     },
     GenDef {
         name: "Orbital Mirror",
+        maker: "launch pad",
+        makers: "launch pads",
         blurb: "Borrows sunlight from the other side of the planet.",
-        base_cost: 75_000_000_000.0,
-        base_rate: 1_600_000.0,
+        base_cost: 4.0e14,
+        glow: 2.3e10,
+        secs: 120.0,
     },
 ];
 
-/// Names of the three doubling upgrades for each kind of light (at 10, 25 and 50 owned).
-const GEN_UPGRADES: [[(&str, &str); 3]; GEN_COUNT] = [
+/// The three pieces of named kit for each crew (at 10, 20 and 30 hired). After those, foremen.
+const KIT: [[(&str, &str); 3]; GEN_COUNT] = [
     [
-        ("LED Retrofit", "Twice the glow for the same watts."),
-        ("Chasing Controller", "They chase. Nobody knows what."),
-        ("Warm-White Snobbery", "A better class of bulb."),
+        ("Second Staple Gun", "One for each hand."),
+        ("Taller Ladder", "Borrowed from Gary. Not returned."),
+        ("Bulk Reel Dispenser", "Five hundred metres on a trolley."),
     ],
     [
-        ("Nodding Heads", "Motorised. Hypnotic."),
-        ("Red Nose Kit", "One per reindeer. No favourites."),
-        (
-            "Full Herd Licence",
-            "The council says nine is the limit. The council is asleep.",
-        ),
+        ("Bending Jig", "Every reindeer the same. Slightly startled."),
+        ("Spot Welder", "The garage door stays shut now."),
+        ("Antler Press", "Stamps out a pair every nine seconds."),
     ],
     [
-        ("Industrial Blower", "Stands up straight in any weather."),
-        ("Internal Floodlight", "Glows like a small, cheerful sun."),
-        ("Reinforced Guy Ropes", "After the incident."),
+        ("Electric Pump", "The foot pumps are retired with honours."),
+        ("Industrial Blower", "Stands one up in any weather."),
+        ("Leaf Blower Array", "Six at once, from one extension lead."),
     ],
     [
-        ("Waving Arm", "Left, right, left, right, forever."),
-        ("Ho-Ho-Horn", "Audible from the bypass."),
-        ("Roof Reinforcement", "Steel beams, lovingly hidden under more lights."),
+        ("Scaffold Tower", "Nobody asks about the permit."),
+        ("Chimney Winch", "Sleighs go up. Roofers stay down."),
+        ("Hired Crane", "Parked across two drives."),
     ],
     [
-        ("Subwoofer", "The snow on the lawn now moves on its own."),
-        ("Second Playlist", "There are now two songs."),
-        ("Stadium Line Array", "Borrowed from a festival. Not returned."),
+        ("Flight Cases", "Everything on wheels."),
+        ("Truss Lift", "The rig goes up before the kettle boils."),
+        ("Second Lorry", "It idles outside number 9."),
     ],
     [
-        ("Fog Machine", "So you can see the beams properly."),
-        ("Cloud Projection", "The weather now says SEASON'S GREETINGS."),
+        ("Alignment Rig", "Points them at the clouds, mostly."),
+        ("Fog Machine", "So you can see where they went."),
         ("Aviation Waiver", "Signed by someone, probably."),
     ],
     [
-        ("Taller Pole", "And a taller ladder."),
-        ("Pixel Mapping", "The tree can now display the news."),
-        ("Aircraft Warning Beacon", "Legally required at this height."),
+        ("Cherry Picker", "And a man who is not afraid of it."),
+        ("Pre-Wired Spirals", "Unroll, hoist, plug in."),
+        ("Second Rigging Mast", "Two trees at once."),
     ],
     [
-        ("Xenon Lamps", "Do not look at them. Do not look near them."),
-        ("Motorised Yokes", "They wave at aeroplanes."),
-        ("Cooling Towers", "For the lamps. Lit up, obviously."),
+        ("Flatbed Trailer", "Three lamps a trip."),
+        ("Bulk Auction Lot", "Sold as seen. Seen from miles off."),
+        ("Motor Pool", "Requisitioned for Christmas."),
     ],
     [
-        ("Bigger Batteries", "They never have to land."),
+        ("Charging Racks", "They never have to land for long."),
         ("Formation Software", "Now does a reindeer. Roughly."),
-        ("Second Swarm", "To light the first swarm."),
+        ("Second Hangar", "Where the lawn used to be."),
     ],
     [
-        ("Polished Mirror", "A man with a very long cloth."),
-        ("Tracking Motors", "Follows the house, wherever it is."),
-        ("Mirror Constellation", "It is never night at your address again."),
+        ("Reusable Booster", "Lands on the Hendersons' lawn."),
+        ("Mirror Folding Jig", "Origami, in aluminium."),
+        ("Second Launch Tower", "The council has stopped writing."),
     ],
 ];
 
+/// Crew of a kind needed before its next piece of kit is offered: one piece per ten hired.
+pub const KIT_EVERY: u32 = 10;
+
+pub fn kit_name(index: usize, level: u32) -> (String, &'static str) {
+    match KIT[index].get(level as usize) {
+        Some((name, blurb)) => (name.to_string(), blurb),
+        None => (
+            format!("Foreman No. {}", level - 2),
+            "Has a clipboard. Things happen faster near the clipboard.",
+        ),
+    }
+}
+
+/// Price of a crew's next piece of kit: about a dozen hires at the size it unlocks at.
+pub fn kit_cost(index: usize, level: u32) -> f64 {
+    GENS[index].base_cost * 40.0 * COST_GROWTH.powi((KIT_EVERY * level) as i32)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UpgradeKind {
-    /// Doubles one kind of light; needs this many of it.
-    Gen { index: usize, need: u32 },
-    /// Makes each flick of the switch worth more.
-    Click,
-    /// Multiplies all glow; unlocked by being visible from far enough away.
+    /// Better tools for hanging lights by hand: each tap hangs this many times more.
+    Tap,
+    /// Publicity: a bigger crowd for the same glow. Unlocked by visibility tier.
     Fame { tier: usize },
+    /// The electricity board upgrades the supply by itself whenever lights hang dark.
+    AutoPower,
 }
 
 #[derive(Clone, Debug)]
@@ -170,43 +225,35 @@ pub struct UpgradeDef {
     pub cost: f64,
 }
 
-/// Every upgrade in the game, in a stable order (save files index into it).
+/// Each tap upgrade multiplies what a tap hangs by this.
+pub const TAP_MULT: f64 = 5.0;
+
+/// Every one-off upgrade in the game, in a stable order (save files index into it).
 pub fn upgrades() -> &'static [UpgradeDef] {
     static DEFS: OnceLock<Vec<UpgradeDef>> = OnceLock::new();
     DEFS.get_or_init(|| {
         let mut defs = Vec::new();
-        for (index, names) in GEN_UPGRADES.iter().enumerate() {
-            for (step, (name, blurb)) in names.iter().enumerate() {
-                let (need, cost_mult) = [(10, 15.0), (25, 120.0), (50, 3_000.0)][step];
-                defs.push(UpgradeDef {
-                    name,
-                    blurb,
-                    kind: UpgradeKind::Gen { index, need },
-                    cost: GENS[index].base_cost * cost_mult,
-                });
-            }
-        }
         for (name, blurb, cost) in [
+            ("Your Own Staple Gun", "A whole string with every tap.", 300.0),
+            ("Pre-Lit Netting", "Unroll it over a hedge. Done.", 40_000.0),
             (
-                "Chunky Master Switch",
-                "A satisfying clunk. Flicks are worth more.",
-                400.0,
+                "Cherry Picker of Your Own",
+                "You hang them by the armful now.",
+                6_000_000.0,
             ),
-            ("Clap-On Module", "Clap on. Flicks are worth more still.", 60_000.0),
-            ("Foot Pedal", "Frees both hands for more lights.", 9_000_000.0),
         ] {
             defs.push(UpgradeDef {
                 name,
                 blurb,
-                kind: UpgradeKind::Click,
+                kind: UpgradeKind::Tap,
                 cost,
             });
         }
         for (tier, name, blurb) in [
             (2, "Parish Newsletter Feature", "Page 4, next to the bin schedule."),
-            (3, "Framed Council Complaint", "Hung in the hall, lit from three sides."),
+            (3, "Brown Tourist Sign", "\"The Bright House, 400 yds.\""),
             (4, "Traffic Report Mention", "\"Delays near the bright house.\""),
-            (5, "Air Traffic Advisory", "You are now on the charts."),
+            (5, "Coach Tour Lay-By", "Forty pensioners at a time."),
             (
                 6,
                 "Wave From the Space Station",
@@ -218,15 +265,31 @@ pub fn upgrades() -> &'static [UpgradeDef] {
                 name,
                 blurb,
                 kind: UpgradeKind::Fame { tier },
-                cost: TIER_GPS[tier] * 600.0,
+                // About ten minutes of the tin at the time it comes on offer.
+                cost: TIER_GLOW[tier] * 15.0 * 2.25f64.powi(tier as i32 - 1),
             });
         }
+        defs.push(UpgradeDef {
+            name: "Standing Order",
+            blurb: "The electricity board stops asking and just sends the van.",
+            kind: UpgradeKind::AutoPower,
+            cost: 250_000.0,
+        });
         defs
     })
 }
 
-/// Glow per second needed to be visible from each distance (see `flavour::VISIBLE_FROM`).
-pub const TIER_GPS: [f64; 10] = [0.0, 1.0, 50.0, 2.5e3, 1.0e5, 5.0e6, 2.5e8, 2.0e10, 2.0e12, 1.0e15];
+/// Something on offer in the upgrades list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// The next piece of kit for this crew.
+    Kit(usize),
+    /// An entry of `upgrades()`.
+    Named(usize),
+}
+
+/// Glow needed to be visible from each distance (see `flavour::VISIBLE_FROM`).
+pub const TIER_GLOW: [f64; 10] = [0.0, 30.0, 3.0e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21];
 /// The tier at which the game earns its title.
 pub const SPACE_TIER: usize = 6;
 
@@ -243,34 +306,48 @@ const GRID_NAMES: [&str; 11] = [
     "Fusion Tokamak in the Shed",
     "Dyson Extension Lead",
 ];
-const GRID_KW: [f64; 11] = [3.0, 15.0, 80.0, 500.0, 3.0e3, 2.0e4, 1.5e5, 1.2e6, 1.0e7, 1.0e8, 1.0e10];
+/// Each named supply is upgraded in this many steps, every step doubling the capacity.
+pub const GRID_STAGES: u32 = 4;
+const GRID_BASE_KW: f64 = 3.0;
+const GRID_BASE_COST: f64 = 60.0;
+const GRID_COST_GROWTH: f64 = 2.3;
 
-pub fn grid_name(tier: u32) -> String {
-    let i = tier as usize;
-    if i < GRID_NAMES.len() {
+pub fn grid_name(level: u32) -> String {
+    let i = (level / GRID_STAGES) as usize;
+    let name = if i < GRID_NAMES.len() {
         GRID_NAMES[i].to_string()
     } else {
         format!("Dyson Extension Lead Mk {}", i - GRID_NAMES.len() + 2)
+    };
+    match level % GRID_STAGES {
+        0 => name,
+        s => format!("{name} +{s}"),
     }
 }
 
-pub fn grid_capacity(tier: u32) -> f64 {
-    let i = tier as usize;
-    if i < GRID_KW.len() {
-        GRID_KW[i]
-    } else {
-        GRID_KW[GRID_KW.len() - 1] * 10f64.powi((i - GRID_KW.len() + 1) as i32)
+pub fn grid_capacity(level: u32) -> f64 {
+    GRID_BASE_KW * 2f64.powi(level as i32)
+}
+
+/// Price of the supply upgrade that takes you *to* `level`.
+pub fn grid_cost(level: u32) -> f64 {
+    GRID_BASE_COST * GRID_COST_GROWTH.powi(level as i32 - 1)
+}
+
+/// Glow of the first rivals on the ladder, spaced so that each takes about twice as long to
+/// outshine as the one before. After these, every rival is `RIVAL_STEP` times the last.
+const RIVAL_GLOW: [f64; 11] = [
+    1.5e3, 1.5e4, 8.0e5, 4.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
+];
+const RIVAL_STEP: f64 = 50.0;
+
+/// Glow of each rival on the ladder.
+pub fn rival_glow(index: u32) -> f64 {
+    let i = index as usize;
+    match RIVAL_GLOW.get(i) {
+        Some(&glow) => glow,
+        None => RIVAL_GLOW[RIVAL_GLOW.len() - 1] * RIVAL_STEP.powi((i + 1 - RIVAL_GLOW.len()) as i32),
     }
-}
-
-/// Price of the supply upgrade that takes you *to* `tier`.
-pub fn grid_cost(tier: u32) -> f64 {
-    10.0 * grid_capacity(tier).powf(1.15)
-}
-
-/// Glow per second of the rival's display on a given street.
-pub fn rival_gps(street: u32) -> f64 {
-    250.0 * 40f64.powi(street as i32)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,9 +377,9 @@ impl BuyAmount {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisitorKind {
-    /// A carload of gawkers: tap for a lump of glow.
+    /// A coach party: tap for a lump of coins.
     Car,
-    /// The evening news: tap for a spell of tripled glow.
+    /// The evening news: tap, and the crowd triples for a spell.
     NewsVan,
 }
 
@@ -322,47 +399,71 @@ impl Visitor {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reward {
-    Glow(f64),
+    Coins(f64),
     Buff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    Bought { index: usize, count: u32 },
+    Hired {
+        index: usize,
+        count: u32,
+    },
+    Kitted {
+        index: usize,
+        level: u32,
+    },
     Upgraded(usize),
-    GridUpgraded(u32),
+    GridUpgraded {
+        level: u32,
+        auto: bool,
+    },
     TierUp(usize),
-    RivalBeaten,
-    BrownoutStart,
-    BrownoutEnd,
+    /// The rival with this index on the ladder has been outshone.
+    RivalBeaten(u32),
+    /// More lights are hung than the supply can light.
+    DarkStart,
+    DarkEnd,
     VisitorArrived(VisitorKind),
     BuffEnded,
-    Moved { rep_gain: u32 },
+}
+
+/// What happened while the game was closed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AwayReport {
+    /// Seconds credited (capped).
+    pub secs: f64,
+    pub glow_hung: f64,
+    pub glow_lit: f64,
+    pub coins: f64,
+    pub rivals: u32,
+    pub grid_levels: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct Sim {
-    pub glow: f64,
-    /// Glow earned on this street, and ever.
-    pub run_glow: f64,
-    pub lifetime_glow: f64,
-    pub owned: [u32; GEN_COUNT],
+    pub coins: f64,
+    pub lifetime_coins: f64,
+    /// Lights of each kind on the house.
+    pub lights: [f64; GEN_COUNT],
+    /// People (or launch pads) putting each kind up.
+    pub crew: [u32; GEN_COUNT],
+    /// Pieces of kit each crew has.
+    pub kit: [u32; GEN_COUNT],
     /// Bit `i` set: upgrade `i` of `upgrades()` is bought.
     pub upgrade_bits: u64,
-    pub grid_tier: u32,
-    pub street: u32,
-    pub rep: u32,
-    /// Best steady glow per second reached on this street.
-    pub peak_gps: f64,
-    pub rival_beaten: bool,
+    pub grid_level: u32,
+    /// How many rungs of the rival ladder are behind us.
+    pub rivals_beaten: u32,
     pub visitor: Option<Visitor>,
     pub buff_left: f64,
-    pub flicks: u64,
+    pub taps: u64,
     pub visitors_caught: u32,
     /// Seconds played (not counting time away).
     pub played: f64,
     visitor_timer: f64,
-    brownout: bool,
+    dark: bool,
+    tier: usize,
     rng: Rng,
     events: Vec<Event>,
 }
@@ -373,26 +474,37 @@ impl Default for Sim {
     }
 }
 
+/// Lights already up when the game begins: the string over the porch.
+pub const START_STRINGS: f64 = 10.0;
+/// A new hire turns up with this many seconds' worth of lights and puts them straight up.
+pub const VANLOAD_SECS: f64 = 30.0;
+/// Onlookers per unit of lit glow, and what each drops in the tin per second.
+pub const CROWD_PER_GLOW: f64 = 0.5;
+pub const TIP_PER_HEAD: f64 = 0.05;
+/// Crowd multiplier for each rival outshone: their audience is yours now.
+pub const RIVAL_CROWD: f64 = 1.5;
+
 impl Sim {
     pub fn new(seed: u64) -> Self {
+        let mut lights = [0.0; GEN_COUNT];
+        lights[0] = START_STRINGS;
         Self {
-            glow: START_GLOW,
-            run_glow: 0.0,
-            lifetime_glow: 0.0,
-            owned: [0; GEN_COUNT],
+            coins: START_COINS,
+            lifetime_coins: 0.0,
+            lights,
+            crew: [0; GEN_COUNT],
+            kit: [0; GEN_COUNT],
             upgrade_bits: 0,
-            grid_tier: 0,
-            street: 0,
-            rep: 0,
-            peak_gps: 0.0,
-            rival_beaten: false,
+            grid_level: 0,
+            rivals_beaten: 0,
             visitor: None,
             buff_left: 0.0,
-            flicks: 0,
+            taps: 0,
             visitors_caught: 0,
             played: 0.0,
             visitor_timer: 50.0,
-            brownout: false,
+            dark: false,
+            tier: 0,
             rng: Rng::new(seed),
             events: Vec::new(),
         }
@@ -402,7 +514,7 @@ impl Sim {
         std::mem::take(&mut self.events)
     }
 
-    // ---- Income ----------------------------------------------------------------------------
+    // ---- Light ---------------------------------------------------------------------------------
 
     pub fn has_upgrade(&self, index: usize) -> bool {
         index < 64 && self.upgrade_bits & (1 << index) != 0
@@ -416,103 +528,137 @@ impl Sim {
             .count() as u32
     }
 
-    /// Glow per second of one unit of a light, with its upgrades but no global bonuses.
-    pub fn unit_rate(&self, index: usize) -> f64 {
-        let doubles = self.count_upgrades(|k| matches!(k, UpgradeKind::Gen { index: i, .. } if *i == index));
-        GENS[index].base_rate * 2f64.powi(doubles as i32)
+    /// Glow of everything hung, lit or not.
+    pub fn glow_hung(&self) -> f64 {
+        (0..GEN_COUNT).map(|i| self.lights[i] * GENS[i].glow).sum()
     }
 
-    /// Reputation and fame bonuses: everything that multiplies all glow, bar the news buff.
-    pub fn global_mult(&self) -> f64 {
-        let fame = self.count_upgrades(|k| matches!(k, UpgradeKind::Fame { .. }));
-        (1.0 + REP_BONUS * self.rep as f64) * FAME_MULT.powi(fame as i32)
+    /// Glow the supply can light.
+    pub fn glow_capacity(&self) -> f64 {
+        self.capacity_kw() / KW_PER_GLOW
     }
 
-    /// Kilowatts the display is trying to draw.
+    /// The glow of the display: what is hung, as far as the supply stretches. It never falls.
+    pub fn glow(&self) -> f64 {
+        self.glow_hung().min(self.glow_capacity())
+    }
+
+    /// Fraction of the lights that are lit (1 when the supply copes).
+    pub fn lit_fraction(&self) -> f64 {
+        let hung = self.glow_hung();
+        if hung > 0.0 { self.glow() / hung } else { 1.0 }
+    }
+
+    /// Kilowatts the whole display would draw if all of it were lit.
     pub fn load_kw(&self) -> f64 {
-        (0..GEN_COUNT).map(|i| self.owned[i] as f64 * GENS[i].base_rate).sum()
+        self.glow_hung() * KW_PER_GLOW
     }
 
     pub fn capacity_kw(&self) -> f64 {
-        grid_capacity(self.grid_tier)
+        grid_capacity(self.grid_level)
     }
 
-    /// Fraction of full brightness the supply can sustain (1 when it copes).
-    pub fn throttle(&self) -> f64 {
-        let load = self.load_kw();
-        let cap = self.capacity_kw();
-        if load > cap { cap / load } else { 1.0 }
+    /// True while lights hang dark for want of power.
+    pub fn in_the_dark(&self) -> bool {
+        self.dark
     }
 
-    /// Steady glow per second (no news buff).
-    pub fn base_gps(&self) -> f64 {
-        let raw: f64 = (0..GEN_COUNT).map(|i| self.owned[i] as f64 * self.unit_rate(i)).sum();
-        raw * self.throttle() * self.global_mult()
+    /// Lights of a kind one crew member puts up per second, with the crew's kit.
+    pub fn member_rate(&self, index: usize) -> f64 {
+        2f64.powi(self.kit[index] as i32) / GENS[index].secs
+    }
+
+    /// Lights of a kind going up per second.
+    pub fn install_rate(&self, index: usize) -> f64 {
+        self.crew[index] as f64 * self.member_rate(index)
+    }
+
+    /// Glow being hung per second by all the crews.
+    pub fn hang_rate(&self) -> f64 {
+        (0..GEN_COUNT).map(|i| self.install_rate(i) * GENS[i].glow).sum()
+    }
+
+    /// Glow one more hire of a kind would hang per second.
+    pub fn member_glow_rate(&self, index: usize) -> f64 {
+        self.member_rate(index) * GENS[index].glow
+    }
+
+    /// Visibility tier of the display.
+    pub fn tier(&self) -> usize {
+        self.tier
+    }
+
+    // ---- The crowd and the tin -----------------------------------------------------------------
+
+    /// How far word has spread: publicity bought, and rivals whose audience came over.
+    pub fn reach(&self) -> f64 {
+        let fame = self.count_upgrades(|k| matches!(k, UpgradeKind::Fame { .. }));
+        FAME_MULT.powi(fame as i32) * RIVAL_CROWD.powi(self.rivals_beaten.min(1000) as i32)
     }
 
     pub fn buff_mult(&self) -> f64 {
         if self.buff_left > 0.0 { BUFF_MULT } else { 1.0 }
     }
 
-    /// Glow per second right now.
-    pub fn gps(&self) -> f64 {
-        self.base_gps() * self.buff_mult()
+    /// Onlookers at the gate right now.
+    pub fn crowd(&self) -> f64 {
+        self.glow() * CROWD_PER_GLOW * self.reach() * self.buff_mult()
     }
 
-    /// What one of this light adds to the steady glow per second, as things stand.
-    pub fn unit_gps(&self, index: usize) -> f64 {
-        self.unit_rate(index) * self.throttle() * self.global_mult()
-    }
-
-    /// Glow from one flick of the switch.
-    pub fn flick_value(&self) -> f64 {
-        let clicks = self.count_upgrades(|k| matches!(k, UpgradeKind::Click));
-        (self.global_mult() + 0.02 * (1 + clicks) as f64 * self.base_gps()) * self.buff_mult()
+    /// Coins a second going into the tin right now.
+    pub fn coin_rate(&self) -> f64 {
+        self.crowd() * TIP_PER_HEAD
     }
 
     fn earn(&mut self, amount: f64) {
-        self.glow += amount;
-        self.run_glow += amount;
-        self.lifetime_glow += amount;
+        self.coins += amount;
+        self.lifetime_coins += amount;
     }
 
-    pub fn flick(&mut self) -> f64 {
-        let v = self.flick_value();
-        self.earn(v);
-        self.flicks += 1;
-        v
+    // ---- Hanging lights by hand ----------------------------------------------------------------
+
+    /// Strings of fairy lights one tap hangs. A bare-handed tap is a single bulb.
+    pub fn tap_strings(&self) -> f64 {
+        let gear = self.count_upgrades(|k| matches!(k, UpgradeKind::Tap));
+        TAP_STRINGS * TAP_MULT.powi(gear as i32)
     }
 
-    /// Visibility tier of the display on this street.
-    pub fn tier(&self) -> usize {
-        TIER_GPS.iter().rposition(|&need| self.peak_gps >= need).unwrap_or(0)
+    pub fn tap(&mut self) -> f64 {
+        let n = self.tap_strings();
+        self.lights[0] += n;
+        self.taps += 1;
+        self.after_change(false);
+        n * GENS[0].glow
     }
 
-    // ---- Lights ----------------------------------------------------------------------------
+    // ---- Crews ---------------------------------------------------------------------------------
 
-    /// A light is offered once the one before it is owned, or you could nearly afford it.
+    /// A crew is offered once the one before it is hired, or you could nearly afford it.
     pub fn gen_unlocked(&self, index: usize) -> bool {
-        index == 0 || self.owned[index] > 0 || self.owned[index - 1] > 0 || self.run_glow >= GENS[index].base_cost * 0.5
+        index == 0
+            || self.crew[index] > 0
+            || self.crew[index - 1] > 0
+            || self.lifetime_coins >= GENS[index].base_cost * 0.5
     }
 
-    /// Price of the next `count` units.
+    /// Price of the next `count` hires.
     pub fn gen_cost(&self, index: usize, count: u32) -> f64 {
-        let first = GENS[index].base_cost * COST_GROWTH.powi(self.owned[index] as i32);
+        let first = GENS[index].base_cost * COST_GROWTH.powi(self.crew[index] as i32);
         first * (COST_GROWTH.powi(count as i32) - 1.0) / (COST_GROWTH - 1.0)
     }
 
     pub fn max_affordable(&self, index: usize) -> u32 {
-        let first = GENS[index].base_cost * COST_GROWTH.powi(self.owned[index] as i32);
-        let n = (1.0 + self.glow * (COST_GROWTH - 1.0) / first).ln() / COST_GROWTH.ln();
+        let first = GENS[index].base_cost * COST_GROWTH.powi(self.crew[index] as i32);
+        let n = (1.0 + self.coins * (COST_GROWTH - 1.0) / first).ln() / COST_GROWTH.ln();
         let mut n = n.floor().clamp(0.0, 10_000.0) as u32;
         // Guard the floating-point edge so the result is always genuinely affordable.
-        while n > 0 && self.gen_cost(index, n) > self.glow {
+        while n > 0 && self.gen_cost(index, n) > self.coins {
             n -= 1;
         }
         n
     }
 
-    /// How many units a press of the buy button would buy (at least 1, to price the button).
+    /// How many hires a press of the button would make (at least 1, to price the button).
     pub fn buy_count(&self, index: usize, amount: BuyAmount) -> u32 {
         match amount {
             BuyAmount::One => 1,
@@ -521,41 +667,100 @@ impl Sim {
         }
     }
 
+    /// Hire crew. Each arrives with a vanload of lights and puts them straight up.
     pub fn buy_gen(&mut self, index: usize, amount: BuyAmount) -> u32 {
         if !self.gen_unlocked(index) {
             return 0;
         }
         let count = self.buy_count(index, amount);
         let cost = self.gen_cost(index, count);
-        if cost > self.glow {
+        if cost > self.coins || self.crew[index] > 100_000 - count {
             return 0;
         }
-        self.glow -= cost;
-        self.owned[index] += count;
-        self.events.push(Event::Bought { index, count });
-        self.after_change();
+        self.coins -= cost;
+        self.crew[index] += count;
+        self.lights[index] += count as f64 * self.member_rate(index) * VANLOAD_SECS;
+        self.events.push(Event::Hired { index, count });
+        self.after_change(false);
         count
     }
 
-    // ---- Power -----------------------------------------------------------------------------
+    // ---- Power ---------------------------------------------------------------------------------
 
     pub fn next_grid_cost(&self) -> f64 {
-        grid_cost(self.grid_tier + 1)
+        grid_cost(self.grid_level + 1)
     }
 
-    pub fn buy_grid(&mut self) -> bool {
-        let cost = self.next_grid_cost();
-        if cost > self.glow {
+    /// Price of the next `count` supply upgrades.
+    pub fn grid_cost_for(&self, count: u32) -> f64 {
+        (1..=count).map(|k| grid_cost(self.grid_level + k)).sum()
+    }
+
+    /// How many supply upgrades a press would buy (at least 1, to price the button). Max stops
+    /// once nothing hangs dark: there is no sense in paying for power nobody is using.
+    pub fn grid_buy_count(&self, amount: BuyAmount) -> u32 {
+        match amount {
+            BuyAmount::One => 1,
+            BuyAmount::Ten => 10,
+            BuyAmount::Max => {
+                let mut n = 0;
+                let mut cost = 0.0;
+                while n < 200 && grid_capacity(self.grid_level + n) < self.load_kw() {
+                    cost += grid_cost(self.grid_level + n + 1);
+                    if cost > self.coins {
+                        break;
+                    }
+                    n += 1;
+                }
+                n.max(1)
+            }
+        }
+    }
+
+    pub fn buy_grid(&mut self, amount: BuyAmount) -> u32 {
+        let count = self.grid_buy_count(amount);
+        let cost = self.grid_cost_for(count);
+        if cost > self.coins || self.grid_level + count > MAX_GRID_LEVEL {
+            return 0;
+        }
+        self.coins -= cost;
+        self.grid_level += count;
+        self.events.push(Event::GridUpgraded {
+            level: self.grid_level,
+            auto: false,
+        });
+        self.after_change(false);
+        count
+    }
+
+    pub fn auto_power(&self) -> bool {
+        self.count_upgrades(|k| matches!(k, UpgradeKind::AutoPower)) > 0
+    }
+
+    // ---- Upgrades ------------------------------------------------------------------------------
+
+    /// The next piece of kit for a crew is on offer.
+    pub fn kit_available(&self, index: usize) -> bool {
+        self.crew[index] >= KIT_EVERY * (self.kit[index] + 1)
+    }
+
+    pub fn next_kit_cost(&self, index: usize) -> f64 {
+        kit_cost(index, self.kit[index])
+    }
+
+    pub fn buy_kit(&mut self, index: usize) -> bool {
+        let cost = self.next_kit_cost(index);
+        if !self.kit_available(index) || cost > self.coins {
             return false;
         }
-        self.glow -= cost;
-        self.grid_tier += 1;
-        self.events.push(Event::GridUpgraded(self.grid_tier));
-        self.after_change();
+        self.coins -= cost;
+        self.kit[index] += 1;
+        self.events.push(Event::Kitted {
+            index,
+            level: self.kit[index],
+        });
         true
     }
-
-    // ---- Upgrades --------------------------------------------------------------------------
 
     /// Unlocked and not yet bought.
     pub fn upgrade_available(&self, index: usize) -> bool {
@@ -566,123 +771,143 @@ impl Sim {
             return false;
         }
         match def.kind {
-            UpgradeKind::Gen { index: g, need } => self.owned[g] >= need,
-            UpgradeKind::Click => self.run_glow >= def.cost * 0.25,
+            UpgradeKind::Tap | UpgradeKind::AutoPower => self.lifetime_coins >= def.cost * 0.25,
             UpgradeKind::Fame { tier } => self.tier() >= tier,
         }
     }
 
     pub fn buy_upgrade(&mut self, index: usize) -> bool {
-        if !self.upgrade_available(index) || upgrades()[index].cost > self.glow {
+        if !self.upgrade_available(index) || upgrades()[index].cost > self.coins {
             return false;
         }
-        self.glow -= upgrades()[index].cost;
+        self.coins -= upgrades()[index].cost;
         self.upgrade_bits |= 1 << index;
         self.events.push(Event::Upgraded(index));
-        self.after_change();
         true
     }
 
-    /// The cheapest upgrade on offer, if any.
-    pub fn cheapest_upgrade(&self) -> Option<usize> {
-        (0..upgrades().len())
-            .filter(|&i| self.upgrade_available(i))
-            .min_by(|&a, &b| upgrades()[a].cost.total_cmp(&upgrades()[b].cost))
-    }
-
-    // ---- The rival and moving street -----------------------------------------------------------
-
-    pub fn rival_gps(&self) -> f64 {
-        rival_gps(self.street)
-    }
-
-    pub fn can_move(&self) -> bool {
-        self.rival_beaten
-    }
-
-    /// Reputation earned by moving now: a base for the street, plus more for every factor of
-    /// ten by which the rival was outshone.
-    pub fn rep_on_move(&self) -> u32 {
-        if !self.can_move() {
-            return 0;
-        }
-        let base = 4.0 + 2.0 * self.street as f64;
-        let overshoot = (self.peak_gps / self.rival_gps()).max(1.0).log10();
-        (base * (1.0 + overshoot)).floor() as u32
-    }
-
-    /// Throw the Big Switch: keep reputation, lose everything else, start on the next street.
-    pub fn move_street(&mut self) -> u32 {
-        let rep_gain = self.rep_on_move();
-        if rep_gain == 0 {
-            return 0;
-        }
-        self.rep += rep_gain;
-        self.street += 1;
-        self.glow = START_GLOW;
-        self.run_glow = 0.0;
-        self.owned = [0; GEN_COUNT];
-        self.upgrade_bits = 0;
-        self.grid_tier = 0;
-        self.peak_gps = 0.0;
-        self.rival_beaten = false;
-        self.visitor = None;
-        self.buff_left = 0.0;
-        self.visitor_timer = 50.0;
-        self.brownout = false;
-        self.events.push(Event::Moved { rep_gain });
-        rep_gain
-    }
-
-    // ---- Time ------------------------------------------------------------------------------
-
-    /// Bookkeeping after anything that changes income or load.
-    fn after_change(&mut self) {
-        let brownout = self.throttle() < 1.0;
-        if brownout != self.brownout {
-            self.brownout = brownout;
-            self.events.push(if brownout {
-                Event::BrownoutStart
-            } else {
-                Event::BrownoutEnd
-            });
-        }
-        let before = self.tier();
-        let gps = self.base_gps();
-        if gps > self.peak_gps {
-            self.peak_gps = gps;
-        }
-        let after = self.tier();
-        if after > before {
-            self.events.push(Event::TierUp(after));
-        }
-        if !self.rival_beaten && gps >= self.rival_gps() {
-            self.rival_beaten = true;
-            self.events.push(Event::RivalBeaten);
+    pub fn offer_cost(&self, offer: Offer) -> f64 {
+        match offer {
+            Offer::Kit(i) => self.next_kit_cost(i),
+            Offer::Named(i) => upgrades()[i].cost,
         }
     }
 
-    pub fn in_brownout(&self) -> bool {
-        self.brownout
+    /// Everything in the upgrades list right now, cheapest first.
+    pub fn offers(&self) -> Vec<Offer> {
+        let mut offers: Vec<Offer> = (0..GEN_COUNT)
+            .filter(|&i| self.kit_available(i))
+            .map(Offer::Kit)
+            .chain(
+                (0..upgrades().len())
+                    .filter(|&i| self.upgrade_available(i))
+                    .map(Offer::Named),
+            )
+            .collect();
+        offers.sort_by(|&a, &b| self.offer_cost(a).total_cmp(&self.offer_cost(b)));
+        offers
     }
 
-    /// Advance by `dt` seconds of play. Exact for any `dt`, so a throttled background tab
-    /// earns the same as a foreground one.
+    pub fn buy_offer(&mut self, offer: Offer) -> bool {
+        match offer {
+            Offer::Kit(i) => self.buy_kit(i),
+            Offer::Named(i) => self.buy_upgrade(i),
+        }
+    }
+
+    // ---- The rivals ----------------------------------------------------------------------------
+
+    /// Glow of the rival currently being chased.
+    pub fn rival_glow(&self) -> f64 {
+        rival_glow(self.rivals_beaten)
+    }
+
+    // ---- Time ----------------------------------------------------------------------------------
+
+    /// Bookkeeping after anything that changes what is hung or what is lit. `away`: nobody is
+    /// watching, so the electricity board (if on standing order) may act on its own.
+    fn after_change(&mut self, away_or_tick: bool) {
+        if away_or_tick && self.auto_power() {
+            let mut bought = false;
+            while self.load_kw() > self.capacity_kw()
+                && self.next_grid_cost() <= self.coins
+                && self.grid_level < MAX_GRID_LEVEL
+            {
+                self.coins -= self.next_grid_cost();
+                self.grid_level += 1;
+                bought = true;
+            }
+            if bought {
+                self.events.push(Event::GridUpgraded {
+                    level: self.grid_level,
+                    auto: true,
+                });
+            }
+        }
+        let dark = self.load_kw() > self.capacity_kw() * (1.0 + 1e-9);
+        if dark != self.dark {
+            self.dark = dark;
+            self.events.push(if dark { Event::DarkStart } else { Event::DarkEnd });
+        }
+        let glow = self.glow();
+        while self.tier + 1 < TIER_GLOW.len() && glow >= TIER_GLOW[self.tier + 1] {
+            self.tier += 1;
+            self.events.push(Event::TierUp(self.tier));
+        }
+        while self.rivals_beaten < MAX_RIVALS && glow >= self.rival_glow() {
+            self.events.push(Event::RivalBeaten(self.rivals_beaten));
+            self.rivals_beaten += 1;
+        }
+    }
+
+    /// One slice of time, short enough that the tin can be filled by the trapezium rule.
+    fn step(&mut self, dt: f64) {
+        let before = self.coin_rate();
+        for i in 0..GEN_COUNT {
+            self.lights[i] += self.install_rate(i) * dt;
+        }
+        let after = self.coin_rate();
+        self.earn(0.5 * (before + after) * dt);
+        if self.buff_left > 0.0 {
+            self.buff_left -= dt;
+            if self.buff_left <= 1e-9 {
+                self.buff_left = 0.0;
+                self.events.push(Event::BuffEnded);
+            }
+        }
+        self.after_change(true);
+    }
+
+    /// Run the crews and the tin for `dt` seconds, in slices of at most a second (coarser when
+    /// catching up on a long absence).
+    fn run(&mut self, dt: f64) {
+        let mut left = dt;
+        let slice = (dt / 4000.0).max(1.0);
+        while left > 1e-12 {
+            let mut h = left.min(slice);
+            // Land exactly on the moment the news van leaves, and on the moment the supply
+            // runs out, so that neither is smeared across a slice.
+            if self.buff_left > 0.0 {
+                h = h.min(self.buff_left);
+            }
+            let rate = self.hang_rate();
+            let room = self.glow_capacity() - self.glow_hung();
+            if room > 0.0 && rate > 0.0 && room / rate < h {
+                h = (room / rate).max(1e-6);
+            }
+            self.step(h);
+            left -= h;
+        }
+    }
+
+    /// Advance by `dt` seconds of play. A throttled background tab earns the same as a
+    /// foreground one.
     pub fn advance(&mut self, dt: f64) {
         if dt.is_nan() || dt <= 0.0 {
             return;
         }
         self.played += dt;
-        let base = self.base_gps();
-        let buffed = dt.min(self.buff_left.max(0.0));
-        self.earn(base * (dt + buffed * (BUFF_MULT - 1.0)));
-        if self.buff_left > 0.0 {
-            self.buff_left -= dt;
-            if self.buff_left <= 0.0 {
-                self.buff_left = 0.0;
-                self.events.push(Event::BuffEnded);
-            }
-        }
+        self.run(dt);
 
         if let Some(v) = &mut self.visitor {
             v.age += dt;
@@ -694,7 +919,7 @@ impl Sim {
             if self.visitor_timer <= 0.0 {
                 self.visitor_timer = self.rng.range_f32(40.0, 80.0) as f64;
                 // Nobody drives past a dark house.
-                if base >= 0.5 {
+                if self.glow() >= 20.0 {
                     let news = self.tier() >= 3 && self.rng.next_f32() < 0.3;
                     let kind = if news { VisitorKind::NewsVan } else { VisitorKind::Car };
                     self.visitor = Some(Visitor {
@@ -714,9 +939,10 @@ impl Sim {
         self.visitors_caught += 1;
         Some(match visitor.kind {
             VisitorKind::Car => {
-                let lump = (self.base_gps() * 60.0).max(self.flick_value() * 20.0);
+                // A coachload tips what the gate crowd would in a minute.
+                let lump = (self.coin_rate() / self.buff_mult() * 60.0).max(10.0);
                 self.earn(lump);
-                Reward::Glow(lump)
+                Reward::Coins(lump)
             }
             VisitorKind::NewsVan => {
                 self.buff_left = BUFF_SECS;
@@ -725,33 +951,55 @@ impl Sim {
         })
     }
 
-    /// Credit time spent away (the meter kept spinning). Returns the glow earned.
-    pub fn credit_offline(&mut self, secs: f64) -> f64 {
-        if secs.is_nan() || secs <= 0.0 {
-            return 0.0;
+    /// Credit time spent away: the crews kept hanging and the tin kept filling.
+    pub fn credit_offline(&mut self, secs: f64) -> AwayReport {
+        let secs = if secs.is_nan() {
+            0.0
+        } else {
+            secs.clamp(0.0, OFFLINE_CAP_SECS)
+        };
+        let (hung, lit, coins) = (self.glow_hung(), self.glow(), self.lifetime_coins);
+        let (rivals, grid) = (self.rivals_beaten, self.grid_level);
+        if secs > 0.0 {
+            // The cameras left with you.
+            self.buff_left = 0.0;
+            self.run(secs);
         }
-        let gain = self.base_gps() * secs.min(OFFLINE_CAP_SECS);
-        self.earn(gain);
-        gain
+        AwayReport {
+            secs,
+            glow_hung: self.glow_hung() - hung,
+            glow_lit: self.glow() - lit,
+            coins: self.lifetime_coins - coins,
+            rivals: self.rivals_beaten - rivals,
+            grid_levels: self.grid_level - grid,
+        }
     }
 
-    // ---- Saving ----------------------------------------------------------------------------
+    // ---- What the scene shows ------------------------------------------------------------------
+
+    /// How much of each kind of light to draw. Whole lights at first, then (there being only
+    /// so much house) one more for every further doubling.
+    pub fn shown(&self) -> [u32; GEN_COUNT] {
+        std::array::from_fn(|i| shown_units(self.lights[i]))
+    }
+
+    // ---- Saving --------------------------------------------------------------------------------
 
     pub fn save(&self) -> String {
-        let owned: Vec<String> = self.owned.iter().map(u32::to_string).collect();
+        fn join<T: ToString>(items: &[T]) -> String {
+            items.iter().map(T::to_string).collect::<Vec<_>>().join(",")
+        }
         format!(
-            "VFS1|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}",
-            self.glow,
-            self.run_glow,
-            self.lifetime_glow,
-            self.street,
-            self.rep,
-            self.grid_tier,
-            self.peak_gps,
-            u8::from(self.rival_beaten),
-            owned.join(","),
+            "VFS2|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}",
+            self.coins,
+            self.lifetime_coins,
+            self.grid_level,
+            self.rivals_beaten,
+            join(&self.crew),
+            join(&self.kit),
+            join(&self.lights),
             self.upgrade_bits,
-            self.flicks,
+            self.taps,
             self.visitors_caught,
             self.played,
             self.buff_left,
@@ -761,7 +1009,54 @@ impl Sim {
     /// Rebuild a game from `save()` output. Anything malformed is refused rather than guessed.
     pub fn load(text: &str, seed: u64) -> Option<Self> {
         let parts: Vec<&str> = text.trim().split('|').collect();
-        if parts.len() != 15 || parts[0] != "VFS1" {
+        if parts.first() == Some(&"VFS1") {
+            return Self::load_v1(&parts, seed);
+        }
+        if parts.len() != 13 || parts[0] != "VFS2" {
+            return None;
+        }
+        let num = |s: &str| -> Option<f64> {
+            let v: f64 = s.parse().ok()?;
+            (v.is_finite() && v >= 0.0).then_some(v)
+        };
+        fn list<T: std::str::FromStr>(s: &str) -> Option<[T; GEN_COUNT]> {
+            let v: Vec<T> = s.split(',').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+            v.try_into().ok()
+        }
+        let mut sim = Self::new(seed);
+        sim.coins = num(parts[1])?;
+        sim.lifetime_coins = num(parts[2])?;
+        sim.grid_level = parts[3].parse().ok()?;
+        sim.rivals_beaten = parts[4].parse().ok()?;
+        sim.crew = list(parts[5])?;
+        sim.kit = list(parts[6])?;
+        let lights: [f64; GEN_COUNT] = list(parts[7])?;
+        if lights.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return None;
+        }
+        sim.lights = lights;
+        sim.upgrade_bits = u64::from_str_radix(parts[8], 16).ok()?;
+        sim.taps = parts[9].parse().ok()?;
+        sim.visitors_caught = parts[10].parse().ok()?;
+        sim.played = num(parts[11])?;
+        sim.buff_left = num(parts[12])?.min(BUFF_SECS);
+        // Out-of-range values would overflow the price curves.
+        if sim.grid_level > MAX_GRID_LEVEL
+            || sim.rivals_beaten > MAX_RIVALS
+            || sim.crew.iter().any(|&n| n > 100_000)
+            || (0..GEN_COUNT).any(|i| sim.kit[i] > sim.crew[i] / KIT_EVERY)
+        {
+            return None;
+        }
+        sim.upgrade_bits &= (1u64 << upgrades().len()) - 1;
+        sim.settle();
+        Some(sim)
+    }
+
+    /// A save from before the rewiring, when glow was money and streets were left behind. The
+    /// lights become the crews that hung them; what was banked becomes the tin.
+    fn load_v1(parts: &[&str], seed: u64) -> Option<Self> {
+        if parts.len() != 15 {
             return None;
         }
         let num = |i: usize| -> Option<f64> {
@@ -769,28 +1064,56 @@ impl Sim {
             (v.is_finite() && v >= 0.0).then_some(v)
         };
         let mut sim = Self::new(seed);
-        sim.glow = num(1)?;
-        sim.run_glow = num(2)?;
-        sim.lifetime_glow = num(3)?;
-        sim.street = parts[4].parse().ok()?;
-        sim.rep = parts[5].parse().ok()?;
-        sim.grid_tier = parts[6].parse().ok()?;
-        sim.peak_gps = num(7)?;
-        sim.rival_beaten = parts[8] == "1";
+        sim.coins = num(1)?;
+        sim.lifetime_coins = num(2)?.max(sim.coins);
+        let street: u32 = parts[4].parse().ok()?;
+        let grid_tier: u32 = parts[6].parse().ok()?;
         let owned: Vec<u32> = parts[9].split(',').map(|s| s.parse().ok()).collect::<Option<_>>()?;
-        sim.owned = owned.try_into().ok()?;
-        sim.upgrade_bits = u64::from_str_radix(parts[10], 16).ok()?;
-        sim.flicks = parts[11].parse().ok()?;
-        sim.visitors_caught = parts[12].parse().ok()?;
-        sim.played = num(13)?;
-        sim.buff_left = num(14)?.min(BUFF_SECS);
-        // Out-of-range values would overflow the price curves.
-        if sim.street > 10_000 || sim.grid_tier > 250 || sim.owned.iter().any(|&n| n > 100_000) {
+        let owned: [u32; GEN_COUNT] = owned.try_into().ok()?;
+        let old_bits = u64::from_str_radix(parts[10], 16).ok()?;
+        if street > 10_000 || grid_tier > 250 || owned.iter().any(|&n| n > 100_000) {
             return None;
         }
-        sim.upgrade_bits &= (1u64 << upgrades().len()) - 1;
-        sim.brownout = sim.throttle() < 1.0;
+        sim.taps = parts[11].parse().ok()?;
+        sim.visitors_caught = parts[12].parse().ok()?;
+        sim.played = num(13)?;
+        sim.crew = owned;
+        for i in 0..GEN_COUNT {
+            // The old table had three doublings per light, in bits 3i..3i+3.
+            let had = ((old_bits >> (3 * i)) & 7).count_ones();
+            sim.kit[i] = had.min(owned[i] / KIT_EVERY);
+            sim.lights[i] += sim.install_rate(i) * 120.0;
+        }
+        // Old tap and fame upgrades sat in bits 30..39, in the order they still have.
+        sim.upgrade_bits = (old_bits >> 30) & 0x1ff;
+        sim.grid_level = (grid_tier * 3).min(MAX_GRID_LEVEL);
+        // Enough supply for what the crews just hung, so nobody comes back to a dark house.
+        while sim.load_kw() > sim.capacity_kw() && sim.grid_level < MAX_GRID_LEVEL {
+            sim.grid_level += 1;
+        }
+        sim.settle();
         Some(sim)
+    }
+
+    /// Bring the derived state (tier, rivals outshone, darkness) in line after loading, quietly.
+    fn settle(&mut self) {
+        self.after_change(false);
+        self.events.clear();
+    }
+}
+
+/// Supply upgrades and rivals beyond these would overflow the price curves.
+pub const MAX_GRID_LEVEL: u32 = 600;
+pub const MAX_RIVALS: u32 = 150;
+
+/// See `Sim::shown`.
+pub fn shown_units(lights: f64) -> u32 {
+    const WHOLE: f64 = 8.0;
+    let n = lights.max(0.0).floor();
+    if n <= WHOLE {
+        n as u32
+    } else {
+        (WHOLE + 8.0 * (n / WHOLE).log2()).floor().min(400.0) as u32
     }
 }
 
@@ -865,8 +1188,207 @@ mod tests {
 
     fn rich() -> Sim {
         let mut sim = Sim::new(7);
-        sim.glow = 1e30;
+        sim.coins = 1e30;
         sim
+    }
+
+    /// A game with crews at work and no passing traffic.
+    fn busy() -> Sim {
+        let mut sim = rich();
+        sim.grid_level = 12;
+        sim.buy_gen(0, BuyAmount::Ten);
+        sim.buy_gen(1, BuyAmount::Ten);
+        sim.visitor_timer = 1e12;
+        sim.take_events();
+        sim
+    }
+
+    #[test]
+    fn glow_is_exactly_the_lights_that_are_hung_and_lit() {
+        let mut sim = Sim::new(7);
+        assert_eq!(sim.glow(), START_STRINGS * GENS[0].glow);
+        sim.lights[2] = 3.0;
+        assert_eq!(sim.glow_hung(), START_STRINGS + 3.0 * GENS[2].glow);
+        // A 3 kW socket lights 60 glow and not a bulb more.
+        assert_eq!(sim.glow(), sim.glow_capacity());
+        assert!((sim.lit_fraction() - 60.0 / 1210.0).abs() < 1e-12);
+        sim.grid_level = 10;
+        assert_eq!(sim.glow(), sim.glow_hung());
+    }
+
+    #[test]
+    fn glow_only_rises_when_a_light_goes_up_or_comes_on() {
+        let mut sim = rich();
+        let mut last = sim.glow();
+        let mut check = |sim: &Sim, what: &str, may_rise: bool| {
+            let glow = sim.glow();
+            assert!(glow >= last, "{what} lowered the glow");
+            assert!(may_rise || glow == last, "{what} raised the glow from nothing");
+            last = glow;
+        };
+        sim.buy_gen(0, BuyAmount::Ten);
+        check(&sim, "hiring", true);
+        sim.buy_kit(0);
+        check(&sim, "kit", false);
+        for i in 0..upgrades().len() {
+            sim.lifetime_coins = 1e12;
+            sim.tier = 9;
+            assert!(sim.buy_upgrade(i));
+            check(&sim, upgrades()[i].name, false);
+        }
+        sim.advance(600.0);
+        check(&sim, "time", true);
+        sim.buy_grid(BuyAmount::One);
+        check(&sim, "power", true);
+        sim.tap();
+        check(&sim, "a tap", true);
+        sim.buff_left = 10.0;
+        check(&sim, "the news", false);
+        sim.collect_visitor();
+        check(&sim, "a visitor", false);
+    }
+
+    #[test]
+    fn crews_hang_lights_at_their_stated_pace() {
+        let mut sim = busy();
+        let before = sim.lights;
+        assert!((sim.install_rate(0) - 10.0 / GENS[0].secs).abs() < 1e-12);
+        sim.advance(60.0);
+        assert!((sim.lights[0] - before[0] - 60.0 * 10.0 / GENS[0].secs).abs() < 1e-6);
+        assert!((sim.lights[1] - before[1] - 60.0 * 10.0 / GENS[1].secs).abs() < 1e-6);
+        assert_eq!(sim.lights[2], 0.0);
+    }
+
+    #[test]
+    fn a_new_hire_brings_a_vanload() {
+        let mut sim = rich();
+        sim.grid_level = 20;
+        let before = sim.glow();
+        sim.buy_gen(0, BuyAmount::One);
+        sim.buy_gen(1, BuyAmount::One);
+        let want = VANLOAD_SECS * (GENS[0].glow / GENS[0].secs + GENS[1].glow / GENS[1].secs);
+        assert!((sim.glow() - before - want).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kit_doubles_a_crew_and_comes_one_piece_per_ten_hired() {
+        let mut sim = rich();
+        sim.buy_gen(0, BuyAmount::One);
+        assert!(!sim.kit_available(0) && !sim.buy_kit(0));
+        for _ in 0..9 {
+            sim.buy_gen(0, BuyAmount::One);
+        }
+        let rate = sim.install_rate(0);
+        assert!(sim.offers().contains(&Offer::Kit(0)));
+        assert!(sim.buy_offer(Offer::Kit(0)));
+        assert!((sim.install_rate(0) - rate * 2.0).abs() < 1e-12);
+        assert!(!sim.buy_kit(0), "the next piece needs twenty");
+        sim.buy_gen(0, BuyAmount::Ten);
+        assert!(sim.buy_kit(0));
+        assert_eq!(kit_name(0, 0).0, "Second Staple Gun");
+        assert_eq!(kit_name(4, 3).0, "Foreman No. 1");
+        assert!(kit_cost(2, 5) > kit_cost(2, 4) * 3.0);
+    }
+
+    #[test]
+    fn the_tin_fills_in_step_with_the_crowd() {
+        let mut sim = rich();
+        sim.grid_level = 12;
+        sim.buy_gen(0, BuyAmount::Ten);
+        sim.visitor_timer = 1e12;
+        let (g0, rate) = (sim.glow(), sim.hang_rate());
+        let per_glow = CROWD_PER_GLOW * TIP_PER_HEAD;
+        assert!((sim.coin_rate() - g0 * per_glow).abs() < 1e-9);
+        let before = sim.lifetime_coins;
+        sim.advance(100.0);
+        // Glow rose in a straight line, so the tin took the average of start and finish.
+        let want = per_glow * (g0 * 100.0 + 0.5 * rate * 100.0 * 100.0);
+        assert!((sim.lifetime_coins - before - want).abs() / want < 1e-9);
+    }
+
+    #[test]
+    fn advancing_in_one_leap_matches_many_small_steps() {
+        let mut a = busy();
+        a.grid_level = 6;
+        a.buff_left = 12.0;
+        let mut b = a.clone();
+        a.advance(300.0);
+        for _ in 0..3000 {
+            b.advance(0.1);
+        }
+        assert!(a.in_the_dark(), "the test should run into the supply limit");
+        assert!((a.lifetime_coins - b.lifetime_coins).abs() / a.lifetime_coins < 1e-6);
+        assert!((a.glow_hung() - b.glow_hung()).abs() / a.glow_hung() < 1e-9);
+        assert_eq!(a.buff_left, 0.0);
+    }
+
+    #[test]
+    fn lights_past_the_supply_hang_dark_until_power_is_bought() {
+        let mut sim = Sim::new(7);
+        sim.coins = 1e6;
+        sim.lights[0] = 200.0;
+        sim.tap();
+        assert!(sim.in_the_dark());
+        assert!(sim.take_events().contains(&Event::DarkStart));
+        assert_eq!(sim.glow(), 60.0);
+        assert_eq!(sim.buy_grid(BuyAmount::One), 1);
+        assert_eq!(sim.glow(), 120.0);
+        // Max buys just enough to light everything, and no more.
+        assert_eq!(sim.buy_grid(BuyAmount::Max), 1);
+        assert!(!sim.in_the_dark());
+        assert!((sim.glow() - 200.2).abs() < 1e-9);
+        assert!(sim.take_events().contains(&Event::DarkEnd));
+        assert_eq!(sim.grid_buy_count(BuyAmount::Max), 1);
+    }
+
+    #[test]
+    fn a_standing_order_keeps_the_lights_on_unattended() {
+        let mut sim = busy();
+        sim.grid_level = 4;
+        let auto = upgrades()
+            .iter()
+            .position(|u| u.kind == UpgradeKind::AutoPower)
+            .unwrap();
+        sim.lifetime_coins = 1e9;
+        assert!(sim.buy_upgrade(auto));
+        sim.advance(3600.0);
+        assert!(!sim.in_the_dark());
+        assert!(sim.grid_level > 4);
+        assert!(
+            sim.take_events()
+                .iter()
+                .any(|e| matches!(e, Event::GridUpgraded { auto: true, .. }))
+        );
+    }
+
+    #[test]
+    fn rivals_are_outshone_for_good_and_bring_their_crowd() {
+        let mut sim = Sim::new(7);
+        sim.grid_level = 30;
+        let reach = sim.reach();
+        sim.lights[0] = rival_glow(1) + 1.0;
+        sim.tap();
+        assert_eq!(sim.rivals_beaten, 2);
+        let events = sim.take_events();
+        assert!(events.contains(&Event::RivalBeaten(0)) && events.contains(&Event::RivalBeaten(1)));
+        assert!((sim.reach() - reach * RIVAL_CROWD * RIVAL_CROWD).abs() < 1e-12);
+        assert_eq!(sim.rival_glow(), rival_glow(2));
+        for i in 0..40 {
+            assert!(rival_glow(i + 1) > rival_glow(i) * 5.0);
+        }
+    }
+
+    #[test]
+    fn taps_hang_bulbs_and_better_tools_hang_more() {
+        let mut sim = Sim::new(7);
+        sim.coins = 1e9;
+        sim.lifetime_coins = 1e9;
+        let before = sim.lights[0];
+        assert_eq!(sim.tap(), TAP_STRINGS);
+        assert!((sim.lights[0] - before - TAP_STRINGS).abs() < 1e-12);
+        assert!(sim.buy_upgrade(0));
+        assert!((sim.tap() - TAP_STRINGS * TAP_MULT).abs() < 1e-12);
+        assert_eq!(sim.taps, 2);
     }
 
     #[test]
@@ -876,24 +1398,26 @@ mod tests {
         let mut total = 0.0;
         for _ in 0..10 {
             total += sim.gen_cost(2, 1);
-            sim.owned[2] += 1;
+            sim.crew[2] += 1;
         }
         assert!((bulk - total).abs() / total < 1e-9, "{bulk} vs {total}");
     }
 
     #[test]
-    fn max_buys_exactly_what_the_glow_covers() {
-        for glow in [0.0, 14.9, 15.0, 100.0, 12_345.6, 9.9e9] {
+    fn max_buys_exactly_what_the_tin_covers() {
+        for coins in [0.0, 14.9, 15.0, 100.0, 12_345.6, 9.9e9] {
             let mut sim = Sim::new(7);
-            sim.glow = glow;
+            sim.coins = coins;
             let n = sim.max_affordable(0);
             if n > 0 {
-                assert!(sim.gen_cost(0, n) <= glow);
+                assert!(sim.gen_cost(0, n) <= coins);
             }
-            assert!(sim.gen_cost(0, n + 1) > glow, "could afford more than {n} with {glow}");
-            let bought = sim.buy_gen(0, BuyAmount::Max);
-            assert_eq!(bought, n);
-            assert!(sim.glow >= 0.0);
+            assert!(
+                sim.gen_cost(0, n + 1) > coins,
+                "could afford more than {n} with {coins}"
+            );
+            assert_eq!(sim.buy_gen(0, BuyAmount::Max), n);
+            assert!(sim.coins >= 0.0);
         }
     }
 
@@ -903,42 +1427,11 @@ mod tests {
         assert_eq!(sim.buy_gen(0, BuyAmount::Ten), 0);
         assert_eq!(sim.buy_gen(0, BuyAmount::One), 1);
         assert_eq!(sim.buy_gen(0, BuyAmount::One), 0);
-        sim.glow = 1e30;
+        assert_eq!(sim.buy_grid(BuyAmount::One), 0);
+        sim.coins = 1e30;
         assert!(!sim.gen_unlocked(5));
         assert_eq!(sim.buy_gen(5, BuyAmount::One), 0);
-        assert!(!sim.buy_upgrade(0), "needs ten strings first");
-    }
-
-    #[test]
-    fn overloading_the_supply_throttles_income_until_the_grid_is_upgraded() {
-        let mut sim = rich();
-        sim.buy_gen(0, BuyAmount::Ten);
-        assert_eq!(sim.throttle(), 1.0);
-        let unthrottled = sim.base_gps();
-        sim.buy_gen(0, BuyAmount::Ten);
-        sim.buy_gen(0, BuyAmount::Ten);
-        assert!(sim.in_brownout());
-        assert!(sim.take_events().contains(&Event::BrownoutStart));
-        // 30 strings want 6 kW from a 3 kW socket: half brightness.
-        assert!((sim.throttle() - 0.5).abs() < 1e-9);
-        assert!((sim.base_gps() - unthrottled * 1.5).abs() < 1e-9);
-        assert!(sim.buy_grid());
-        assert!(!sim.in_brownout());
-        assert!((sim.base_gps() - unthrottled * 3.0).abs() < 1e-9);
-        assert!(sim.take_events().contains(&Event::BrownoutEnd));
-    }
-
-    #[test]
-    fn upgrades_double_their_light_and_cannot_be_bought_twice() {
-        let mut sim = rich();
-        sim.grid_tier = 5;
-        sim.buy_gen(0, BuyAmount::Ten);
-        let before = sim.base_gps();
-        assert!(sim.upgrade_available(0));
-        assert!(sim.buy_upgrade(0));
-        assert!((sim.base_gps() - before * 2.0).abs() < 1e-9);
-        assert!(!sim.buy_upgrade(0));
-        assert!(!sim.upgrade_available(0));
+        assert!(!sim.buy_upgrade(0), "nothing earned yet");
     }
 
     #[test]
@@ -949,40 +1442,28 @@ mod tests {
             assert!(a.cost > 0.0);
             assert!(defs[i + 1..].iter().all(|b| b.name != a.name), "duplicate {}", a.name);
         }
-    }
-
-    #[test]
-    fn advancing_in_one_leap_matches_many_small_steps() {
-        let mut a = rich();
-        a.buy_gen(0, BuyAmount::Ten);
-        a.buff_left = 12.0;
-        a.visitor_timer = 1e9;
-        let mut b = a.clone();
-        a.advance(100.0);
-        for _ in 0..1000 {
-            b.advance(0.1);
-        }
-        assert!((a.run_glow - b.run_glow).abs() / a.run_glow < 1e-6);
-        assert_eq!(a.buff_left, 0.0);
-        // 10 strings × 0.2 for 100 s, with 12 of those seconds tripled.
-        assert!((a.run_glow - 2.0 * (100.0 + 12.0 * 2.0)).abs() < 1e-6);
+        let fame: Vec<f64> = defs
+            .iter()
+            .filter(|d| matches!(d.kind, UpgradeKind::Fame { .. }))
+            .map(|d| d.cost)
+            .collect();
+        assert!(fame.windows(2).all(|w| w[1] > w[0]));
     }
 
     #[test]
     fn visitors_arrive_and_pay_out() {
-        let mut sim = rich();
-        sim.grid_tier = 5;
-        sim.buy_gen(0, BuyAmount::One);
-        sim.buy_gen(1, BuyAmount::Ten);
+        let mut sim = busy();
+        sim.visitor_timer = 10.0;
+        sim.tier = 3;
         let mut caught = 0;
         for _ in 0..2000 {
             sim.advance(0.5);
             if sim.visitor.is_some() {
-                let before = sim.run_glow;
+                let before = sim.lifetime_coins;
                 match sim.collect_visitor().unwrap() {
-                    Reward::Glow(g) => {
-                        assert!(g > 0.0);
-                        assert!((sim.run_glow - before - g).abs() < 1e-6);
+                    Reward::Coins(c) => {
+                        assert!(c >= 10.0);
+                        assert!((sim.lifetime_coins - before - c).abs() <= c * 1e-9);
                     }
                     Reward::Buff => assert_eq!(sim.buff_mult(), BUFF_MULT),
                 }
@@ -990,55 +1471,42 @@ mod tests {
             }
         }
         assert!((8..=30).contains(&caught), "caught {caught} in 1000 s");
-        assert!(sim.collect_visitor().is_none() || sim.visitor.is_none());
-    }
-
-    #[test]
-    fn moving_street_keeps_reputation_and_nothing_else() {
-        let mut sim = rich();
-        sim.grid_tier = 6;
-        sim.buy_gen(0, BuyAmount::Ten);
-        sim.owned[3] = 20;
-        assert_eq!(sim.rep_on_move(), 0);
-        sim.buy_gen(3, BuyAmount::One);
-        assert!(sim.rival_beaten, "21 rooftop Santas should outshine Gary");
-        let gain = sim.rep_on_move();
-        assert!(gain >= 4);
-        assert_eq!(sim.move_street(), gain);
-        assert_eq!((sim.street, sim.rep), (1, gain));
-        assert_eq!(sim.owned, [0; GEN_COUNT]);
-        assert_eq!((sim.glow, sim.grid_tier, sim.upgrade_bits), (START_GLOW, 0, 0));
-        assert!(!sim.rival_beaten);
-        assert!(sim.lifetime_glow >= 0.0);
-        // Reputation pays on the next street.
-        sim.buy_gen(0, BuyAmount::One);
-        assert!((sim.base_gps() - 0.2 * (1.0 + REP_BONUS * gain as f64)).abs() < 1e-9);
+        assert!(sim.collect_visitor().is_none());
     }
 
     #[test]
     fn time_away_is_credited_up_to_the_cap() {
-        let mut sim = rich();
-        sim.buy_gen(0, BuyAmount::Ten);
-        let gps = sim.base_gps();
-        assert_eq!(sim.credit_offline(-5.0), 0.0);
-        assert!((sim.credit_offline(600.0) - gps * 600.0).abs() < 1e-9);
-        assert!((sim.credit_offline(1e9) - gps * OFFLINE_CAP_SECS).abs() < 1e-6);
+        let mut sim = busy();
+        let rate = sim.hang_rate();
+        assert_eq!(sim.credit_offline(-5.0).secs, 0.0);
+        assert_eq!(sim.credit_offline(f64::NAN).coins, 0.0);
+        let played = sim.played;
+        let report = sim.credit_offline(600.0);
+        assert!((report.glow_hung - rate * 600.0).abs() / report.glow_hung < 1e-9);
+        assert!(report.coins > 0.0);
+        assert_eq!(sim.played, played, "time away is not time played");
+        assert!(sim.visitor.is_none());
+        let report = sim.credit_offline(1e9);
+        assert_eq!(report.secs, OFFLINE_CAP_SECS);
+        assert!((report.glow_hung - rate * OFFLINE_CAP_SECS).abs() / report.glow_hung < 1e-9);
+        // Lights hung in the dark still count as hung, and say so.
+        assert!(report.glow_lit < report.glow_hung);
     }
 
     #[test]
     fn saves_round_trip() {
-        let mut sim = rich();
-        sim.grid_tier = 4;
-        sim.buy_gen(0, BuyAmount::Ten);
-        sim.buy_gen(1, BuyAmount::Ten);
+        let mut sim = busy();
+        sim.buy_kit(0);
         sim.buy_upgrade(0);
         sim.advance(33.3);
-        sim.flick();
-        sim.rep = 9;
-        sim.street = 2;
+        sim.tap();
         let loaded = Sim::load(&sim.save(), 1).expect("own save loads");
         assert_eq!(loaded.save(), sim.save());
-        assert_eq!(loaded.base_gps(), sim.base_gps());
+        assert_eq!(loaded.glow(), sim.glow());
+        assert_eq!(loaded.tier(), sim.tier());
+        assert_eq!(loaded.rivals_beaten, sim.rivals_beaten);
+        assert_eq!(loaded.in_the_dark(), sim.in_the_dark());
+        assert!(loaded.events.is_empty());
     }
 
     #[test]
@@ -1048,15 +1516,53 @@ mod tests {
         for bad in [
             "",
             "VFS0|1|2",
-            &good.replace("VFS1", "VFS9"),
+            &good.replace("VFS2", "VFS9"),
             &good.replacen("15", "NaN", 1),
             &good.replacen("15", "-3", 1),
             &good.replacen("15", "inf", 1),
-            &good.replace("0,0,0", "0,0"),
-            &good.replace("0,0,0,0", "0,0,4000000000,0"),
+            &good.replacen("0,0,0", "0,0", 1),
+            &good.replacen("0,0,0,0", "0,0,4000000000,0", 1),
+            // Kit without the crew to use it.
+            &good.replacen("|0,0,0,0,0,0,0,0,0,0|0,", "|0,0,0,0,0,0,0,0,0,0|3,", 1),
+            &good.replacen("|10,0,", "|-10,0,", 1),
+            &good.replacen("|10,0,", "|NaN,0,", 1),
             &format!("{good}|extra"),
         ] {
             assert!(Sim::load(bad, 1).is_none(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn saves_from_before_the_rewiring_become_crews() {
+        // 30 fairy lights with two doublings, 12 reindeer, grid tier 2, street 1, one tap upgrade.
+        let old = format!(
+            "VFS1|5000|9000|20000|1|4|2|300|1|30,12,0,0,0,0,0,0,0,0|{:x}|77|3|1234.5|0",
+            0b11 | (1u64 << 30)
+        );
+        let sim = Sim::load(&old, 1).expect("old save loads");
+        assert_eq!(sim.coins, 5000.0);
+        assert_eq!((sim.crew[0], sim.crew[1]), (30, 12));
+        assert_eq!((sim.kit[0], sim.kit[1]), (2, 0));
+        assert!(sim.has_upgrade(0) && !sim.has_upgrade(1));
+        assert!(!sim.in_the_dark() && sim.glow() > 100.0);
+        assert_eq!(sim.taps, 77);
+        assert!(Sim::load(&sim.save(), 1).is_some());
+        assert!(Sim::load("VFS1|1|2", 1).is_none());
+    }
+
+    #[test]
+    fn the_scene_shows_whole_lights_then_only_doublings() {
+        assert_eq!(shown_units(0.9), 0);
+        assert_eq!(shown_units(3.7), 3);
+        assert_eq!(shown_units(8.0), 8);
+        assert_eq!(shown_units(16.0), 16);
+        assert_eq!(shown_units(1024.0), 64);
+        assert!(shown_units(1e300) <= 400);
+        let mut last = 0;
+        for k in 0..200 {
+            let n = shown_units(1.3f64.powi(k));
+            assert!(n >= last);
+            last = n;
         }
     }
 
@@ -1094,11 +1600,15 @@ mod tests {
     }
 
     #[test]
-    fn grid_prices_and_capacities_keep_climbing_past_the_named_tiers() {
-        for tier in 0..40 {
-            assert!(grid_capacity(tier + 1) > grid_capacity(tier) * 4.0);
-            assert!(grid_cost(tier + 1) > grid_cost(tier));
-            assert!(!grid_name(tier).is_empty());
+    fn supply_prices_and_capacities_keep_climbing() {
+        for level in 0..MAX_GRID_LEVEL {
+            assert_eq!(grid_capacity(level + 1), grid_capacity(level) * 2.0);
+            assert!(grid_cost(level + 2) > grid_cost(level + 1) * 2.0);
+            assert!(grid_cost(level + 1).is_finite());
+            assert!(!grid_name(level).is_empty());
         }
+        assert_eq!(grid_name(0), "One Wall Socket");
+        assert_eq!(grid_name(5), "Daisy-Chained Power Boards +1");
+        assert!(rival_glow(MAX_RIVALS).is_finite());
     }
 }
