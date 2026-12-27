@@ -6369,8 +6369,13 @@ body {
   text-align: center;
   pointer-events: none;
   z-index: 7;
+  padding-bottom: 1.6rem;
   color: #fff8e6;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.9);
+  /* A scrim, so the numbers stay readable once lasers and drones fill the sky. */
+  background: linear-gradient(to bottom, rgba(5, 9, 18, 0.72) 0%, rgba(5, 9, 18, 0.5) 70%, rgba(5, 9, 18, 0) 100%);
+  margin-top: -3.3rem;
+  padding-top: 3.3rem;
 }
 
 .vfs-glow {
@@ -6401,7 +6406,14 @@ body {
   color: #ff9a76;
 }
 
-.vfs-rate.is-buff {
+.vfs-tin {
+  font-size: 0.86rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #ffe9a8;
+}
+
+.vfs-tin.is-buff {
   color: #8dffb0;
 }
 
@@ -6487,6 +6499,7 @@ body {
 }
 
 .vfs-line b {
+  white-space: nowrap;
   font-size: 0.74rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -6539,6 +6552,22 @@ body {
   transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
 }
 
+#vfs-ups-head {
+  order: -1;
+}
+
+/* Rows keep their height as their wording changes, so nothing moves under the cursor. */
+#vfs-buy-grid,
+.vfs-row[id^="vfs-gen-"] {
+  min-height: 4.5rem;
+}
+
+#vfs-grid-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .vfs-row[hidden] {
   display: none;
 }
@@ -6559,6 +6588,17 @@ body {
 
 .vfs-row.is-off .vfs-side em {
   color: #ff9a8a;
+}
+
+.vfs-row.is-urgent {
+  border-color: #ff8a5c;
+  animation: vfs-urgent 1.1s ease-in-out infinite;
+}
+
+@keyframes vfs-urgent {
+  50% {
+    box-shadow: 0 0 16px rgba(255, 120, 70, 0.7);
+  }
 }
 
 .vfs-row.is-wanted:not(.is-off) {
@@ -6615,9 +6655,10 @@ body {
 }
 
 .vfs-side strong {
-  font-size: 1.05rem;
-  line-height: 1;
-  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #d6e4ff;
 }
 
 .vfs-row kbd {
@@ -6636,20 +6677,8 @@ body {
   background: rgba(30, 62, 60, 0.86);
 }
 
-.vfs-move.is-ready {
-  background: linear-gradient(135deg, #b3261e, #e8590c);
-  border-color: #ffd166;
-  animation: vfs-throb 1.4s ease-in-out infinite;
-}
-
-.vfs-move.is-ready small {
-  color: #ffe9c7;
-}
-
-@keyframes vfs-throb {
-  50% {
-    box-shadow: 0 0 18px rgba(255, 140, 60, 0.75);
-  }
+.vfs-stats b {
+  color: #fff3cf;
 }
 
 .vfs-stats {
@@ -6726,7 +6755,7 @@ body {
   width: min(26rem, calc(100vw - var(--vfs-free-right) - 1.6rem));
   padding: 1.1rem 1.25rem 0.9rem;
   border-radius: 18px;
-  background: rgba(9, 16, 30, 0.94);
+  background: rgb(9, 16, 30);
   border: 1.5px solid var(--toy-accent, #ffd166);
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6);
   color: #f4f8ff;
@@ -6792,6 +6821,13 @@ body {
 
   .vfs-news {
     font-size: 0.72rem;
+    min-height: 2.5em;
+    max-width: 100%;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
 
   .toy-vfs .toy-topbar-title {

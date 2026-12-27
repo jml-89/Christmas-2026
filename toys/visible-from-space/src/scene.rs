@@ -141,11 +141,11 @@ fn add_pine(mb: &mut MeshBuilder, base: Vec3, height: f32) {
     }
 }
 
-/// Everything that never changes on a street: ground, road, houses, pole, trees.
-pub fn build_world(street: u32) -> MeshData {
+/// Everything that never changes: ground, road, houses, pole, trees.
+pub fn build_world() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let s = street as usize;
-    let mut rng = Rng::new(2026_0000 + street as u64);
+    let s = 0;
+    let mut rng = Rng::new(2026_0000);
 
     // Snowy ground, pavement and road.
     mb.add_box(at(0.0, -0.25, 0.0), at(170.0, 0.5, 80.0), [0.72, 0.79, 0.90]);
@@ -480,11 +480,12 @@ pub fn build_display(owned: &[u32; GEN_COUNT]) -> Display {
     }
 }
 
-/// The rival's display: tasteful, monochrome, and a little bigger on every street.
-pub fn build_rival_lights(street: u32) -> (MeshData, MeshData) {
+/// Gary's display: tasteful, monochrome, and a little bigger every time he comes back from
+/// the shops.
+pub fn build_rival_lights(rung: u32) -> (MeshData, MeshData) {
     let mut bulbs = MeshBuilder::new();
     let mut halo = MeshBuilder::new();
-    let count = [70, 150, 250, 380, 560][(street as usize).min(4)];
+    let count = [70, 160, 300, 560][(rung as usize).min(3)];
     for (i, p) in fairy_slots().into_iter().take(count).enumerate() {
         let color = if i % 3 == 0 { [0.7, 0.86, 1.0] } else { [1.0, 0.97, 0.9] };
         let p = p + at(RIVAL_X, 0.0, 0.0);
