@@ -345,7 +345,7 @@ fn panel_html() -> String {
     std::mem::swap(&mut h, &mut crews);
     let offers = crews;
     h.push_str(
-        r#"<section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span>they hang lights for ever</span></div>"#,
+        r#"<section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span>they keep going for ever</span></div>"#,
     );
     for (i, def) in GENS.iter().enumerate() {
         h.push_str(&format!(
@@ -1350,10 +1350,10 @@ impl AppState {
             }
         }
         hud.ups_head.show(!offered.is_empty());
-        hud.ups_more.text(&if more > 0 {
+        hud.ups_more.html(&if more > 0 {
             format!("+{more} more after these")
         } else {
-            "U buys the cheapest".to_string()
+            r#"<span class="vfs-key">U buys the cheapest</span>"#.to_string()
         });
 
         for (i, row) in hud.gens.iter_mut().enumerate() {
@@ -1378,22 +1378,21 @@ impl AppState {
                 format!("Hire: 🪙 {}", fmt_num(cost))
             });
             let crew = sim.crew_size(i).floor();
-            row.rate.text(&if crew == 0.0 {
-                format!(
-                    "A {}{} hangs {}, {} glow each",
-                    def.maker,
-                    if def.maker.contains(',') { "," } else { "" },
-                    fmt_pace(sim.member_rate(i)),
-                    fmt_num(def.glow)
-                )
+            // One sentence whether or not anyone is hired yet: who, what they do, how often, and
+            // what each one is worth.
+            let (who, pace) = if crew == 0.0 {
+                (format!("A {}", def.maker), sim.member_rate(i))
             } else {
-                format!(
-                    "{} {} hang {}",
-                    fmt_num(crew),
-                    if crew == 1.0 { def.maker } else { def.makers },
-                    fmt_pace(sim.install_rate(i))
-                )
-            });
+                let makers = if crew == 1.0 { def.maker } else { def.makers };
+                (format!("{} {makers}", fmt_num(crew)), sim.install_rate(i))
+            };
+            row.rate.text(&format!(
+                "{who}{} {} {}, {} glow each",
+                if who.contains(',') { "," } else { "" },
+                if crew <= 1.0 { def.puts_up } else { def.put_up },
+                fmt_pace(pace),
+                fmt_num(def.glow)
+            ));
         }
         for (i, row) in hud.bosses.iter_mut().enumerate() {
             let unlocked = sim.boss_unlocked(i);

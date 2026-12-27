@@ -6766,6 +6766,7 @@ body {
   }
 
   .vfs-row kbd,
+  .vfs-key,
   .vfs-line span:not([id]) {
     display: none;
   }
