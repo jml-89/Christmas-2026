@@ -366,7 +366,7 @@ pub fn build_trampoline_base() -> MeshData {
     mb.build()
 }
 
-/// Trampoline bouncy mat + candy rim + golden launch arrow pointing -Z.
+/// Trampoline bouncy mat + candy rim + omnidirectional golden starburst emblem.
 /// Drawn separately from the base so it squashes and rebounds on every *BOING*.
 pub fn build_trampoline_pad() -> MeshData {
     let mut mb = MeshBuilder::new();
@@ -388,15 +388,28 @@ pub fn build_trampoline_pad() -> MeshData {
         10,
         shade(BOUNCE_GREEN, 1.12),
     );
-    // Crisp golden launch arrow painted on top pointing -Z.
+    // Omnidirectional golden starburst & bullseye ring painted on top.
     let y = 0.228;
-    mb.push_triangle(
-        Vec3::new(0.0, y, -0.26),
-        Vec3::new(-0.18, y, -0.02),
-        Vec3::new(0.18, y, -0.02),
-        GOLD,
-    );
-    ground_quad(&mut mb, Vec2::new(-0.07, -0.02), Vec2::new(0.07, 0.22), y, GOLD);
+    let ring_segs = 12;
+    for i in 0..ring_segs {
+        let a0 = i as f32 / ring_segs as f32 * TAU;
+        let a1 = (i + 1) as f32 / ring_segs as f32 * TAU;
+        let p = |a: f32, r: f32| Vec3::new(a.cos() * r, y, a.sin() * r);
+        mb.push_quad(p(a0, 0.22), p(a1, 0.22), p(a1, 0.27), p(a0, 0.27), GOLD);
+    }
+    let points = 8;
+    for i in 0..points {
+        let a = i as f32 / points as f32 * TAU;
+        let al = a - TAU / (points as f32 * 2.4);
+        let ar = a + TAU / (points as f32 * 2.4);
+        mb.push_triangle(
+            Vec3::new(a.cos() * 0.19, y + 0.002, a.sin() * 0.19),
+            Vec3::new(al.cos() * 0.08, y + 0.002, al.sin() * 0.08),
+            Vec3::new(ar.cos() * 0.08, y + 0.002, ar.sin() * 0.08),
+            GOLD,
+        );
+    }
+    mb.add_cylinder(Vec3::new(0.0, 0.222, 0.0), 0.095, 0.095, 0.012, 8, GOLD);
     mb.build()
 }
 
@@ -775,22 +788,7 @@ pub fn build_elf_arm() -> MeshData {
 
 // ---------------------------------------------------------------- markers
 
-/// A flat arrow lying on the ground pointing -Z, one tile long.
-pub fn build_arrow() -> MeshData {
-    let mut mb = MeshBuilder::new();
-    let w: Rgb = [1.0, 1.0, 1.0];
-    let y = 0.0;
-    mb.push_triangle(
-        Vec3::new(0.0, y, -0.5),
-        Vec3::new(-0.3, y, -0.1),
-        Vec3::new(0.3, y, -0.1),
-        w,
-    );
-    ground_quad(&mut mb, Vec2::new(-0.11, -0.1), Vec2::new(0.11, 0.4), y, w);
-    mb.build()
-}
-
-/// A flat glowing circular landing ring on the ground for trampoline aiming.
+/// A flat glowing circular landing ring on the ground for trampoline link previews.
 pub fn build_landing_ring() -> MeshData {
     let mut mb = MeshBuilder::new();
     let w: Rgb = [1.0, 1.0, 1.0];

@@ -48,15 +48,17 @@ pub const TOYS_PER_BOX: u8 = 2;
 /// Seconds the Teddy Toybox takes to hammer 1 wood + 1 ore into a sleigh runner.
 pub const WORKSHOP_SECS: f32 = 4.0;
 
-/// Maximum tiles a trampoline bounces an item in a single hop.
-pub const MAX_BOUNCE: u8 = 5;
-/// Default hop distance when placing a trampoline in open snow.
-pub const DEFAULT_BOUNCE: u8 = 4;
+/// Radius (in tiles) a trampoline can catch from and bounce to in any direction.
+pub const BOUNCE_RADIUS: f32 = 5.5;
+/// Soft capacity of a trampoline pad for relayed cargo (prevents head-on deadlocks).
+pub const TRAMPOLINE_CAP: usize = 3;
 /// Base flight time plus per-tile duration of a trampoline arc.
 pub const BOUNCE_BASE_SECS: f32 = 0.24;
 pub const BOUNCE_PER_TILE_SECS: f32 = 0.085;
 /// Brief squash-and-launch beat on a trampoline pad before firing.
 pub const BOUNCE_DWELL_SECS: f32 = 0.14;
+/// Minimum spacing between items popping out of a toybox onto a trampoline.
+const TOYBOX_POP_SECS: f32 = 0.22;
 
 pub const OUT_CAP: u8 = 4;
 pub const WORKSHOP_WOOD_CAP: u8 = 6;
@@ -134,12 +136,39 @@ impl Kind {
         matches!(self, Kind::Brazier | Kind::Campfire)
     }
 
-    pub fn is_receiver(self) -> bool {
+    pub fn is_producer(self) -> bool {
+        matches!(self, Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop)
+    }
+
+    pub fn is_sink(self) -> bool {
+        matches!(self, Kind::Campfire | Kind::Brazier | Kind::Workshop | Kind::Sleigh)
+    }
+
+    pub fn output_item(self) -> Option<Item> {
+        match self {
+            Kind::NutcrackerBox => Some(Item::Wood),
+            Kind::MinerBox => Some(Item::Ore),
+            Kind::Workshop => Some(Item::Part),
+            _ => None,
+        }
+    }
+
+    pub fn accepts(self, item: Item) -> bool {
         matches!(
-            self,
-            Kind::Trampoline | Kind::Campfire | Kind::Brazier | Kind::Workshop | Kind::Sleigh
+            (self, item),
+            (Kind::Campfire | Kind::Brazier, Item::Wood)
+                | (Kind::Workshop, Item::Wood | Item::Ore)
+                | (Kind::Sleigh, Item::Part)
         )
     }
+}
+
+/// One piece of cargo waiting on a trampoline pad for its next bounce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadItem {
+    pub item: Item,
+    /// Target sink structure this item is currently routed toward.
+    pub goal: Option<u16>,
 }
 
 /// Why a toybox or trampoline is (not) running — drives the status gems.
@@ -150,7 +179,7 @@ pub enum Status {
     Cold,
     /// Nothing to harvest in reach, or missing ingredients.
     Starved,
-    /// Output tray is full or landing spot will not take the item.
+    /// Output tray is full or no storage in reach has room.
     Blocked,
     Idle,
 }
@@ -159,16 +188,15 @@ pub enum Status {
 pub struct Structure {
     pub kind: Kind,
     pub tile: Tile,
+    /// Cosmetic orientation (chosen automatically on placement).
     pub dir: Dir,
-    /// For Trampolines: hop distance in tiles (`1..=MAX_BOUNCE`). `1` for toyboxes.
-    pub reach: u8,
     pub timer: f32,
     pub wood: u8,
     pub ore: u8,
     pub out: u8,
     pub fuel: f32,
-    /// Trampolines hold one item on the pad before springing it into the air.
-    pub item: Option<Item>,
+    /// Trampolines hold cargo briefly on the pad before springing it along the solved route.
+    pub pad: VecDeque<PadItem>,
     pub progress: f32,
     pub status: Status,
     /// Seconds since this toybox/trampoline last launched or produced (for squash/boing kick).
@@ -178,18 +206,17 @@ pub struct Structure {
 }
 
 impl Structure {
-    fn new(kind: Kind, tile: Tile, dir: Dir, reach: u8) -> Self {
+    fn new(kind: Kind, tile: Tile, dir: Dir) -> Self {
         Self {
             kind,
             tile,
             dir,
-            reach: reach.clamp(1, MAX_BOUNCE),
             timer: 0.0,
             wood: 0,
             ore: 0,
             out: 0,
             fuel: 0.0,
-            item: None,
+            pad: VecDeque::new(),
             progress: 0.0,
             status: Status::Idle,
             since_output: 9.0,
@@ -216,33 +243,47 @@ impl Structure {
         Vec2::new(self.tile.x as f32 + w as f32 * 0.5, self.tile.z as f32 + d as f32 * 0.5)
     }
 
-    /// Tile where this trampoline bounces items, or where a toybox drops its output.
-    pub fn landing_tile(&self) -> Tile {
-        let (dx, dz) = self.dir.delta();
-        let r = if self.kind == Kind::Trampoline {
-            self.reach.clamp(1, MAX_BOUNCE) as i32
-        } else {
-            1
-        };
-        self.tile.offset(dx * r, dz * r)
+    /// The tile within this structure's footprint closest to `from`.
+    pub fn nearest_tile(&self, from: Vec2) -> Tile {
+        let (w, d) = self.kind.footprint();
+        if w == 1 && d == 1 {
+            return self.tile;
+        }
+        let mut best = self.tile;
+        let mut best_d = f32::MAX;
+        for dz in 0..d {
+            for dx in 0..w {
+                let t = self.tile.offset(dx, dz);
+                let dist = t.center().distance_squared(from);
+                if dist < best_d {
+                    best_d = dist;
+                    best = t;
+                }
+            }
+        }
+        best
+    }
+
+    /// Front item sitting on a trampoline pad, if any.
+    pub fn item(&self) -> Option<Item> {
+        self.pad.front().map(|p| p.item)
     }
 
     pub fn output_item(&self) -> Option<Item> {
-        match self.kind {
-            Kind::NutcrackerBox => Some(Item::Wood),
-            Kind::MinerBox => Some(Item::Ore),
-            Kind::Workshop => Some(Item::Part),
-            _ => None,
-        }
+        self.kind.output_item()
     }
 }
 
-/// An item mid-flight in a parabolic arc between a trampoline and its landing tile.
+/// An item mid-flight in a parabolic arc between structures in the bounce network.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlyingItem {
     pub item: Item,
     pub from: Tile,
     pub to: Tile,
+    pub from_id: u16,
+    pub to_id: u16,
+    /// Target sink structure this item is ultimately routed toward.
+    pub goal_id: Option<u16>,
     /// 0 at launch, 1 at landing.
     pub t: f32,
     pub duration: f32,
@@ -580,8 +621,8 @@ impl Sim {
             side_sign: 1.0,
             regrown: Vec::new(),
         };
-        sim.place(Structure::new(Kind::Sleigh, sleigh_tile, Dir::S, 1));
-        let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S, 1);
+        sim.place(Structure::new(Kind::Sleigh, sleigh_tile, Dir::S));
+        let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S);
         fire.fuel = 9.0;
         sim.place(fire);
         sim.rebuild_heat();
@@ -666,32 +707,153 @@ impl Sim {
         self.world.trampoline_ground(tile) && !self.occupied(tile)
     }
 
-    /// Pick a smart hop distance for a trampoline at `tile` facing `dir`: snap to the first
-    /// receiver within `1..=MAX_BOUNCE`, otherwise default to `DEFAULT_BOUNCE`.
-    pub fn auto_bounce_reach(&self, tile: Tile, dir: Dir) -> u8 {
-        let (dx, dz) = dir.delta();
-        for d in 1..=MAX_BOUNCE {
-            let dest = tile.offset(dx * d as i32, dz * d as i32);
-            if !dest.in_bounds() {
-                return (d - 1).max(1);
+    /// Whether two structures can exchange cargo through a trampoline bounce.
+    fn structures_within_bounce(a: &Structure, b: &Structure) -> Option<(Tile, Tile, f32)> {
+        if a.kind != Kind::Trampoline && b.kind != Kind::Trampoline {
+            return None;
+        }
+        let ta = a.nearest_tile(b.centre());
+        let tb = b.nearest_tile(a.centre());
+        let d = ta.center().distance(tb.center());
+        (d <= BOUNCE_RADIUS).then_some((ta, tb, d))
+    }
+
+    /// Whether a producer touches a sink closely enough for a direct hand-off without a trampoline.
+    fn can_direct_handoff(producer: &Structure, sink: &Structure) -> bool {
+        let tb = sink.nearest_tile(producer.tile.center());
+        producer.tile.cheb(tb) <= 1
+    }
+
+    /// Structures that would connect to a hypothetical `kind` placed at `tile`, for build previews.
+    pub fn bounce_links_for(&self, kind: Kind, tile: Tile) -> Vec<(Tile, Tile, Kind)> {
+        let mut links = Vec::new();
+        let probe = Structure::new(kind, tile, Dir::N);
+        for s in self.structures() {
+            if s.tile == tile {
+                continue;
             }
-            if self.structure_at(dest).is_some_and(|s| s.kind.is_receiver()) {
-                return d;
+            if let Some((ta, tb, _)) = Self::structures_within_bounce(&probe, s) {
+                links.push((ta, tb, s.kind));
+            } else if kind.is_producer()
+                && kind.output_item().is_some_and(|it| s.kind.accepts(it))
+                && Self::can_direct_handoff(&probe, s)
+            {
+                links.push((tile, s.nearest_tile(tile.center()), s.kind));
+            } else if s.kind.is_producer()
+                && s.kind.output_item().is_some_and(|it| kind.accepts(it))
+                && Self::can_direct_handoff(s, &probe)
+            {
+                links.push((s.tile, tile, s.kind));
             }
         }
-        let mut best = DEFAULT_BOUNCE;
-        while best > 1 && !tile.offset(dx * best as i32, dz * best as i32).in_bounds() {
-            best -= 1;
+        links
+    }
+
+    /// All undirected links involving at least one trampoline, for rendering the bounce network.
+    pub fn active_network_links(&self) -> Vec<(Tile, Tile)> {
+        let mut links = Vec::new();
+        for (i, slot) in self.structures.iter().enumerate() {
+            let Some(a) = slot.as_ref() else {
+                continue;
+            };
+            for b in self.structures[i + 1..].iter().flatten() {
+                if let Some((ta, tb, _)) = Self::structures_within_bounce(a, b) {
+                    links.push((ta, tb));
+                }
+            }
         }
-        best
+        links
+    }
+
+    /// Structures linked to whatever sits on `tile` (for inspection tooltips).
+    pub fn linked_structures(&self, tile: Tile) -> Vec<(Tile, Kind)> {
+        let Some(id) = self.structure_id_at(tile) else {
+            return Vec::new();
+        };
+        let Some(a) = self.structures[id as usize].as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (j, slot) in self.structures.iter().enumerate() {
+            if j == id as usize {
+                continue;
+            }
+            let Some(b) = slot.as_ref() else {
+                continue;
+            };
+            let connected = Self::structures_within_bounce(a, b).is_some()
+                || (a.kind.is_producer()
+                    && a.kind.output_item().is_some_and(|it| b.kind.accepts(it))
+                    && Self::can_direct_handoff(a, b))
+                || (b.kind.is_producer()
+                    && b.kind.output_item().is_some_and(|it| a.kind.accepts(it))
+                    && Self::can_direct_handoff(b, a));
+            if connected {
+                out.push((b.tile, b.kind));
+            }
+        }
+        out
+    }
+
+    /// Whether any compatible storage/sink is topologically reachable from `tile` for `item`
+    /// (ignoring whether those sinks are currently full).
+    pub fn has_route_from_tile(&self, tile: Tile, item: Item) -> bool {
+        let Some(start_id) = self.structure_id_at(tile) else {
+            return false;
+        };
+        self.has_route_from(start_id, item)
+    }
+
+    fn has_route_from(&self, start_id: u16, item: Item) -> bool {
+        let n = self.structures.len();
+        let Some(start) = self.structures.get(start_id as usize).and_then(|s| s.as_ref()) else {
+            return false;
+        };
+        let mut seen = vec![false; n];
+        let mut queue = VecDeque::new();
+        seen[start_id as usize] = true;
+        queue.push_back(start_id);
+        while let Some(u) = queue.pop_front() {
+            let Some(us) = self.structures[u as usize].as_ref() else {
+                continue;
+            };
+            if u != start_id && us.kind != Kind::Trampoline {
+                continue;
+            }
+            for (v, slot) in self.structures.iter().enumerate() {
+                if seen[v] {
+                    continue;
+                }
+                let Some(vs) = slot.as_ref() else {
+                    continue;
+                };
+                let direct = u == start_id
+                    && start.kind.is_producer()
+                    && vs.kind.accepts(item)
+                    && Self::can_direct_handoff(start, vs);
+                let bounce = Self::structures_within_bounce(us, vs).is_some()
+                    && (vs.kind == Kind::Trampoline || vs.kind.accepts(item));
+                if !direct && !bounce {
+                    continue;
+                }
+                if vs.kind.accepts(item) && v != start_id as usize {
+                    return true;
+                }
+                if vs.kind == Kind::Trampoline {
+                    seen[v] = true;
+                    queue.push_back(v as u16);
+                }
+            }
+        }
+        false
     }
 
     /// Peak height for a parabolic bounce from `from` to `to`, high enough to sail over pines and ridges.
     pub fn bounce_arc_height(&self, from: Tile, to: Tile) -> f32 {
-        let dist = from.cheb(to).max(1) as f32;
+        let dist = from.center().distance(to.center()).max(1.0);
         let a = self.world.tile_height(from) + 0.24;
         let b = self.world.tile_height(to) + 0.24;
-        let samples = (dist as i32 * 2).max(2);
+        let samples = (dist.ceil() as i32 * 2).max(2);
         let mut max_bump = 0.0f32;
         for i in 1..samples {
             let u = i as f32 / samples as f32;
@@ -724,26 +886,18 @@ impl Sim {
         if !ground_ok {
             return Err(BuildError::BadGround);
         }
-        if self.world.node_id_at(tile).is_some() {
+        if self.occupied(tile) {
             return Err(BuildError::Occupied);
         }
-        let reaim = match self.structure_at(tile) {
-            // Placing a trampoline over a trampoline just re-aims it for free.
-            Some(s) if s.kind == Kind::Trampoline && kind == Kind::Trampoline => true,
-            Some(_) => return Err(BuildError::Occupied),
-            None => false,
-        };
         if tile.center().distance(self.player.pos) > BUILD_REACH {
             return Err(BuildError::TooFar);
         }
-        if !reaim {
-            let (wood, ore) = kind.cost();
-            if self.player.wood < wood {
-                return Err(BuildError::NeedWood);
-            }
-            if self.player.ore < ore {
-                return Err(BuildError::NeedOre);
-            }
+        let (wood, ore) = kind.cost();
+        if self.player.wood < wood {
+            return Err(BuildError::NeedWood);
+        }
+        if self.player.ore < ore {
+            return Err(BuildError::NeedOre);
         }
         Ok(())
     }
@@ -778,7 +932,7 @@ impl Sim {
             return n.amount > 0;
         }
         match self.structure_at(tile) {
-            Some(s) if s.kind == Kind::Trampoline => s.item.is_some(),
+            Some(s) if s.kind == Kind::Trampoline => !s.pad.is_empty(),
             Some(_) => true,
             None => false,
         }
@@ -817,16 +971,42 @@ impl Sim {
         }
     }
 
-    pub fn build(&mut self, kind: Kind, tile: Tile, dir: Dir) -> Result<(), BuildError> {
-        if kind == Kind::Trampoline {
-            let reach = self.auto_bounce_reach(tile, dir);
-            return self.build_trampoline(tile, dir, reach);
+    /// Pick a natural cosmetic facing direction for a structure placed at `tile`.
+    pub fn preview_dir(&self, kind: Kind, tile: Tile) -> Dir {
+        let c = tile.center();
+        match kind {
+            Kind::Workshop => {
+                if let Some(sleigh) = self.structure_at(self.sleigh_tile) {
+                    let near = sleigh.nearest_tile(c);
+                    if tile.cheb(near) <= 1 {
+                        return Dir::nearest(near.center() - c);
+                    }
+                }
+                Dir::S
+            }
+            Kind::NutcrackerBox | Kind::MinerBox => {
+                // Face a nearby trampoline if one is already waiting; otherwise face camp.
+                let nearest_pad = self
+                    .structures()
+                    .filter(|s| s.kind == Kind::Trampoline)
+                    .map(|s| (s.tile.center().distance(c), s.tile.center()))
+                    .filter(|(d, _)| *d <= BOUNCE_RADIUS)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, p)| p);
+                let aim = nearest_pad.unwrap_or_else(|| self.campfire_tile.center());
+                Dir::nearest(aim - c)
+            }
+            _ => Dir::N,
         }
+    }
+
+    pub fn build(&mut self, kind: Kind, tile: Tile) -> Result<(), BuildError> {
         self.can_build(kind, tile)?;
         let (wood, ore) = kind.cost();
         self.player.wood -= wood;
         self.player.ore -= ore;
-        let id = self.place(Structure::new(kind, tile, dir, 1));
+        let dir = self.preview_dir(kind, tile);
+        let id = self.place(Structure::new(kind, tile, dir));
         if matches!(kind, Kind::NutcrackerBox | Kind::MinerBox) {
             let toy_kind = if kind == Kind::NutcrackerBox {
                 ToyKind::Nutcracker
@@ -839,30 +1019,6 @@ impl Sim {
         }
         self.stats.built += 1;
         self.events.push(Event::Built { tile, kind });
-        self.rebuild_heat();
-        Ok(())
-    }
-
-    /// Build or re-aim a Trampoline with an explicit hop distance (`1..=MAX_BOUNCE`).
-    pub fn build_trampoline(&mut self, tile: Tile, dir: Dir, reach: u8) -> Result<(), BuildError> {
-        self.can_build(Kind::Trampoline, tile)?;
-        let reach = reach.clamp(1, MAX_BOUNCE);
-        if let Some(id) = self.structure_id_at(tile) {
-            if let Some(s) = self.structures[id as usize].as_mut() {
-                s.dir = dir;
-                s.reach = reach;
-            }
-            return Ok(());
-        }
-        let (wood, ore) = Kind::Trampoline.cost();
-        self.player.wood -= wood;
-        self.player.ore -= ore;
-        self.place(Structure::new(Kind::Trampoline, tile, dir, reach));
-        self.stats.built += 1;
-        self.events.push(Event::Built {
-            tile,
-            kind: Kind::Trampoline,
-        });
         self.rebuild_heat();
         Ok(())
     }
@@ -887,7 +1043,7 @@ impl Sim {
         let mut ore = ore + s.ore as u32;
         let mut parts = 0;
 
-        for item in s.item.into_iter().chain(
+        for item in s.pad.iter().map(|p| p.item).chain(
             s.output_item()
                 .into_iter()
                 .flat_map(|i| std::iter::repeat_n(i, s.out as usize)),
@@ -916,20 +1072,32 @@ impl Sim {
         }
         self.toys = kept_toys;
 
-        // Catch any mid-air items currently heading straight for the removed structure.
+        // Catch any mid-air items currently heading straight for the removed structure,
+        // and clear goals pointing at a removed sink so mid-route items re-route cleanly.
         let mut kept_flying = Vec::with_capacity(self.flying.len());
-        for f in std::mem::take(&mut self.flying) {
-            if self.structure_id_at(f.to) == Some(id) {
+        for mut f in std::mem::take(&mut self.flying) {
+            if f.to_id == id {
                 match f.item {
                     Item::Wood => wood += 1,
                     Item::Ore => ore += 1,
                     Item::Part => parts += 1,
                 }
             } else {
+                if f.goal_id == Some(id) {
+                    f.goal_id = None;
+                }
                 kept_flying.push(f);
             }
         }
         self.flying = kept_flying;
+
+        for other in self.structures.iter_mut().flatten() {
+            for slot in &mut other.pad {
+                if slot.goal == Some(id) {
+                    slot.goal = None;
+                }
+            }
+        }
 
         // A refund may overfill your pockets; you just cannot pick up more until they empty.
         self.player.wood += wood;
@@ -958,50 +1126,124 @@ impl Sim {
         id
     }
 
-    /// Shortest chain of trampolines from `from` landing into `target`.
-    /// `from` itself is the first trampoline; items leap cleanly over intervening obstacles.
-    pub fn route_trampolines(&self, from: Tile, target: Tile, avoid: &[Tile]) -> Option<Vec<(Tile, Dir, u8)>> {
-        let target_id = self.structure_id_at(target);
-        let is_target = |t: Tile| match target_id {
-            Some(id) => self.structure_id_at(t) == Some(id),
-            None => t == target,
+    /// Shortest chain of trampoline tiles linking a producer on `from` to storage on `target`.
+    /// Returns an empty list if `from` touches `target` directly. Prefers reusing trampolines
+    /// already placed or listed in `reuse`.
+    pub fn route_trampolines(&self, from: Tile, target: Tile, avoid: &[Tile], reuse: &[Tile]) -> Option<Vec<Tile>> {
+        let target_tiles: Vec<Tile> = match self.structure_at(target) {
+            Some(s) => {
+                let (w, d) = s.kind.footprint();
+                (0..d)
+                    .flat_map(|dz| (0..w).map(move |dx| s.tile.offset(dx, dz)))
+                    .collect()
+            }
+            None => vec![target],
         };
-        let free = |t: Tile| self.trampoline_free(t) && !avoid.contains(&t);
-        if !free(from) {
-            return None;
+        if target_tiles.iter().any(|tt| from.cheb(*tt) <= 1) {
+            return Some(Vec::new());
         }
-        let mut prev: Vec<i32> = vec![-2; (MAP * MAP) as usize];
-        let mut prev_hop: Vec<(Dir, u8)> = vec![(Dir::N, 1); (MAP * MAP) as usize];
-        let mut queue = VecDeque::new();
-        prev[from.idx()] = -1;
-        queue.push_back(from);
-        while let Some(t) = queue.pop_front() {
-            for dir in Dir::ALL {
-                let (dx, dz) = dir.delta();
-                // Try longer jumps first so paths prefer graceful big arcs.
-                for reach in (1..=MAX_BOUNCE).rev() {
-                    let n = t.offset(dx * reach as i32, dz * reach as i32);
-                    if !n.in_bounds() {
-                        continue;
-                    }
-                    if is_target(n) {
-                        let mut path = vec![(t, dir, reach)];
-                        let mut cur = t;
-                        while prev[cur.idx()] >= 0 {
-                            let p = prev[cur.idx()];
-                            let (pdir, preach) = prev_hop[cur.idx()];
-                            let pt = Tile::new(p % MAP, p / MAP);
-                            path.push((pt, pdir, preach));
-                            cur = pt;
-                        }
-                        path.reverse();
-                        return Some(path);
-                    }
-                    if prev[n.idx()] == -2 && free(n) {
-                        prev[n.idx()] = t.idx() as i32;
-                        prev_hop[n.idx()] = (dir, reach);
-                        queue.push_back(n);
-                    }
+
+        let target_dist = |t: Tile| -> f32 {
+            target_tiles
+                .iter()
+                .map(|tt| t.center().distance(tt.center()))
+                .fold(f32::MAX, f32::min)
+        };
+        let is_reusable =
+            |t: Tile| self.structure_at(t).is_some_and(|s| s.kind == Kind::Trampoline) || reuse.contains(&t);
+        let can_step = |t: Tile| {
+            t.in_bounds() && t != from && (is_reusable(t) || (self.trampoline_free(t) && !avoid.contains(&t)))
+        };
+
+        const NEW_COST: u32 = 100;
+        const REUSE_COST: u32 = 15;
+        let max_r = BOUNCE_RADIUS.floor() as i32;
+        let max_r2 = BOUNCE_RADIUS * BOUNCE_RADIUS;
+
+        let mut offsets: Vec<(i32, i32)> = Vec::new();
+        for dz in -max_r..=max_r {
+            for dx in -max_r..=max_r {
+                if (dx != 0 || dz != 0) && (dx * dx + dz * dz) as f32 <= max_r2 {
+                    offsets.push((dx, dz));
+                }
+            }
+        }
+        // Prefer longer jumps first for clean paths.
+        offsets.sort_by_key(|a| Reverse(a.0 * a.0 + a.1 * a.1));
+
+        let heuristic = |t: Tile| -> u32 {
+            let d = target_dist(t);
+            if d <= BOUNCE_RADIUS {
+                return 0;
+            }
+            let hops_direct = ((d - BOUNCE_RADIUS) / BOUNCE_RADIUS).ceil() as u32;
+            let mut h = hops_direct * NEW_COST;
+            for &r in reuse {
+                let dr = t.center().distance(r.center());
+                let hops_r = if dr <= BOUNCE_RADIUS {
+                    0
+                } else {
+                    ((dr - BOUNCE_RADIUS) / BOUNCE_RADIUS).ceil() as u32
+                };
+                h = h.min(hops_r * NEW_COST + REUSE_COST);
+            }
+            h
+        };
+
+        let mut best_cost = vec![u32::MAX; (MAP * MAP) as usize];
+        let mut prev = vec![-2i32; (MAP * MAP) as usize];
+        let mut open: BinaryHeap<Reverse<(u32, u32, usize)>> = BinaryHeap::new();
+
+        // Seed with all valid first trampolines within BOUNCE_RADIUS of `from`.
+        for &(dx, dz) in &offsets {
+            let n = from.offset(dx, dz);
+            if !can_step(n) {
+                continue;
+            }
+            let step_cost = if is_reusable(n) { REUSE_COST } else { NEW_COST };
+            let tie = (from.center().distance(n.center()) * 0.5) as u32;
+            let g = step_cost + tie;
+            let idx = n.idx();
+            if g < best_cost[idx] {
+                best_cost[idx] = g;
+                prev[idx] = -1;
+                open.push(Reverse((g + heuristic(n), g, idx)));
+            }
+        }
+
+        let mut budget = 4000;
+        while let Some(Reverse((_, g, idx))) = open.pop() {
+            if g > best_cost[idx] {
+                continue;
+            }
+            let t = Tile::new(idx as i32 % MAP, idx as i32 / MAP);
+            if target_dist(t) <= BOUNCE_RADIUS {
+                let mut path = Vec::new();
+                let mut cur = idx as i32;
+                while cur >= 0 {
+                    path.push(Tile::new(cur % MAP, cur / MAP));
+                    cur = prev[cur as usize];
+                }
+                path.reverse();
+                return Some(path);
+            }
+            budget -= 1;
+            if budget == 0 {
+                return None;
+            }
+            for &(dx, dz) in &offsets {
+                let n = t.offset(dx, dz);
+                if !can_step(n) {
+                    continue;
+                }
+                let step_cost = if is_reusable(n) { REUSE_COST } else { NEW_COST };
+                let tie = (t.center().distance(n.center()) * 0.5) as u32;
+                let ng = g + step_cost + tie;
+                let nidx = n.idx();
+                if ng < best_cost[nidx] {
+                    best_cost[nidx] = ng;
+                    prev[nidx] = idx as i32;
+                    open.push(Reverse((ng + heuristic(n), ng, nidx)));
                 }
             }
         }
@@ -1056,51 +1298,228 @@ impl Sim {
         }
     }
 
-    /// Count items already flying toward the structure on `dest`.
+    /// Count items already flying directly toward structure `dest_id`.
     fn incoming_count(&self, dest_id: u16, filter: Option<Item>) -> usize {
         self.flying
             .iter()
-            .filter(|f| self.structure_id_at(f.to) == Some(dest_id) && filter.is_none_or(|want| f.item == want))
+            .filter(|f| f.to_id == dest_id && filter.is_none_or(|want| f.item == want))
             .count()
     }
 
-    /// Whether `dest` can accept `item` once a launched bounce finishes, accounting for items already in flight.
-    fn can_receive_after_flight(&self, dest: Tile, item: Item) -> bool {
-        let Some(id) = self.structure_id_at(dest) else {
-            return false;
-        };
-        let Some(s) = self.structures[id as usize].as_ref() else {
+    /// Count items anywhere in the trampoline network (mid-air or waiting on pads)
+    /// already reserved for `sink_id`, optionally excluding one item whose goal is `exclude_goal`.
+    fn reserved_for(&self, sink_id: u16, item: Item, exclude_goal: Option<u16>) -> usize {
+        let mut count = self
+            .flying
+            .iter()
+            .filter(|f| f.item == item && f.goal_id == Some(sink_id))
+            .count();
+        for s in self.structures.iter().flatten() {
+            if s.kind == Kind::Trampoline {
+                count += s
+                    .pad
+                    .iter()
+                    .filter(|p| p.item == item && p.goal == Some(sink_id))
+                    .count();
+            }
+        }
+        if exclude_goal == Some(sink_id) {
+            count = count.saturating_sub(1);
+        }
+        count
+    }
+
+    /// If `sink_id` still has unreserved room for `item`, return `(priority_tier, need_tiebreak)`.
+    /// Lower tier/need is served first: urgent fires beat everything, then hungry workshops,
+    /// then healthy fires, then workshop top-ups, then full fire top-ups.
+    fn sink_priority(&self, sink_id: u16, item: Item, exclude_goal: Option<u16>) -> Option<(u8, u32)> {
+        let s = self.structures.get(sink_id as usize)?.as_ref()?;
+        if !s.kind.accepts(item) {
+            return None;
+        }
+        let res = self.reserved_for(sink_id, item, exclude_goal);
+        match (s.kind, item) {
+            (Kind::Campfire | Kind::Brazier, Item::Wood) => {
+                let eff = s.fuel + res as f32;
+                if eff > FUEL_CAP - 1.0 {
+                    return None;
+                }
+                let kind_bias = u32::from(s.kind != Kind::Campfire);
+                let need = (eff * 10.0).round() as u32 * 2 + kind_bias;
+                let tier = if eff < 3.5 {
+                    0
+                } else if eff < 7.5 {
+                    2
+                } else {
+                    4
+                };
+                Some((tier, need))
+            }
+            (Kind::Workshop, Item::Wood) => {
+                let eff = s.wood as usize + res;
+                if eff >= WORKSHOP_WOOD_CAP as usize {
+                    return None;
+                }
+                let tier = if eff < 2 { 1 } else { 3 };
+                Some((tier, eff as u32))
+            }
+            (Kind::Workshop, Item::Ore) => {
+                let eff = s.ore as usize + res;
+                if eff >= WORKSHOP_ORE_CAP as usize {
+                    return None;
+                }
+                Some((0, eff as u32))
+            }
+            (Kind::Sleigh, Item::Part) => Some((0, 0)),
+            _ => None,
+        }
+    }
+
+    /// Solve for the best reachable storage destination for `item` starting at `start_id`,
+    /// returning `(dest_sink_id, next_hop_id)`.
+    fn route_item(
+        &self,
+        start_id: u16,
+        item: Item,
+        prefer_dest: Option<u16>,
+        exclude_goal: Option<u16>,
+    ) -> Option<(u16, u16)> {
+        let n = self.structures.len();
+        let start = self.structures.get(start_id as usize)?.as_ref()?;
+
+        let mut pad_load = vec![0u32; n];
+        for (i, slot) in self.structures.iter().enumerate() {
+            if let Some(s) = slot
+                && s.kind == Kind::Trampoline
+            {
+                pad_load[i] = (s.pad.len() + self.incoming_count(i as u16, None)) as u32;
+            }
+        }
+
+        let mut dist = vec![u32::MAX; n];
+        let mut first_hop = vec![NO_ID; n];
+        let mut open: BinaryHeap<Reverse<(u32, u16)>> = BinaryHeap::new();
+        dist[start_id as usize] = 0;
+        open.push(Reverse((0, start_id)));
+
+        while let Some(Reverse((g, u))) = open.pop() {
+            if g > dist[u as usize] {
+                continue;
+            }
+            let Some(us) = self.structures[u as usize].as_ref() else {
+                continue;
+            };
+            // Only the start node (producer or trampoline) and relay trampolines expand onward.
+            if u != start_id && us.kind != Kind::Trampoline {
+                continue;
+            }
+            for (v_idx, slot) in self.structures.iter().enumerate() {
+                let v = v_idx as u16;
+                if v == u || v == start_id {
+                    continue;
+                }
+                let Some(vs) = slot.as_ref() else {
+                    continue;
+                };
+                let edge_cost = if u == start_id
+                    && start.kind.is_producer()
+                    && vs.kind.accepts(item)
+                    && Self::can_direct_handoff(start, vs)
+                {
+                    Some(10)
+                } else if let Some((_, _, d)) = Self::structures_within_bounce(us, vs) {
+                    if vs.kind == Kind::Trampoline {
+                        Some(100 + pad_load[v_idx] * 25 + (d * 2.0).round() as u32)
+                    } else if vs.kind.accepts(item) {
+                        Some(100 + (d * 2.0).round() as u32)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let Some(w) = edge_cost else {
+                    continue;
+                };
+                let ng = g + w;
+                if ng < dist[v_idx] {
+                    dist[v_idx] = ng;
+                    first_hop[v_idx] = if u == start_id { v } else { first_hop[u as usize] };
+                    open.push(Reverse((ng, v)));
+                }
+            }
+        }
+
+        // Collect all reachable sinks that still have unreserved capacity.
+        let mut best: Option<((u8, u32, u32, u16), u16, u16)> = None;
+        let mut pref_candidate: Option<(u8, u16, u16)> = None;
+        let mut any_critical = false;
+
+        for v_idx in 0..n {
+            if dist[v_idx] == u32::MAX || v_idx == start_id as usize {
+                continue;
+            }
+            let v = v_idx as u16;
+            let Some((tier, need)) = self.sink_priority(v, item, exclude_goal) else {
+                continue;
+            };
+            if tier == 0 {
+                any_critical = true;
+            }
+            let hop = first_hop[v_idx];
+            if hop == NO_ID {
+                continue;
+            }
+            if prefer_dest == Some(v) {
+                pref_candidate = Some((tier, v, hop));
+            }
+            let key = (tier, need, dist[v_idx], v);
+            if best.is_none_or(|(bk, _, _)| key < bk) {
+                best = Some((key, v, hop));
+            }
+        }
+
+        // Keep an in-transit item heading to its chosen sink unless a fire is critically low.
+        if let Some((tier, dest, hop)) = pref_candidate
+            && (tier == 0 || !any_critical)
+        {
+            return Some((dest, hop));
+        }
+        best.map(|(_, dest, hop)| (dest, hop))
+    }
+
+    /// Whether a direct sink `dest_id` can accept `item` once a final bounce lands.
+    fn can_sink_receive_after_flight(&self, dest_id: u16, item: Item) -> bool {
+        let Some(s) = self.structures.get(dest_id as usize).and_then(|s| s.as_ref()) else {
             return false;
         };
         match (s.kind, item) {
-            (Kind::Trampoline, _) => s.item.is_none() && self.incoming_count(id, None) == 0,
             (Kind::Brazier | Kind::Campfire, Item::Wood) => {
-                let inc = self.incoming_count(id, Some(Item::Wood)) as f32;
+                let inc = self.incoming_count(dest_id, Some(Item::Wood)) as f32;
                 s.fuel + inc <= FUEL_CAP - 1.0
             }
             (Kind::Workshop, Item::Wood) => {
-                (s.wood as usize) + self.incoming_count(id, Some(Item::Wood)) < WORKSHOP_WOOD_CAP as usize
+                (s.wood as usize) + self.incoming_count(dest_id, Some(Item::Wood)) < WORKSHOP_WOOD_CAP as usize
             }
             (Kind::Workshop, Item::Ore) => {
-                (s.ore as usize) + self.incoming_count(id, Some(Item::Ore)) < WORKSHOP_ORE_CAP as usize
+                (s.ore as usize) + self.incoming_count(dest_id, Some(Item::Ore)) < WORKSHOP_ORE_CAP as usize
             }
             (Kind::Sleigh, Item::Part) => true,
             _ => false,
         }
     }
 
-    /// Offer an item to whatever stands on `tile`.
-    fn give(&mut self, tile: Tile, item: Item) -> bool {
-        let Some(id) = self.structure_id_at(tile) else {
-            return false;
-        };
-        let Some(s) = self.structures[id as usize].as_mut() else {
+    /// Deliver an item into structure `dest_id`.
+    fn give_id(&mut self, dest_id: u16, item: Item, goal: Option<u16>) -> bool {
+        let Some(s) = self.structures.get_mut(dest_id as usize).and_then(|s| s.as_mut()) else {
             return false;
         };
         match (s.kind, item) {
-            (Kind::Trampoline, _) if s.item.is_none() => {
-                s.item = Some(item);
-                s.progress = 0.0;
+            (Kind::Trampoline, _) => {
+                if s.pad.is_empty() {
+                    s.progress = 0.0;
+                }
+                s.pad.push_back(PadItem { item, goal });
                 s.since_output = 0.0;
                 true
             }
@@ -1128,6 +1547,33 @@ impl Sim {
         }
     }
 
+    fn launch_flight(&mut self, from_id: u16, to_id: u16, item: Item, goal_id: Option<u16>) {
+        let Some(from_s) = self.structures[from_id as usize].as_ref() else {
+            return;
+        };
+        let Some(to_s) = self.structures[to_id as usize].as_ref() else {
+            return;
+        };
+        let from = from_s.nearest_tile(to_s.centre());
+        let to = to_s.nearest_tile(from.center());
+        let dist = from.center().distance(to.center()).max(1.0);
+        let arc = self.bounce_arc_height(from, to);
+        let duration = BOUNCE_BASE_SECS + dist * BOUNCE_PER_TILE_SECS;
+        self.flying.push(FlyingItem {
+            item,
+            from,
+            to,
+            from_id,
+            to_id,
+            goal_id,
+            t: 0.0,
+            duration,
+            arc,
+        });
+        self.stats.bounces += 1;
+        self.events.push(Event::Bounce { from, to, item });
+    }
+
     fn step_flying(&mut self, dt: f32) {
         let mut landed = Vec::new();
         let mut i = 0;
@@ -1140,8 +1586,29 @@ impl Sim {
             }
         }
         for f in landed {
-            if !self.give(f.to, f.item) && !self.give(f.from, f.item) {
-                // Safety net: nothing is ever lost even if a receiver filled up mid-air.
+            if self.give_id(f.to_id, f.item, f.goal_id) {
+                continue;
+            }
+            // Receiver filled up mid-air: bounce back to sender's pad/chute so nothing is lost.
+            let returned = match self.structures.get_mut(f.from_id as usize).and_then(|s| s.as_mut()) {
+                Some(s) if s.kind == Kind::Trampoline => {
+                    if s.pad.is_empty() {
+                        s.progress = 0.0;
+                    }
+                    s.pad.push_back(PadItem {
+                        item: f.item,
+                        goal: None,
+                    });
+                    true
+                }
+                Some(s) if s.kind.is_producer() && s.output_item() == Some(f.item) => {
+                    s.out = s.out.saturating_add(1);
+                    true
+                }
+                _ => false,
+            };
+            if !returned {
+                // Ultimate safety net: nothing is ever lost even if both ends vanished.
                 *self.player.slot(f.item) += 1;
             }
         }
@@ -1326,7 +1793,7 @@ impl Sim {
             let Some(s) = self.structures[id].as_ref() else {
                 continue;
             };
-            let (kind, tile, dir, reach) = (s.kind, s.tile, s.dir, s.reach);
+            let (kind, tile) = (s.kind, s.tile);
             match kind {
                 Kind::Campfire | Kind::Brazier => {
                     let s = self.structures[id].as_mut().unwrap();
@@ -1347,7 +1814,8 @@ impl Sim {
                     } else {
                         (NodeKind::StarOre, Item::Ore)
                     };
-                    self.push_output(id, tile, dir, item);
+                    self.structures[id].as_mut().unwrap().since_output += dt;
+                    self.push_output(id as u16, item);
                     let out = self.structures[id].as_ref().unwrap().out;
                     let any_active = self
                         .toys
@@ -1365,7 +1833,6 @@ impl Sim {
                     };
                     let s = self.structures[id].as_mut().unwrap();
                     s.status = status;
-                    s.since_output += dt;
                     let target_lid = if warm { 1.0 } else { 0.0 };
                     s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                 }
@@ -1397,43 +1864,59 @@ impl Sim {
                     if crafted {
                         self.events.push(Event::Produced { tile, item: Item::Part });
                     }
-                    self.push_output(id, tile, dir, Item::Part);
+                    self.push_output(id as u16, Item::Part);
                 }
                 Kind::Trampoline => {
-                    let (item, ready, dest) = {
+                    let (front, ready, wait_secs) = {
                         let s = self.structures[id].as_mut().unwrap();
                         s.since_output += dt;
-                        let Some(item) = s.item else {
+                        let Some(&front) = s.pad.front() else {
                             s.status = Status::Idle;
+                            s.progress = 0.0;
+                            s.timer = 0.0;
                             continue;
                         };
                         s.progress = (s.progress + dt / BOUNCE_DWELL_SECS).min(1.0);
-                        (item, s.progress >= 1.0, s.landing_tile())
+                        (front, s.progress >= 1.0, s.timer)
                     };
-                    if ready && self.can_receive_after_flight(dest, item) {
-                        let arc = self.bounce_arc_height(tile, dest);
-                        let duration = BOUNCE_BASE_SECS + reach as f32 * BOUNCE_PER_TILE_SECS;
+                    if !ready {
+                        continue;
+                    }
+                    if let Some((dest_id, hop_id)) = self.route_item(id as u16, front.item, front.goal, front.goal) {
+                        let hop_is_tramp = self.structures[hop_id as usize]
+                            .as_ref()
+                            .is_some_and(|h| h.kind == Kind::Trampoline);
+                        let can_launch = if hop_is_tramp {
+                            let h = self.structures[hop_id as usize].as_ref().unwrap();
+                            let load = h.pad.len() + self.incoming_count(hop_id, None);
+                            let limit = if wait_secs > 0.25 {
+                                TRAMPOLINE_CAP + 2
+                            } else {
+                                TRAMPOLINE_CAP
+                            };
+                            load < limit
+                        } else {
+                            self.can_sink_receive_after_flight(hop_id, front.item)
+                        };
+                        if can_launch {
+                            let s = self.structures[id].as_mut().unwrap();
+                            s.pad.pop_front();
+                            s.progress = 0.0;
+                            s.timer = 0.0;
+                            s.since_output = 0.0;
+                            s.status = Status::Working;
+                            self.launch_flight(id as u16, hop_id, front.item, Some(dest_id));
+                        } else {
+                            let s = self.structures[id].as_mut().unwrap();
+                            s.timer += dt;
+                            s.status = Status::Blocked;
+                        }
+                    } else {
                         let s = self.structures[id].as_mut().unwrap();
-                        s.item = None;
-                        s.progress = 0.0;
-                        s.since_output = 0.0;
-                        s.status = Status::Working;
-                        self.flying.push(FlyingItem {
-                            item,
-                            from: tile,
-                            to: dest,
-                            t: 0.0,
-                            duration,
-                            arc,
-                        });
-                        self.stats.bounces += 1;
-                        self.events.push(Event::Bounce {
-                            from: tile,
-                            to: dest,
-                            item,
-                        });
-                    } else if ready {
-                        let s = self.structures[id].as_mut().unwrap();
+                        if let Some(p) = s.pad.front_mut() {
+                            p.goal = None;
+                        }
+                        s.timer += dt;
                         s.status = Status::Blocked;
                     }
                 }
@@ -1442,9 +1925,38 @@ impl Sim {
         }
     }
 
-    fn push_output(&mut self, id: usize, tile: Tile, dir: Dir, item: Item) {
-        if self.structures[id].as_ref().is_some_and(|s| s.out > 0) && self.give(tile.step(dir), item) {
-            self.structures[id].as_mut().unwrap().out -= 1;
+    fn push_output(&mut self, id: u16, item: Item) {
+        let Some((out, since_output)) = self.structures[id as usize].as_ref().map(|s| (s.out, s.since_output)) else {
+            return;
+        };
+        if out == 0 {
+            return;
+        }
+        let Some((dest_id, hop_id)) = self.route_item(id, item, None, None) else {
+            return;
+        };
+        let hop_is_tramp = self.structures[hop_id as usize]
+            .as_ref()
+            .is_some_and(|s| s.kind == Kind::Trampoline);
+        if !hop_is_tramp && hop_id == dest_id {
+            // Direct adjacent hand-off (e.g., Teddy Toybox beside the Sleigh).
+            if self.give_id(dest_id, item, None) {
+                self.structures[id as usize].as_mut().unwrap().out -= 1;
+            }
+            return;
+        }
+        if !hop_is_tramp || since_output < TOYBOX_POP_SECS {
+            return;
+        }
+        // Only inject into an idle trampoline so producers never flood a chain.
+        let load = self.structures[hop_id as usize]
+            .as_ref()
+            .map_or(TRAMPOLINE_CAP, |h| h.pad.len() + self.incoming_count(hop_id, None));
+        if load == 0 {
+            let s = self.structures[id as usize].as_mut().unwrap();
+            s.out -= 1;
+            s.since_output = 0.0;
+            self.launch_flight(id, hop_id, item, Some(dest_id));
         }
     }
 
@@ -1858,7 +2370,7 @@ impl Sim {
                     }
                 }
             }
-            Kind::Trampoline => s.item.map(Move::Take),
+            Kind::Trampoline => s.item().map(Move::Take),
             Kind::Sleigh => (p.parts > 0).then_some(Move::Give(Item::Part)),
         };
         let Some(next) = next else {
@@ -1882,7 +2394,7 @@ impl Sim {
             Move::Take(item) => {
                 let s = self.structures[id as usize].as_mut().unwrap();
                 if s.kind == Kind::Trampoline {
-                    s.item = None;
+                    s.pad.pop_front();
                     s.progress = 0.0;
                 } else {
                     s.out -= 1;

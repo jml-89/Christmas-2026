@@ -6216,14 +6216,22 @@ body {
   .tn-row label { flex-basis: 2.9rem; font-size: 0.58rem; }
   .tn-track { height: 0.8rem; }
   .tn-chip small { display: none; }
-  .tn-build { gap: 0.22rem; padding: 0.28rem; }
-  .tn-tool { min-width: 0; padding: 0.3rem 0.36rem; column-gap: 0.22rem; }
-  .tn-tool b { font-size: 0.66rem; }
-  .tn-tool small { font-size: 0.56rem; }
+  .tn-build { gap: 0.24rem; padding: 0.3rem; }
+  .tn-tool {
+    grid-template-columns: auto;
+    justify-items: center;
+    text-align: center;
+    min-width: 0;
+    padding: 0.34rem 0.42rem;
+    column-gap: 0;
+    row-gap: 0.08rem;
+  }
+  .tn-tool b { font-size: 0.68rem; }
+  .tn-tool small { grid-column: 1; font-size: 0.58rem; }
   .tn-tool kbd { display: none; }
   .tn-sw { display: none; }
   .tn-util { min-width: 0; }
   .toy-twelve .hud-banner.tn-banner { font-size: 0.72rem; }
-  .toy-twelve .toy-bottom-hud { bottom: calc(3.7rem + env(safe-area-inset-bottom, 0px)); }
+  .toy-twelve .toy-bottom-hud { bottom: calc(4.1rem + env(safe-area-inset-bottom, 0px)); }
   .tn-intro ul { font-size: 0.8rem; }
 }

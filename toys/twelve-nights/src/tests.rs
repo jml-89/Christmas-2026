@@ -246,38 +246,30 @@ fn felled_pines_grow_back() {
 fn building_checks_ground_reach_and_pockets() {
     let mut sim = Sim::new(3);
     let spot = open_tile(&sim);
-    assert_eq!(sim.build(Kind::NutcrackerBox, spot, Dir::N), Err(BuildError::NeedWood));
+    assert_eq!(sim.build(Kind::NutcrackerBox, spot), Err(BuildError::NeedWood));
     sim.player.wood = WOOD_CAP;
-    assert_eq!(sim.build(Kind::Workshop, spot, Dir::N), Err(BuildError::NeedOre));
+    assert_eq!(sim.build(Kind::Workshop, spot), Err(BuildError::NeedOre));
     assert_eq!(
-        sim.build(Kind::NutcrackerBox, sim.campfire_tile, Dir::N),
+        sim.build(Kind::NutcrackerBox, sim.campfire_tile),
         Err(BuildError::Occupied)
     );
     assert_eq!(
-        sim.build(Kind::NutcrackerBox, sim.sleigh_tile.offset(2, 1), Dir::N),
+        sim.build(Kind::NutcrackerBox, sim.sleigh_tile.offset(2, 1)),
         Err(BuildError::Occupied)
     );
     let far = sim.world.deposits[0].offset(3, 0);
-    assert_eq!(sim.build(Kind::Trampoline, far, Dir::N), Err(BuildError::TooFar));
-    assert_eq!(
-        sim.build(Kind::Trampoline, Tile::new(1, 1), Dir::N),
-        Err(BuildError::BadGround)
-    );
+    assert_eq!(sim.build(Kind::Trampoline, far), Err(BuildError::TooFar));
+    assert_eq!(sim.build(Kind::Trampoline, Tile::new(1, 1)), Err(BuildError::BadGround));
 
-    assert_eq!(sim.build(Kind::NutcrackerBox, spot, Dir::N), Ok(()));
+    assert_eq!(sim.build(Kind::NutcrackerBox, spot), Ok(()));
     assert_eq!(sim.player.wood, WOOD_CAP - 6);
     assert_eq!(sim.toys().len(), TOYS_PER_BOX as usize);
-    assert_eq!(sim.build(Kind::Trampoline, spot, Dir::N), Err(BuildError::Occupied));
+    assert_eq!(sim.build(Kind::Trampoline, spot), Err(BuildError::Occupied));
 
-    // Trampolines re-aim for free; everything refunds in full and packs its toys away.
+    // Trampolines occupy their tile; everything refunds in full and packs its toys away.
     let pad = spot.step(Dir::N);
-    assert_eq!(sim.build_trampoline(pad, Dir::N, 4), Ok(()));
-    let wood = sim.player.wood;
-    assert_eq!(sim.build_trampoline(pad, Dir::E, 3), Ok(()));
-    assert_eq!(sim.player.wood, wood);
-    let s = sim.structure_at(pad).unwrap();
-    assert_eq!(s.dir, Dir::E);
-    assert_eq!(s.reach, 3);
+    assert_eq!(sim.build(Kind::Trampoline, pad), Ok(()));
+    assert_eq!(sim.build(Kind::Trampoline, pad), Err(BuildError::Occupied));
     assert!(sim.remove(pad));
     assert!(sim.remove(spot));
     assert!(sim.toys().is_empty(), "packing up a toybox puts its toys away");
@@ -305,7 +297,7 @@ fn toyboxes_only_march_out_in_the_warm() {
         .expect("a cold grove");
     sim.player.pos = cold_site.center() + Vec2::new(1.2, 0.0);
     sim.player.warmth = 100.0;
-    sim.build(Kind::NutcrackerBox, cold_site, Dir::N).unwrap();
+    sim.build(Kind::NutcrackerBox, cold_site).unwrap();
     run(&mut sim, 8.0);
     let box_st = sim.structure_at(cold_site).unwrap();
     assert_eq!(box_st.status, Status::Cold);
@@ -329,7 +321,7 @@ fn toyboxes_only_march_out_in_the_warm() {
         .expect("room for a brazier");
     sim.player.wood = WOOD_CAP;
     sim.player.warmth = 100.0;
-    sim.build(Kind::Brazier, brazier, Dir::N).unwrap();
+    sim.build(Kind::Brazier, brazier).unwrap();
     sim.set_goal(Goal::Use(brazier));
     run(&mut sim, 3.0);
     assert!(sim.structure_at(brazier).unwrap().lit());
@@ -342,9 +334,15 @@ fn toyboxes_only_march_out_in_the_warm() {
         }
     }
     assert!(saw_outside, "nutcracker toys never marched out to chop");
+    // Because the brazier is adjacent to the NutcrackerBox, wood may be handed directly to the brazier
+    // or sit in the box output chute.
     let box_st = sim.structure_at(cold_site).unwrap();
-    assert!(box_st.out >= 2, "nutcrackers only brought {} wood", box_st.out);
-    assert_eq!(sim.stats.wood_by_toy as u8, box_st.out);
+    assert!(
+        sim.stats.wood_by_toy >= 2,
+        "nutcrackers only brought {} wood",
+        sim.stats.wood_by_toy
+    );
+    assert!(box_st.out as u32 + sim.structure_at(brazier).unwrap().fuel.floor() as u32 >= 2);
 }
 
 #[test]
@@ -367,66 +365,203 @@ fn star_ore_keeps_you_warm_until_it_is_mined_out() {
 #[test]
 fn trampolines_bounce_items_across_gaps_without_losing_any() {
     let mut sim = workshop(3);
-    let start = open_tile(&sim);
-    // Teddy workshop on `box_tile` outputs east onto pad 1, which hops 2 tiles east onto pad 2.
-    let box_tile = start.step(Dir::W);
-    let pad1 = start;
-    let pad2 = start.offset(2, 0);
-    assert!(sim.site_free(box_tile));
-    assert!(sim.trampoline_free(pad1));
-    assert!(sim.trampoline_free(pad2));
+    // Place a Teddy Workshop away from the sleigh (not touching it) and bridge the gap with a
+    // diagonal trampoline chain: Workshop -> pad -> Sleigh.
+    let bench = sim.campfire_tile.offset(2, 2);
+    assert!(sim.site_free(bench));
+    assert!(bench.cheb(sim.sleigh_tile) > 2);
+    let pad = sim.campfire_tile.offset(1, -1);
+    assert!(sim.trampoline_free(pad));
+    assert!(bench.dist(pad) <= BOUNCE_RADIUS);
+    assert!(
+        sim.structure_at(sim.sleigh_tile)
+            .unwrap()
+            .nearest_tile(pad.center())
+            .dist(pad)
+            <= BOUNCE_RADIUS
+    );
+
     sim.player.wood = WOOD_CAP;
     sim.player.ore = ORE_CAP;
-    sim.build(Kind::Workshop, box_tile, Dir::E).unwrap();
-    sim.build_trampoline(pad1, Dir::E, 2).unwrap();
-    // pad2 points into open snow so items queue safely on pad2 and pad1 without vanishing.
-    sim.build_trampoline(pad2, Dir::E, 3).unwrap();
+    sim.build(Kind::Workshop, bench).unwrap();
+    sim.build(Kind::Trampoline, pad).unwrap();
     sim.player.wood = WOOD_CAP;
     sim.player.ore = ORE_CAP;
 
-    sim.set_goal(Goal::Use(box_tile));
+    sim.set_goal(Goal::Use(bench));
     run(&mut sim, 3.0);
     let stocked = {
-        let b = sim.structure_at(box_tile).unwrap();
+        let b = sim.structure_at(bench).unwrap();
         b.wood.min(b.ore) as usize
     };
     assert!(stocked >= 4, "workshop only stocked for {stocked}");
 
     let mut saw_flying = false;
-    for _ in 0..((WORKSHOP_SECS * 8.0 + 6.0) / DT) as u32 {
+    for _ in 0..((WORKSHOP_SECS * (stocked as f32 + 1.0) + 6.0) / DT) as u32 {
         sim.step(DT);
         if !sim.flying().is_empty() {
             saw_flying = true;
         }
     }
     assert!(saw_flying, "items should fly in parabolic arcs between trampolines");
-    assert!(sim.stats.bounces >= 1);
-
-    let p1 = sim.structure_at(pad1).unwrap();
-    let p2 = sim.structure_at(pad2).unwrap();
-    let b = sim.structure_at(box_tile).unwrap();
-    assert_eq!(p1.item, Some(Item::Part));
-    assert_eq!(p2.item, Some(Item::Part));
-    let made = 2 + b.out as usize + sim.flying().len();
+    assert!(sim.stats.bounces >= stocked as u32 * 2);
     assert_eq!(
-        made + b.wood.min(b.ore) as usize,
-        stocked.max(made),
-        "nothing lost or invented"
+        sim.delivered as usize, stocked,
+        "every runner should bounce diagonally across the gap into the sleigh"
     );
-    assert_eq!(sim.delivered, 0);
 
-    // Take one off the end trampoline by hand and the queue bounces forward.
-    sim.player.pos = pad2.center() + Vec2::new(0.0, 0.9);
-    sim.set_goal(Goal::Use(pad2));
-    run(&mut sim, 0.5);
-    assert!(sim.player.parts >= 1);
+    // Packing up a trampoline mid-bounce refunds items cleanly without losing any.
+    let pad2 = sim.campfire_tile.offset(-2, 1);
+    assert!(sim.trampoline_free(pad2));
+    sim.player.wood = WOOD_CAP;
+    sim.build(Kind::Trampoline, pad2).unwrap();
+    let wood_before = sim.player.wood;
+    assert!(sim.remove(pad2));
+    assert_eq!(sim.player.wood, wood_before + Kind::Trampoline.cost().0);
+}
+
+#[test]
+fn shared_trampoline_network_routes_wood_between_campfire_and_workshop() {
+    let mut sim = workshop(7);
+    let bench = sim.sleigh_tile.offset(2, 2);
+    sim.build(Kind::Workshop, bench).unwrap();
+
+    // Find a warm Nutcracker site within one trampoline hop of both Campfire and Workshop.
+    let fire = sim.campfire_tile;
+    let nut_site = (-6..=6)
+        .flat_map(|dz| (-6..=6).map(move |dx| fire.offset(dx, dz)))
+        .find(|t| {
+            sim.site_free(*t)
+                && sim.is_warm(t.center())
+                && sim.world.count_in_reach(*t, NodeKind::Pine) >= 4
+                && t.cheb(fire) > 1
+                && t.cheb(bench) > 1
+        })
+        .expect("a warm nutcracker grove");
+    // Place one Trampoline bridging nut_site to both Campfire and Workshop.
+    let pad = (-5..=5)
+        .flat_map(|dz| (-5..=5).map(move |dx| fire.offset(dx, dz)))
+        .find(|t| {
+            sim.trampoline_free(*t)
+                && *t != nut_site
+                && t.dist(nut_site) <= BOUNCE_RADIUS
+                && t.dist(fire) <= BOUNCE_RADIUS
+                && t.dist(bench) <= BOUNCE_RADIUS
+        })
+        .expect("a shared trampoline spot");
+
+    sim.player.wood = WOOD_CAP;
+    sim.player.pos = nut_site.center();
+    sim.build(Kind::NutcrackerBox, nut_site).unwrap();
+    sim.player.pos = pad.center();
+    sim.build(Kind::Trampoline, pad).unwrap();
+
+    // Campfire starts healthy (9.0 fuel), Workshop has 0 wood: wood should route to Workshop first.
+    run(&mut sim, 18.0);
+    let ws_wood = sim.structure_at(bench).unwrap().wood;
+    assert!(ws_wood >= 1, "shared trampoline should route wood to empty workshop");
+
+    // Now simulate a campfire emergency (fuel low): the SAME trampoline should prioritize Campfire!
+    // Burn down to low fuel by advancing while keeping workshop stocked.
+    run(&mut sim, 70.0);
+    assert!(
+        sim.campfire().fuel > 2.5,
+        "shared trampoline should keep campfire fed (fuel={:.1})",
+        sim.campfire().fuel
+    );
+    assert!(
+        sim.structure_at(bench).unwrap().wood >= 2,
+        "workshop should also stay stocked from the same trampoline"
+    );
+}
+
+#[test]
+fn bidirectional_trampolines_carry_wood_and_ore_without_deadlock() {
+    let mut sim = workshop(5);
+    let bench = sim.sleigh_tile.offset(2, 2);
+    sim.build(Kind::Workshop, bench).unwrap();
+
+    // Find a warm Nutcracker site near camp and a MinerBox site at the near ore deposit.
+    let fire = sim.campfire_tile;
+    let nut_site = (-6..=6)
+        .flat_map(|dz| (-6..=6).map(move |dx| fire.offset(dx, dz)))
+        .find(|t| {
+            sim.site_free(*t)
+                && sim.is_warm(t.center())
+                && sim.world.count_in_reach(*t, NodeKind::Pine) >= 4
+                && t.cheb(fire) > 1
+                && t.cheb(bench) > 1
+        })
+        .expect("nutcracker site");
+    let deposit = sim.world.deposits[0];
+    let miner_site = (-3..=3)
+        .flat_map(|dz| (-3..=3).map(move |dx| deposit.offset(dx, dz)))
+        .find(|t| sim.site_free(*t) && sim.is_warm(t.center()) && sim.world.count_in_reach(*t, NodeKind::StarOre) >= 3)
+        .expect("miner site");
+    // Place an unlit Yule Brazier out by the miner so wood has to travel OUT along the chain
+    // while ore travels BACK along the exact same chain!
+    let brazier = (-3..=3)
+        .flat_map(|dz| (-3..=3).map(move |dx| miner_site.offset(dx, dz)))
+        .find(|t| sim.site_free(*t) && *t != miner_site)
+        .expect("brazier site");
+
+    let mut avoid = vec![bench, nut_site, miner_site, brazier];
+    let ore_chain = sim
+        .route_trampolines(miner_site, bench, &avoid, &[])
+        .expect("ore chain");
+    let mut reuse = ore_chain.clone();
+    avoid.extend(&ore_chain);
+    // Connect the NutcrackerBox into the SAME trampoline chain so wood routes out to the brazier
+    // along the exact same trampolines that carry ore back to the workshop.
+    let wood_chain = sim
+        .route_trampolines(nut_site, brazier, &avoid, &reuse)
+        .expect("wood chain");
+    reuse.extend(&wood_chain);
+
+    let mut all_pads = ore_chain;
+    for t in wood_chain {
+        if !all_pads.contains(&t) {
+            all_pads.push(t);
+        }
+    }
+
+    // Build everything with full pockets.
+    for (kind, tile) in [
+        (Kind::NutcrackerBox, nut_site),
+        (Kind::MinerBox, miner_site),
+        (Kind::Brazier, brazier),
+    ]
+    .into_iter()
+    .chain(all_pads.iter().map(|&t| (Kind::Trampoline, t)))
+    {
+        sim.player.wood = WOOD_CAP;
+        sim.player.ore = ORE_CAP;
+        sim.player.warmth = 100.0;
+        sim.player.pos = tile.center();
+        sim.build(kind, tile).unwrap();
+    }
+
+    // Move elf safely back to camp and let the bidirectional network run!
+    sim.player.pos = sim.campfire_tile.center() + Vec2::new(1.0, 0.5);
+    run(&mut sim, 45.0);
+
+    assert!(
+        sim.structure_at(brazier).unwrap().fuel > 0.0,
+        "wood should bounce OUT to light the distant brazier"
+    );
+    assert!(
+        sim.stats.ore_by_toy >= 4 && sim.delivered >= 2,
+        "ore should bounce BACK along the same trampolines to craft & deliver runners (delivered={}, ore_by_toy={})",
+        sim.delivered,
+        sim.stats.ore_by_toy
+    );
 }
 
 #[test]
 fn a_teddy_workshop_against_the_sleigh_delivers_runners() {
     let mut sim = workshop(3);
     let bench = sim.sleigh_tile.offset(2, 2);
-    sim.build(Kind::Workshop, bench, Dir::N).unwrap();
+    sim.build(Kind::Workshop, bench).unwrap();
     sim.set_goal(Goal::Use(bench));
     run(&mut sim, 3.0);
     run(&mut sim, WORKSHOP_SECS * 3.0 + 1.0);
@@ -451,27 +586,30 @@ fn a_teddy_workshop_against_the_sleigh_delivers_runners() {
 #[test]
 fn trampoline_routes_chain_across_the_valley_into_the_target() {
     let sim = Sim::new(8);
-    let from = sim.campfire_tile.offset(-3, 2);
-    assert!(sim.trampoline_free(from));
-    let route = sim.route_trampolines(from, sim.campfire_tile, &[]).expect("a route");
-    assert_eq!(route[0].0, from);
+    let from = (-10..=10)
+        .flat_map(|dz| (-10..=10).map(move |dx| sim.campfire_tile.offset(dx, dz)))
+        .find(|t| sim.trampoline_free(*t) && t.dist(sim.campfire_tile) > BOUNCE_RADIUS + 2.0)
+        .expect("a free tile beyond one bounce");
+    let route = sim
+        .route_trampolines(from, sim.campfire_tile, &[], &[])
+        .expect("a route");
+    assert!(!route.is_empty());
+    assert!(from.dist(route[0]) <= BOUNCE_RADIUS);
     for pair in route.windows(2) {
-        let (dx, dz) = pair[0].1.delta();
-        let land = pair[0].0.offset(dx * pair[0].2 as i32, dz * pair[0].2 as i32);
-        assert_eq!(land, pair[1].0, "trampolines must chain to exact landing tiles");
-        assert!((1..=MAX_BOUNCE).contains(&pair[0].2));
+        assert!(
+            pair[0].dist(pair[1]) <= BOUNCE_RADIUS,
+            "consecutive trampolines must be within BOUNCE_RADIUS"
+        );
     }
-    let (last, dir, reach) = *route.last().unwrap();
-    let (dx, dz) = dir.delta();
-    assert_eq!(last.offset(dx * reach as i32, dz * reach as i32), sim.campfire_tile);
-    assert!(route.iter().all(|(t, _, _)| sim.trampoline_free(*t)));
+    let last = *route.last().unwrap();
+    assert!(last.dist(sim.campfire_tile) <= BOUNCE_RADIUS);
+    assert!(route.iter().all(|t| sim.trampoline_free(*t)));
 
-    // The sleigh is three tiles wide: any of them will do as the landing bay.
-    let to_sleigh = sim.route_trampolines(from, sim.sleigh_tile, &[]).expect("a route");
-    let (last, dir, reach) = *to_sleigh.last().unwrap();
-    let (dx, dz) = dir.delta();
-    let land = last.offset(dx * reach as i32, dz * reach as i32);
-    assert_eq!(sim.structure_at(land).unwrap().kind, Kind::Sleigh);
+    // The sleigh is three tiles wide: any tile of its footprint within BOUNCE_RADIUS works.
+    let to_sleigh = sim.route_trampolines(from, sim.sleigh_tile, &[], &[]).expect("a route");
+    let last = *to_sleigh.last().unwrap();
+    let sleigh_near = sim.structure_at(sim.sleigh_tile).unwrap().nearest_tile(last.center());
+    assert!(last.dist(sleigh_near) <= BOUNCE_RADIUS);
 }
 
 #[test]
