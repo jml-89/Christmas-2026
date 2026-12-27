@@ -1,8 +1,8 @@
 slug = "yeti-surflympics"
 crate = "yeti-surflympics"
 title = "Yeti Surflympics"
-tagline = "Two minutes of one-button polar surfing with a pot thief on your tail. Chain Star Rails and loop-de-loops, launch as late as you dare, ride the jet stream into low orbit, sling off comets, and dive to bank before Krampus arrives to take the lot."
+tagline = "Two minutes of one-button polar surfing with a pot thief on your tail. Hold to grind Star Rails that loop, dip and scribble across the sky, let go as late as you dare, climb through the jet stream, low orbit and the comets towards the North Star, and dive to bank before Krampus arrives to take the lot."
 badge = "WebGL2 • One Button • Push Your Luck"
 accent = "#35d6c8"
-controls_hint = "Tap / Space: lock onto rails, launch late, skim, dive before Krampus • R Restart • M Mute"
+controls_hint = "Hold / Space: grab a rail and grind, let go late to launch, skim, dive before Krampus • R Restart • M Mute"
 order = 12

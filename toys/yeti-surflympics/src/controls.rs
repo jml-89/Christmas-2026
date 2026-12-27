@@ -1,20 +1,21 @@
 //! Player input helpers and the adversarial bot suite for Yeti Surflympics.
 //!
-//! The game is played with one button ([`Action::Affix`]): tap to lock onto a Star Rail, tap
-//! in the golden lip to launch off it, tap to Water Skim and to pop off the crest. The sim
-//! still understands [`Action::Trick`], but nothing here or in the front end sends it.
-//! [`DemoBot`] drives the live `?demo` attract mode using the exact same discrete taps
-//! available to a human player.
+//! The game is played with one button that is held: hold to grab the next Star Rail and grind
+//! it, let go on the golden lip to launch; hold just above the waves to Water Skim, let go on
+//! the crest to pop off it. Every bot here answers one question each step, "is the button
+//! down?", which is all a human player can say too. [`DemoBot`] drives the live `?demo`
+//! attract mode.
 
 use engine::sim::Rng;
 use glam::Vec2;
 
-use crate::sim::{Action, MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, SurfSim};
+use crate::sim::{MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, StarRail, SurfSim, climb_limit, fall_time};
 
 /// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
 #[derive(Clone, Debug)]
 pub struct DemoBot {
     cooldown: f32,
+    held: bool,
 }
 
 impl Default for DemoBot {
@@ -24,24 +25,32 @@ impl Default for DemoBot {
 }
 
 impl DemoBot {
-    /// Minimum spacing between discrete taps, seconds.
+    /// Minimum time between letting go and pressing again, seconds.
     pub const TAP_GAP: f32 = 0.16;
 
     pub fn new() -> Self {
-        Self { cooldown: 0.0 }
+        Self {
+            cooldown: 0.0,
+            held: false,
+        }
     }
 
-    /// Inspect the live simulation and return at most one discrete [`Action`] tap this step.
-    pub fn decide(&mut self, dt: f32, sim: &SurfSim) -> Option<Action> {
+    /// Inspect the live simulation and say whether the button should be down this step.
+    pub fn decide(&mut self, dt: f32, sim: &SurfSim) -> bool {
         self.cooldown = (self.cooldown - dt).max(0.0);
-        if !sim.running() || self.cooldown > 0.0 {
-            return None;
+        if !sim.running() {
+            self.held = false;
+            return false;
         }
-        let act = choose_skilled_action(sim);
-        if act.is_some() {
+        let want = wants_hold(sim);
+        if want && !self.held && self.cooldown > 0.0 {
+            return false;
+        }
+        if self.held && !want {
             self.cooldown = Self::TAP_GAP;
         }
-        act
+        self.held = want;
+        want
     }
 }
 
@@ -68,9 +77,34 @@ fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
 /// Seconds the skilled bot wants in hand when it hits the water with Krampus behind it.
 const BANK_SLACK: f32 = 1.2;
 
-/// With Krampus hunting, would riding the rail in reach to a Mega Lip still leave time to fall
-/// to the sea afterwards? The skilled bot reads each rail before grabbing it: a dive bomb is a
-/// way down, a kicker near the end of the fuse is a pot handed over.
+/// With Krampus hunting: the best place to let go of `rail` from arc length `s` on at
+/// `speed`, as `(seconds to spare over him at the sea, arc length)`, given that it cannot
+/// let go for the first `grace` seconds. Short of the lip, letting go flies off wherever the
+/// rail points, so a dive is a way down; on the lip it is a launch off the end, so a kicker
+/// near the end of the fuse is a pot handed over.
+fn best_exit(sim: &SurfSim, rail: &StarRail, s: f32, speed: f32, grace: f32) -> (f32, f32) {
+    const SAMPLES: usize = 32;
+    let speed = speed.max(20.0);
+    let from = (s + grace * speed).min(rail.len());
+    let mut best = (f32::NEG_INFINITY, from);
+    for i in 0..=SAMPLES {
+        let at = from + (rail.len() - from) * i as f32 / SAMPLES as f32;
+        let fall = if at >= rail.lip_s() {
+            SurfSim::lip_fall_time(rail, speed + 24.0)
+        } else {
+            let p = rail.point_at(at);
+            fall_time(p.y, (rail.angle_at(at).sin() * speed).min(climb_limit(p.y)))
+        };
+        let margin = sim.krampus.fuse - (at - s) / speed - fall;
+        if margin > best.0 {
+            best = (margin, at);
+        }
+    }
+    best
+}
+
+/// With Krampus hunting, does the rail in reach still leave time to get down afterwards? The
+/// skilled bot reads each rail before grabbing it.
 fn rail_is_affordable(sim: &SurfSim) -> bool {
     if !sim.krampus.hunting {
         return true;
@@ -78,56 +112,51 @@ fn rail_is_affordable(sim: &SurfSim) -> bool {
     let Some((rail, s)) = sim.rail_catch() else {
         return true;
     };
-    let speed = sim.speed().max(20.0);
-    let ride = (rail.len() - s) / speed;
-    let fall = SurfSim::lip_fall_time(rail, speed + 24.0);
-    sim.krampus.fuse - ride - fall > BANK_SLACK
+    best_exit(sim, rail, s, sim.speed(), RAIL_GRACE).0 > BANK_SLACK
 }
 
-fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
+/// Whether the skilled surfer wants the button down right now.
+fn wants_hold(sim: &SurfSim) -> bool {
     match sim.motion {
-        MotionState::Water => None,
+        MotionState::Water => false,
         MotionState::Air => {
+            // Still holding a press that has done its grabbing (a derail): let go.
+            if sim.grip && !sim.grip_live {
+                return false;
+            }
             // Krampus sets the deadline. With him hunting, only grab a rail that still leaves
             // time to get down afterwards; otherwise keep hands off and fall for the bank.
-            let snap = sim.can_snap_rail_now().is_some();
-            if snap && rail_is_affordable(sim) {
-                return Some(Action::Affix);
+            // Pressing only once the rail is in reach makes every grab a Star Lock.
+            if sim.can_snap_rail_now().is_some() && rail_is_affordable(sim) {
+                return true;
             }
 
             // If a Star Rail sits right along our upcoming arc, wait for it.
             if !sim.krampus.hunting && rail_along_arc(sim, 0.70) {
-                return None;
+                return false;
             }
 
-            // 3. Descending to the sea: push our luck with a high-speed Water Skim -> Crest Launch
-            //    when building speed/multiplier (or chasing a fresh skim boost before banking),
-            //    otherwise dive cleanly to SAFE BANK when the pot is hot.
-            if sim.can_snap_skim_now() {
-                // Never with Krampus on the clock: a crest launch is a long way back up.
-                let want_skim = sim.time_left > 14.0 && sim.consecutive_skims < 2 && !sim.krampus.hunting;
-                if want_skim {
-                    return Some(Action::Affix);
-                }
-            }
-            None
+            // Descending to the sea: push our luck with a high-speed Water Skim -> Crest Launch
+            // while building speed/multiplier, otherwise dive cleanly to bank. Never with
+            // Krampus on the clock: a crest launch is a long way back up.
+            sim.can_snap_skim_now() && sim.time_left > 14.0 && sim.consecutive_skims < 2 && !sim.krampus.hunting
         }
         MotionState::Rail { .. } => {
             // Ride every loop, then hang on for the white-hot tip and a Mega Lip. If the tip is
             // too short to hit at this speed, settle for the gold.
-            let rail = sim.current_rail()?;
-            // Krampus is too close to finish the ride: let go wherever the rail is not
-            // throwing us upward.
+            let Some(rail) = sim.current_rail() else {
+                return false;
+            };
             let left = (rail.len() - sim.rail_s) / sim.rail_speed.max(1.0);
-            // Nor is there any point hanging on for a lip that throws us higher than he
-            // gives us time to fall back from (he may have woken mid-ride).
-            let lip_fall = SurfSim::lip_fall_time(rail, sim.rail_speed + 20.0);
-            let must_bail = sim.krampus.hunting
-                && (sim.dive_margin().is_some_and(|m| m < BANK_SLACK)
-                    || sim.krampus.fuse - left - lip_fall < BANK_SLACK);
-            let lets_go_downward = rail.angle_at(sim.rail_s).sin() < 0.15;
-            if must_bail && sim.rail_time >= RAIL_GRACE && lets_go_downward {
-                return Some(Action::Affix);
+            // Krampus is too close to ride the lip out (he may have woken mid-ride, or the lip
+            // throws us higher than he gives us time to fall back from): let go at whichever
+            // spot along the rail gets us to the sea soonest.
+            if sim.krampus.hunting && sim.krampus.fuse - sim.ride_out_time() < BANK_SLACK {
+                let grace = (RAIL_GRACE - sim.rail_time).max(0.0);
+                let (_, at) = best_exit(sim, rail, sim.rail_s, sim.rail_speed, grace);
+                if at < rail.lip_s() {
+                    return at - sim.rail_s > sim.rail_speed * 0.02;
+                }
             }
             let tip_time = (rail.len() - rail.tip_s_at(sim.rail_speed)) / sim.rail_speed.max(1.0);
             let go = if tip_time >= 0.07 {
@@ -135,12 +164,10 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             } else {
                 sim.in_rail_lip_zone() && left <= 0.12
             };
-            go.then_some(Action::Affix)
+            !go
         }
-        MotionState::Skim => {
-            // Hold into the golden Crest Sweet Spot, then launch cleanly into Star Rails!
-            (sim.skim_time >= SKIM_CREST_START + 0.06).then_some(Action::Affix)
-        }
+        // Hold into the golden Crest Sweet Spot, then launch cleanly into Star Rails!
+        MotionState::Skim => sim.skim_time < SKIM_CREST_START + 0.06,
     }
 }
 
@@ -148,7 +175,11 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BotKind {
     HandsOff,
+    /// Presses once and never lets go.
+    Clinger,
     Spammer,
+    /// Blind rhythm: half a second down, a third of a second up, looking at nothing.
+    Metronome,
     MicroSkimLooper,
     NoisyHuman,
     Skilled,
@@ -180,54 +211,69 @@ pub struct BotTelemetry {
 }
 
 /// Realistic imperfect human player model: reacts strictly to instantaneous on-screen visual cues
-/// (no ballistic `rail_along_arc` oracle!) with 150 ms visual reaction latency + ±60 ms jitter.
+/// (no ballistic `rail_along_arc` oracle!) with 150 ms visual reaction latency + ±60 ms jitter
+/// on every press and every release.
 struct NoisyHumanBot {
     rng: Rng,
-    pending: Option<f32>,
+    held: bool,
+    /// Seconds until the thumb moves, and whether it goes down or comes up.
+    pending: Option<(f32, bool)>,
     cooldown: f32,
+    /// Seconds the button has been down with nothing grabbed.
+    reaching: f32,
 }
 
 impl NoisyHumanBot {
     fn new(seed: u64) -> Self {
         Self {
             rng: Rng::new(seed ^ 0xA5A5_5A5A),
+            held: false,
             pending: None,
             cooldown: 0.0,
+            reaching: 0.0,
         }
     }
 
-    fn schedule(&mut self) {
-        if self.pending.is_none() && self.cooldown <= 0.0 {
-            self.pending = Some((0.15 + self.rng.range_f32(-0.06, 0.06)).max(0.08));
+    fn schedule(&mut self, held: bool) {
+        if self.pending.is_none() && self.cooldown <= 0.0 && self.held != held {
+            self.pending = Some(((0.15 + self.rng.range_f32(-0.06, 0.06)).max(0.08), held));
         }
     }
 
-    fn decide(&mut self, dt: f32, sim: &SurfSim) -> Option<Action> {
+    fn decide(&mut self, dt: f32, sim: &SurfSim) -> bool {
         self.cooldown = (self.cooldown - dt).max(0.0);
         if !sim.running() {
             self.pending = None;
-            return None;
+            self.held = false;
+            return false;
         }
-        if let Some(rem) = self.pending {
+        if let Some((rem, held)) = self.pending {
             if rem - dt <= 0.0 {
                 self.pending = None;
-                self.cooldown = 0.22;
-                return Some(Action::Affix);
+                self.cooldown = 0.12;
+                self.held = held;
+                self.reaching = 0.0;
+            } else {
+                self.pending = Some((rem - dt, held));
             }
-            self.pending = Some(rem - dt);
-            return None;
-        }
-        if self.cooldown > 0.0 {
-            return None;
+            return self.held;
         }
 
         match sim.motion {
-            MotionState::Water => {}
+            MotionState::Water => self.schedule(false),
+            MotionState::Air if self.held => {
+                // Pressed for a rail and missed it, or rode one off its end: let go, or the
+                // next thing this press grabs is the sea.
+                self.reaching += dt;
+                if !sim.grip_live || self.reaching > 0.3 {
+                    self.schedule(false);
+                }
+            }
             MotionState::Air => {
                 // A cautious human: dives as soon as Krampus is in sight behind.
                 let want_bank = sim.dive_margin().is_some_and(|m| m < 4.5);
                 if want_bank || sim.phase != Phase::Heat || sim.affix_lockout > 0.0 {
-                    return None;
+                    return false;
                 }
 
                 // Visual cue 1: Star Rail reticle enters near-approach / lock-on sightline (no oracle!).
@@ -238,36 +284,36 @@ impl NoisyHumanBot {
                     .iter()
                     .any(|r| !r.ridden && r.capture_at(sim.pos + lead, tol).is_some())
                 {
-                    self.schedule();
-                    return None;
+                    self.schedule(true);
+                    return false;
                 }
 
                 // Visual cue 2: Water approach ring tightens on descent -> react to Water Skim.
                 if sim.vel.y < -3.0 && sim.arc_apex >= 3.5 && sim.consecutive_skims == 0 && sim.time_left > 12.0 {
                     let tts = sim.time_to_splash();
                     if tts > 0.14 && tts <= 0.36 {
-                        self.schedule();
+                        self.schedule(true);
                     }
                 }
             }
             MotionState::Rail { .. } => {
-                // Visual cue: the white-hot tip rushing up. Start the tap early enough that an
-                // average reaction lands just inside it; a slow one derails.
+                // Visual cue: the white-hot tip rushing up. Start letting go early enough that
+                // an average reaction lands just inside it; a slow one derails.
                 if sim
                     .current_rail()
                     .is_some_and(|r| sim.rail_s >= r.tip_s_at(sim.rail_speed) - sim.rail_speed * 0.11)
                 {
-                    self.schedule();
+                    self.schedule(false);
                 }
             }
             MotionState::Skim => {
                 // Visual cue: skim ring turns gold at SKIM_CREST_START (0.45 s) -> reacts 150 ± 60 ms later.
                 if sim.skim_time >= SKIM_CREST_START {
-                    self.schedule();
+                    self.schedule(false);
                 }
             }
         }
-        None
+        self.held
     }
 }
 
@@ -280,41 +326,37 @@ pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
 
     let mut demo_bot = DemoBot::new();
     let mut noisy_human = NoisyHumanBot::new(seed);
-    let mut spam_timer = 0.0_f32;
+    let (mut timer, mut held) = (0.0_f32, false);
     let mut taps = 0_u32;
 
-    for _ in 0..((crate::sim::HEAT_SECONDS + 45.0) / DT) as usize {
+    // The North Star slows the clock, so a heat can outlast its two minutes.
+    for _ in 0..((crate::sim::HEAT_SECONDS + 120.0) / DT) as usize {
         if sim.phase == Phase::Done {
             break;
         }
-        let tap = match kind {
+        timer += DT;
+        let hold = match kind {
             BotKind::HandsOff => false,
-            BotKind::Spammer => {
-                spam_timer += DT;
-                let fire = spam_timer >= 0.13;
-                if fire {
-                    spam_timer = 0.0;
-                }
-                fire
-            }
+            BotKind::Clinger => true,
+            BotKind::Spammer => ((timer / 0.065) as u32).is_multiple_of(2),
+            BotKind::Metronome => timer % 0.83 < 0.5,
             BotKind::MicroSkimLooper => {
                 // Skims every landing and pops straight off after the grace window, never
                 // waiting for the crest or riding a rail.
-                spam_timer = (spam_timer - DT).max(0.0);
-                let fire =
-                    spam_timer <= 0.0 && (sim.can_snap_skim_now() || (sim.is_skimming() && sim.skim_time >= 0.20));
-                if fire {
-                    spam_timer = 0.12;
+                if sim.is_skimming() {
+                    sim.skim_time < 0.20
+                } else {
+                    sim.can_snap_skim_now()
                 }
-                fire
             }
-            BotKind::NoisyHuman => noisy_human.decide(DT, &sim).is_some(),
-            BotKind::Skilled => demo_bot.decide(DT, &sim).is_some(),
+            BotKind::NoisyHuman => noisy_human.decide(DT, &sim),
+            BotKind::Skilled => demo_bot.decide(DT, &sim),
         };
 
-        if tap {
-            sim.tap(Action::Affix);
-            taps += 1;
+        if hold != held {
+            held = hold;
+            sim.set_hold(hold);
+            taps += hold as u32;
         }
         sim.step(DT);
     }
@@ -395,7 +437,12 @@ mod tests {
 
     #[test]
     fn lazy_and_mashing_play_never_medals() {
-        for (seed, t) in survey(&[BotKind::HandsOff, BotKind::Spammer, BotKind::MicroSkimLooper]) {
+        for (seed, t) in survey(&[
+            BotKind::HandsOff,
+            BotKind::Clinger,
+            BotKind::Spammer,
+            BotKind::MicroSkimLooper,
+        ]) {
             assert_eq!(
                 medal_for(t.score),
                 Medal::None,
@@ -404,6 +451,20 @@ mod tests {
                 t.score
             );
         }
+    }
+
+    /// Pressing to a slow beat without looking does grab rails now and then (it always did:
+    /// tapping to the same beat got further before the button had to be held), but it is no
+    /// way to play.
+    #[test]
+    fn blind_rhythm_is_left_far_behind_by_play_that_looks() {
+        let runs = survey(&[BotKind::Metronome, BotKind::Skilled]);
+        let total = |kind| -> u32 { runs.iter().filter(|(_, t)| t.kind == kind).map(|(_, t)| t.score).sum() };
+        for (seed, t) in runs.iter().filter(|(_, t)| t.kind == BotKind::Metronome) {
+            assert!(medal_for(t.score) < Medal::Platinum, "seed {seed} scored {}", t.score);
+            assert!(t.megas <= 5, "seed {seed}: {} Mega Lips by luck", t.megas);
+        }
+        assert!(total(BotKind::Metronome) * 3 < total(BotKind::Skilled));
     }
 
     #[test]
@@ -416,10 +477,11 @@ mod tests {
             assert!(t.landmarks >= 3, "seed {seed} reached {} landmarks", t.landmarks);
             assert!(t.taps_per_sec < 1.8, "seed {seed} taps/s {:.2}", t.taps_per_sec);
         }
-        assert!(
-            runs.iter().any(|(_, t)| t.landmarks == LANDMARKS.len()),
-            "nobody reached the comet belt"
-        );
+        // The Comet Belt is within reach on a good heat, and the Solar Storm above it; the
+        // Milky Way and the North Star are for those who gamble the pot on getting there.
+        let reached = |n: usize| runs.iter().filter(|(_, t)| t.landmarks >= n).count();
+        assert!(reached(7) >= SEEDS.len() - 1, "the comet belt should be routine");
+        assert!(reached(8) >= 2, "nobody reached the solar storm");
         let skims: u32 = runs.iter().map(|(_, t)| t.skims).sum();
         // It only skims while Krampus is asleep, so less than once a heat.
         assert!(skims >= 2, "skilled play should Water Skim, got {skims}");

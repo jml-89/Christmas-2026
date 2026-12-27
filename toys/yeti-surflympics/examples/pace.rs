@@ -11,8 +11,9 @@ fn main() {
     let mut bot = DemoBot::new();
     let (mut t, mut next) = (0.0f32, 0.0);
     while sim.phase != Phase::Done && t < 170.0 {
-        if let Some(a) = bot.decide(dt, &sim) {
-            sim.tap(a);
+        let hold = bot.decide(dt, &sim);
+        if hold != sim.grip {
+            sim.set_hold(hold);
         }
         sim.step(dt);
         t += dt;

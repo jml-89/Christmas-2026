@@ -13,10 +13,10 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
 use crate::sim::{
-    Action, COMET_BELT_FLOOR, Entry, JET_STREAM, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS,
-    LOW_ORBIT_FLOOR, MAX_TRICK_SPINS, MEDAL_SCORES, Medal, MotionState, Phase, RAIL_CATCH_END_MARGIN, RAIL_GRACE,
-    RAIL_LOOP_POINTS, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent,
-    SurfSim, TapOutcome, Zone, gravity_at, medal_for,
+    COMET_BELT_FLOOR, Entry, JET_STREAM, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS, LOW_ORBIT_FLOOR,
+    MAX_TRICK_SPINS, MEDAL_SCORES, MILKY_WAY_FLOOR, Medal, MotionState, NORTH_STAR_FLOOR, Phase, RAIL_CATCH_END_MARGIN,
+    RAIL_GRACE, RAIL_LOOP_POINTS, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, SOLAR_STORM_FLOOR,
+    STICK_EARLY_TOL, SurfEvent, SurfSim, TapOutcome, Zone, gravity_at, medal_for,
 };
 
 const BEST_KEY: &str = "yeti-surflympics-best";
@@ -44,11 +44,11 @@ const DIVE_NOW_MARGIN: f32 = 1.6;
 /// The thumb pad carries no text: a thumb rests on it all heat, so what to do next is spelled
 /// out in the `surf-cue` banner at the top of the screen and the pad only glows.
 const BARS_HTML: &str = r#"
-<button id="surf-pad" class="surf-bar" type="button" aria-label="Tap"></button>
+<button id="surf-pad" class="surf-bar" type="button" aria-label="Hold to grind"></button>
 "#;
 
-/// Tier colors for the 8 Star Rail altitude bands.
-const RAIL_TIER_COLORS: [[f32; 3]; 8] = [
+/// Tier colors for the 11 Star Rail altitude bands.
+const RAIL_TIER_COLORS: [[f32; 3]; 11] = [
     [0.32, 0.95, 1.00], // Band 0: Sea-Spray Aqua
     [0.54, 0.80, 1.00], // Band 1: Cloud Deck Periwinkle
     [0.24, 1.00, 0.72], // Band 2: Aurora Emerald
@@ -57,11 +57,17 @@ const RAIL_TIER_COLORS: [[f32; 3]; 8] = [
     [0.82, 0.98, 1.00], // Band 5: Jet Stream Vapour White
     [1.00, 0.46, 0.84], // Band 6: Low Orbit Magenta
     [1.00, 0.62, 0.26], // Band 7: Comet Belt Ember
+    [1.00, 0.94, 0.42], // Band 8: Solar Storm Flare
+    [0.76, 0.82, 1.00], // Band 9: Milky Way Pearl
+    [1.00, 0.97, 0.84], // Band 10: North Star Silver-Gold
 ];
 /// The tint of each zone's air: wind streaks, boundary lines, comet tails.
 const JET_COL: [f32; 3] = [0.70, 0.97, 1.0];
 const ORBIT_COL: [f32; 3] = [1.0, 0.55, 0.90];
 const COMET_COL: [f32; 3] = [1.0, 0.74, 0.40];
+const STORM_COL: [f32; 3] = [1.0, 0.90, 0.36];
+const MILKY_COL: [f32; 3] = [0.80, 0.84, 1.0];
+const STAR_COL: [f32; 3] = [1.0, 0.97, 0.82];
 /// Speed at which the camera is pulled all the way out and the speed lines are at full
 /// strength, m/s.
 const RUSH_SPEED: f32 = 150.0;
@@ -73,16 +79,9 @@ fn zone_blurb(zone: Zone) -> Option<&'static str> {
         Zone::JetStream => Some("screaming tailwind • free speed"),
         Zone::LowOrbit => Some("low gravity • loops whip double"),
         Zone::CometBelt => Some("catch a comet • it slings you"),
-    }
-}
-
-/// The index in [`LANDMARKS`] of the landmark that marks the way into a zone.
-fn zone_landmark(zone: Zone) -> Option<usize> {
-    match zone {
-        Zone::Sky => None,
-        Zone::JetStream => Some(4),
-        Zone::LowOrbit => Some(5),
-        Zone::CometBelt => Some(6),
+        Zone::SolarStorm => Some("every rail is thunder • double or half"),
+        Zone::MilkyWay => Some("hang on • grinding pours on multiplier"),
+        Zone::NorthStar => Some("time crawls • the clock and Krampus slow"),
     }
 }
 
@@ -247,6 +246,8 @@ struct AppState {
     bank_flash: f32,
     wipe_flash: f32,
     pad_flash: f32,
+    /// The fingers and keys holding the button down right now.
+    holders: Vec<String>,
     trail_timer: f32,
     /// Krampus after the chase is over: where he is, where he is going, and for how long.
     krampus_exit: Option<(Vec2, Vec2, f32)>,
@@ -462,6 +463,7 @@ impl AppState {
             bank_flash: 0.0,
             wipe_flash: 0.0,
             pad_flash: 0.0,
+            holders: Vec::new(),
             trail_timer: 0.0,
             krampus_exit: None,
             krampus_tick: 0,
@@ -546,15 +548,23 @@ impl AppState {
         }
     }
 
-    /// The one and only button: start a heat, or lock on / launch / skim / pop.
-    fn tap(&mut self, now_ms: f64) {
+    /// The one and only button goes down: start a heat, or reach for a rail or a wave and hang
+    /// on to it. `source` names the finger or key, so two of them held count as one hold.
+    fn button_down(&mut self, source: String, now_ms: f64) {
+        if self.holders.contains(&source) {
+            return;
+        }
+        self.holders.push(source);
+        if self.holders.len() > 1 {
+            return;
+        }
         self.audio.unlock();
         match self.sim.phase {
             Phase::Ready | Phase::Done => {
                 self.pad_flash = 0.16;
                 self.start_or_restart(now_ms);
             }
-            Phase::Heat | Phase::Final => match self.sim.tap(Action::Affix) {
+            Phase::Heat | Phase::Final => match self.sim.press() {
                 TapOutcome::Accepted => {
                     self.pad_flash = 0.16;
                     self.audio.play_note(1, 520.0, 520.0 * 1.18, 0.0, 0.045, 0.04);
@@ -564,9 +574,43 @@ impl AppState {
                     self.audio.play_note(0, 185.0, 120.0, 0.0, 0.06, 0.055);
                 }
                 TapOutcome::Ignored => {
-                    // Silent on underwater no-op or ignored grace taps.
+                    // Silent under water and on the final dive.
                 }
             },
+        }
+    }
+
+    /// A finger or key comes up; once the last one has, the yeti lets go.
+    fn button_up(&mut self, source: &str) {
+        let before = self.holders.len();
+        self.holders.retain(|h| h != source);
+        if before > 0 && self.holders.is_empty() {
+            self.let_go();
+        }
+    }
+
+    /// Every finger and key is taken to be up (the window lost focus).
+    fn all_buttons_up(&mut self) {
+        if !self.holders.is_empty() {
+            self.holders.clear();
+            self.let_go();
+        }
+    }
+
+    fn let_go(&mut self) {
+        if self.sim.release() == TapOutcome::Accepted {
+            self.audio.play_note(1, 620.0, 620.0 * 1.25, 0.0, 0.05, 0.04);
+        }
+    }
+
+    /// The keys that work the button.
+    fn button_key(key: &str) -> Option<String> {
+        match key {
+            " " | "Enter" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => Some(format!("key:{key}")),
+            "a" | "d" | "w" | "s" | "z" | "x" | "A" | "D" | "W" | "S" | "Z" | "X" => {
+                Some(format!("key:{}", key.to_lowercase()))
+            }
+            _ => None,
         }
     }
 
@@ -574,15 +618,24 @@ impl AppState {
         if ev.repeat() || ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
             return;
         }
-        match ev.key().as_str() {
-            " " | "Enter" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => {
+        let key = ev.key();
+        if let Some(source) = Self::button_key(&key) {
+            if key.len() != 1 || key == " " {
                 ev.prevent_default();
-                self.tap(now_ms);
             }
-            "a" | "A" | "d" | "D" | "w" | "W" | "s" | "S" | "z" | "Z" | "x" | "X" => self.tap(now_ms),
+            self.button_down(source, now_ms);
+            return;
+        }
+        match key.as_str() {
             "r" | "R" => self.restart(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
+        }
+    }
+
+    fn on_key_up(&mut self, ev: &KeyboardEvent) {
+        if let Some(source) = Self::button_key(&ev.key()) {
+            self.button_up(&source);
         }
     }
 
@@ -687,7 +740,7 @@ impl AppState {
         }
         self.zone = zone;
         // The first time up, the landmark banner does the introducing.
-        let (Some(what), Some(landmark)) = (zone_blurb(zone), zone_landmark(zone)) else {
+        let (Some(what), Some(landmark)) = (zone_blurb(zone), zone.landmark()) else {
             return;
         };
         if self.zone_quiet > 0.0 || !self.sim.landmarks[landmark] {
@@ -1062,7 +1115,7 @@ impl AppState {
                     self.audio.play_note(0, 320.0, 210.0, 0.0, 0.12, 0.06);
                     self.push_popup(
                         pos + Vec2::Y * 1.8,
-                        "DROP OFF".to_string(),
+                        "LET GO".to_string(),
                         "score-pop",
                         PopupKind::Rail,
                         0.6,
@@ -1376,7 +1429,7 @@ impl AppState {
                     );
                     self.push_popup(
                         pos + Vec2::Y * 2.0,
-                        "STUMBLE!<small>don't mash affix</small>".to_string(),
+                        "STUMBLE!<small>don't mash</small>".to_string(),
                         "score-pop tone-miss",
                         PopupKind::AffixErr,
                         0.7,
@@ -1400,9 +1453,9 @@ impl AppState {
                         6.0,
                         Fx::Drop,
                     );
-                    let what = [Zone::JetStream, Zone::LowOrbit, Zone::CometBelt]
+                    let what = Zone::SPECIAL
                         .into_iter()
-                        .find(|&z| zone_landmark(z) == Some(index))
+                        .find(|&z| z.landmark() == Some(index))
                         .and_then(zone_blurb)
                         .map_or(format!("{alt:.0} m up"), str::to_string);
                     self.zone_quiet = 6.0;
@@ -1568,21 +1621,21 @@ impl AppState {
             }
         };
         let tip = if sim.total_rails == 0 {
-            "<div class=\"result-tip\">Tip: tap as you fly into a glowing Star Rail to lock on and multiply your bank!</div>"
+            "<div class=\"result-tip\">Tip: press and hold as you fly into a glowing Star Rail to grind it and multiply your bank!</div>"
         } else if sim.super_lips == 0 {
-            "<div class=\"result-tip\">Tip: stay on the rail until it turns gold, then tap for a Super Lip Launch!</div>"
+            "<div class=\"result-tip\">Tip: keep holding until the rail turns gold, then let go for a Super Lip Launch!</div>"
         } else if sim.derails > sim.mega_lips + 2 {
-            "<div class=\"result-tip\">Tip: ride a rail off its end and you derail. Tap on the gold; dare the white tip for a Mega Lip.</div>"
+            "<div class=\"result-tip\">Tip: hold on past the end of a rail and you derail. Let go on the gold; dare the white tip for a Mega Lip.</div>"
         } else if sim.krampus_snatches > sim.krampus_escapes {
-            "<div class=\"result-tip\">Tip: Krampus can't follow you under water. Watch his bar: when it nears the sea mark, stop grabbing rails and dive!</div>"
+            "<div class=\"result-tip\">Tip: Krampus can't follow you under water. When his bar nears the sea mark, let go where a rail points down and dive!</div>"
         } else if sim.krampus_escapes + sim.krampus_snatches == 0 {
             "<div class=\"result-tip\">Tip: the big scores are past ×5, where Krampus wakes. Chain rails and Mega Lips, then dive before he arrives!</div>"
         } else if sim.mega_lips == 0 {
-            "<div class=\"result-tip\">Tip: the last white-hot stretch of every lip is a Mega Lip. Tap as late as you dare!</div>"
+            "<div class=\"result-tip\">Tip: the last white-hot stretch of every lip is a Mega Lip. Let go as late as you dare!</div>"
         } else if sim.total_loops == 0 {
             "<div class=\"result-tip\">Tip: hunt for rails with a loop in them and ride all the way round!</div>"
         } else if sim.total_skims == 0 {
-            "<div class=\"result-tip\">Tip: tap just above the waves to Water Skim, then tap again on the gold crest!</div>"
+            "<div class=\"result-tip\">Tip: press and hold just above the waves to Water Skim, then let go on the gold crest!</div>"
         } else {
             ""
         };
@@ -1633,8 +1686,11 @@ impl AppState {
         {
             let (sim, bot, demo) = (&mut self.sim, &mut self.bot, self.demo);
             self.timestep.advance(raw_dt, |dt| {
-                if demo && let Some(action) = bot.decide(dt, sim) {
-                    sim.tap(action);
+                if demo {
+                    let hold = bot.decide(dt, sim);
+                    if hold != sim.grip {
+                        sim.set_hold(hold);
+                    }
                 }
                 sim.step(dt);
             });
@@ -1666,7 +1722,7 @@ impl AppState {
                         }
                     } else if sim.trick_poise > 0.0 {
                         (0.18, 0.24)
-                    } else if sim.affix_window > 0.0 {
+                    } else if sim.reaching() {
                         (0.28, 0.20)
                     } else if sim.affix_lockout > 0.0 || sim.trick_lockout > 0.0 {
                         ((self.time * 28.0).sin() * 0.45, -0.05)
@@ -1816,7 +1872,7 @@ impl AppState {
         match sim.phase {
             Phase::Ready => {
                 return (
-                    "TAP TO PADDLE OUT<small>one button does it all</small>".to_string(),
+                    "TAP TO PADDLE OUT<small>then hold to grind • let go to launch</small>".to_string(),
                     "is-ready",
                 );
             }
@@ -1854,39 +1910,49 @@ impl AppState {
                     ("LOCKED<small>recovering…</small>".to_string(), "is-locked")
                 } else if sim.can_snap_rail_now().is_some_and(|r| r.charged) {
                     (
-                        "TAP! ⚡ THUNDER RAIL<small>double or half the pot</small>".to_string(),
+                        "HOLD! ⚡ THUNDER RAIL<small>double or half the pot</small>".to_string(),
                         "is-mega",
                     )
                 } else if sim.can_snap_rail_now().is_some() {
-                    ("TAP! STAR RAIL<small>lock on now</small>".to_string(), "is-gold")
+                    ("HOLD! STAR RAIL<small>press and hang on</small>".to_string(), "is-gold")
                 } else if sim.can_snap_skim_now() {
                     (
-                        "TAP! WATER SKIM<small>or dive in to bank</small>".to_string(),
+                        "HOLD! WATER SKIM<small>or hands off to dive and bank</small>".to_string(),
                         "is-cyan",
                     )
-                } else if sim.affix_window > 0.0 {
+                } else if sim.reaching() {
                     ("REACHING…<small>catching</small>".to_string(), "is-cyan")
+                } else if sim.grip {
+                    (
+                        "LET GO<small>then press again at the next rail</small>".to_string(),
+                        "is-dim",
+                    )
                 } else {
                     let sub = match sim.zone() {
-                        Zone::Sky => "tap when you reach a rail",
+                        Zone::Sky => "press and hold when you reach a rail",
                         Zone::JetStream => "jet stream • the wind is with you",
                         Zone::LowOrbit => "low orbit • hunt the giant loops",
                         Zone::CometBelt => "comet belt • catch one for a sling",
+                        Zone::SolarStorm => "solar storm • every rail is thunder",
+                        Zone::MilkyWay => "milky way • hang on to the long ones",
+                        Zone::NorthStar => "north star • time crawls up here",
                     };
                     (format!("FLYING<small>{sub}</small>"), "is-air")
                 }
             }
             MotionState::Rail { .. } => {
-                if sim.rail_time < RAIL_GRACE {
-                    ("GRINDING!<small>hold the line</small>".to_string(), "is-cyan")
+                if !sim.grip {
+                    ("LETTING GO…".to_string(), "is-dim")
+                } else if sim.rail_time < RAIL_GRACE {
+                    ("GRINDING!<small>keep holding</small>".to_string(), "is-cyan")
                 } else if sim.in_rail_tip_zone() {
                     (
-                        "TAP!! MEGA LIP<small>before it runs out!</small>".to_string(),
+                        "LET GO!! MEGA LIP<small>before it runs out!</small>".to_string(),
                         "is-mega",
                     )
                 } else if sim.in_rail_lip_zone() {
                     (
-                        "TAP: SUPER LIP<small>or dare the white tip for MEGA</small>".to_string(),
+                        "LET GO: SUPER LIP<small>or dare the white tip for MEGA</small>".to_string(),
                         "is-gold",
                     )
                 } else if sim
@@ -1894,12 +1960,20 @@ impl AppState {
                     .is_some_and(|r| r.loop_marks().iter().any(|&m| m > sim.rail_s))
                 {
                     (
-                        "LOOP AHEAD!<small>hold on for the gold lip</small>".to_string(),
+                        "LOOP AHEAD!<small>keep holding for the gold lip</small>".to_string(),
+                        "is-cyan",
+                    )
+                } else if sim.zone() == Zone::MilkyWay {
+                    (
+                        format!(
+                            "GRINDING ×{:.1}<small>the multiplier is pouring on</small>",
+                            sim.combo_mult
+                        ),
                         "is-cyan",
                     )
                 } else {
                     (
-                        "GRINDING<small>launch before the rail runs out</small>".to_string(),
+                        "GRINDING<small>let go anywhere • gold lip launches biggest</small>".to_string(),
                         "is-air",
                     )
                 }
@@ -1907,13 +1981,13 @@ impl AppState {
             MotionState::Skim => {
                 let max_t = sim.max_skim_time();
                 if sim.skim_time < SKIM_GRACE {
-                    ("SKIMMING…<small>wait for the gold crest</small>".to_string(), "is-cyan")
+                    ("SKIMMING…<small>hold for the gold crest</small>".to_string(), "is-cyan")
                 } else if sim.skim_time >= max_t - 0.16 {
-                    ("TAP NOW!<small>about to wipe out!</small>".to_string(), "is-danger")
+                    ("LET GO NOW!<small>about to wipe out!</small>".to_string(), "is-danger")
                 } else if sim.in_skim_crest_zone() {
-                    ("TAP! CREST LAUNCH<small>max boost</small>".to_string(), "is-gold")
+                    ("LET GO! CREST LAUNCH<small>max boost</small>".to_string(), "is-gold")
                 } else {
-                    ("SKIMMING…<small>wait for the gold crest</small>".to_string(), "is-air")
+                    ("SKIMMING…<small>hold for the gold crest</small>".to_string(), "is-air")
                 }
             }
         }
@@ -2095,7 +2169,8 @@ impl AppState {
             }
             self.last_cue_class = cue_class;
         }
-        let pad_class = format!("surf-bar {mood}{}", if self.pad_flash > 0.0 { " is-hit" } else { "" });
+        let lit = self.pad_flash > 0.0 || !self.holders.is_empty();
+        let pad_class = format!("surf-bar {mood}{}", if lit { " is-hit" } else { "" });
         if pad_class != self.last_pad_class {
             if let Some(el) = &self.hud.pad {
                 el.set_class_name(&pad_class);
@@ -2104,11 +2179,9 @@ impl AppState {
         }
 
         let status = match sim.phase {
-            Phase::Ready => {
-                "One button: lock onto Star Rails, launch late off the lip, and dive to bank before Krampus \
-                 comes for the pot. Tap to start!"
-                    .to_string()
-            }
+            Phase::Ready => "One button: hold to grind Star Rails, let go late off the lip, and dive to bank before \
+                 Krampus comes for the pot. Tap to start!"
+                .to_string(),
             Phase::Heat => String::new(),
             Phase::Final => "Time! Land this line to bank your final combo!".to_string(),
             Phase::Done => {
@@ -2770,6 +2843,9 @@ impl AppState {
             (JET_STREAM.1, JET_COL),
             (LOW_ORBIT_FLOOR, ORBIT_COL),
             (COMET_BELT_FLOOR, COMET_COL),
+            (SOLAR_STORM_FLOOR, STORM_COL),
+            (MILKY_WAY_FLOOR, MILKY_COL),
+            (NORTH_STAR_FLOOR, STAR_COL),
         ] {
             if (y - cam_y).abs() < half_h + 2.0 {
                 let m = Mat4::from_translation(w(cam_x, y, -1.0))
@@ -2802,6 +2878,78 @@ impl AppState {
                         .draw_translucent(&self.quad_mesh, m, JET_COL, 1.0, 0.14 + 0.16 * hash01(seed + 4.2));
                 }
             }
+        }
+
+        // The Solar Storm: forks of lightning flickering on and off all through the band.
+        if cam_y + half_h > SOLAR_STORM_FLOOR && cam_y - half_h < MILKY_WAY_FLOOR {
+            let period = 90.0;
+            let (lo, hi) = (
+                ((cam_x - half_w) / period).floor() as i32 - 1,
+                ((cam_x + half_w) / period).floor() as i32 + 1,
+            );
+            for tile in lo..=hi {
+                for k in 0..3 {
+                    let seed = tile as f32 * 5.31 + k as f32 * 2.17;
+                    // Each fork strikes for a blink, a few times a second.
+                    let strike = (t * (1.3 + hash01(seed + 0.9)) + hash01(seed + 3.3) * 9.0).fract();
+                    if strike > 0.16 {
+                        continue;
+                    }
+                    let x = (tile as f32 + hash01(seed + 5.3)) * period;
+                    let top = SOLAR_STORM_FLOOR + 30.0 + hash01(seed) * (MILKY_WAY_FLOOR - SOLAR_STORM_FLOOR - 40.0);
+                    let mut at = Vec2::new(x, top);
+                    for j in 0..5 {
+                        let fork = seed + j as f32 * 1.9;
+                        let step = Vec2::new((hash01(fork) - 0.5) * 16.0, -(5.0 + 7.0 * hash01(fork + 0.4)));
+                        let mid = at + step * 0.5;
+                        let m = Mat4::from_translation(w(mid.x, mid.y, -2.0))
+                            * Mat4::from_rotation_z(step.y.atan2(step.x))
+                            * Mat4::from_scale(Vec3::new(step.length(), 0.28 * grow, 1.0));
+                        self.renderer.draw_translucent(
+                            &self.quad_mesh,
+                            m,
+                            STORM_COL,
+                            1.0,
+                            0.75 * (1.0 - strike / 0.16),
+                        );
+                        at += step;
+                    }
+                }
+            }
+        }
+
+        // The Milky Way: soft ribbons of starlight drifting across the band.
+        if cam_y + half_h > MILKY_WAY_FLOOR && cam_y - half_h < NORTH_STAR_FLOOR {
+            let mid = 0.5 * (MILKY_WAY_FLOOR + NORTH_STAR_FLOOR);
+            for k in 0..6 {
+                let seed = k as f32 * 4.7;
+                let y = mid + (hash01(seed) - 0.5) * 110.0 + (t * 0.3 + seed).sin() * 3.0;
+                let thick = (7.0 + 16.0 * hash01(seed + 1.3)) * (1.0 + 0.1 * (t * 0.5 + seed).sin());
+                let m = Mat4::from_translation(w(cam_x, y, -6.0 - k as f32))
+                    * Mat4::from_rotation_z(0.02 * (hash01(seed + 2.9) - 0.5))
+                    * Mat4::from_scale(Vec3::new(2.0 * half_w + 80.0, thick, 1.0));
+                self.renderer
+                    .draw_translucent(&self.quad_mesh, m, MILKY_COL, 1.0, 0.035 + 0.03 * hash01(seed + 6.1));
+            }
+        }
+
+        // The North Star: a slow blaze of rays hanging at the top of the sky.
+        let star_y = NORTH_STAR_FLOOR + 75.0;
+        if (star_y - cam_y).abs() < half_h + 70.0 {
+            // So far off that it never drifts: it hangs in the same part of the sky all heat.
+            let x = cam_x + 0.45 * half_w;
+            let pulse = 1.0 + 0.08 * (t * 1.3).sin();
+            for k in 0..4 {
+                let (len, thick) = if k % 2 == 0 { (120.0, 1.6) } else { (60.0, 1.0) };
+                let m = Mat4::from_translation(w(x, star_y, -20.0))
+                    * Mat4::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_4 + 0.05 * (t * 0.4).sin())
+                    * Mat4::from_scale(Vec3::new(len * pulse, thick * pulse, 1.0));
+                self.renderer.draw_translucent(&self.quad_mesh, m, STAR_COL, 1.0, 0.5);
+            }
+            let core = Mat4::from_translation(w(x, star_y, -20.0))
+                * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4)
+                * Mat4::from_scale(Vec3::splat(9.0 * pulse));
+            self.renderer.draw_translucent(&self.quad_mesh, core, white, 1.0, 0.9);
         }
 
         // Comet tails: tapering plumes streaming back from each comet's head, hot at the core.
@@ -3014,7 +3162,7 @@ impl AppState {
                     self.renderer
                         .draw_translucent(&self.ring_mesh, rm, col, 1.0, 0.40 + 0.32 * progress);
                 }
-            } else if self.sim.affix_window > 0.0 {
+            } else if self.sim.reaching() {
                 let s = 1.75 * ret_grow;
                 let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.35))
                     * Mat4::from_rotation_z(t * 5.0)
@@ -3080,7 +3228,7 @@ pub fn run() -> Result<(), String> {
         move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
     };
 
-    // One button: a tap anywhere on the canvas or on the thumb pad.
+    // One button: a finger or the mouse held anywhere on the canvas or on the thumb pad...
     let tap_targets: [(&str, web_sys::EventTarget); 2] = [
         ("canvas", canvas.clone().into()),
         (
@@ -3095,12 +3243,35 @@ pub fn run() -> Result<(), String> {
             ev.prevent_default();
             ev.stop_propagation();
             if ev.button() == 0 {
-                st.borrow_mut().tap(now_ms());
+                st.borrow_mut()
+                    .button_down(format!("pointer:{}", ev.pointer_id()), now_ms());
             }
         });
         target
             .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("{name} pointerdown bind failed: {e:?}"))?;
+        cb.forget();
+    }
+    // ...until it comes up again, wherever on the page that happens.
+    for kind in ["pointerup", "pointercancel"] {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+            st.borrow_mut().button_up(&format!("pointer:{}", ev.pointer_id()));
+        });
+        window
+            .add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("{kind} bind failed: {e:?}"))?;
+        cb.forget();
+    }
+    {
+        // A key or finger that comes up while the window is elsewhere is never heard from.
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+            st.borrow_mut().all_buttons_up();
+        });
+        window
+            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("blur bind failed: {e:?}"))?;
         cb.forget();
     }
 
@@ -3123,6 +3294,16 @@ pub fn run() -> Result<(), String> {
         window
             .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
             .map_err(|e| format!("keydown bind failed: {e:?}"))?;
+        cb.forget();
+    }
+    {
+        let st = Rc::clone(&state);
+        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+            st.borrow_mut().on_key_up(&ev);
+        });
+        window
+            .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
+            .map_err(|e| format!("keyup bind failed: {e:?}"))?;
         cb.forget();
     }
 

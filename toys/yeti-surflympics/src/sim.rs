@@ -1,19 +1,27 @@
 //! Yeti Surflympics: a two-minute freestyle heat on a polar sea with automatic underwater
 //! hydrofoil carving, procedural Star Rails, Water Skimming, and push-your-luck combo banking.
 //!
-//! The shipped game is one button, [`Action::Affix`]: timed Star Rail snaps (**Star Lock**),
-//! **Super Lip Launch** off a rail's golden lip, **Water Skim** snaps, and **Crest Launch**
-//! (with anti-spam lockout). Star Rails come in very different shapes ([`RailKind`]): short
-//! near-vertical kickers, long flat runways, loop-the-loops, humps, swoops, and dive bombs
-//! that aim back at the sea.
+//! The shipped game is one button that is *held* ([`SurfSim::press`] / [`SurfSim::release`]):
+//! pressing it in the air reaches for a Star Rail (or a wave, for a **Water Skim**), and the
+//! yeti grinds whatever it grabs for as long as the button stays down; letting go flies off
+//! wherever the rail points. Let go on the golden lip for a **Super Lip**, on its white-hot
+//! tip for a **Mega Lip**, on a wave's crest for a **Crest Launch**. Hold on too long and
+//! the rail runs out (a derail) or the wave closes out (a wipeout). A press that finds nothing
+//! within [`REACH_WINDOW`] is a whiff, and mashing is locked out.
 //!
-//! The sky is stacked in eight bands of rails, and the three above Santa's flight path each
+//! Star Rails come in very different shapes ([`RailKind`]): short near-vertical kickers, long
+//! flat runways, loop-the-loops, humps, swoops, dive bombs that aim back at the sea, and
+//! freeform doodles that wander, dip, loop either way up and spiral wherever they like.
+//!
+//! The sky is stacked in eleven bands of rails, and the six above Santa's flight path each
 //! change the rules ([`Zone`]): the **Jet Stream** is a tailwind, **Low Orbit** has thin
-//! gravity and giant loops, and the **Comet Belt**'s rails are drifting comets that sling
-//! their own speed onto every launch. Thin air carries far more speed than the thick air by
-//! the sea, so momentum is something to climb for.
+//! gravity and giant loops, the **Comet Belt**'s rails are drifting comets that sling their
+//! own speed onto every launch, every rail in the **Solar Storm** is a Thunder Rail, grinding
+//! in the **Milky Way** pours on multiplier, and up by the **North Star** the heat clock
+//! slows to a crawl. Thin air carries far more speed than the thick air by the sea, so
+//! momentum is something to climb for.
 //!
-//! [`Action::Trick`] (two-beat **Spin & Stick**, **Breach Spin**, mid-rail **Star Pop**,
+//! [`SurfSim::trick_tap`] (two-beat **Spin & Stick**, **Breach Spin**, mid-rail **Star Pop**,
 //! **Wave/Crest Spin**) is still simulated and tested here, but it is switched off in the
 //! front end and no bot uses it.
 
@@ -75,27 +83,30 @@ pub const FLOP_ERR: f32 = 0.95;
 /// Hops shorter than this are not judged.
 pub const MIN_JUDGED_AIR: f32 = 0.35;
 
-/// Duration of the Affix capture stance in the air.
-pub const AFFIX_WINDOW: f32 = 0.20;
-/// Tight timing threshold inside `AFFIX_WINDOW` for a Star Lock bonus.
+/// How long a press in the air keeps reaching for something to grab before it whiffs.
+pub const REACH_WINDOW: f32 = 0.30;
+/// A grab made within this long of pressing the button is a Star Lock.
 pub const STAR_LOCK_WINDOW: f32 = 0.09;
-/// Lockout penalty after a whiffed affix or rail clank.
+/// Lockout penalty after a whiffed press or rail clank.
 pub const AFFIX_LOCKOUT_WHIFF: f32 = 0.55;
-/// Extra lockout added when spamming affix during lockout.
+/// Extra lockout added when pressing during lockout.
 pub const AFFIX_LOCKOUT_SPAM_ADD: f32 = 0.30;
 pub const AFFIX_LOCKOUT_MAX: f32 = 0.90;
-/// Lockout after intentionally dropping off a rail early (where it is not pointing upward).
+/// Lockout after bailing: letting go of a rail ridden for less than [`RAIL_BAIL_TIME`], short
+/// of its lip.
 pub const AFFIX_LOCKOUT_EARLY_DROP: f32 = 0.35;
+pub const RAIL_BAIL_TIME: f32 = 0.45;
 
-/// Minimum time on a rail before Right input can launch or drop off.
+/// Minimum time on a rail before letting go takes effect (a release before then waits for it).
 pub const RAIL_GRACE: f32 = 0.22;
 /// Minimum time on a rail before Left input can Rail Pop (prevents frame-1 accidental pops).
 pub const RAIL_POP_GRACE: f32 = 0.14;
 /// Mid-rail Star Crystal sweet spot (`u` centered around 0.50) for high-vertical Star Pop.
 pub const RAIL_STAR_POP_MIN_U: f32 = 0.38;
 pub const RAIL_STAR_POP_MAX_U: f32 = 0.62;
-/// Letting go before the golden lip flings the yeti wherever the rail points, as long as it
-/// points at least this far upward (sine of its angle); anywhere else it just drops off.
+/// Letting go before the golden lip flings the yeti wherever the rail points: up, along or
+/// straight down at the sea. Where it points at least this far upward (sine of its angle) the
+/// fling carries a little boost and a few points.
 pub const RAIL_FLING_MIN_RISE: f32 = 0.2;
 /// The last few metres of a rail cannot be caught: there is no time left to ride them.
 pub const RAIL_CATCH_END_MARGIN: f32 = 3.0;
@@ -116,13 +127,16 @@ pub const SKIM_CREST_END: f32 = 0.95;
 pub const SKIM_TIME_WINDOW: f32 = 0.28;
 
 /// Altitude bands of Star Rails, sea to space.
-pub const BANDS: usize = 8;
-/// The three bands above Santa's flight path, each with its own trick (see [`Zone`]).
+pub const BANDS: usize = 11;
+/// The six bands above Santa's flight path, each with its own trick (see [`Zone`]).
 pub const BAND_JET: usize = 5;
 pub const BAND_ORBIT: usize = 6;
 pub const BAND_COMET: usize = 7;
+pub const BAND_STORM: usize = 8;
+pub const BAND_MILKY: usize = 9;
+pub const BAND_STAR: usize = 10;
 /// Per altitude band: how much bigger rails get, where they start, and the gap between them.
-const BAND_SCALE: [f32; BANDS] = [1.0, 1.4, 1.9, 2.3, 2.8, 3.3, 3.6, 4.0];
+const BAND_SCALE: [f32; BANDS] = [1.0, 1.4, 1.9, 2.3, 2.8, 3.3, 3.6, 4.0, 4.1, 4.3, 4.4];
 const BAND_ALTITUDE: [(f32, f32); BANDS] = [
     (5.5, 9.2),
     (18.0, 33.0),
@@ -132,6 +146,9 @@ const BAND_ALTITUDE: [(f32, f32); BANDS] = [
     (225.0, 262.0),
     (335.0, 385.0),
     (462.0, 515.0),
+    (625.0, 680.0),
+    (765.0, 820.0),
+    (900.0, 945.0),
 ];
 const BAND_SPACING: [(f32, f32); BANDS] = [
     (30.0, 42.0),
@@ -142,6 +159,9 @@ const BAND_SPACING: [(f32, f32); BANDS] = [
     (110.0, 160.0),
     (130.0, 180.0),
     (120.0, 170.0),
+    (120.0, 170.0),
+    (110.0, 150.0),
+    (110.0, 150.0),
 ];
 
 /// The Jet Stream: a screaming tailwind between these altitudes. It shoves an airborne yeti
@@ -161,10 +181,23 @@ pub const LOW_ORBIT_GRAVITY: f32 = 0.5;
 pub const COMET_BELT_FLOOR: f32 = 440.0;
 pub const COMET_DRIFT: (f32, f32) = (14.0, 24.0);
 pub const COMET_GRIND_MULT: f32 = 2.5;
-/// The top of the sky: above this the yeti is hauled back down, and no rail throws it higher.
-pub const SKY_CEILING: f32 = 590.0;
-/// The fastest a rail in the Comet Belt launches the yeti upward, m/s; the rest goes forward.
-pub const COMET_MAX_CLIMB: f32 = 30.0;
+/// The Solar Storm: every rail from here up to the Milky Way is a crackling Thunder Rail.
+pub const SOLAR_STORM_FLOOR: f32 = 600.0;
+/// The Milky Way: grinding a rail here adds `MILKY_MULT_PER_SECOND` to the multiplier for
+/// every second the yeti hangs on.
+pub const MILKY_WAY_FLOOR: f32 = 740.0;
+pub const MILKY_MULT_PER_SECOND: f32 = 0.6;
+/// The North Star: above this time crawls. The heat clock and Krampus's fuse both run at
+/// `NORTH_STAR_CLOCK` of their usual pace.
+pub const NORTH_STAR_FLOOR: f32 = 880.0;
+pub const NORTH_STAR_CLOCK: f32 = 0.3;
+/// The top of the sky: above this the yeti is hauled back down.
+pub const SKY_CEILING: f32 = 1010.0;
+/// From the Comet Belt up the sky is thick with stardust and nothing climbs through it faster
+/// than this, m/s: about one stratum per launch. The rest of a launch goes forward instead.
+pub const HIGH_SKY_CLIMB: f32 = 66.0;
+/// ...and by the North Star, slower still: there is nowhere higher to go.
+pub const TOP_MAX_CLIMB: f32 = 40.0;
 
 /// Speed every completed loop-the-loop whips on, m/s (double in Low Orbit).
 pub const LOOP_WHIP: f32 = 3.5;
@@ -179,11 +212,30 @@ pub enum Zone {
     JetStream,
     LowOrbit,
     CometBelt,
+    SolarStorm,
+    MilkyWay,
+    NorthStar,
 }
 
 impl Zone {
+    /// Every zone with a rule of its own, lowest first.
+    pub const SPECIAL: [Zone; 6] = [
+        Zone::JetStream,
+        Zone::LowOrbit,
+        Zone::CometBelt,
+        Zone::SolarStorm,
+        Zone::MilkyWay,
+        Zone::NorthStar,
+    ];
+
     pub fn at(y: f32) -> Zone {
-        if y >= COMET_BELT_FLOOR {
+        if y >= NORTH_STAR_FLOOR {
+            Zone::NorthStar
+        } else if y >= MILKY_WAY_FLOOR {
+            Zone::MilkyWay
+        } else if y >= SOLAR_STORM_FLOOR {
+            Zone::SolarStorm
+        } else if y >= COMET_BELT_FLOOR {
             Zone::CometBelt
         } else if y >= LOW_ORBIT_FLOOR {
             Zone::LowOrbit
@@ -200,9 +252,31 @@ impl Zone {
             Zone::JetStream => "JET STREAM",
             Zone::LowOrbit => "LOW ORBIT",
             Zone::CometBelt => "COMET BELT",
+            Zone::SolarStorm => "SOLAR STORM",
+            Zone::MilkyWay => "MILKY WAY",
+            Zone::NorthStar => "NORTH STAR",
         }
     }
+
+    /// Index into [`LANDMARKS`] of the bonus for first reaching this zone.
+    pub fn landmark(self) -> Option<usize> {
+        Zone::SPECIAL.iter().position(|&z| z == self).map(|i| i + 4)
+    }
 }
+
+/// The fastest the yeti can climb at altitude `y`, m/s (see [`HIGH_SKY_CLIMB`]).
+pub fn climb_limit(y: f32) -> f32 {
+    if y >= NORTH_STAR_FLOOR {
+        TOP_MAX_CLIMB
+    } else if y >= COMET_BELT_FLOOR {
+        HIGH_SKY_CLIMB
+    } else {
+        f32::INFINITY
+    }
+}
+
+/// How quickly a climb faster than [`climb_limit`] is turned into forward speed, per second.
+const CLIMB_BLEED: f32 = 6.0;
 
 /// Gravity at altitude `y`, m/s²: thin through Low Orbit, full above and below it, and
 /// hauling hard on anything that overshoots the top of the sky.
@@ -230,6 +304,10 @@ pub fn fall_time(y: f32, vy: f32) -> f32 {
             // Full gravity all the way down from here.
             return t + (vy + (vy * vy + 2.0 * GRAVITY * y).sqrt()) / GRAVITY;
         }
+        let cap = climb_limit(y);
+        if vy > cap {
+            vy = cap + (vy - cap) * (-CLIMB_BLEED * STEP).exp();
+        }
         let v1 = vy - gravity_at(y) * STEP;
         y += 0.5 * (vy + v1) * STEP;
         vy = v1;
@@ -246,7 +324,8 @@ pub const KRAMPUS_WAKE_MULT: f32 = 5.0;
 /// Seconds from the moment he wakes until he catches the yeti, if nothing holds him up.
 pub const KRAMPUS_FUSE: f32 = 12.0;
 /// He never wakes with less than this to spare over the fall to the sea: a yeti that wakes him
-/// at the top of a huge launch still gets a fair run at the water.
+/// at the top of a huge launch, or on a rail about to throw it there, still gets a fair run
+/// at the water.
 pub const KRAMPUS_HEAD_START: f32 = 6.0;
 /// Seconds a Mega Lip or a Thunderclap throws him back at the start of a chase...
 pub const KRAMPUS_MEGA_KICK: f32 = 1.4;
@@ -282,10 +361,10 @@ pub const DERAIL_LOCKOUT: f32 = 0.45;
 pub const DERAIL_MIN_RIDE: f32 = 0.6;
 /// Per altitude band: the chance a rail is a crackling Thunder Rail (Mega Lip doubles the pot,
 /// a derail halves it).
-pub const THUNDER_CHANCE: [f32; BANDS] = [0.0, 0.10, 0.14, 0.18, 0.22, 0.16, 0.20, 0.24];
+pub const THUNDER_CHANCE: [f32; BANDS] = [0.0, 0.10, 0.14, 0.18, 0.22, 0.16, 0.20, 0.24, 1.0, 0.22, 0.26];
 
 /// Sky landmarks: altitude in metres, name, one-off bonus.
-pub const LANDMARKS: [(f32, &str, u32); 7] = [
+pub const LANDMARKS: [(f32, &str, u32); 10] = [
     (22.0, "Cloud deck", 500),
     (55.0, "Northern lights", 1500),
     (110.0, "The Moon", 4000),
@@ -293,10 +372,13 @@ pub const LANDMARKS: [(f32, &str, u32); 7] = [
     (JET_STREAM.0 + 15.0, "The jet stream", 20000),
     (LOW_ORBIT_FLOOR + 15.0, "Low orbit", 35000),
     (COMET_BELT_FLOOR + 15.0, "The comet belt", 60000),
+    (SOLAR_STORM_FLOOR + 15.0, "The solar storm", 70000),
+    (MILKY_WAY_FLOOR + 15.0, "The Milky Way", 85000),
+    (NORTH_STAR_FLOOR + 15.0, "The North Star", 100000),
 ];
 
 /// Heat score needed for each medal: Bronze, Silver, Gold, Platinum.
-pub const MEDAL_SCORES: [u32; 4] = [20_000, 110_000, 280_000, 520_000];
+pub const MEDAL_SCORES: [u32; 4] = [20_000, 150_000, 450_000, 900_000];
 
 /// Default deterministic world seed.
 pub const DEFAULT_SEED: u64 = 2026_1225;
@@ -320,23 +402,15 @@ pub fn medal_for(score: u32) -> Medal {
     }
 }
 
-/// Binary split-screen player actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// Left side: two-beat Spin & Stick / Star Rail Pop / Wave Spin / Breach Spin.
-    Trick,
-    /// Right side: Star Rail snap / Super Lip Launch / Water Skim snap / Crest Launch.
-    Affix,
-}
-
-/// Immediate feedback category from [`SurfSim::tap`] so audio/UI stay silent on no-op taps.
+/// Immediate feedback from [`SurfSim::press`], [`SurfSim::release`] and
+/// [`SurfSim::trick_tap`], so audio/UI stay silent on inputs that did nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapOutcome {
-    /// Tap was a no-op (e.g., underwater Right, grace window, bounce debounce, poise hold).
+    /// Nothing happened yet (e.g. pressed under water, let go in mid-air, grace window).
     Ignored,
-    /// Tap meaningfully registered an action.
+    /// The input did something: grabbed, kept hold, launched.
     Accepted,
-    /// Tap hit lockout, trick fumble, early breach whiff, or mid-flip rail clank.
+    /// The input hit a lockout, trick fumble, early breach whiff, or mid-flip rail clank.
     Blocked,
 }
 
@@ -386,10 +460,13 @@ pub enum RailKind {
     DiveBomb,
     /// Three shrinking loops in a row.
     Corkscrew,
+    /// A doodle: wanders up and down, loops over or under, curls into spirals, and ends
+    /// wherever it likes. No two are alike.
+    Freeform,
 }
 
 impl RailKind {
-    pub const ALL: [RailKind; 9] = [
+    pub const ALL: [RailKind; 10] = [
         RailKind::Scoop,
         RailKind::Kicker,
         RailKind::Runway,
@@ -399,6 +476,7 @@ impl RailKind {
         RailKind::Swoop,
         RailKind::DiveBomb,
         RailKind::Corkscrew,
+        RailKind::Freeform,
     ];
 
     pub fn name(self) -> &'static str {
@@ -412,6 +490,7 @@ impl RailKind {
             RailKind::Swoop => "SWOOP RAIL",
             RailKind::DiveBomb => "DIVE BOMB",
             RailKind::Corkscrew => "CORKSCREW",
+            RailKind::Freeform => "WILD RAIL",
         }
     }
 }
@@ -421,7 +500,7 @@ impl RailKind {
 #[derive(Clone, Debug)]
 pub struct StarRail {
     pub id: u32,
-    /// Altitude tier 0..=7 (Sea-Spray .. the Comet Belt).
+    /// Altitude tier 0..=10 (Sea-Spray .. the North Star).
     pub tier: u8,
     pub ridden: bool,
     pub kind: RailKind,
@@ -680,6 +759,40 @@ impl RailPath {
         self
     }
 
+    /// One full clockwise loop, the other way up: over the edge, round underneath and back up
+    /// to where it began.
+    fn dip_loop(&mut self, radius: f32) -> &mut Self {
+        let heading = self.heading;
+        let top = self.pts[self.pts.len() - 1];
+        self.loop_centres
+            .push(top + Vec2::from_angle(heading - PI * 0.5) * radius);
+        self.bend(heading - TAU, TAU * radius);
+        self.heading = heading;
+        self.loop_marks.push(self.len);
+        self
+    }
+
+    /// A spiral of `turns` counter-clockwise loops whose radius runs from `r0` to `r1`.
+    fn curl(&mut self, turns: u32, r0: f32, r1: f32) -> &mut Self {
+        const PER_TURN: usize = 48;
+        let (heading, n) = (self.heading, turns as usize * PER_TURN);
+        let step = TAU / PER_TURN as f32;
+        for i in 0..n {
+            let radius = r0 + (r1 - r0) * (i as f32 + 0.5) / n as f32;
+            if i % PER_TURN == 0 {
+                let here = self.pts[self.pts.len() - 1];
+                let facing = heading + step * i as f32;
+                self.loop_centres
+                    .push(here + Vec2::from_angle(facing + PI * 0.5) * radius);
+            }
+            self.push(heading + step * (i as f32 + 0.5), radius * step);
+            if (i + 1) % PER_TURN == 0 {
+                self.loop_marks.push(self.len);
+            }
+        }
+        self
+    }
+
     /// Everything laid after this is the golden Super Lip zone.
     fn lip(&mut self) -> &mut Self {
         self.lip_index = self.pts.len() - 1;
@@ -926,16 +1039,21 @@ pub struct SurfSim {
     pub spin_saw_apex: bool,
     /// Brief celebration poise after sticking a trick before starting the next spin.
     pub trick_poise: f32,
-    /// Anti-mash / fumble lockout for Left (`Action::Trick`), mirroring `affix_lockout`.
+    /// Anti-mash / fumble lockout for [`SurfSim::trick_tap`], mirroring `affix_lockout`.
     pub trick_lockout: f32,
     pub breach_flip_queued: bool,
     /// Accumulated craft/precision credit and mistakes on the current line for the Style judge.
     pub line_style: f32,
     pub line_fumbles: u32,
 
-    // Affix capture & anti-spam lockout state.
-    pub affix_window: f32,
-    pub affix_elapsed: f32,
+    // The one button, and its anti-spam lockout.
+    /// The button is down.
+    pub grip: bool,
+    /// This press is still reaching: it was made in the air less than [`REACH_WINDOW`] ago
+    /// and has not grabbed anything yet.
+    pub grip_live: bool,
+    /// Seconds the button has been down.
+    pub grip_time: f32,
     pub affix_lockout: f32,
     /// Pitch wobble from whiff / fumble / air-brake stumble, decays toward 0.
     pub wobble: f32,
@@ -1034,8 +1152,9 @@ impl SurfSim {
             breach_flip_queued: false,
             line_style: 0.0,
             line_fumbles: 0,
-            affix_window: 0.0,
-            affix_elapsed: 0.0,
+            grip: false,
+            grip_live: false,
+            grip_time: 0.0,
             affix_lockout: 0.0,
             wobble: 0.0,
             rail_time: 0.0,
@@ -1087,7 +1206,7 @@ impl SurfSim {
         // Jump 1 breaches around x≈11-12 m and arcs to apex ~6.0 m at x≈18-20 m.
         let id = self.alloc_rail_id();
         self.rails.push(StarRail::scoop(id, 0, 14.0, 5.5, 36.0, 11.2, -1.6));
-        self.band_cursor = [68.0, 56.0, 95.0, 140.0, 190.0, 230.0, 290.0, 330.0];
+        self.band_cursor = [68.0, 56.0, 95.0, 140.0, 190.0, 230.0, 290.0, 330.0, 370.0, 410.0, 450.0];
         self.stream_rails();
     }
 
@@ -1100,41 +1219,73 @@ impl SurfSim {
     fn roll_rail_kind(&mut self, band: usize) -> RailKind {
         // The Jet Stream is runways to build speed on and kickers up into orbit, Low Orbit is
         // all loops, and comets are long sweeping tails.
-        const JET: [(RailKind, f32); 4] = [
-            (RailKind::Runway, 0.40),
-            (RailKind::Scoop, 0.22),
-            (RailKind::Wave, 0.18),
-            (RailKind::Kicker, 0.20),
+        const JET: [(RailKind, f32); 5] = [
+            (RailKind::Runway, 0.32),
+            (RailKind::Freeform, 0.22),
+            (RailKind::Scoop, 0.16),
+            (RailKind::Wave, 0.12),
+            (RailKind::Kicker, 0.18),
         ];
-        const ORBIT: [(RailKind, f32); 5] = [
-            (RailKind::Loop, 0.32),
-            (RailKind::DoubleLoop, 0.26),
-            (RailKind::Corkscrew, 0.16),
-            (RailKind::Scoop, 0.10),
-            (RailKind::Kicker, 0.16),
-        ];
-        const COMET: [(RailKind, f32); 5] = [
-            (RailKind::Scoop, 0.34),
-            (RailKind::Runway, 0.26),
-            (RailKind::Wave, 0.20),
-            (RailKind::Swoop, 0.10),
-            (RailKind::DiveBomb, 0.10),
-        ];
-        const WEIGHTS: [(RailKind, f32); 9] = [
-            (RailKind::Corkscrew, 0.04),
-            (RailKind::Scoop, 0.18),
-            (RailKind::Loop, 0.20),
+        const ORBIT: [(RailKind, f32); 6] = [
+            (RailKind::Loop, 0.26),
+            (RailKind::Freeform, 0.22),
+            (RailKind::DoubleLoop, 0.20),
+            (RailKind::Corkscrew, 0.12),
+            (RailKind::Scoop, 0.06),
             (RailKind::Kicker, 0.14),
-            (RailKind::Runway, 0.12),
-            (RailKind::Wave, 0.10),
-            (RailKind::DoubleLoop, 0.09),
+        ];
+        const COMET: [(RailKind, f32); 6] = [
+            (RailKind::Scoop, 0.26),
+            (RailKind::Freeform, 0.24),
+            (RailKind::Runway, 0.20),
+            (RailKind::Wave, 0.14),
             (RailKind::Swoop, 0.08),
-            (RailKind::DiveBomb, 0.05),
+            (RailKind::DiveBomb, 0.08),
+        ];
+        // The Solar Storm throws things about, the Milky Way is long doodles to hang on to,
+        // and the North Star keeps a few ways back down.
+        const STORM: [(RailKind, f32); 6] = [
+            (RailKind::Freeform, 0.28),
+            (RailKind::Kicker, 0.22),
+            (RailKind::Loop, 0.16),
+            (RailKind::Scoop, 0.14),
+            (RailKind::Swoop, 0.12),
+            (RailKind::DiveBomb, 0.08),
+        ];
+        const MILKY: [(RailKind, f32); 5] = [
+            (RailKind::Freeform, 0.62),
+            (RailKind::Runway, 0.12),
+            (RailKind::Wave, 0.12),
+            (RailKind::DoubleLoop, 0.06),
+            (RailKind::DiveBomb, 0.08),
+        ];
+        const STAR: [(RailKind, f32); 6] = [
+            (RailKind::Freeform, 0.34),
+            (RailKind::Scoop, 0.16),
+            (RailKind::Loop, 0.16),
+            (RailKind::Runway, 0.12),
+            (RailKind::DiveBomb, 0.12),
+            (RailKind::Swoop, 0.10),
+        ];
+        const WEIGHTS: [(RailKind, f32); 10] = [
+            (RailKind::Freeform, 0.34),
+            (RailKind::Corkscrew, 0.03),
+            (RailKind::Scoop, 0.12),
+            (RailKind::Loop, 0.13),
+            (RailKind::Kicker, 0.10),
+            (RailKind::Runway, 0.08),
+            (RailKind::Wave, 0.07),
+            (RailKind::DoubleLoop, 0.06),
+            (RailKind::Swoop, 0.04),
+            (RailKind::DiveBomb, 0.03),
         ];
         let weights: &[(RailKind, f32)] = match band {
             BAND_JET => &JET,
             BAND_ORBIT => &ORBIT,
             BAND_COMET => &COMET,
+            BAND_STORM => &STORM,
+            BAND_MILKY => &MILKY,
+            BAND_STAR => &STAR,
             _ => &WEIGHTS,
         };
         let mut roll = self.rng.next_f32();
@@ -1240,6 +1391,43 @@ impl SurfSim {
                     .line(unit * rng.range_f32(0.1, 0.3))
                     .lip()
                     .bend(rng.range_f32(-0.55, -0.25), unit * 0.4);
+            }
+            RailKind::Freeform => {
+                // The tightest corner a doodle takes, and the most loops it packs in.
+                let tightest = 2.6 * loop_scale;
+                let pieces = rng.range_f32(3.0, 6.99) as usize + if band == BAND_MILKY { 2 } else { 0 };
+                let mut loops = 0;
+                path = RailPath::new(Vec2::new(x0, y0), rng.range_f32(-0.3, 0.4));
+                for _ in 0..pieces {
+                    let roll = rng.next_f32();
+                    let radius = 3.0 * loop_scale * rng.range_f32(0.7, 1.4);
+                    // Loops only start from somewhere near level, so they read as loops.
+                    let can_loop = path.heading.abs() < 0.5 && loops < 3;
+                    if roll < 0.14 && can_loop {
+                        path.loop_the_loop(radius).line(radius * rng.range_f32(0.8, 1.6));
+                        loops += 1;
+                    } else if roll < 0.24 && can_loop {
+                        path.dip_loop(radius).line(radius * rng.range_f32(0.8, 1.6));
+                        loops += 1;
+                    } else if roll < 0.33 && can_loop {
+                        path.curl(2, radius * 1.25, radius * 0.6).line(radius);
+                        loops += 2;
+                    } else if roll < 0.45 {
+                        path.line(unit * rng.range_f32(0.15, 0.4));
+                    } else {
+                        let to = rng.range_f32(-0.95, 1.05);
+                        let len = unit * rng.range_f32(0.25, 0.6);
+                        path.bend(to, len.max((to - path.heading).abs() * tightest));
+                    }
+                }
+                // Most end in a launch; some just point at the sea.
+                let exit = if rng.next_f32() < 0.18 {
+                    rng.range_f32(-0.6, -0.25)
+                } else {
+                    rng.range_f32(0.35, 1.35)
+                };
+                let len = (unit * rng.range_f32(0.45, 0.7)).max((exit - path.heading).abs() * tightest);
+                path.lip().bend(exit, len);
             }
         }
         path.finish(id, band as u8, kind)
@@ -1454,11 +1642,7 @@ impl SurfSim {
     /// `speed`.
     pub fn lip_fall_time(rail: &StarRail, speed: f32) -> f32 {
         let end = rail.end();
-        let mut vy = rail.end_angle().sin() * speed;
-        if end.y > COMET_BELT_FLOOR {
-            vy = vy.min(COMET_MAX_CLIMB);
-        }
-        fall_time(end.y, vy)
+        fall_time(end.y, (rail.end_angle().sin() * speed).min(climb_limit(end.y)))
     }
 
     /// Where the yeti will be `t` seconds from now if it just flies (gravity only), for arc
@@ -1467,13 +1651,23 @@ impl SurfSim {
         self.pos + self.vel * t - Vec2::new(0.0, 0.5 * gravity_at(self.pos.y) * t * t)
     }
 
-    /// Seconds it would take to reach the sea by letting go of everything right now.
+    /// Seconds it would take to reach the sea by letting go of everything right now. Letting
+    /// go of a rail flings the yeti wherever the rail points, which may be up.
     pub fn time_to_sea(&self) -> f32 {
         match self.motion {
-            MotionState::Water => 0.0,
+            MotionState::Water | MotionState::Skim => 0.0,
             MotionState::Air => self.time_to_splash(),
-            MotionState::Rail { .. } | MotionState::Skim => fall_time(self.pos.y, self.vel.y.min(0.0)),
+            MotionState::Rail { .. } => fall_time(self.pos.y, self.heading.sin() * self.rail_speed),
         }
+    }
+
+    /// Seconds until the sea for a yeti that hangs on to the rail it is riding all the way to
+    /// the end of its lip (0 when not on a rail).
+    pub fn ride_out_time(&self) -> f32 {
+        self.current_rail().map_or(0.0, |rail| {
+            let speed = self.rail_speed.max(CRUISE);
+            (rail.len() - self.rail_s) / speed + Self::lip_fall_time(rail, speed + MEGA_LIP_BOOST)
+        })
     }
 
     /// Seconds to spare if the yeti dropped for the sea right now with Krampus on its tail.
@@ -1541,7 +1735,7 @@ impl SurfSim {
         self.rail_catch().map(|(r, _)| r)
     }
 
-    /// Returns the Star Rail that tapping `Action::Affix` right now would immediately snap onto.
+    /// Returns the Star Rail that pressing right now would immediately snap onto.
     pub fn can_snap_rail_now(&self) -> Option<&StarRail> {
         if self.motion != MotionState::Air
             || self.phase == Phase::Final
@@ -1553,7 +1747,7 @@ impl SurfSim {
         self.rail_in_capture_range()
     }
 
-    /// True if tapping `Action::Affix` right now would snap into a Water Skim.
+    /// True if pressing right now would snap into a Water Skim.
     pub fn can_snap_skim_now(&self) -> bool {
         if self.motion != MotionState::Air
             || self.phase == Phase::Final
@@ -1569,15 +1763,109 @@ impl SurfSim {
             && (self.time_to_splash() <= SKIM_TIME_WINDOW || self.pos.y <= self.skim_capture_height())
     }
 
-    /// Process a discrete binary player tap (`Action::Trick` or `Action::Affix`).
-    pub fn tap(&mut self, action: Action) -> TapOutcome {
+    /// True while a held button is still reaching for something to grab.
+    pub fn reaching(&self) -> bool {
+        self.grip && self.grip_live && self.motion == MotionState::Air
+    }
+
+    /// How fast the heat clock runs right now: slow up by the North Star.
+    pub fn clock_rate(&self) -> f32 {
+        if self.motion != MotionState::Water && self.zone() == Zone::NorthStar {
+            NORTH_STAR_CLOCK
+        } else {
+            1.0
+        }
+    }
+
+    /// The button goes down. In the air the yeti reaches out for [`REACH_WINDOW`] seconds,
+    /// grabs the first Star Rail or wave that comes within range, and hangs on to it for as
+    /// long as the button stays down.
+    pub fn press(&mut self) -> TapOutcome {
+        if !self.running() || self.grip {
+            return TapOutcome::Ignored;
+        }
+        self.grip = true;
+        self.grip_live = false;
+        self.grip_time = 0.0;
+        match self.motion {
+            // No-op underwater: does not pre-arm sky rails.
+            MotionState::Water => TapOutcome::Ignored,
+            MotionState::Air => {
+                if self.phase == Phase::Final {
+                    // Nothing can be grabbed on the final dive; ignore cleanly, no wobble.
+                    return TapOutcome::Ignored;
+                }
+                if self.affix_lockout > 0.0 {
+                    // Anti-spam lockout penalty + Air-Brake Stumble; the press is wasted.
+                    self.affix_lockout = (self.affix_lockout + AFFIX_LOCKOUT_SPAM_ADD).min(AFFIX_LOCKOUT_MAX);
+                    self.vel *= 0.94;
+                    self.wobble = (self.wobble - 0.50).clamp(-0.78, 0.78);
+                    self.line_fumbles += 1;
+                    self.events.push(SurfEvent::AffixLockout { pos: self.pos });
+                    return TapOutcome::Blocked;
+                }
+                self.grip_live = true;
+                if self.try_grab() {
+                    TapOutcome::Blocked
+                } else {
+                    TapOutcome::Accepted
+                }
+            }
+            // Let go and caught it again before it slipped away: the ride goes on.
+            MotionState::Rail { .. } | MotionState::Skim => TapOutcome::Accepted,
+        }
+    }
+
+    /// The button comes up: fly off the rail wherever it points, or pop off the wave. Letting
+    /// go in the first instant of a ride takes effect once the grace period is over, and
+    /// letting go of a press that has not grabbed anything yet is a whiff.
+    pub fn release(&mut self) -> TapOutcome {
+        if !self.grip {
+            return TapOutcome::Ignored;
+        }
+        let reaching = self.reaching();
+        self.grip = false;
+        self.grip_live = false;
         if !self.running() {
             return TapOutcome::Ignored;
         }
-        match action {
-            Action::Trick => self.handle_trick_tap(),
-            Action::Affix => self.handle_affix_tap(),
+        if reaching {
+            self.whiff();
+            return TapOutcome::Blocked;
         }
+        match self.motion {
+            MotionState::Rail { rail_id } if self.rail_time >= RAIL_GRACE => {
+                self.let_go_of_rail(rail_id);
+                TapOutcome::Accepted
+            }
+            MotionState::Skim if self.skim_time >= SKIM_GRACE => {
+                self.launch_from_skim(false);
+                TapOutcome::Accepted
+            }
+            _ => TapOutcome::Ignored,
+        }
+    }
+
+    /// The press found nothing to grab: stumble, and no grabbing anything for a while.
+    fn whiff(&mut self) {
+        self.grip_live = false;
+        self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
+        self.wobble = (self.wobble + 0.25).clamp(-0.78, 0.78);
+        self.line_fumbles += 1;
+        self.events.push(SurfEvent::AffixWhiff { pos: self.pos });
+    }
+
+    /// [`Self::press`] or [`Self::release`], whichever `held` asks for.
+    pub fn set_hold(&mut self, held: bool) -> TapOutcome {
+        if held { self.press() } else { self.release() }
+    }
+
+    /// Process a discrete tap of the (switched off) trick button.
+    pub fn trick_tap(&mut self) -> TapOutcome {
+        if !self.running() {
+            return TapOutcome::Ignored;
+        }
+        self.handle_trick_tap()
     }
 
     fn handle_trick_tap(&mut self) -> TapOutcome {
@@ -1745,8 +2033,7 @@ impl SurfSim {
                 self.trick_lockout = 0.0;
                 self.arc_tricks = 0;
                 self.arc_apex_used = false;
-                self.affix_window = 0.0;
-                self.affix_elapsed = 0.0;
+                self.grip_live = false;
 
                 let (pts, mult_add, style_add) = if star_pop {
                     self.star_pops += 1;
@@ -1775,139 +2062,86 @@ impl SurfSim {
         }
     }
 
-    fn handle_affix_tap(&mut self) -> TapOutcome {
-        match self.motion {
-            MotionState::Water => {
-                // No-op underwater: does not pre-arm sky rails.
-                TapOutcome::Ignored
+    /// Let go of the rail being ridden: a Mega Lip off the white-hot tip, a Super Lip off the
+    /// gold, and anywhere else a fling along whichever way the rail points.
+    fn let_go_of_rail(&mut self, rail_id: u32) {
+        let Some(rail) = self.rail_by_id(rail_id) else {
+            self.motion = MotionState::Air;
+            return;
+        };
+        let in_lip = self.rail_s >= rail.lip_s();
+        let (in_tip, charged) = (self.rail_s >= rail.tip_s_at(self.rail_speed), rail.charged);
+        let tier_boost = LIP_BOOST_PER_TIER * rail.tier as f32;
+        let (end_angle, here_angle) = (rail.end_angle(), rail.angle_at(self.rail_s));
+        self.flipping = false;
+        self.flip_angle = 0.0;
+        self.spin_time = 0.0;
+        self.spin_saw_apex = false;
+        if in_tip {
+            // MEGA LIP: held on to the white-hot tip. Biggest launch, and Krampus eats sparks.
+            self.leave_rail(
+                end_angle,
+                MEGA_LIP_BOOST + tier_boost + if charged { THUNDERCLAP_BOOST } else { 0.0 },
+            );
+            self.combo_pts += MEGA_LIP_POINTS as f32;
+            self.combo_mult = (self.combo_mult + MEGA_LIP_MULT).min(MAX_COMBO_MULT);
+            self.line_style += 2.6;
+            self.super_lips += 1;
+            self.mega_lips += 1;
+            self.kick_krampus(KRAMPUS_MEGA_KICK);
+            self.events.push(SurfEvent::RailLaunch {
+                pos: self.pos,
+                super_lip: true,
+                mega: true,
+                speed: self.vel.length(),
+                points: MEGA_LIP_POINTS,
+            });
+            if charged {
+                // THUNDERCLAP: the Thunder Rail pays out double.
+                let before = self.unbanked_value();
+                self.combo_pts *= 2.0;
+                self.thunderclaps += 1;
+                self.kick_krampus(KRAMPUS_THUNDER_KICK);
+                self.events.push(SurfEvent::Thunderclap {
+                    pos: self.pos,
+                    bonus: self.unbanked_value() - before,
+                });
             }
-            MotionState::Air => {
-                if self.phase == Phase::Final {
-                    // Snapping is disabled during Final dive; ignore cleanly so player doesn't wobble.
-                    return TapOutcome::Ignored;
-                }
-                if self.affix_lockout > 0.0 {
-                    // Anti-spam lockout penalty + Air-Brake Stumble.
-                    self.affix_lockout = (self.affix_lockout + AFFIX_LOCKOUT_SPAM_ADD).min(AFFIX_LOCKOUT_MAX);
-                    self.vel *= 0.94;
-                    self.wobble = (self.wobble - 0.50).clamp(-0.78, 0.78);
-                    self.line_fumbles += 1;
-                    self.events.push(SurfEvent::AffixLockout { pos: self.pos });
-                    return TapOutcome::Blocked;
-                }
-                if self.affix_window > 0.0 {
-                    if self.affix_elapsed <= 0.04 {
-                        // Brief hardware/touch double-bounce debounce: ignore without resetting window.
-                        return TapOutcome::Ignored;
-                    }
-                    // Mashing right while capture stance is already open triggers stumble lockout.
-                    self.affix_window = 0.0;
-                    self.affix_elapsed = 0.0;
-                    self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
-                    self.vel *= 0.94;
-                    self.wobble = (self.wobble - 0.50).clamp(-0.78, 0.78);
-                    self.line_fumbles += 1;
-                    self.events.push(SurfEvent::AffixLockout { pos: self.pos });
-                    return TapOutcome::Blocked;
-                }
-                self.affix_window = AFFIX_WINDOW;
-                self.affix_elapsed = 0.0;
-                if self.try_affix() {
-                    TapOutcome::Blocked
-                } else {
-                    TapOutcome::Accepted
-                }
+        } else if in_lip {
+            // SUPER LIP LAUNCH: fired off the end of the lip, wherever this rail aims it.
+            self.leave_rail(end_angle, SUPER_LIP_BOOST + tier_boost);
+            self.combo_pts += 300.0;
+            self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
+            self.line_style += 1.6;
+            self.super_lips += 1;
+            self.events.push(SurfEvent::RailLaunch {
+                pos: self.pos,
+                super_lip: true,
+                mega: false,
+                speed: self.vel.length(),
+                points: 300,
+            });
+        } else {
+            // FLING: let go early and fly wherever the rail points right now: straight up off
+            // the side of a loop, or straight down at the sea off a dive.
+            let rising = here_angle.sin() >= RAIL_FLING_MIN_RISE;
+            let bailed = self.rail_time < RAIL_BAIL_TIME;
+            self.leave_rail(here_angle, if rising { 3.0 } else { 0.0 });
+            if rising {
+                self.combo_pts += 80.0;
+                self.events.push(SurfEvent::RailLaunch {
+                    pos: self.pos,
+                    super_lip: false,
+                    mega: false,
+                    speed: self.vel.length(),
+                    points: 80,
+                });
+            } else {
+                self.events.push(SurfEvent::RailDrop { pos: self.pos });
             }
-            MotionState::Rail { rail_id } => {
-                if self.rail_time < RAIL_GRACE {
-                    return TapOutcome::Ignored;
-                }
-                let Some(rail) = self.rail_by_id(rail_id) else {
-                    self.motion = MotionState::Air;
-                    return TapOutcome::Ignored;
-                };
-                let in_lip = self.rail_s >= rail.lip_s();
-                let (in_tip, charged) = (self.rail_s >= rail.tip_s_at(self.rail_speed), rail.charged);
-                let tier_boost = LIP_BOOST_PER_TIER * rail.tier as f32;
-                let (end_angle, here_angle) = (rail.end_angle(), rail.angle_at(self.rail_s));
-                self.flipping = false;
-                self.flip_angle = 0.0;
-                self.spin_time = 0.0;
-                self.spin_saw_apex = false;
-                self.affix_window = 0.0;
-                self.affix_elapsed = 0.0;
-                if in_tip {
-                    // MEGA LIP: held on to the white-hot tip. Biggest launch, and Krampus eats sparks.
-                    self.leave_rail(
-                        end_angle,
-                        MEGA_LIP_BOOST + tier_boost + if charged { THUNDERCLAP_BOOST } else { 0.0 },
-                    );
-                    self.combo_pts += MEGA_LIP_POINTS as f32;
-                    self.combo_mult = (self.combo_mult + MEGA_LIP_MULT).min(MAX_COMBO_MULT);
-                    self.line_style += 2.6;
-                    self.super_lips += 1;
-                    self.mega_lips += 1;
-                    self.kick_krampus(KRAMPUS_MEGA_KICK);
-                    self.events.push(SurfEvent::RailLaunch {
-                        pos: self.pos,
-                        super_lip: true,
-                        mega: true,
-                        speed: self.vel.length(),
-                        points: MEGA_LIP_POINTS,
-                    });
-                    if charged {
-                        // THUNDERCLAP: the Thunder Rail pays out double.
-                        let before = self.unbanked_value();
-                        self.combo_pts *= 2.0;
-                        self.thunderclaps += 1;
-                        self.kick_krampus(KRAMPUS_THUNDER_KICK);
-                        self.events.push(SurfEvent::Thunderclap {
-                            pos: self.pos,
-                            bonus: self.unbanked_value() - before,
-                        });
-                    }
-                } else if in_lip {
-                    // SUPER LIP LAUNCH: fired off the end of the lip, wherever this rail aims it.
-                    self.leave_rail(end_angle, SUPER_LIP_BOOST + tier_boost);
-                    self.combo_pts += 300.0;
-                    self.combo_mult = (self.combo_mult + 0.5).min(MAX_COMBO_MULT);
-                    self.line_style += 1.6;
-                    self.super_lips += 1;
-                    self.events.push(SurfEvent::RailLaunch {
-                        pos: self.pos,
-                        super_lip: true,
-                        mega: false,
-                        speed: self.vel.length(),
-                        points: 300,
-                    });
-                } else if here_angle.sin() >= RAIL_FLING_MIN_RISE {
-                    // EARLY RAIL LAUNCH: let go and fly wherever the rail points right now
-                    // (straight up off the side of a loop, if you time it).
-                    self.leave_rail(here_angle, 3.0);
-                    self.combo_pts += 80.0;
-                    self.events.push(SurfEvent::RailLaunch {
-                        pos: self.pos,
-                        super_lip: false,
-                        mega: false,
-                        speed: self.vel.length(),
-                        points: 80,
-                    });
-                } else {
-                    // INTENTIONAL EARLY DROP-OFF (rail level or heading down): gentle release, brief cooldown.
-                    self.vel = Vec2::new(self.vel.x.max(4.0), self.vel.y.min(0.0));
-                    self.heading = self.vel.y.atan2(self.vel.x);
-                    self.motion = MotionState::Air;
-                    self.affix_lockout = AFFIX_LOCKOUT_EARLY_DROP;
-                    self.events.push(SurfEvent::RailDrop { pos: self.pos });
-                }
-                TapOutcome::Accepted
-            }
-            MotionState::Skim => {
-                if self.skim_time < SKIM_GRACE {
-                    return TapOutcome::Ignored;
-                }
-                self.launch_from_skim(false);
-                TapOutcome::Accepted
+            if bailed {
+                // Barely touched it: no grabbing the next one straight away.
+                self.affix_lockout = AFFIX_LOCKOUT_EARLY_DROP;
             }
         }
     }
@@ -1928,9 +2162,10 @@ impl SurfSim {
         let speed = (self.rail_speed + boost).min(MAX_SPEED);
         let mut v = Vec2::from_angle(angle) * speed;
         v.x = v.x.abs().max(4.0);
-        if self.pos.y > COMET_BELT_FLOOR && v.y > COMET_MAX_CLIMB {
-            // Nothing throws the yeti out of the top of the sky: the climb goes into speed.
-            v.y = COMET_MAX_CLIMB;
+        let cap = climb_limit(self.pos.y);
+        if v.y > cap {
+            // Nothing is thrown straight up through the high sky: the climb goes into speed.
+            v.y = cap;
             v.x = (speed * speed - v.y * v.y).max(100.0).sqrt();
         }
         let sling = self.current_rail().map_or(0.0, |r| r.drift);
@@ -1981,8 +2216,7 @@ impl SurfSim {
         self.arc_apex_used = false;
         self.trick_poise = 0.0;
         self.trick_lockout = 0.0;
-        self.affix_window = 0.0;
-        self.affix_elapsed = 0.0;
+        self.grip_live = false;
         self.combo_pts += pts as f32;
         if with_flip {
             self.flipping = true;
@@ -2004,18 +2238,18 @@ impl SurfSim {
         });
     }
 
-    /// Attempts to snap onto a Star Rail or Water Skim; returns `true` if a mid-flip clank occurred.
-    fn try_affix(&mut self) -> bool {
-        if self.motion != MotionState::Air || self.affix_window <= 0.0 {
+    /// With the button held, snaps onto a Star Rail or Water Skim in reach; returns `true` if a
+    /// mid-flip clank occurred.
+    fn try_grab(&mut self) -> bool {
+        if self.motion != MotionState::Air || !self.grip_live || self.affix_lockout > 0.0 {
             return false;
         }
         let speed = self.speed();
 
-        // Check mid-flip block first: tapping near a Star Rail while mid-spin clanks!
+        // Check mid-flip block first: reaching for a Star Rail while mid-spin clanks!
         if self.is_mid_flip_blocked() {
             if self.phase != Phase::Final && self.rail_in_capture_range().is_some() {
-                self.affix_window = 0.0;
-                self.affix_elapsed = 0.0;
+                self.grip_live = false;
                 self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
                 self.vel *= 0.94;
                 self.wobble = (self.wobble + 0.30).clamp(-0.78, 0.78);
@@ -2036,7 +2270,7 @@ impl SurfSim {
             if let Some(r) = self.rails.iter_mut().find(|r| r.id == rail_id) {
                 r.ridden = true;
             }
-            let tight = self.affix_elapsed <= STAR_LOCK_WINDOW;
+            let tight = self.grip_time <= STAR_LOCK_WINDOW;
             let boost = if tight { 6.0 } else { 3.0 };
             let pts = if tight { 280u32 } else { 150u32 };
             let new_speed = (speed.max(CRUISE + 4.0) + boost).min(MAX_SPEED);
@@ -2057,8 +2291,7 @@ impl SurfSim {
             self.trick_lockout = 0.0;
             self.arc_tricks = 0;
             self.arc_apex_used = false;
-            self.affix_window = 0.0;
-            self.affix_elapsed = 0.0;
+            self.grip_live = false;
             self.wobble = 0.0;
 
             self.combo_pts += pts as f32;
@@ -2105,8 +2338,7 @@ impl SurfSim {
             self.trick_lockout = 0.0;
             self.arc_tricks = 0;
             self.arc_apex_used = false;
-            self.affix_window = 0.0;
-            self.affix_elapsed = 0.0;
+            self.grip_live = false;
             self.wobble = 0.0;
             self.consecutive_skims += 1;
             self.jump_skims += 1;
@@ -2129,13 +2361,12 @@ impl SurfSim {
             return;
         }
         if self.phase == Phase::Heat {
-            self.time_left -= dt;
+            self.time_left -= dt * self.clock_rate();
             if self.time_left <= 0.0 {
                 self.time_left = 0.0;
                 if self.motion != MotionState::Water {
                     self.phase = Phase::Final;
-                    self.affix_window = 0.0;
-                    self.affix_elapsed = 0.0;
+                    self.grip_live = false;
                 } else {
                     self.finish();
                     return;
@@ -2153,6 +2384,9 @@ impl SurfSim {
             self.trick_poise = (self.trick_poise - dt).max(0.0);
         }
         self.wobble *= (-7.0 * dt).exp();
+        if self.grip {
+            self.grip_time += dt;
+        }
         for rail in self.rails.iter_mut().filter(|r| r.drift != 0.0) {
             rail.shift(rail.drift * dt);
         }
@@ -2186,7 +2420,8 @@ impl SurfSim {
             if self.combo_mult < KRAMPUS_WAKE_MULT {
                 return;
             }
-            let fuse = KRAMPUS_FUSE.max(self.time_to_sea() + KRAMPUS_HEAD_START);
+            let committed = self.time_to_sea().max(self.ride_out_time());
+            let fuse = KRAMPUS_FUSE.max(committed + KRAMPUS_HEAD_START);
             self.krampus = Krampus {
                 hunting: true,
                 fuse,
@@ -2195,6 +2430,8 @@ impl SurfSim {
             };
             self.events.push(SurfEvent::KrampusWake);
         }
+        // Time crawls for him too up by the North Star.
+        let dt = dt * self.clock_rate();
         self.krampus.chase_time += dt;
         self.krampus.fuse -= dt;
         let seat = self.krampus_seat(self.krampus.fuse);
@@ -2216,8 +2453,7 @@ impl SurfSim {
         self.jump_skims = 0;
         self.line_style = 0.0;
         self.line_fumbles = 0;
-        self.affix_window = 0.0;
-        self.affix_elapsed = 0.0;
+        self.grip_live = false;
         if self.motion != MotionState::Skim {
             self.motion = MotionState::Air;
             self.vel = Vec2::new((self.vel.x * 0.6).max(10.0), self.vel.y.min(0.0) - 4.0);
@@ -2297,8 +2533,6 @@ impl SurfSim {
             self.spin_time = 0.0;
             self.spin_saw_apex = false;
             self.trick_poise = 0.0;
-            self.affix_window = 0.0;
-            self.affix_elapsed = 0.0;
             self.wobble = 0.0;
             self.events.push(SurfEvent::Launched { pos: self.pos, speed });
             if self.breach_flip_queued {
@@ -2319,6 +2553,15 @@ impl SurfSim {
 
     fn step_air(&mut self, dt: f32) {
         self.vel.y -= gravity_at(self.pos.y) * dt;
+        let cap = climb_limit(self.pos.y);
+        if self.vel.y > cap {
+            // Too steep a climb for the high sky: it bends over into forward speed.
+            let speed = self.vel.length();
+            self.vel.y = cap + (self.vel.y - cap) * (-CLIMB_BLEED * dt).exp();
+            self.vel.x = (speed * speed - self.vel.y * self.vel.y)
+                .max(self.vel.x * self.vel.x)
+                .sqrt();
+        }
         let in_jet = self.zone() == Zone::JetStream;
         if in_jet && self.vel.x < JET_SPEED {
             self.vel.x = (self.vel.x + JET_TAILWIND * dt).min(JET_SPEED);
@@ -2372,21 +2615,14 @@ impl SurfSim {
 
         self.check_landmarks();
 
-        // Active Affix capture stance ticks and checks Star Rail / Water Skim snaps.
-        if self.affix_window > 0.0 {
-            self.affix_elapsed += dt;
-            self.affix_window -= dt;
-            let clanked = self.try_affix();
+        // A fresh press grabs the first Star Rail or wave that comes within reach.
+        if self.reaching() {
+            let clanked = self.try_grab();
             if self.motion != MotionState::Air {
                 return;
             }
-            if !clanked && self.affix_window <= 0.0 {
-                self.affix_window = 0.0;
-                self.affix_elapsed = 0.0;
-                self.affix_lockout = AFFIX_LOCKOUT_WHIFF;
-                self.wobble = (self.wobble + 0.25).clamp(-0.78, 0.78);
-                self.line_fumbles += 1;
-                self.events.push(SurfEvent::AffixWhiff { pos: self.pos });
+            if !clanked && self.grip_time >= REACH_WINDOW {
+                self.whiff();
             }
         }
 
@@ -2396,6 +2632,11 @@ impl SurfSim {
     }
 
     fn step_rail(&mut self, dt: f32, rail_id: u32) {
+        if !self.grip && self.rail_time >= RAIL_GRACE {
+            // Let go during the grace period: off it comes now.
+            self.let_go_of_rail(rail_id);
+            return self.step_air(dt);
+        }
         let Some(rail) = self.rail_by_id(rail_id) else {
             self.motion = MotionState::Air;
             return;
@@ -2431,6 +2672,9 @@ impl SurfSim {
         self.max_apex = self.max_apex.max(pos.y);
         let grind = if drift > 0.0 { COMET_GRIND_MULT } else { 1.0 };
         self.combo_pts += (140.0 + 40.0 * tier) * grind * dt;
+        if zone == Zone::MilkyWay {
+            self.combo_mult = (self.combo_mult + MILKY_MULT_PER_SECOND * dt).min(MAX_COMBO_MULT);
+        }
         self.check_landmarks();
 
         // Every loop whips the yeti faster; Low Orbit's giant loops count double.
@@ -2462,7 +2706,7 @@ impl SurfSim {
                 points: 120,
             });
         } else if s >= len {
-            // DERAIL: rode off the end without launching. Tumble off slower with a cooler
+            // DERAIL: held on until the rail ran out. Tumble off slower with a cooler
             // multiplier, and a Thunder Rail burns half the pot.
             let before = self.unbanked_value();
             self.rail_speed *= DERAIL_SPEED_KEEP;
@@ -2484,6 +2728,11 @@ impl SurfSim {
     }
 
     fn step_skim(&mut self, dt: f32) {
+        if !self.grip && self.skim_time >= SKIM_GRACE {
+            // Let go during the grace period: pop off the wave now.
+            self.launch_from_skim(false);
+            return self.step_air(dt);
+        }
         self.skim_time += dt;
         let spd = (self.vel.length() - 2.2 * dt).max(CRUISE);
         self.vel = Vec2::new(spd, 0.0);
@@ -2532,8 +2781,7 @@ impl SurfSim {
         self.motion = MotionState::Water;
         self.water_time = 0.0;
         self.pos.y = -0.05;
-        self.affix_window = 0.0;
-        self.affix_elapsed = 0.0;
+        self.grip_live = false;
         self.breach_flip_queued = false;
         self.trick_poise = 0.0;
         self.trick_lockout = 0.0;
@@ -2716,6 +2964,12 @@ mod tests {
         sim
     }
 
+    /// The old one-tap controls, for driving the sim by hand: button down if it is up, up if
+    /// it is down.
+    fn toggle(sim: &mut SurfSim) -> TapOutcome {
+        sim.set_hold(!sim.grip)
+    }
+
     fn run_until_air(sim: &mut SurfSim) {
         for _ in 0..(10.0 / DT) as usize {
             if sim.in_air() {
@@ -2746,7 +3000,7 @@ mod tests {
         sim.vel = Vec2::new(24.0, 0.0);
         sim.heading = 0.0;
         sim.rails.push(rail);
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim), TapOutcome::Accepted);
         assert!(sim.on_rail(), "{kind:?} could not be caught at its start");
         sim.drain_events();
         sim
@@ -2918,7 +3172,7 @@ mod tests {
                 sim.step(DT);
             }
             sim.drain_events();
-            sim.tap(Action::Affix);
+            toggle(&mut sim);
             let slung = sim
                 .drain_events()
                 .iter()
@@ -2947,7 +3201,7 @@ mod tests {
             sim.step(DT);
         }
         assert!(sim.rail_s < rail.tip_s() && sim.in_rail_tip_zone());
-        sim.tap(Action::Affix);
+        toggle(&mut sim);
         assert_eq!(sim.mega_lips, 1);
 
         let mega_gain = |band: usize| {
@@ -2956,7 +3210,7 @@ mod tests {
                 sim.step(DT);
             }
             let before = sim.rail_speed;
-            sim.tap(Action::Affix);
+            toggle(&mut sim);
             sim.speed() - before
         };
         let (low, high) = (mega_gain(0), mega_gain(4));
@@ -2979,12 +3233,14 @@ mod tests {
                     assert!(tip >= 2.0, "{what} tip is only {tip:.1} m");
                     assert!(rail.tip_s() - rail.lip_s() >= tip, "{what} has no gold before its tip");
                     let loops = match kind {
-                        RailKind::Loop => 1,
-                        RailKind::DoubleLoop => 2,
-                        RailKind::Corkscrew => 3,
-                        _ => 0,
+                        RailKind::Loop => 1..=1,
+                        RailKind::DoubleLoop => 2..=2,
+                        RailKind::Corkscrew => 3..=3,
+                        RailKind::Freeform => 0..=4,
+                        _ => 0..=0,
                     };
-                    assert_eq!(rail.loop_marks().len(), loops, "{what}");
+                    assert!(loops.contains(&rail.loop_marks().len()), "{what}");
+                    assert_eq!(rail.loop_marks().len(), rail.loop_centres().len(), "{what}");
                     assert!(rail.loop_marks().iter().all(|&m| m < rail.lip_s()), "{what}");
                     // No kinks: neighbouring segments never turn sharply.
                     for trio in rail.points().windows(3) {
@@ -3033,7 +3289,7 @@ mod tests {
         while sim.on_rail() {
             sim.step(DT);
             if sim.in_rail_lip_zone() {
-                sim.tap(Action::Affix);
+                toggle(&mut sim);
             }
             let inverted = sim.on_rail() && sim.heading.cos() < -0.9;
             if inverted && !was_inverted {
@@ -3060,7 +3316,7 @@ mod tests {
         while !kicker.in_rail_lip_zone() {
             kicker.step(DT);
         }
-        assert_eq!(kicker.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut kicker), TapOutcome::Accepted);
         assert!(kicker.vel.y > kicker.vel.x * 2.0, "kicker launched at {:?}", kicker.vel);
 
         // A dive bomb picks up speed downhill and spits the yeti at the sea.
@@ -3069,7 +3325,7 @@ mod tests {
         while !bomb.in_rail_tip_zone() {
             bomb.step(DT);
         }
-        assert_eq!(bomb.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut bomb), TapOutcome::Accepted);
         assert!(
             bomb.vel.y < 0.0 && bomb.vel.x > 0.0,
             "dive bomb launched at {:?}",
@@ -3086,7 +3342,7 @@ mod tests {
                 "never found the loop's rising side"
             );
         }
-        assert_eq!(looper.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut looper), TapOutcome::Accepted);
         assert!(
             looper.in_air() && looper.vel.y > 15.0 && looper.vel.x >= 4.0,
             "{:?}",
@@ -3095,13 +3351,13 @@ mod tests {
         assert_eq!(looper.total_loops, 0, "bailing out early must not pay for the loop");
     }
 
-    /// Ride a fresh rail and tap `after` metres past the start of its gold lip.
+    /// Ride a fresh rail and let go `after` metres past the start of its gold lip.
     fn launch_past_lip(sim: &mut SurfSim, after: f32) {
         let at = sim.current_rail().expect("on a rail").lip_s() + after;
         while sim.on_rail() && sim.rail_s < at {
             sim.step(DT);
         }
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(sim), TapOutcome::Accepted);
     }
 
     #[test]
@@ -3126,7 +3382,7 @@ mod tests {
         while !late.in_rail_tip_zone() {
             late.step(DT);
         }
-        assert_eq!(late.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut late), TapOutcome::Accepted);
         let ev = late.drain_events();
         assert!(ev.iter().any(|e| matches!(e, SurfEvent::RailLaunch { mega: true, .. })));
         assert_eq!(late.mega_lips, 1);
@@ -3163,7 +3419,7 @@ mod tests {
         sim.pos = rail.point_at(near_end);
         sim.vel = Vec2::new(30.0, 0.0);
         sim.rails.push(rail);
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim), TapOutcome::Accepted);
         assert!(sim.on_rail());
         while sim.on_rail() {
             sim.step(DT);
@@ -3187,7 +3443,7 @@ mod tests {
             win.step(DT);
         }
         let before = win.combo_pts + MEGA_LIP_POINTS as f32;
-        win.tap(Action::Affix);
+        toggle(&mut win);
         assert!((win.combo_pts - 2.0 * before).abs() < 1.0);
         assert_eq!(win.thunderclaps, 1);
         assert!(
@@ -3314,7 +3570,7 @@ mod tests {
             while !sim.in_rail_tip_zone() {
                 sim.step(DT);
             }
-            sim.tap(Action::Affix);
+            toggle(sim);
         });
         let gold = fuse_after(|sim| launch_past_lip(sim, 0.5));
         let derail = fuse_after(|sim| {
@@ -3331,8 +3587,8 @@ mod tests {
     fn nothing_moves_before_start() {
         let mut sim = SurfSim::new();
         for _ in 0..300 {
-            sim.tap(Action::Trick);
-            sim.tap(Action::Affix);
+            sim.trick_tap();
+            toggle(&mut sim);
             sim.step(DT);
         }
         assert_eq!(sim.phase, Phase::Ready);
@@ -3378,7 +3634,7 @@ mod tests {
         let mut snapped = false;
         for _ in 0..(5.0 / DT) as usize {
             if sim.can_snap_rail_now().is_some() {
-                sim.tap(Action::Affix);
+                toggle(&mut sim);
                 snapped = sim.on_rail();
                 break;
             }
@@ -3396,18 +3652,18 @@ mod tests {
         // 1. Clean 360° Spin & Stick with hardware bounce debounce and clean entry.
         let mut sim = started();
         run_until_air(&mut sim);
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         assert!(sim.flipping);
         // Immediate hardware double-bounce within <= 0.04 s is ignored without fumbling.
         sim.step(0.02);
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Ignored);
+        assert_eq!(sim.trick_tap(), TapOutcome::Ignored);
         assert!(sim.flipping);
         // Wait until Gold Stick window (~1.0 turn) and stick it!
         while sim.trick_stick_zone().is_none() {
             sim.step(DT);
         }
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         assert!(!sim.flipping);
         assert!(sim.trick_poise > 0.0);
         let evs = sim.drain_events();
@@ -3431,13 +3687,13 @@ mod tests {
         run_until_air(&mut sim_mash);
         sim_mash.pos = Vec2::new(0.0, 50.0);
         sim_mash.vel = Vec2::new(18.0, 14.0);
-        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim_mash.trick_tap(), TapOutcome::Accepted);
         for _ in 0..(0.14 / DT) as usize {
             sim_mash.step(DT);
         }
         assert!(sim_mash.trick_stick_zone().is_none());
         sim_mash.drain_events();
-        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Blocked);
+        assert_eq!(sim_mash.trick_tap(), TapOutcome::Blocked);
         assert!(!sim_mash.flipping);
         assert!(sim_mash.trick_lockout > 0.4);
         assert!(
@@ -3447,7 +3703,7 @@ mod tests {
                 .any(|e| matches!(e, SurfEvent::TrickFumble { .. }))
         );
         let lock_before = sim_mash.trick_lockout;
-        assert_eq!(sim_mash.tap(Action::Trick), TapOutcome::Blocked);
+        assert_eq!(sim_mash.trick_tap(), TapOutcome::Blocked);
         assert!(sim_mash.trick_lockout > lock_before);
         assert!(
             sim_mash
@@ -3462,12 +3718,12 @@ mod tests {
         sim_720.pos = Vec2::new(0.0, 90.0);
         sim_720.vel = Vec2::new(22.0, 20.0);
         sim_720.heading = sim_720.vel.y.atan2(sim_720.vel.x);
-        sim_720.tap(Action::Trick);
+        sim_720.trick_tap();
         while !matches!(sim_720.trick_stick_zone(), Some((2, true))) {
             sim_720.step(DT);
         }
         sim_720.drain_events();
-        assert_eq!(sim_720.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim_720.trick_tap(), TapOutcome::Accepted);
         assert!(sim_720.drain_events().iter().any(|e| matches!(
             e,
             SurfEvent::TrickStick {
@@ -3483,7 +3739,7 @@ mod tests {
         sim_over.pos = Vec2::new(0.0, 120.0);
         sim_over.vel = Vec2::new(20.0, 30.0);
         sim_over.heading = sim_over.vel.y.atan2(sim_over.vel.x);
-        sim_over.tap(Action::Trick);
+        sim_over.trick_tap();
         sim_over.drain_events();
         for _ in 0..(3.0 / DT) as usize {
             sim_over.step(DT);
@@ -3512,12 +3768,12 @@ mod tests {
         assert!(sim.can_claim_apex());
 
         // Trick 1 (Fresh + Apex): full payout + Apex bonus.
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         while !matches!(sim.trick_stick_zone(), Some((1, true))) {
             sim.step(DT);
         }
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         let pts_1 = sim
             .drain_events()
             .into_iter()
@@ -3538,12 +3794,12 @@ mod tests {
         while sim.trick_poise > 0.0 {
             sim.step(DT);
         }
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         while !matches!(sim.trick_stick_zone(), Some((1, true))) {
             sim.step(DT);
         }
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         let pts_2 = sim
             .drain_events()
             .into_iter()
@@ -3567,12 +3823,12 @@ mod tests {
             sim.step(DT);
         }
         let mult_before_stale = sim.combo_mult;
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         while !matches!(sim.trick_stick_zone(), Some((1, true))) {
             sim.step(DT);
         }
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         let pts_3 = sim
             .drain_events()
             .into_iter()
@@ -3599,7 +3855,7 @@ mod tests {
             sim.pos.y + 6.0,
             -1.8,
         ));
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim), TapOutcome::Accepted);
         assert!(sim.on_rail());
         assert_eq!(sim.arc_tricks, 0, "Star Rail must refresh arc_tricks");
         assert!(!sim.arc_apex_used, "Star Rail must refresh arc_apex_used");
@@ -3613,13 +3869,13 @@ mod tests {
         while sim.can_snap_rail_now().is_none() {
             sim.step(DT);
         }
-        sim.tap(Action::Affix);
+        toggle(&mut sim);
         assert!(sim.on_rail());
         while !sim.in_rail_lip_zone() {
             sim.step(DT);
         }
         let spd_before = sim.rail_speed;
-        sim.tap(Action::Affix);
+        toggle(&mut sim);
         assert!(sim.in_air());
         assert!(sim.speed() >= spd_before + 4.0);
         assert_eq!(sim.super_lips, 1);
@@ -3630,13 +3886,13 @@ mod tests {
         while sim2.can_snap_rail_now().is_none() {
             sim2.step(DT);
         }
-        sim2.tap(Action::Affix);
+        toggle(&mut sim2);
         assert!(sim2.on_rail());
         while !sim2.in_rail_star_pop_zone() {
             sim2.step(DT);
         }
         sim2.drain_events();
-        sim2.tap(Action::Trick);
+        sim2.trick_tap();
         assert!(sim2.in_air());
         assert!(sim2.flipping);
         assert!(sim2.vel.y >= 16.0);
@@ -3657,14 +3913,14 @@ mod tests {
         while sim3.can_snap_rail_now().is_none() {
             sim3.step(DT);
         }
-        sim3.tap(Action::Affix);
+        toggle(&mut sim3);
         assert!(sim3.on_rail());
-        while sim3.rail_time < RAIL_GRACE || sim3.heading.sin() < RAIL_FLING_MIN_RISE {
+        while sim3.rail_time < RAIL_BAIL_TIME || sim3.heading.sin() < RAIL_FLING_MIN_RISE {
             sim3.step(DT);
         }
         assert!(!sim3.in_rail_lip_zone());
         let spd3 = sim3.rail_speed;
-        assert_eq!(sim3.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim3), TapOutcome::Accepted);
         assert!(sim3.in_air());
         assert!(sim3.vel.y > 0.0, "early tangent launch must not slam downward");
         assert_eq!(sim3.affix_lockout, 0.0, "early tangent launch must not lock out");
@@ -3680,7 +3936,7 @@ mod tests {
             sim.step(DT);
             assert!(!sim.in_water(), "missed skim zone");
         }
-        sim.tap(Action::Affix);
+        toggle(&mut sim);
         assert!(sim.is_skimming());
         let mut sim_wipe = sim.clone();
         let mut sim_left = sim.clone();
@@ -3691,7 +3947,7 @@ mod tests {
         }
         let spd = sim.speed();
         let mult_before = sim.combo_mult;
-        sim.tap(Action::Affix);
+        toggle(&mut sim);
         assert!(sim.in_air());
         assert!(!sim.flipping);
         assert!(sim.speed() >= spd + 13.0);
@@ -3703,7 +3959,7 @@ mod tests {
             sim_left.step(DT);
         }
         let spd_l = sim_left.speed();
-        sim_left.tap(Action::Trick);
+        sim_left.trick_tap();
         assert!(sim_left.in_air());
         assert!(sim_left.flipping);
         assert!(
@@ -3730,24 +3986,53 @@ mod tests {
     }
 
     #[test]
-    fn affix_whiff_triggers_lockout_and_spam_stumbles() {
-        let mut sim = started();
-        run_until_air(&mut sim);
-        // Launch straight up high away from rails and water.
-        sim.pos = Vec2::new(0.0, 40.0);
-        sim.vel = Vec2::new(15.0, 12.0);
-        sim.tap(Action::Affix);
-        assert!(sim.affix_window > 0.0);
-        // Wait for window to expire.
-        for _ in 0..(0.25 / DT) as usize {
+    fn a_press_that_finds_nothing_whiffs_and_pressing_in_lockout_stumbles() {
+        let whiffed = |sim: &mut SurfSim| {
+            let hit = sim
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::AffixWhiff { .. }));
+            hit && sim.affix_lockout > 0.4 && !sim.reaching()
+        };
+        let mut sim = adrift(40.0, 15.0);
+        sim.vel.y = 12.0;
+        let mut quick = sim.clone();
+
+        // Held: it reaches for REACH_WINDOW, then gives up.
+        assert_eq!(sim.press(), TapOutcome::Accepted);
+        while sim.grip_time < REACH_WINDOW - 2.0 * DT {
             sim.step(DT);
         }
-        assert!(sim.affix_lockout > 0.4, "lockout {}", sim.affix_lockout);
-        let spd = sim.speed();
-        let lock = sim.affix_lockout;
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Blocked);
-        assert!(sim.affix_lockout > lock);
-        assert!(sim.speed() < spd * 0.96);
+        assert!(sim.reaching() && sim.affix_lockout == 0.0);
+        for _ in 0..4 {
+            sim.step(DT);
+        }
+        assert!(whiffed(&mut sim));
+        // Keeping the button down after that does nothing more; nor does letting it go.
+        for _ in 0..30 {
+            sim.step(DT);
+        }
+        assert_eq!(sim.release(), TapOutcome::Ignored);
+        assert!(sim.drain_events().is_empty());
+
+        // Let go early: the same whiff, straight away.
+        quick.press();
+        quick.step(DT);
+        assert_eq!(quick.release(), TapOutcome::Blocked);
+        assert!(whiffed(&mut quick));
+
+        // Pressing while locked out is a stumble, and that press reaches for nothing.
+        let (spd, lock) = (quick.speed(), quick.affix_lockout);
+        assert_eq!(quick.press(), TapOutcome::Blocked);
+        assert!(quick.affix_lockout > lock);
+        assert!(quick.speed() < spd * 0.96);
+        assert!(!quick.reaching());
+
+        // And a press under water does not carry into the air.
+        let mut wet = started();
+        assert_eq!(wet.press(), TapOutcome::Ignored);
+        run_until_air(&mut wet);
+        assert!(wet.grip && !wet.reaching());
     }
 
     #[test]
@@ -3760,7 +4045,7 @@ mod tests {
         assert!(sim.water_time > WATER_TRICK_GRACE);
         assert!(!sim.in_breach_window());
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Blocked);
+        assert_eq!(sim.trick_tap(), TapOutcome::Blocked);
         assert!(!sim.breach_flip_queued);
         assert!(sim.trick_lockout > 0.4);
         assert!(
@@ -3774,7 +4059,7 @@ mod tests {
         while !sim2.in_breach_window() {
             sim2.step(DT);
         }
-        assert_eq!(sim2.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim2.trick_tap(), TapOutcome::Accepted);
         assert!(sim2.breach_flip_queued);
         run_until_air(&mut sim2);
         assert!(sim2.flipping);
@@ -3815,7 +4100,7 @@ mod tests {
         while sim_rail.can_snap_rail_now().is_none() {
             sim_rail.step(DT);
         }
-        sim_rail.tap(Action::Affix);
+        toggle(&mut sim_rail);
         assert!(sim_rail.on_rail());
         sim_rail.time_left = 0.05;
         for _ in 0..15 {
@@ -3834,7 +4119,7 @@ mod tests {
         while !sim_skim_ok.can_snap_skim_now() {
             sim_skim_ok.step(DT);
         }
-        sim_skim_ok.tap(Action::Affix);
+        toggle(&mut sim_skim_ok);
         assert!(sim_skim_ok.is_skimming());
         sim_skim_ok.time_left = 0.05;
         let mut sim_skim_wipe = sim_skim_ok.clone();
@@ -3843,7 +4128,7 @@ mod tests {
             sim_skim_ok.step(DT);
         }
         assert_eq!(sim_skim_ok.phase, Phase::Final);
-        sim_skim_ok.tap(Action::Affix);
+        toggle(&mut sim_skim_ok);
         assert!(sim_skim_ok.in_air());
         let r_skim = run_until_water(&mut sim_skim_ok);
         assert_eq!(sim_skim_ok.phase, Phase::Done);
@@ -3882,7 +4167,7 @@ mod tests {
         while sim_flop.time_to_splash() > 0.25 {
             sim_flop.step(DT);
         }
-        sim_flop.tap(Action::Trick);
+        sim_flop.trick_tap();
         let r_flop = run_until_water(&mut sim_flop);
         assert_eq!(sim_flop.phase, Phase::Done);
         assert_eq!(r_flop.entry, Entry::Flop);
@@ -3890,31 +4175,29 @@ mod tests {
         assert_eq!(r_flop.points, 0);
         assert_eq!(sim_flop.score, score_flop_before);
 
-        // (d) Clock expires while affix_window is open -> entering Final clears affix_window cleanly
-        // without emitting a surprise AffixWhiff or wobble.
-        let mut sim_final_affix = started();
-        sim_final_affix.motion = MotionState::Air;
-        sim_final_affix.pos = Vec2::new(0.0, 40.0);
-        sim_final_affix.vel = Vec2::new(15.0, 10.0);
-        sim_final_affix.heading = sim_final_affix.vel.y.atan2(sim_final_affix.vel.x);
-        sim_final_affix.rails.clear();
-        sim_final_affix.time_left = 0.02;
-        assert_eq!(sim_final_affix.tap(Action::Affix), TapOutcome::Accepted);
-        assert!(sim_final_affix.affix_window > 0.0);
-        sim_final_affix.drain_events();
-        for _ in 0..(0.30 / DT) as usize {
-            sim_final_affix.step(DT);
+        // (d) Clock expires with the button held in empty sky -> the press goes dead quietly:
+        // nothing can be grabbed on the final dive, and there is no stumble for it.
+        let mut sim_final_hold = adrift(40.0, 15.0);
+        sim_final_hold.time_left = 0.02;
+        assert_eq!(sim_final_hold.press(), TapOutcome::Accepted);
+        assert!(sim_final_hold.reaching());
+        for _ in 0..(0.40 / DT) as usize {
+            sim_final_hold.step(DT);
         }
-        assert_eq!(sim_final_affix.phase, Phase::Final);
-        assert_eq!(sim_final_affix.affix_window, 0.0);
-        assert_eq!(sim_final_affix.affix_lockout, 0.0);
+        assert_eq!(sim_final_hold.phase, Phase::Final);
+        assert!(!sim_final_hold.reaching());
+        assert_eq!(sim_final_hold.affix_lockout, 0.0);
         assert!(
-            !sim_final_affix
+            !sim_final_hold
                 .drain_events()
                 .iter()
                 .any(|e| matches!(e, SurfEvent::AffixWhiff { .. })),
-            "entering Phase::Final must clear affix_window without emitting AffixWhiff"
+            "entering Phase::Final must not turn an open reach into a whiff"
         );
+        // Nor does a fresh press reach for anything.
+        sim_final_hold.release();
+        assert_eq!(sim_final_hold.press(), TapOutcome::Ignored);
+        assert!(!sim_final_hold.reaching());
     }
 
     #[test]
@@ -3926,13 +4209,13 @@ mod tests {
         while sim.pos.x < 11.5 {
             sim.step(DT);
         }
-        sim.tap(Action::Trick);
+        sim.trick_tap();
         while sim.rail_in_capture_range().is_none() || !sim.is_mid_flip_blocked() {
             sim.step(DT);
             assert!(sim.in_air(), "failed to reach rail mid-flip");
         }
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Blocked);
+        assert_eq!(toggle(&mut sim), TapOutcome::Blocked);
         assert!(sim.in_air(), "mid-flip tap must clank, not snap");
         assert!(sim.affix_lockout > 0.0);
         assert!(
@@ -3948,14 +4231,14 @@ mod tests {
         while sim2.can_snap_rail_now().is_none() {
             sim2.step(DT);
         }
-        assert_eq!(sim2.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim2), TapOutcome::Accepted);
         assert!(sim2.on_rail());
         // Step 0.06 s (< 0.14 s grace) and tap Trick.
         for _ in 0..7 {
             sim2.step(DT);
         }
         assert!(sim2.rail_time < RAIL_POP_GRACE);
-        assert_eq!(sim2.tap(Action::Trick), TapOutcome::Ignored);
+        assert_eq!(sim2.trick_tap(), TapOutcome::Ignored);
         assert!(sim2.on_rail(), "must stay on rail during RAIL_POP_GRACE");
         assert_eq!(sim2.rail_pops, 0);
 
@@ -3963,7 +4246,7 @@ mod tests {
         while sim2.rail_time < RAIL_POP_GRACE + 0.02 {
             sim2.step(DT);
         }
-        assert_eq!(sim2.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim2.trick_tap(), TapOutcome::Accepted);
         assert!(sim2.in_air());
         assert!(sim2.flipping);
         assert_eq!(sim2.rail_pops, 1);
@@ -3997,7 +4280,7 @@ mod tests {
             sim.time_to_splash()
         );
 
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim), TapOutcome::Accepted);
         assert!(sim.is_skimming());
         let skim_entry_speed = sim.speed();
         assert!(
@@ -4009,7 +4292,7 @@ mod tests {
         while !sim.in_skim_crest_zone() {
             sim.step(DT);
         }
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
+        assert_eq!(toggle(&mut sim), TapOutcome::Accepted);
         assert!(sim.in_air());
         assert!(
             sim.speed() > entry_speed,
@@ -4027,7 +4310,7 @@ mod tests {
     }
 
     #[test]
-    fn delayed_rail_clank_does_not_emit_phantom_whiff() {
+    fn a_held_button_clanks_once_when_a_rail_arrives_mid_flip() {
         let mut sim = started();
         sim.motion = MotionState::Air;
         sim.pos = Vec2::new(40.0, 20.0);
@@ -4035,123 +4318,343 @@ mod tests {
         sim.heading = sim.vel.y.atan2(sim.vel.x);
         sim.wobble = 0.0;
         sim.rails.clear();
-        // Place a rail just ahead of capture range (it starts at `45.0`, the yeti at `40.0`).
-        // At vx = 20 m/s, yeti enters capture range ~0.075 s into the flip (< AFFIX_WINDOW = 0.20 s).
+        // A rail just ahead of capture range (it starts at `45.0`, the yeti at `40.0`).
         sim.rails.push(StarRail::scoop(9001, 1, 45.0, 20.0, 65.0, 26.0, -2.0));
 
         // Start a flip and advance ~0.05 s so the yeti is mid-flip blocked, still short of rail range.
-        assert_eq!(sim.tap(Action::Trick), TapOutcome::Accepted);
+        assert_eq!(sim.trick_tap(), TapOutcome::Accepted);
         for _ in 0..6 {
             sim.step(DT);
         }
-        assert!(sim.is_mid_flip_blocked(), "expected mid-flip blocked before tap");
-        assert!(
-            sim.rail_in_capture_range().is_none(),
-            "yeti must be just outside rail capture range on tap"
-        );
+        assert!(sim.is_mid_flip_blocked(), "expected mid-flip blocked before the press");
+        assert!(sim.rail_in_capture_range().is_none());
 
-        // Tap Affix just before entering rail range -> opens affix_window (Accepted, no clank yet).
+        // Press just before the rail comes into range: nothing yet.
         sim.drain_events();
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
-        assert!(sim.affix_window > 0.0);
+        assert_eq!(sim.press(), TapOutcome::Accepted);
+        assert!(sim.reaching());
 
-        // Step forward past AFFIX_WINDOW until rail enters capture range and settles.
-        let mut clank_count = 0usize;
-        let mut whiff_count = 0usize;
-        let mut wobble_on_clank = None;
+        let (mut clanks, mut whiffs, mut wobble_on_clank) = (0usize, 0usize, None);
         for _ in 0..(0.30 / DT) as usize {
             sim.step(DT);
             for ev in sim.drain_events() {
                 match ev {
                     SurfEvent::RailClank { .. } => {
-                        clank_count += 1;
+                        clanks += 1;
                         wobble_on_clank = Some(sim.wobble);
                     }
-                    SurfEvent::AffixWhiff { .. } => whiff_count += 1,
+                    SurfEvent::AffixWhiff { .. } => whiffs += 1,
                     _ => {}
                 }
             }
         }
-
-        assert_eq!(clank_count, 1, "expected exactly one delayed RailClank");
-        assert_eq!(
-            whiff_count, 0,
-            "delayed mid-flip RailClank must NOT emit a phantom AffixWhiff"
-        );
+        assert_eq!((clanks, whiffs), (1, 0), "expected one RailClank and no phantom whiff");
         let wob = wobble_on_clank.expect("wobble captured on clank");
         assert!(
             wob > 0.20 && wob < 0.40,
             "wobble should only be applied once (~0.30), got {wob:.3}"
         );
-        assert!(sim.affix_lockout > 0.0);
-        assert_eq!(sim.affix_window, 0.0);
+        assert!(sim.in_air() && sim.affix_lockout > 0.0);
+        assert!(!sim.reaching(), "the press that clanked is spent");
+    }
+
+    /// A yeti flying level towards a lone rail of `kind` that starts 12 m ahead of it (0.4 s).
+    fn approaching(kind: RailKind, band: usize) -> SurfSim {
+        let mut sim = started();
+        sim.rails.clear();
+        sim.band_cursor = [f32::MAX; BANDS];
+        let rail = sim.build_rail(band, kind, 100.0, 60.0);
+        sim.motion = MotionState::Air;
+        sim.pos = rail.start() - Vec2::new(12.0, 0.0);
+        sim.vel = Vec2::new(30.0, 0.0);
+        sim.heading = 0.0;
+        sim.rails.push(rail);
+        sim
     }
 
     #[test]
-    fn rapid_affix_debounce_cannot_hold_window_open() {
-        let mut sim = started();
-        sim.motion = MotionState::Air;
-        sim.pos = Vec2::new(0.0, 50.0);
-        sim.vel = Vec2::new(15.0, 14.0);
-        sim.heading = sim.vel.y.atan2(sim.vel.x);
-        sim.rails.clear();
-
-        // Branch 1: Tapping again at 0.03 s (inside <=0.04 s debounce) returns Ignored and does NOT
-        // reset affix_window; the window still expires on schedule at AFFIX_WINDOW (0.20 s).
-        let mut sim_expiry = sim.clone();
-        assert_eq!(sim_expiry.tap(Action::Affix), TapOutcome::Accepted);
-        for _ in 0..3 {
-            sim_expiry.step(0.01);
+    fn holding_grabs_the_rail_and_grinds_until_the_button_comes_up() {
+        // Pressed a fifth of a second early: it grabs on arrival, but that is no Star Lock.
+        let mut lazy = approaching(RailKind::Runway, 2);
+        while lazy.rails[0]
+            .capture_at(lazy.arc_point(0.2), lazy.rail_capture_tol())
+            .is_none()
+        {
+            lazy.step(DT);
         }
-        let win_before_bounce = sim_expiry.affix_window;
-        assert_eq!(sim_expiry.tap(Action::Affix), TapOutcome::Ignored);
-        assert!(
-            (sim_expiry.affix_window - win_before_bounce).abs() < 1e-6,
-            "debounce must not reset affix_window ({:.3} -> {:.3})",
-            win_before_bounce,
-            sim_expiry.affix_window
-        );
-        sim_expiry.drain_events();
-        // Step another 0.18 s (0.21 s total > 0.20 s AFFIX_WINDOW, < 0.23 s if reset had occurred).
-        for _ in 0..18 {
-            sim_expiry.step(0.01);
+        assert_eq!(lazy.press(), TapOutcome::Accepted);
+        while lazy.in_air() {
+            lazy.step(DT);
         }
-        assert_eq!(sim_expiry.affix_window, 0.0, "affix_window must expire on schedule");
-        assert!(sim_expiry.affix_lockout > 0.0);
-        assert!(
-            sim_expiry
-                .drain_events()
-                .iter()
-                .any(|e| matches!(e, SurfEvent::AffixWhiff { .. })),
-            "expected scheduled AffixWhiff at ~0.20 s"
-        );
+        assert!(lazy.on_rail());
+        let snapped = |sim: &mut SurfSim| {
+            sim.drain_events()
+                .into_iter()
+                .find_map(|e| match e {
+                    SurfEvent::RailSnap { tight, .. } => Some(tight),
+                    _ => None,
+                })
+                .expect("a rail snap")
+        };
+        assert!(!snapped(&mut lazy));
 
-        // Branch 2: Tapping Affix every 0.03 s in open air -> 0.03 s tap is Ignored, 0.06 s+ taps
-        // trigger AffixLockout instead of holding affix_window open indefinitely.
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Accepted);
-        for _ in 0..3 {
-            sim.step(0.01);
+        // Pressed with the rail already in reach: grabbed at once, and a Star Lock.
+        let mut timed = approaching(RailKind::Runway, 2);
+        while timed.can_snap_rail_now().is_none() {
+            timed.step(DT);
         }
-        assert_eq!(sim.tap(Action::Affix), TapOutcome::Ignored);
-        assert!(sim.affix_window < AFFIX_WINDOW - 0.02);
+        assert_eq!(timed.press(), TapOutcome::Accepted);
+        assert!(timed.on_rail() && snapped(&mut timed));
+        assert!(timed.rail_speed > lazy.rail_speed);
 
-        let mut lockouts = 0usize;
+        // It stays on for as long as the button is down, and grinding pays by the second.
+        let pot = timed.combo_pts;
+        for _ in 0..(1.0 / DT) as usize {
+            timed.step(DT);
+        }
+        assert!(timed.on_rail() && timed.combo_pts > pot + 100.0);
+
+        // Up comes the button, off comes the yeti, the way the rail points.
+        let along = timed.current_rail().unwrap().angle_at(timed.rail_s);
+        assert_eq!(timed.release(), TapOutcome::Accepted);
+        assert!(timed.in_air());
+        assert!((timed.vel.y.atan2(timed.vel.x) - along).abs() < 0.02);
+        assert_eq!(timed.affix_lockout, 0.0, "a proper ride is no bail");
+    }
+
+    #[test]
+    fn one_press_grabs_one_thing() {
+        // Hang on to a rail until it runs out, and keep the button down.
+        let mut sim = on_fresh_rail(RailKind::Scoop, 2);
+        while sim.on_rail() {
+            sim.step(DT);
+        }
+        assert_eq!(sim.derails, 1);
+        assert!(sim.grip && !sim.reaching(), "the press went with the rail");
+
+        // Another rail right in the way, lockout long gone: the stale press sails through it.
+        sim.affix_lockout = 0.0;
+        let next = sim.build_rail(2, RailKind::Runway, sim.pos.x + 10.0, sim.pos.y + 4.0);
+        sim.rails.push(next);
+        sim.vel = Vec2::new(30.0, 6.0);
+        for _ in 0..(0.5 / DT) as usize {
+            sim.step(DT);
+        }
+        assert!(sim.in_air() && sim.total_rails == 1);
+
+        // Let go, press again, and the same rail is there for the taking.
+        sim.release();
+        sim.pos = sim.rails[1].point_at(20.0);
+        assert_eq!(sim.press(), TapOutcome::Accepted);
+        assert!(sim.on_rail() && sim.total_rails == 2);
+    }
+
+    #[test]
+    fn a_quick_tap_bails_after_the_grace_period_unless_caught_again() {
+        let mut sim = approaching(RailKind::Runway, 2);
+        while sim.can_snap_rail_now().is_none() {
+            sim.step(DT);
+        }
+        sim.press();
+        assert!(sim.on_rail());
+        // Let go at once: nothing happens until the grace period is up.
+        assert_eq!(sim.release(), TapOutcome::Ignored);
+        let mut caught = sim.clone();
+        while sim.on_rail() {
+            sim.step(DT);
+            assert!(sim.rail_time < RAIL_GRACE + 2.0 * DT, "still on at {}", sim.rail_time);
+        }
+        assert!(sim.rail_time >= RAIL_GRACE);
+        assert!(sim.affix_lockout > 0.0, "bailing locks the next grab out");
+        assert_eq!(sim.press(), TapOutcome::Blocked);
+
+        // Pressed again inside the grace period: the ride just carries on.
         for _ in 0..10 {
-            for _ in 0..3 {
-                sim.step(0.01);
-            }
-            sim.drain_events();
-            assert_eq!(sim.tap(Action::Affix), TapOutcome::Blocked);
-            assert_eq!(sim.affix_window, 0.0);
-            assert!(sim.affix_lockout > 0.0);
-            if sim
-                .drain_events()
-                .iter()
-                .any(|e| matches!(e, SurfEvent::AffixLockout { .. }))
-            {
-                lockouts += 1;
-            }
+            caught.step(DT);
         }
-        assert_eq!(lockouts, 10, "every subsequent rapid tap must trigger AffixLockout");
+        assert_eq!(caught.press(), TapOutcome::Accepted);
+        for _ in 0..(0.6 / DT) as usize {
+            caught.step(DT);
+        }
+        assert!(caught.on_rail() && caught.total_rails == 1);
+    }
+
+    #[test]
+    fn letting_go_on_the_way_down_throws_the_yeti_at_the_sea() {
+        let mut sim = on_fresh_rail(RailKind::DiveBomb, 3);
+        while sim.current_rail().unwrap().angle_at(sim.rail_s).sin() > -0.4 {
+            sim.step(DT);
+            assert!(sim.on_rail(), "the dive bomb never dived");
+        }
+        let speed = sim.rail_speed;
+        sim.drain_events();
+        assert_eq!(sim.release(), TapOutcome::Accepted);
+        assert!(sim.in_air());
+        assert!(sim.vel.y < -0.35 * speed, "flung at {:?}", sim.vel);
+        assert!((sim.speed() - speed).abs() < 0.5, "a downward fling keeps its speed");
+        assert!(
+            sim.drain_events()
+                .iter()
+                .any(|e| matches!(e, SurfEvent::RailDrop { .. }))
+        );
+    }
+
+    #[test]
+    fn hanging_on_to_a_wave_too_long_wipes_out_and_letting_go_pops_off() {
+        let skimming = || {
+            let mut sim = adrift(4.0, 30.0);
+            sim.vel.y = -20.0;
+            sim.arc_apex = 40.0;
+            assert_eq!(sim.press(), TapOutcome::Accepted);
+            assert!(sim.is_skimming());
+            sim
+        };
+        let mut greedy = skimming();
+        greedy.combo_pts = 900.0;
+        for _ in 0..(2.0 / DT) as usize {
+            greedy.step(DT);
+        }
+        assert!(
+            greedy.flops == 1 && greedy.score == 0,
+            "held on to a wave and kept {}",
+            greedy.score
+        );
+
+        let mut timed = skimming();
+        while !timed.in_skim_crest_zone() {
+            timed.step(DT);
+        }
+        assert_eq!(timed.release(), TapOutcome::Accepted);
+        assert!(timed.in_air() && timed.crest_launches == 1);
+
+        // A tap too quick to see pops off as soon as the wave lets it.
+        let mut tapped = skimming();
+        assert_eq!(tapped.release(), TapOutcome::Ignored);
+        while tapped.is_skimming() {
+            tapped.step(DT);
+        }
+        assert!(tapped.in_air() && tapped.skim_time < SKIM_GRACE + 2.0 * DT);
+        assert_eq!(tapped.crest_launches, 0);
+    }
+
+    #[test]
+    fn the_sky_is_stacked_in_seven_zones_and_each_new_one_is_a_landmark() {
+        let floors = [
+            (JET_STREAM.0, Zone::JetStream),
+            (LOW_ORBIT_FLOOR, Zone::LowOrbit),
+            (COMET_BELT_FLOOR, Zone::CometBelt),
+            (SOLAR_STORM_FLOOR, Zone::SolarStorm),
+            (MILKY_WAY_FLOOR, Zone::MilkyWay),
+            (NORTH_STAR_FLOOR, Zone::NorthStar),
+        ];
+        assert_eq!(Zone::at(100.0), Zone::Sky);
+        for (i, (floor, zone)) in floors.into_iter().enumerate() {
+            assert_eq!((Zone::at(floor + 1.0), Zone::SPECIAL[i]), (zone, zone));
+            let (alt, _, _) = LANDMARKS[zone.landmark().unwrap()];
+            assert!(Zone::at(alt) == zone && alt < floor + 30.0);
+            // Each has a band of rails of its own, starting inside it.
+            let (lo, hi) = BAND_ALTITUDE[BAND_JET + i];
+            assert_eq!((Zone::at(lo), Zone::at(hi)), (zone, zone));
+        }
+        assert!(LANDMARKS.windows(2).all(|w| w[0].0 < w[1].0 && w[0].2 < w[1].2));
+        assert!(BAND_ALTITUDE[BANDS - 1].1 < SKY_CEILING);
+    }
+
+    #[test]
+    fn every_rail_in_the_solar_storm_is_a_thunder_rail() {
+        let mut sim = started();
+        sim.pos.x = 5000.0;
+        sim.stream_rails();
+        let storm: Vec<_> = sim.rails.iter().filter(|r| r.tier as usize == BAND_STORM).collect();
+        assert!(storm.len() >= 3 && storm.iter().all(|r| r.charged));
+        assert!(sim.rails.iter().any(|r| !r.charged));
+    }
+
+    #[test]
+    fn grinding_in_the_milky_way_pours_on_multiplier() {
+        let ride = |band: usize, lift: f32| {
+            let mut sim = on_fresh_rail(RailKind::Runway, band);
+            let id = sim.current_rail().unwrap().id;
+            sim.rails
+                .iter_mut()
+                .find(|r| r.id == id)
+                .unwrap()
+                .pts
+                .iter_mut()
+                .for_each(|p| p.y += lift);
+            let mult = sim.combo_mult;
+            for _ in 0..(1.0 / DT) as usize {
+                sim.step(DT);
+            }
+            assert!(sim.on_rail());
+            (sim.zone(), sim.combo_mult - mult)
+        };
+        assert_eq!(ride(BAND_MILKY, 0.0), (Zone::Sky, 0.0));
+        let (zone, gained) = ride(BAND_MILKY, MILKY_WAY_FLOOR);
+        assert_eq!(zone, Zone::MilkyWay);
+        assert!((gained - MILKY_MULT_PER_SECOND).abs() < 0.02, "gained {gained}");
+    }
+
+    #[test]
+    fn the_clock_crawls_by_the_north_star_and_nothing_flies_out_of_the_top() {
+        let (mut low, mut high) = (adrift(500.0, 40.0), adrift(NORTH_STAR_FLOOR + 60.0, 40.0));
+        for _ in 0..120 {
+            low.step(DT);
+            high.step(DT);
+        }
+        assert_eq!(high.zone(), Zone::NorthStar);
+        assert!((HEAT_SECONDS - low.time_left - 1.0).abs() < 0.01);
+        assert!((HEAT_SECONDS - high.time_left - NORTH_STAR_CLOCK).abs() < 0.01);
+
+        // A kicker up there throws forward, not up and out.
+        let mut sim = on_fresh_rail(RailKind::Kicker, BAND_STAR);
+        let id = sim.current_rail().unwrap().id;
+        sim.rails
+            .iter_mut()
+            .find(|r| r.id == id)
+            .unwrap()
+            .pts
+            .iter_mut()
+            .for_each(|p| p.y += NORTH_STAR_FLOOR);
+        while !sim.in_rail_tip_zone() {
+            sim.step(DT);
+        }
+        sim.release();
+        assert!(sim.in_air() && sim.vel.y <= TOP_MAX_CLIMB + 0.01 && sim.vel.x > 40.0);
+        let mut peak = 0.0_f32;
+        for _ in 0..(8.0 / DT) as usize {
+            sim.step(DT);
+            peak = peak.max(sim.pos.y);
+        }
+        assert!(peak < SKY_CEILING + 15.0, "peaked at {peak}");
+    }
+
+    #[test]
+    fn freeform_rails_are_all_different_and_go_every_which_way() {
+        let mut sim = started();
+        let (mut loops, mut dives, mut launches, mut dips) = (0, 0, 0, 0);
+        let mut lengths = Vec::new();
+        for i in 0..200 {
+            let band = i % BANDS;
+            let rail = sim.build_rail(band, RailKind::Freeform, 100.0, 60.0);
+            lengths.push(rail.len() / BAND_SCALE[band]);
+            loops += rail.loop_marks().len();
+            match rail.end_angle() {
+                a if a < -0.15 => dives += 1,
+                a if a > 0.25 => launches += 1,
+                a => panic!("a lip that goes nowhere: {a}"),
+            }
+            // Somewhere before the lip it heads downhill.
+            let downhill = (0..40).any(|k| rail.angle_at(rail.lip_s() * k as f32 / 40.0).sin() < -0.3);
+            dips += downhill as usize;
+            // Never backwards for long: it ends well to the right of where it began.
+            assert!(rail.end().x > rail.start().x + 8.0 * BAND_SCALE[band]);
+        }
+        lengths.sort_by(f32::total_cmp);
+        assert!(lengths[190] > 3.0 * lengths[10], "{} vs {}", lengths[190], lengths[10]);
+        assert!(
+            loops > 40 && dives > 15 && launches > 120 && dips > 80,
+            "{loops} {dives} {launches} {dips}"
+        );
     }
 }
