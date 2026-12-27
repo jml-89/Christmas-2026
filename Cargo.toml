@@ -16,6 +16,7 @@ members = [
     "toys/nutcracker-parade",
     "toys/yeti-surflympics",
     "toys/twelve-nights",
+    "toys/visible-from-space",
 ]
 
 [workspace.package]
