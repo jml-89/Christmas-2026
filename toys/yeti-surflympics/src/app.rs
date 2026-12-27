@@ -13,9 +13,10 @@ use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Windo
 use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
 use crate::sim::{
-    Action, Entry, GRAVITY, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS, MAX_TRICK_SPINS, MEDAL_SCORES,
-    Medal, MotionState, Phase, RAIL_CATCH_END_MARGIN, RAIL_GRACE, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE,
-    SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent, SurfSim, TapOutcome, medal_for,
+    Action, COMET_BELT_FLOOR, Entry, JET_STREAM, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS,
+    LOW_ORBIT_FLOOR, MAX_TRICK_SPINS, MEDAL_SCORES, Medal, MotionState, Phase, RAIL_CATCH_END_MARGIN, RAIL_GRACE,
+    RAIL_LOOP_POINTS, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, STICK_EARLY_TOL, SurfEvent,
+    SurfSim, TapOutcome, Zone, gravity_at, medal_for,
 };
 
 const BEST_KEY: &str = "yeti-surflympics-best";
@@ -46,14 +47,49 @@ const BARS_HTML: &str = r#"
 <button id="surf-pad" class="surf-bar" type="button" aria-label="Tap"></button>
 "#;
 
-/// Tier colors for the 5 Star Rail altitude bands.
-const RAIL_TIER_COLORS: [[f32; 3]; 5] = [
+/// Tier colors for the 8 Star Rail altitude bands.
+const RAIL_TIER_COLORS: [[f32; 3]; 8] = [
     [0.32, 0.95, 1.00], // Band 0: Sea-Spray Aqua
     [0.54, 0.80, 1.00], // Band 1: Cloud Deck Periwinkle
     [0.24, 1.00, 0.72], // Band 2: Aurora Emerald
     [0.84, 0.70, 1.00], // Band 3: Lunar Starlight Lavender
     [1.00, 0.86, 0.30], // Band 4: Santa's Golden Starway
+    [0.82, 0.98, 1.00], // Band 5: Jet Stream Vapour White
+    [1.00, 0.46, 0.84], // Band 6: Low Orbit Magenta
+    [1.00, 0.62, 0.26], // Band 7: Comet Belt Ember
 ];
+/// The tint of each zone's air: wind streaks, boundary lines, comet tails.
+const JET_COL: [f32; 3] = [0.70, 0.97, 1.0];
+const ORBIT_COL: [f32; 3] = [1.0, 0.55, 0.90];
+const COMET_COL: [f32; 3] = [1.0, 0.74, 0.40];
+/// Speed at which the camera is pulled all the way out and the speed lines are at full
+/// strength, m/s.
+const RUSH_SPEED: f32 = 150.0;
+
+/// What the air does in each zone above Santa's flight path, for banners.
+fn zone_blurb(zone: Zone) -> Option<&'static str> {
+    match zone {
+        Zone::Sky => None,
+        Zone::JetStream => Some("screaming tailwind • free speed"),
+        Zone::LowOrbit => Some("low gravity • loops whip double"),
+        Zone::CometBelt => Some("catch a comet • it slings you"),
+    }
+}
+
+/// The index in [`LANDMARKS`] of the landmark that marks the way into a zone.
+fn zone_landmark(zone: Zone) -> Option<usize> {
+    match zone {
+        Zone::Sky => None,
+        Zone::JetStream => Some(4),
+        Zone::LowOrbit => Some(5),
+        Zone::CometBelt => Some(6),
+    }
+}
+
+/// Cheap repeatable 0..1 noise for scattering streaks.
+fn hash01(n: f32) -> f32 {
+    ((n * 12.9898).sin() * 43_758.547).fract().abs()
+}
 const RAIL_LIP_GOLD: [f32; 3] = [1.0, 0.88, 0.24];
 /// The white-hot tip of a lip, and the two colours a Thunder Rail crackles between.
 const RAIL_TIP_HOT: [f32; 3] = [1.0, 0.42, 0.30];
@@ -193,6 +229,13 @@ struct AppState {
     cam: Vec2,
     cam_half_h: f32,
     cam_shake: f32,
+    /// A kick outward on every big boost, 0..=1, easing back.
+    cam_punch: f32,
+    /// Distance the speed lines have streamed past, metres.
+    rush_phase: f32,
+    /// The zone the yeti was last seen in, and seconds until its banner may show again.
+    zone: Zone,
+    zone_quiet: f32,
     origin: Vec3,
     lean: f32,
     squash: f32,
@@ -404,6 +447,10 @@ impl AppState {
             cam: Vec2::new(4.0, 2.0),
             cam_half_h: 9.0,
             cam_shake: 0.0,
+            cam_punch: 0.0,
+            rush_phase: 0.0,
+            zone: Zone::Sky,
+            zone_quiet: 0.0,
             origin: Vec3::ZERO,
             lean: 0.0,
             squash: 0.0,
@@ -451,6 +498,9 @@ impl AppState {
         self.cam = Vec2::new(4.0, 2.0);
         self.cam_half_h = 9.0;
         self.cam_shake = 0.0;
+        self.cam_punch = 0.0;
+        self.zone = Zone::Sky;
+        self.zone_quiet = 0.0;
         self.lean = 0.0;
         self.squash = 0.0;
         self.squash_v = 0.0;
@@ -622,6 +672,37 @@ impl AppState {
             ttl,
             max_ttl: ttl,
         });
+    }
+
+    /// Flash a banner the moment the yeti crosses into the Jet Stream, Low Orbit or the Comet
+    /// Belt, saying what the air does there.
+    fn announce_zone(&mut self) {
+        let zone = if self.sim.running() && !self.sim.in_water() {
+            self.sim.zone()
+        } else {
+            Zone::Sky
+        };
+        if zone == self.zone {
+            return;
+        }
+        self.zone = zone;
+        // The first time up, the landmark banner does the introducing.
+        let (Some(what), Some(landmark)) = (zone_blurb(zone), zone_landmark(zone)) else {
+            return;
+        };
+        if self.zone_quiet > 0.0 || !self.sim.landmarks[landmark] {
+            return;
+        }
+        self.zone_quiet = 6.0;
+        self.audio.play_boost_whoosh();
+        self.audio.play_note(1, 520.0, 1040.0, 0.0, 0.3, 0.07);
+        self.push_popup(
+            self.sim.pos - Vec2::Y * 6.0,
+            format!("{}<small>{what}</small>", zone.name()),
+            "score-pop tone-big",
+            PopupKind::Milestone,
+            1.8,
+        );
     }
 
     fn handle_events(&mut self, now_ms: f64) {
@@ -902,6 +983,13 @@ impl AppState {
                     speed,
                     points,
                 } => {
+                    self.cam_punch = self.cam_punch.max(if mega {
+                        1.0
+                    } else if super_lip {
+                        0.6
+                    } else {
+                        0.0
+                    });
                     if mega {
                         self.audio.play_catapult_launch();
                         self.audio.play_boost_whoosh();
@@ -1017,7 +1105,30 @@ impl AppState {
                         1.4,
                     );
                 }
+                SurfEvent::CometSling { pos, speed } => {
+                    self.audio.play_boost_whoosh();
+                    self.audio.play_note(2, 180.0, 720.0, 0.0, 0.3, 0.09);
+                    self.flash = 1.0;
+                    self.cam_punch = 1.0;
+                    self.spawn_sparks(
+                        Vec3::new(pos.x, pos.y, 0.0),
+                        34,
+                        &[[1.0, 1.0, 1.0], COMET_COL, [0.7, 0.9, 1.0]],
+                        14.0,
+                        Vec3::new(-self.sim.vel.x * 0.3, 0.0, 0.0),
+                        2.0,
+                        Fx::Drop,
+                    );
+                    self.push_popup(
+                        pos - Vec2::Y * 5.0,
+                        format!("COMET SLING!<small>+{speed:.0} m/s of comet</small>"),
+                        "score-pop tone-big",
+                        PopupKind::Milestone,
+                        1.3,
+                    );
+                }
                 SurfEvent::Thunderclap { pos, bonus } => {
+                    self.cam_punch = 1.0;
                     self.audio.play_explosion();
                     self.audio.play_fanfare(FanfareKind::Spare);
                     self.flash = 1.0;
@@ -1106,9 +1217,15 @@ impl AppState {
                         2 => "DOUBLE LOOP!",
                         _ => "TRIPLE CORKSCREW!",
                     };
+                    let whip = if points > RAIL_LOOP_POINTS {
+                        "orbit whip ×2"
+                    } else {
+                        "whipped faster"
+                    };
+                    self.cam_punch = self.cam_punch.max(0.4);
                     self.push_popup(
                         pos + Vec2::Y * 3.0,
-                        format!("{title}<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
+                        format!("{title}<small>+{points} • {whip} • ×{:.1}</small>", self.sim.combo_mult),
                         "score-pop tone-big",
                         PopupKind::Rail,
                         1.1,
@@ -1169,6 +1286,7 @@ impl AppState {
                     speed,
                 } => {
                     if crest {
+                        self.cam_punch = self.cam_punch.max(0.8);
                         self.audio.play_boost_whoosh();
                         self.audio.play_ramp_launch();
                         self.flash = 1.0;
@@ -1282,13 +1400,15 @@ impl AppState {
                         6.0,
                         Fx::Drop,
                     );
+                    let what = [Zone::JetStream, Zone::LowOrbit, Zone::CometBelt]
+                        .into_iter()
+                        .find(|&z| zone_landmark(z) == Some(index))
+                        .and_then(zone_blurb)
+                        .map_or(format!("{alt:.0} m up"), str::to_string);
+                    self.zone_quiet = 6.0;
                     self.push_popup(
                         p + Vec2::Y * 4.0,
-                        format!(
-                            "{}!<small>{alt:.0} m up • +{}</small>",
-                            name.to_uppercase(),
-                            fmt_n(bonus)
-                        ),
+                        format!("{}!<small>{what} • +{}</small>", name.to_uppercase(), fmt_n(bonus)),
                         "score-pop tone-big",
                         PopupKind::Milestone,
                         2.2,
@@ -1470,15 +1590,18 @@ impl AppState {
         el.set_inner_html(&format!(
             "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
              <div class=\"result-score\">{}</div>{best_line}{next}\
-             <div>highest {:.0} m • {} rails • {} loops • {} Mega Lips • {} derails</div>\
+             <div>highest {:.0} m • top speed {:.0} m/s • {} rails • {} loops</div>\
+             <div>{} Mega Lips • {} comet slings • {} derails</div>\
              <div>Krampus: escaped {} • robbed {} • {} thunderclaps</div>\
              <div>best bank {} • {landmarks}/{} sky landmarks • {} skims</div>\
              {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
             fmt_n(sim.score),
             sim.max_apex,
+            sim.top_speed,
             sim.total_rails,
             sim.total_loops,
             sim.mega_lips,
+            sim.comet_slings,
             sim.derails,
             sim.krampus_escapes,
             sim.krampus_snatches,
@@ -1517,6 +1640,7 @@ impl AppState {
             });
         }
         self.handle_events(now_ms);
+        self.announce_zone();
 
         let sim = &self.sim;
         let running = sim.running();
@@ -1569,6 +1693,9 @@ impl AppState {
         self.bank_flash = (self.bank_flash - raw_dt).max(0.0);
         self.wipe_flash = (self.wipe_flash - raw_dt).max(0.0);
         self.cam_shake = (self.cam_shake - raw_dt * 0.9).max(0.0);
+        self.cam_punch *= (-2.4 * raw_dt).exp();
+        self.rush_phase = (self.rush_phase + speed * raw_dt).rem_euclid(100_000.0);
+        self.zone_quiet = (self.zone_quiet - raw_dt).max(0.0);
         self.pad_flash = (self.pad_flash - raw_dt).max(0.0);
 
         // State-specific trail particle FX.
@@ -1614,7 +1741,7 @@ impl AppState {
                 motion,
                 MotionState::Water | MotionState::Rail { .. } | MotionState::Skim
             );
-            self.audio.set_roll_rumble((speed / 84.0).clamp(0.08, 0.85), rumble_on);
+            self.audio.set_roll_rumble((speed / 120.0).clamp(0.08, 0.85), rumble_on);
         }
 
         // Krampus: rocket embers, a heartbeat that quickens as he closes, and his exit.
@@ -1740,7 +1867,13 @@ impl AppState {
                 } else if sim.affix_window > 0.0 {
                     ("REACHING…<small>catching</small>".to_string(), "is-cyan")
                 } else {
-                    ("FLYING<small>tap when you reach a rail</small>".to_string(), "is-air")
+                    let sub = match sim.zone() {
+                        Zone::Sky => "tap when you reach a rail",
+                        Zone::JetStream => "jet stream • the wind is with you",
+                        Zone::LowOrbit => "low orbit • hunt the giant loops",
+                        Zone::CometBelt => "comet belt • catch one for a sling",
+                    };
+                    (format!("FLYING<small>{sub}</small>"), "is-air")
                 }
             }
             MotionState::Rail { .. } => {
@@ -1849,7 +1982,7 @@ impl AppState {
             Some((_, (target, name, _))) => (
                 (alt / target).clamp(0.0, 1.0) * 100.0,
                 if !sim.in_water() && alt > 1.0 {
-                    format!("{alt:.0} m ▲ {name} at {target:.0} m")
+                    format!("{alt:.0} m • {:.0} m/s ▲ {name} at {target:.0} m", sim.speed())
                 } else {
                     format!("Next up: {name} at {target:.0} m")
                 },
@@ -1857,7 +1990,7 @@ impl AppState {
             None => (
                 100.0,
                 if !sim.in_water() {
-                    format!("{alt:.0} m ▲ Every landmark reached!")
+                    format!("{alt:.0} m • {:.0} m/s ▲ Every landmark reached!", sim.speed())
                 } else {
                     "Every landmark reached!".to_string()
                 },
@@ -2096,9 +2229,14 @@ impl AppState {
         // Forward-biased camera (~65-70% sightline ahead for reading Star Rails, extra zoom-out
         // and forward lead on portrait phones so mobile players get ~0.8-1.0 s of forward cue).
         let portrait = (1.0 - aspect).max(0.0);
-        let half_target = (9.2 + 0.24 * if running { speed } else { 0.0 }).min(32.0) * (1.0 + 0.85 * portrait);
-        self.cam_half_h += (half_target - self.cam_half_h) * (1.0 - (-1.9 * raw_dt).exp());
-        let half_h = self.cam_half_h;
+        // The faster the yeti goes the further the camera pulls back, more and more steeply, so
+        // there is always about a second of sky ahead to read. It snaps out and eases back in,
+        // and every big boost kicks it out a little further for a moment.
+        let v = if running { speed.min(RUSH_SPEED) } else { 0.0 };
+        let half_target = (9.2 + 0.27 * v + 0.0011 * v * v) * (1.0 + 0.85 * portrait);
+        let rate = if half_target > self.cam_half_h { 2.8 } else { 1.1 };
+        self.cam_half_h += (half_target - self.cam_half_h) * (1.0 - (-rate * raw_dt).exp());
+        let half_h = self.cam_half_h * (1.0 + 0.14 * self.cam_punch);
         let half_w = half_h * aspect;
 
         let forward_bias = if running {
@@ -2367,7 +2505,7 @@ impl AppState {
             }
 
             let is_active = active_rail_id == Some(rail.id);
-            let tier_col = RAIL_TIER_COLORS[(rail.tier as usize).min(4)];
+            let tier_col = RAIL_TIER_COLORS[(rail.tier as usize).min(RAIL_TIER_COLORS.len() - 1)];
             let dim = if rail.ridden && !is_active { 0.42 } else { 1.0 };
             let lip_pulse = 0.78 + 0.22 * (t * if is_active { 14.0 } else { 6.5 }).sin();
             let lip_s = rail.lip_s();
@@ -2414,7 +2552,13 @@ impl AppState {
             if !rail.ridden || is_active {
                 let strobe = 0.5 + 0.5 * (t * if is_active { 26.0 } else { 11.0 }).sin();
                 let hot = lerp3(RAIL_TIP_HOT, [1.0, 1.0, 1.0], strobe);
-                let (tip_s, len) = (rail.tip_s(), rail.len());
+                // At speed the tip of the rail being ridden reaches further back.
+                let tip_s = if is_active {
+                    rail.tip_s_at(self.sim.rail_speed)
+                } else {
+                    rail.tip_s()
+                };
+                let len = rail.len();
                 const TIP_SEGS: usize = 4;
                 for k in 0..TIP_SEGS {
                     let a = rail.point_at(tip_s + (len - tip_s) * k as f32 / TIP_SEGS as f32);
@@ -2425,6 +2569,16 @@ impl AppState {
                         * Mat4::from_scale(Vec3::new(d.length() + 0.1, rail_thick * 1.5, rail_thick * 1.5));
                     self.renderer.draw_mesh(&self.rail_seg_mesh, m, hot, 0.2, 1.0);
                 }
+            }
+
+            // A comet: a blazing head on the trailing end, the tail drawn with the translucents.
+            if rail.drift > 0.0 {
+                let head = rail.start();
+                let m = Mat4::from_translation(w(head.x, head.y, -0.3))
+                    * Mat4::from_rotation_z(t * 2.0 + rail.id as f32)
+                    * Mat4::from_scale(Vec3::splat(2.6 * grow.clamp(1.0, 2.4)));
+                self.renderer
+                    .draw_mesh(&self.star_crystal_mesh, m, lerp3(COMET_COL, white, 0.5), 0.1, dim);
             }
 
             // Star-crystal posts at each end, one in the heart of every loop, and a pulsing
@@ -2465,7 +2619,7 @@ impl AppState {
                 // Ballistic arc preview ~0.75 s ahead for clear advance telegraphing on fast/steep arcs.
                 let arc_s = (1..=15).find_map(|step| {
                     let ta = step as f32 * 0.05;
-                    let ahead = yeti + vel * ta - Vec2::Y * (0.5 * GRAVITY * ta * ta);
+                    let ahead = yeti + vel * ta - Vec2::Y * (0.5 * gravity_at(yeti.y) * ta * ta);
                     rail.capture_at(ahead, capture_tol + 2.0).map(|(s, _)| s)
                 });
 
@@ -2609,6 +2763,112 @@ impl AppState {
         }
 
         // --- Translucent layers ---
+
+        // Zone floors: a faint glowing line where the air changes.
+        for (y, col) in [
+            (JET_STREAM.0, JET_COL),
+            (JET_STREAM.1, JET_COL),
+            (LOW_ORBIT_FLOOR, ORBIT_COL),
+            (COMET_BELT_FLOOR, COMET_COL),
+        ] {
+            if (y - cam_y).abs() < half_h + 2.0 {
+                let m = Mat4::from_translation(w(cam_x, y, -1.0))
+                    * Mat4::from_scale(Vec3::new(2.0 * half_w + 60.0, 0.22 * grow, 1.0));
+                self.renderer
+                    .draw_translucent(&self.quad_mesh, m, col, 1.0, 0.20 + 0.06 * (t * 1.7 + y).sin());
+            }
+        }
+
+        // The Jet Stream: long streaks of vapour tearing along the whole band.
+        if cam_y + half_h > JET_STREAM.0 && cam_y - half_h < JET_STREAM.1 {
+            let period = 70.0;
+            let (lo, hi) = (
+                ((cam_x - half_w) / period).floor() as i32 - 2,
+                ((cam_x + half_w) / period).floor() as i32 + 1,
+            );
+            for tile in lo..=hi {
+                for k in 0..4 {
+                    let seed = tile as f32 * 7.13 + k as f32 * 3.71;
+                    let y = JET_STREAM.0 + 4.0 + hash01(seed) * (JET_STREAM.1 - JET_STREAM.0 - 8.0);
+                    if (y - cam_y).abs() > half_h + 2.0 {
+                        continue;
+                    }
+                    let len = 26.0 + 50.0 * hash01(seed + 1.7);
+                    let x =
+                        (tile as f32 + (hash01(seed + 5.3) + t * (0.9 + hash01(seed + 9.1))).fract() * 2.0) * period;
+                    let m = Mat4::from_translation(w(x, y, -1.5 - k as f32))
+                        * Mat4::from_scale(Vec3::new(len, (0.16 + 0.3 * hash01(seed + 2.9)) * grow, 1.0));
+                    self.renderer
+                        .draw_translucent(&self.quad_mesh, m, JET_COL, 1.0, 0.14 + 0.16 * hash01(seed + 4.2));
+                }
+            }
+        }
+
+        // Comet tails: tapering plumes streaming back from each comet's head, hot at the core.
+        for rail in self.sim.rails.iter().filter(|r| r.drift > 0.0) {
+            let head = rail.start();
+            if head.x < cam_x - half_w - 10.0
+                || head.x > cam_x + half_w + 140.0
+                || (head.y - cam_y).abs() > half_h + 12.0
+            {
+                continue;
+            }
+            for (k, (len, thick, alpha)) in [
+                (18.0, 2.6, 0.5),
+                (40.0, 1.7, 0.4),
+                (75.0, 1.0, 0.3),
+                (120.0, 0.45, 0.22),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let flick = 0.85 + 0.15 * (t * 9.0 + rail.id as f32 + k as f32 * 2.1).sin();
+                let m = Mat4::from_translation(w(head.x - len * 0.5 * flick, head.y, -0.5 - 0.1 * k as f32))
+                    * Mat4::from_scale(Vec3::new(len * flick, thick * grow.clamp(1.0, 2.2), 1.0));
+                self.renderer.draw_translucent(
+                    &self.quad_mesh,
+                    m,
+                    lerp3(white, COMET_COL, 0.3 + 0.2 * k as f32),
+                    1.0,
+                    alpha,
+                );
+            }
+        }
+
+        // Speed lines: past cruising pace the sky itself starts streaking by, along the
+        // direction of travel, thicker and longer the faster the yeti goes.
+        let rush = if running && motion != MotionState::Water {
+            smoothstep(50.0, RUSH_SPEED, speed)
+        } else {
+            0.0
+        };
+        if rush > 0.01 {
+            let dir = vel.normalize_or_zero();
+            let side = Vec2::new(-dir.y, dir.x);
+            let span = 2.3 * half_w.max(half_h);
+            let roll = Mat4::from_rotation_z(dir.y.atan2(dir.x));
+            for i in 0..28 {
+                let seed = i as f32 * 1.37;
+                let phase = (hash01(seed) + self.rush_phase * (0.7 + 0.9 * hash01(seed + 3.1)) / span).fract();
+                let at =
+                    Vec2::new(cam_x, cam_y) + dir * ((0.5 - phase) * span) + side * ((hash01(seed + 6.7) - 0.5) * span);
+                // Keep a clear pocket around the yeti so the lines frame it instead of hiding it.
+                if (at - yeti).length() < 2.5 * grow {
+                    continue;
+                }
+                let len = (5.0 + 0.16 * speed) * (0.6 + 0.8 * hash01(seed + 8.3)) * grow.min(3.0) * 0.6;
+                let m = Mat4::from_translation(w(at.x, at.y, 1.2))
+                    * roll
+                    * Mat4::from_scale(Vec3::new(len, 0.07 * grow, 1.0));
+                self.renderer.draw_translucent(
+                    &self.quad_mesh,
+                    m,
+                    [0.86, 0.96, 1.0],
+                    1.0,
+                    rush * (0.10 + 0.22 * hash01(seed + 2.2)),
+                );
+            }
+        }
 
         // Northern lights around Landmark 1 (55 m).
         let aurora_y = LANDMARKS[1].0 - 8.0;
