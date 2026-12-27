@@ -422,6 +422,84 @@ pub fn build_sleigh() -> MeshData {
     mb.build()
 }
 
+/// Krampus on his rocket sled, flying toward +X with one claw out for the pot. Origin at the
+/// middle of the sled.
+pub fn build_krampus() -> MeshData {
+    const HIDE: [f32; 3] = [0.20, 0.13, 0.16];
+    const HIDE_DARK: [f32; 3] = [0.11, 0.07, 0.10];
+    const HORN: [f32; 3] = [0.86, 0.80, 0.62];
+    const IRON: [f32; 3] = [0.30, 0.32, 0.38];
+    const EMBER: [f32; 3] = [1.0, 0.36, 0.10];
+    const EYE: [f32; 3] = [1.0, 0.92, 0.20];
+    let mut mb = MeshBuilder::new();
+    // The sled: a black iron plank on runners with a fat rocket strapped underneath.
+    mb.add_box(Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.2, 0.16, 1.1), HIDE_DARK);
+    for z in [-0.5_f32, 0.5] {
+        mb.add_box(Vec3::new(0.2, -0.42, z), Vec3::new(3.6, 0.09, 0.09), IRON);
+        mb.add_box(Vec3::new(1.9, -0.22, z), Vec3::new(0.09, 0.42, 0.09), IRON);
+        mb.add_box(Vec3::new(-1.1, -0.22, z), Vec3::new(0.09, 0.42, 0.09), IRON);
+    }
+    let rocket = Mat4::from_translation(Vec3::new(-1.7, -0.2, 0.0)) * Mat4::from_rotation_z(-TAU / 4.0);
+    mb.add_cylinder_transformed(rocket, 0.30, 0.30, 2.2, 7, RED);
+    mb.add_cylinder_transformed(rocket * Mat4::from_translation(Vec3::Y * 2.2), 0.30, 0.0, 0.55, 7, GOLD);
+    mb.add_cylinder_transformed(
+        rocket * Mat4::from_translation(Vec3::Y * -0.3),
+        0.42,
+        0.26,
+        0.3,
+        7,
+        IRON,
+    );
+    mb.add_icosphere(Vec3::new(-2.2, -0.2, 0.0), 0.34, 0, EMBER);
+    // Hunched shaggy body leaning into the wind, and the loot sack behind him.
+    mb.add_icosphere(Vec3::new(-1.0, 0.75, 0.0), 0.62, 1, [0.44, 0.28, 0.14]);
+    mb.add_box(Vec3::new(-1.0, 1.32, 0.0), Vec3::new(0.3, 0.18, 0.3), GOLD);
+    mb.add_icosphere(Vec3::new(0.1, 0.72, 0.0), 0.66, 1, HIDE);
+    mb.add_icosphere(Vec3::new(0.55, 1.22, 0.0), 0.5, 1, HIDE_DARK);
+    // Goat head: long muzzle, red tongue, burning eyes.
+    mb.add_icosphere(Vec3::new(1.15, 1.62, 0.0), 0.40, 1, HIDE);
+    mb.add_box(Vec3::new(1.55, 1.48, 0.0), Vec3::new(0.5, 0.26, 0.34), HIDE_DARK);
+    mb.add_box(Vec3::new(1.72, 1.30, 0.0), Vec3::new(0.34, 0.07, 0.16), RED);
+    for z in [-0.2_f32, 0.2] {
+        mb.add_icosphere(Vec3::new(1.36, 1.72, z), 0.09, 0, EYE);
+        mb.add_box(Vec3::new(1.66, 1.36, z * 0.7), Vec3::new(0.06, 0.12, 0.05), WHITE);
+        // Great swept-back horns in two segments.
+        let root = Mat4::from_translation(Vec3::new(1.0, 1.9, z))
+            * Mat4::from_rotation_x(z.signum() * 0.35)
+            * Mat4::from_rotation_z(0.7);
+        mb.add_cylinder_transformed(root, 0.13, 0.09, 0.6, 5, HORN);
+        let curl = root * Mat4::from_translation(Vec3::Y * 0.6) * Mat4::from_rotation_z(0.9);
+        mb.add_cylinder_transformed(curl, 0.09, 0.0, 0.6, 5, HORN);
+    }
+    // One arm stretched out in front, claws open.
+    let arm = Mat4::from_translation(Vec3::new(0.7, 1.05, 0.42)) * Mat4::from_rotation_z(-0.12);
+    mb.add_box_transformed(
+        arm * Mat4::from_translation(Vec3::X * 0.75),
+        Vec3::new(1.5, 0.2, 0.2),
+        HIDE,
+    );
+    let paw = arm.transform_point3(Vec3::new(1.6, 0.0, 0.0));
+    mb.add_icosphere(paw, 0.2, 0, HIDE_DARK);
+    for dy in [-0.14_f32, 0.0, 0.14] {
+        mb.add_box(paw + Vec3::new(0.26, dy, 0.0), Vec3::new(0.26, 0.05, 0.05), HORN);
+    }
+    // A birch switch held high in the other hand, and a chain trailing behind.
+    let switch = Mat4::from_translation(Vec3::new(0.2, 1.3, -0.45)) * Mat4::from_rotation_z(0.5);
+    mb.add_box_transformed(
+        switch * Mat4::from_translation(Vec3::Y * 0.6),
+        Vec3::new(0.07, 1.3, 0.07),
+        [0.62, 0.48, 0.30],
+    );
+    for k in 0..4 {
+        mb.add_box(
+            Vec3::new(-0.6 - k as f32 * 0.32, 0.2 - (k as f32 * 0.9).sin() * 0.08, 0.5),
+            Vec3::new(0.22, 0.1, 0.06),
+            IRON,
+        );
+    }
+    mb.build()
+}
+
 /// A small fish swimming toward +X.
 pub fn build_fish(body: [f32; 3]) -> MeshData {
     let mut mb = MeshBuilder::new();

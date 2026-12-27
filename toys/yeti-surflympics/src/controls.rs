@@ -9,7 +9,7 @@
 use engine::sim::Rng;
 use glam::Vec2;
 
-use crate::sim::{Action, GRAVITY, MotionState, Phase, SKIM_CREST_START, SurfSim};
+use crate::sim::{Action, GRAVITY, MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, SurfSim};
 
 /// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
 #[derive(Clone, Debug)]
@@ -65,27 +65,40 @@ fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
     false
 }
 
+/// Seconds the skilled bot wants in hand when it hits the water with Krampus behind it.
+const BANK_SLACK: f32 = 1.2;
+
+/// With Krampus hunting, would riding the rail in reach to a Mega Lip still leave time to fall
+/// to the sea afterwards? The skilled bot reads each rail before grabbing it: a dive bomb is a
+/// way down, a kicker near the end of the fuse is a pot handed over.
+fn rail_is_affordable(sim: &SurfSim) -> bool {
+    if !sim.krampus.hunting {
+        return true;
+    }
+    let Some((rail, s)) = sim.rail_catch() else {
+        return true;
+    };
+    let speed = sim.speed().max(20.0);
+    let ride = (rail.len() - s) / speed;
+    let launch = Vec2::from_angle(rail.end_angle()) * (speed + 14.0);
+    let vy = launch.y;
+    let fall = (vy + (vy * vy + 2.0 * GRAVITY * rail.end().y).sqrt()) / GRAVITY;
+    sim.krampus.fuse - ride - fall > BANK_SLACK
+}
+
 fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
     match sim.motion {
         MotionState::Water => None,
         MotionState::Air => {
-            // Strategic push-your-luck banking:
-            // - After a Water Skim chain (consecutive_skims >= 1) with a juicy pot, dive cleanly
-            //   to lock in the boosted score and build the Clean Bank Streak!
-            // - Without a skim yet, push toward max multiplier / a big pot before banking; if we
-            //   descend to the sea while still building speed & multiplier, Water Skim naturally!
-            let ready_to_bank = ((sim.consecutive_skims >= 1 && sim.unbanked_value() >= 15_000)
-                || (sim.unbanked_value() >= 36_000 && sim.combo_mult >= 7.0)
-                || (sim.unbanked_value() >= 22_000 && sim.streak < 2 && sim.combo_mult >= 6.0))
-                && sim.vel.y < -2.0;
-
-            // 1. Snap onto reachable Star Rails unless intentionally diving to bank.
-            if !ready_to_bank && sim.can_snap_rail_now().is_some() {
+            // Krampus sets the deadline. With him hunting, only grab a rail that still leaves
+            // time to get down afterwards; otherwise keep hands off and fall for the bank.
+            let snap = sim.can_snap_rail_now().is_some();
+            if snap && rail_is_affordable(sim) {
                 return Some(Action::Affix);
             }
 
-            // 2. If a Star Rail sits right along our upcoming arc, wait for it.
-            if !ready_to_bank && rail_along_arc(sim, 0.70) {
+            // If a Star Rail sits right along our upcoming arc, wait for it.
+            if !sim.krampus.hunting && rail_along_arc(sim, 0.70) {
                 return None;
             }
 
@@ -93,9 +106,8 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             //    when building speed/multiplier (or chasing a fresh skim boost before banking),
             //    otherwise dive cleanly to SAFE BANK when the pot is hot.
             if sim.can_snap_skim_now() {
-                let want_skim = sim.time_left > 14.0
-                    && sim.consecutive_skims < 2
-                    && (!ready_to_bank || (sim.consecutive_skims == 0 && sim.combo_mult < 7.5));
+                // Never with Krampus on the clock: a crest launch is a long way back up.
+                let want_skim = sim.time_left > 14.0 && sim.consecutive_skims < 2 && !sim.krampus.hunting;
                 if want_skim {
                     return Some(Action::Affix);
                 }
@@ -103,11 +115,24 @@ fn choose_skilled_action(sim: &SurfSim) -> Option<Action> {
             None
         }
         MotionState::Rail { .. } => {
-            // Ride every loop, then fire off the golden lip for a Super Lip Launch!
-            let deep_in_lip = sim
-                .current_rail()
-                .is_some_and(|r| sim.rail_s >= r.lip_s() + 0.15 * (r.len() - r.lip_s()));
-            (sim.in_rail_lip_zone() && deep_in_lip).then_some(Action::Affix)
+            // Ride every loop, then hang on for the white-hot tip and a Mega Lip. If the tip is
+            // too short to hit at this speed, settle for the gold.
+            let rail = sim.current_rail()?;
+            // Krampus is too close to finish the ride: let go wherever the rail is not
+            // throwing us upward.
+            let must_bail = sim.dive_margin().is_some_and(|m| m < BANK_SLACK);
+            let lets_go_downward = rail.angle_at(sim.rail_s).sin() < 0.15;
+            if must_bail && sim.rail_time >= RAIL_GRACE && lets_go_downward {
+                return Some(Action::Affix);
+            }
+            let left = (rail.len() - sim.rail_s) / sim.rail_speed.max(1.0);
+            let tip_time = (rail.len() - rail.tip_s()) / sim.rail_speed.max(1.0);
+            let go = if tip_time >= 0.07 {
+                sim.in_rail_tip_zone() && left <= tip_time * 0.75
+            } else {
+                sim.in_rail_lip_zone() && left <= 0.12
+            };
+            go.then_some(Action::Affix)
         }
         MotionState::Skim => {
             // Hold into the golden Crest Sweet Spot, then launch cleanly into Star Rails!
@@ -135,6 +160,12 @@ pub struct BotTelemetry {
     pub flops: u32,
     pub rails: u32,
     pub loops: u32,
+    pub megas: u32,
+    pub derails: u32,
+    pub thunderclaps: u32,
+    pub escapes: u32,
+    pub snatches: u32,
+    pub best_bank: u32,
     pub skims: u32,
     pub super_lips: u32,
     pub crest_launches: u32,
@@ -190,7 +221,8 @@ impl NoisyHumanBot {
         match sim.motion {
             MotionState::Water => {}
             MotionState::Air => {
-                let want_bank = sim.unbanked_value() >= 14_000 && sim.vel.y < -2.0;
+                // A cautious human: dives as soon as Krampus is in sight behind.
+                let want_bank = sim.dive_margin().is_some_and(|m| m < 4.5);
                 if want_bank || sim.phase != Phase::Heat || sim.affix_lockout > 0.0 {
                     return None;
                 }
@@ -216,8 +248,12 @@ impl NoisyHumanBot {
                 }
             }
             MotionState::Rail { .. } => {
-                // Visual cue: the rail under the board turns gold.
-                if sim.current_rail().is_some_and(|r| sim.rail_s >= r.lip_s() - 2.0) {
+                // Visual cue: the white-hot tip rushing up. Start the tap early enough that an
+                // average reaction lands just inside it; a slow one derails.
+                if sim
+                    .current_rail()
+                    .is_some_and(|r| sim.rail_s >= r.tip_s() - sim.rail_speed * 0.11)
+                {
                     self.schedule();
                 }
             }
@@ -291,6 +327,12 @@ pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
         flops: sim.flops,
         rails: sim.total_rails,
         loops: sim.total_loops,
+        megas: sim.mega_lips,
+        derails: sim.derails,
+        thunderclaps: sim.thunderclaps,
+        escapes: sim.krampus_escapes,
+        snatches: sim.krampus_snatches,
+        best_bank: sim.best_bank,
         skims: sim.total_skims,
         super_lips: sim.super_lips,
         crest_launches: sim.crest_launches,
@@ -311,18 +353,21 @@ mod tests {
 
     fn print_telemetry(seed: u64, t: &BotTelemetry) {
         println!(
-            "seed={seed:<9} {:<16} score={:<7} medal={:<8?} jumps={:<3} clean={:<3} flops={:<3} rails={:<2} loops={:<2} skims={:<2} lips={:<2} crests={:<2} apex={:<5.1} top={:<4.1} lm={}/{} taps={:.2}/s",
+            "seed={seed:<9} {:<16} score={:<8} medal={:<8?} jumps={:<3} rails={:<2} loops={:<2} skims={:<2} lips={:<2} megas={:<2} derails={:<2} claps={:<2} esc={:<2} snatch={:<2} best={:<7} apex={:<5.1} top={:<4.1} lm={}/{} taps={:.2}/s",
             format!("{:?}", t.kind),
             t.score,
             medal_for(t.score),
             t.jumps,
-            t.clean,
-            t.flops,
             t.rails,
             t.loops,
             t.skims,
             t.super_lips,
-            t.crest_launches,
+            t.megas,
+            t.derails,
+            t.thunderclaps,
+            t.escapes,
+            t.snatches,
+            t.best_bank,
             t.max_apex,
             t.top_speed,
             t.landmarks,
@@ -373,9 +418,23 @@ mod tests {
             "nobody reached Santa's flight path"
         );
         let skims: u32 = runs.iter().map(|(_, t)| t.skims).sum();
+        // It only skims while Krampus is asleep, so less than once a heat.
+        assert!(skims >= 2, "skilled play should Water Skim, got {skims}");
+        let megas: u32 = runs.iter().map(|(_, t)| t.megas).sum();
         assert!(
-            skims >= SEEDS.len() as u32,
-            "skilled play should Water Skim, got {skims}"
+            megas >= 6 * SEEDS.len() as u32,
+            "skilled play should Mega Lip, got {megas}"
+        );
+        let (escapes, snatches) = runs
+            .iter()
+            .fold((0, 0), |(e, s), (_, t)| (e + t.escapes, s + t.snatches));
+        assert!(
+            escapes >= 3 * SEEDS.len() as u32,
+            "skilled play should wake Krampus and get away, got {escapes}"
+        );
+        assert!(
+            snatches * 8 <= escapes,
+            "skilled play lost {snatches} pots of {escapes}"
         );
         let loops: u32 = runs.iter().map(|(_, t)| t.loops).sum();
         assert!(

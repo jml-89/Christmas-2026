@@ -5496,6 +5496,65 @@ body {
 
 .surf-cue:empty { display: none; }
 
+/* Krampus countdown: the red bar drains toward the left; the white tick marks how far away the
+   sea is from here. When the bar falls behind the tick it is too late to dive. */
+.surf-krampus {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0.3rem 0.6rem 0.34rem;
+  border-radius: 12px;
+  background: rgba(40, 8, 12, 0.82);
+  border: 1px solid rgba(255, 110, 90, 0.6);
+  box-shadow: 0 0 18px rgba(255, 70, 50, 0.35);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: #ffd9d2;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.surf-krampus[hidden] { display: none; }
+
+.surf-krampus-bar {
+  position: relative;
+  height: 0.6rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+
+.surf-krampus-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff3b2f, #ff9a3c);
+}
+
+.surf-krampus-bar u {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 3px;
+  margin-left: -1px;
+  background: #eafcff;
+  box-shadow: 0 0 6px #7fe9ff;
+}
+
+.surf-krampus.is-danger { animation: surf-krampus-pulse 0.4s ease-in-out infinite alternate; }
+.surf-krampus.is-doomed { background: rgba(120, 10, 14, 0.92); border-color: #fff; animation: surf-krampus-pulse 0.18s linear infinite alternate; }
+
+@keyframes surf-krampus-pulse {
+  from { box-shadow: 0 0 10px rgba(255, 70, 50, 0.4); }
+  to { box-shadow: 0 0 30px rgba(255, 70, 50, 0.95); }
+}
+
+.surf-cue.is-mega { background: rgba(96, 22, 14, 0.92); border-color: #fff; box-shadow: 0 0 30px rgba(255, 150, 120, 0.9); color: #fff; transform: scale(1.18); }
+.surf-cue.is-mega small { color: #ffd0c0; }
+.surf-bar.is-mega { border-color: #fff; box-shadow: 0 0 28px rgba(255, 150, 120, 0.85) inset; }
+.toy-surf .score-pop.tone-mega { color: #fff; text-shadow: 0 0 14px #ff8a5c, 0 2px 0 #7a1d10; }
+
 .surf-cue small {
   font-size: 0.66rem;
   font-weight: 800;
