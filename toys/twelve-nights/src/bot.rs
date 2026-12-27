@@ -1,21 +1,22 @@
 //! A bot that plays the night through the same commands a person has.
 //!
 //! It exists for three reasons: the balance tests (is every crash site winnable? does
-//! automating actually beat doing everything by hand?), the `?demo` attract mode, and as a
-//! worked example of a sensible opening.
+//! automating with toys & trampolines actually beat doing everything by hand?), the `?demo`
+//! attract mode, and as a worked example of a sensible opening.
 
 use glam::Vec2;
 
 use crate::sim::{
-    BENCH_ORE_CAP, BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Kind, Phase, Sim, WALK_SPEED, WOOD_CAP,
+    BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Kind, Phase, Sim, WALK_SPEED, WOOD_CAP, WORKSHOP_ORE_CAP,
 };
 use crate::world::{Dir, HARVEST_REACH, MAP, NodeKind, Tile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strategy {
-    /// Woodcutters feed the fire and the bench, a drill feeds the bench, the bench feeds the sleigh.
-    Factory,
-    /// One bench, and everything else carried in the elf's own two hands.
+    /// Nutcracker toyboxes bounce logs to the fire and Teddy workshop, Tin-Bots bounce star ore home,
+    /// and the Teddy workshop drops finished runners straight into the sleigh.
+    Toyshop,
+    /// One Teddy Toybox, and everything else carried in the elf's own two hands.
     HandOnly,
 }
 
@@ -24,6 +25,7 @@ struct Step {
     kind: Kind,
     tile: Tile,
     dir: Dir,
+    reach: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -34,8 +36,8 @@ pub struct Bot {
     warming: bool,
     stocking: bool,
     refuelling: bool,
-    bench: Option<Tile>,
-    cutters: Vec<Tile>,
+    workshop: Option<Tile>,
+    nutcrackers: Vec<Tile>,
     /// Build steps that could not be carried out (a broken plan falls back to hand work).
     pub skipped: u32,
 }
@@ -49,8 +51,8 @@ impl Bot {
             warming: false,
             stocking: false,
             refuelling: false,
-            bench: None,
-            cutters: Vec::new(),
+            workshop: None,
+            nutcrackers: Vec::new(),
             skipped: 0,
         }
     }
@@ -102,22 +104,22 @@ impl Bot {
             }
         }
 
-        // 3. Pockets: runners go in the sleigh, spare ore goes in the bench.
+        // 3. Pockets: runners go in the sleigh, spare ore goes in the Teddy workshop.
         if sim.player.parts > 0 {
             sim.set_goal(Goal::Use(sim.sleigh_tile));
             return;
         }
-        let bench = self
-            .bench
+        let workshop = self
+            .workshop
             .and_then(|t| sim.structure_at(t).map(|s| (t, s.ore, s.wood, s.out)));
         let next_ore_cost = self
             .plan
             .as_ref()
             .and_then(|p| p.get(self.step))
             .map_or(0, |s| s.kind.cost().1);
-        if let Some((tile, ore, _, _)) = bench
+        if let Some((tile, ore, _, _)) = workshop
             && sim.player.ore > next_ore_cost
-            && ore < BENCH_ORE_CAP
+            && ore < WORKSHOP_ORE_CAP
         {
             sim.set_goal(Goal::Use(tile));
             return;
@@ -128,8 +130,8 @@ impl Bot {
             return;
         }
 
-        // 5. Nothing left to build: top up whatever the bench is short of by hand.
-        if let Some((tile, ore, wood, out)) = bench {
+        // 5. Nothing left to build: top up whatever the Teddy workshop is short of by hand.
+        if let Some((tile, ore, wood, out)) = workshop {
             if out > 0 && sim.structure_at(tile.step(Dir::N)).is_none() {
                 sim.set_goal(Goal::Use(tile));
                 return;
@@ -170,10 +172,13 @@ impl Bot {
                 continue;
             }
             let (wood, ore) = step.kind.cost();
-            // Buy belts in bulk: one trip to the trees per pocketful.
-            let run = plan[self.step..].iter().take_while(|s| s.kind == Kind::Belt).count() as u32;
-            let want_wood = if step.kind == Kind::Belt {
-                run.min(WOOD_CAP)
+            // Stock up for a run of trampolines in one trip to the pines.
+            let run = plan[self.step..]
+                .iter()
+                .take_while(|s| s.kind == Kind::Trampoline)
+                .count() as u32;
+            let want_wood = if step.kind == Kind::Trampoline {
+                (run * wood).min(WOOD_CAP)
             } else {
                 wood
             };
@@ -192,7 +197,12 @@ impl Bot {
                 self.mine(sim);
                 return true;
             }
-            match sim.build(step.kind, step.tile, step.dir) {
+            let res = if step.kind == Kind::Trampoline {
+                sim.build_trampoline(step.tile, step.dir, step.reach)
+            } else {
+                sim.build(step.kind, step.tile, step.dir)
+            };
+            match res {
                 Ok(()) => {
                     self.step += 1;
                     continue;
@@ -220,8 +230,8 @@ impl Bot {
             .nodes
             .iter()
             .filter(|n| n.kind == NodeKind::Pine && n.amount > 0)
-            // Leave the woodcutters' trees to the woodcutters.
-            .filter(|n| self.cutters.iter().all(|c| c.cheb(n.tile) > HARVEST_REACH))
+            // Leave the Nutcrackers' groves to the Nutcrackers.
+            .filter(|n| self.nutcrackers.iter().all(|c| c.cheb(n.tile) > HARVEST_REACH))
             .map(|n| {
                 let c = n.tile.center();
                 let cold = (c.distance(fire) - CAMPFIRE_RADIUS).max(0.0);
@@ -254,41 +264,42 @@ impl Bot {
         let mut steps: Vec<Step> = Vec::new();
         let mut taken: Vec<Tile> = Vec::new();
 
-        // The bench sits against the sleigh and drops runners straight into it.
+        // The Teddy Toybox sits against the sleigh and pops runners straight into it.
         let sleigh = sim.sleigh_tile;
-        let bench_tile = (0..3).rev().map(|dx| sleigh.offset(dx, 2)).find(|t| sim.site_free(*t));
-        self.bench = bench_tile;
-        if let Some(t) = bench_tile {
+        let workshop_tile = (0..3).rev().map(|dx| sleigh.offset(dx, 2)).find(|t| sim.site_free(*t));
+        self.workshop = workshop_tile;
+        if let Some(t) = workshop_tile {
             taken.push(t);
         }
-        let bench_step = bench_tile.map(|tile| Step {
-            kind: Kind::Bench,
+        let workshop_step = workshop_tile.map(|tile| Step {
+            kind: Kind::Workshop,
             tile,
             dir: Dir::N,
+            reach: 1,
         });
 
         if self.strategy == Strategy::HandOnly {
-            steps.extend(bench_step);
+            steps.extend(workshop_step);
             return steps;
         }
 
-        // A woodcutter to keep the campfire in.
+        // A Nutcracker Toybox bouncing logs to keep the campfire burning.
         let fire = sim.campfire_tile;
-        if let Some(chain) = self.plan_cutter(sim, fire, &taken) {
+        if let Some(chain) = self.plan_nutcrackers(sim, fire, &taken) {
             taken.extend(chain.iter().map(|s| s.tile));
-            self.cutters.push(chain[0].tile);
+            self.nutcrackers.push(chain[0].tile);
             steps.extend(chain);
         }
-        steps.extend(bench_step);
-        if let Some(bench) = bench_tile {
-            // A second woodcutter for the bench.
-            if let Some(chain) = self.plan_cutter(sim, bench, &taken) {
+        steps.extend(workshop_step);
+        if let Some(workshop) = workshop_tile {
+            // A second Nutcracker Toybox bouncing logs to the Teddy Toybox.
+            if let Some(chain) = self.plan_nutcrackers(sim, workshop, &taken) {
                 taken.extend(chain.iter().map(|s| s.tile));
-                self.cutters.push(chain[0].tile);
+                self.nutcrackers.push(chain[0].tile);
                 steps.extend(chain);
             }
-            // A drill on the nearest fallen star, belted all the way home.
-            if let Some(chain) = self.plan_drill(sim, bench, &taken) {
+            // A Tin-Bot Toybox on the nearest fallen star, bounced all the way home by trampolines.
+            if let Some(chain) = self.plan_miners(sim, workshop, &taken) {
                 steps.extend(chain);
             }
         }
@@ -301,7 +312,7 @@ impl Bot {
             for dx in -HARVEST_REACH..=HARVEST_REACH {
                 let t = site.offset(dx, dz);
                 if sim.world.node_at(t).is_some_and(|n| n.kind == NodeKind::Pine)
-                    && self.cutters.iter().all(|c| c.cheb(t) > HARVEST_REACH)
+                    && self.nutcrackers.iter().all(|c| c.cheb(t) > HARVEST_REACH)
                 {
                     n += 1;
                 }
@@ -310,7 +321,7 @@ impl Bot {
         n
     }
 
-    fn plan_cutter(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
+    fn plan_nutcrackers(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
         let fire = sim.campfire().centre();
         let mut sites: Vec<(u32, f32, Tile)> = Vec::new();
         let r = CAMPFIRE_RADIUS.ceil() as i32;
@@ -330,10 +341,10 @@ impl Bot {
         sites
             .into_iter()
             .take(12)
-            .find_map(|(_, _, site)| plan_feed(sim, Kind::Cutter, site, target, taken))
+            .find_map(|(_, _, site)| plan_feed(sim, Kind::NutcrackerBox, site, target, taken))
     }
 
-    fn plan_drill(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
+    fn plan_miners(&self, sim: &Sim, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
         let deposit = *sim.world.deposits.first()?;
         let mut sites: Vec<(u32, f32, Tile)> = Vec::new();
         for dz in -3..=3 {
@@ -352,11 +363,11 @@ impl Bot {
         sites
             .into_iter()
             .take(12)
-            .find_map(|(_, _, site)| plan_feed(sim, Kind::Drill, site, target, taken))
+            .find_map(|(_, _, site)| plan_feed(sim, Kind::MinerBox, site, target, taken))
     }
 }
 
-/// A machine on `site` plus the belts that carry its output to `target`.
+/// A toybox on `site` plus the trampolines that bounce its output into `target`.
 fn plan_feed(sim: &Sim, kind: Kind, site: Tile, target: Tile, taken: &[Tile]) -> Option<Vec<Step>> {
     let mut avoid: Vec<Tile> = taken.to_vec();
     avoid.push(site);
@@ -371,15 +382,21 @@ fn plan_feed(sim: &Sim, kind: Kind, site: Tile, target: Tile, taken: &[Tile]) ->
             Some(id) => sim.structure_id_at(front) == Some(id),
             None => front == target,
         };
-        let mut steps = vec![Step { kind, tile: site, dir }];
+        let mut steps = vec![Step {
+            kind,
+            tile: site,
+            dir,
+            reach: 1,
+        }];
         if !touches {
-            let Some(route) = sim.route_belts(front, target, &avoid) else {
+            let Some(route) = sim.route_trampolines(front, target, &avoid) else {
                 continue;
             };
-            steps.extend(route.into_iter().map(|(tile, dir)| Step {
-                kind: Kind::Belt,
+            steps.extend(route.into_iter().map(|(tile, dir, reach)| Step {
+                kind: Kind::Trampoline,
                 tile,
                 dir,
+                reach,
             }));
         }
         if best.as_ref().is_none_or(|b| steps.len() < b.len()) {

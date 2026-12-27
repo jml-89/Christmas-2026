@@ -16,8 +16,8 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, NIGHT_SECS, ORE_CAP, PARTS_GOAL, Phase, Sim,
-    Status, Structure, WOOD_CAP,
+    Action, BRAZIER_RADIUS, BuildError, Event, FUEL_CAP, Goal, Item, Kind, MAX_BOUNCE, NIGHT_SECS, ORE_CAP, PARTS_GOAL,
+    Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -46,11 +46,11 @@ const INTRO_HTML: &str = r#"
 <h2>Twelve Nights</h2>
 <p class="tn-intro-sub">Night One &mdash; the sleigh is down.</p>
 <ul>
-  <li><b>Stay warm.</b> Fires keep you alive and power your machines. Fires eat wood.</li>
-  <li><b>Automate.</b> Woodcutters, belts and a Tinker Bench do the work while you explore.</li>
+  <li><b>Stay warm.</b> Fires keep you alive and thaw your wind-up toys. Fires eat wood.</li>
+  <li><b>Wake the toys.</b> Nutcrackers chop pines, Tin-Bots mine star ore, Teddies hammer runners, and Trampolines bounce cargo across the snow.</li>
   <li><b>Fit 36 runners</b> to the sleigh before dawn. Star ore glows out in the cold.</li>
 </ul>
-<p class="tn-intro-keys">Click to walk and use things &bull; or WASD + Space &bull; 1&ndash;5 build &bull; R turn &bull; X pack up</p>
+<p class="tn-intro-keys">Click to walk &amp; use &bull; WASD + Space &bull; 1&ndash;5 toys &bull; drag trampolines to aim &bull; R turn &bull; H hop &bull; X pack up</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
 "#;
 
@@ -154,13 +154,22 @@ struct Meshes {
     flame: GpuMesh,
     embers: GpuMesh,
     brazier: GpuMesh,
-    belt: GpuMesh,
-    cutter: GpuMesh,
-    saw: GpuMesh,
-    drill: GpuMesh,
-    drill_bit: GpuMesh,
-    bench: GpuMesh,
+    trampoline_base: GpuMesh,
+    trampoline_pad: GpuMesh,
+    windup_key: GpuMesh,
+    nutcracker_box: GpuMesh,
+    nutcracker_lid: GpuMesh,
+    miner_box: GpuMesh,
+    miner_lid: GpuMesh,
+    workshop: GpuMesh,
+    teddy: GpuMesh,
     hammer: GpuMesh,
+    nutcracker_body: GpuMesh,
+    nutcracker_leg: GpuMesh,
+    nutcracker_arm: GpuMesh,
+    tinbot_body: GpuMesh,
+    tinbot_leg: GpuMesh,
+    tinbot_arm: GpuMesh,
     wood: GpuMesh,
     ore_item: GpuMesh,
     part: GpuMesh,
@@ -168,6 +177,7 @@ struct Meshes {
     elf_leg: GpuMesh,
     elf_arm: GpuMesh,
     arrow: GpuMesh,
+    landing_ring: GpuMesh,
     reach: GpuMesh,
     tile_outline: GpuMesh,
     bay: GpuMesh,
@@ -217,10 +227,13 @@ struct AppState {
     keys: Keys,
     tool: Tool,
     rot: Dir,
+    /// Optional manual trampoline hop (`1..=MAX_BOUNCE`); `None` auto-snaps to receivers.
+    bounce_reach: Option<u8>,
+    /// Tile where a click-drag trampoline aim started.
+    aim_origin: Option<Tile>,
     pointer: Option<Vec2>,
     pointer_down: bool,
     drag_walk: bool,
-    last_paint: Option<Tile>,
 
     cam_target: Vec3,
     cam_pos: Vec3,
@@ -238,6 +251,7 @@ struct AppState {
     toast: String,
     toast_ttl: f32,
     deliver_flash: f32,
+    last_bounce_sfx: f32,
     hud: Hud,
     best: Option<u32>,
     wins: u32,
@@ -345,13 +359,22 @@ impl AppState {
             flame: up(scene::build_flame())?,
             embers: up(scene::build_embers())?,
             brazier: up(scene::build_brazier())?,
-            belt: up(scene::build_belt())?,
-            cutter: up(scene::build_cutter())?,
-            saw: up(scene::build_saw())?,
-            drill: up(scene::build_drill())?,
-            drill_bit: up(scene::build_drill_bit())?,
-            bench: up(scene::build_bench())?,
+            trampoline_base: up(scene::build_trampoline_base())?,
+            trampoline_pad: up(scene::build_trampoline_pad())?,
+            windup_key: up(scene::build_windup_key())?,
+            nutcracker_box: up(scene::build_nutcracker_box())?,
+            nutcracker_lid: up(scene::build_nutcracker_lid())?,
+            miner_box: up(scene::build_miner_box())?,
+            miner_lid: up(scene::build_miner_lid())?,
+            workshop: up(scene::build_workshop())?,
+            teddy: up(scene::build_teddy())?,
             hammer: up(scene::build_hammer())?,
+            nutcracker_body: up(scene::build_nutcracker_body())?,
+            nutcracker_leg: up(scene::build_nutcracker_leg())?,
+            nutcracker_arm: up(scene::build_nutcracker_arm())?,
+            tinbot_body: up(scene::build_tinbot_body())?,
+            tinbot_leg: up(scene::build_tinbot_leg())?,
+            tinbot_arm: up(scene::build_tinbot_arm())?,
             wood: up(scene::build_item(Item::Wood))?,
             ore_item: up(scene::build_item(Item::Ore))?,
             part: up(scene::build_item(Item::Part))?,
@@ -359,6 +382,7 @@ impl AppState {
             elf_leg: up(scene::build_elf_leg())?,
             elf_arm: up(scene::build_elf_arm())?,
             arrow: up(scene::build_arrow())?,
+            landing_ring: up(scene::build_landing_ring())?,
             reach: up(scene::build_square_outline((HARVEST_REACH * 2 + 1) as f32, 0.09))?,
             tile_outline: up(scene::build_square_outline(1.0, 0.07))?,
             bay: up(scene::build_rect_outline(3.0, 2.0, 0.11))?,
@@ -389,7 +413,7 @@ impl AppState {
             .collect();
 
         let mut sim = Sim::new(seed);
-        // `?sandbox`: start with full pockets, for trying out machines (and for UI testing).
+        // `?sandbox`: start with full pockets, for trying out toys & trampolines (and UI testing).
         if url_param(&url, "sandbox").is_some() {
             sim.player.wood = WOOD_CAP;
             sim.player.ore = ORE_CAP;
@@ -404,7 +428,7 @@ impl AppState {
             renderer,
             audio: SynthAudio::new(),
             sim,
-            bot: demo.then(|| Bot::new(Strategy::Factory)),
+            bot: demo.then(|| Bot::new(Strategy::Toyshop)),
             demo,
             seed,
             timestep: FixedTimestep::new(1.0 / 60.0),
@@ -416,10 +440,11 @@ impl AppState {
             keys: Keys::default(),
             tool: Tool::None,
             rot: Dir::N,
+            bounce_reach: None,
+            aim_origin: None,
             pointer: None,
             pointer_down: false,
             drag_walk: false,
-            last_paint: None,
             cam_target: start,
             cam_pos: start + Vec3::new(0.0, 12.0, 9.0),
             zoom: 1.0,
@@ -434,6 +459,7 @@ impl AppState {
             toast: String::new(),
             toast_ttl: 0.0,
             deliver_flash: 0.0,
+            last_bounce_sfx: -1.0,
             hud,
         };
         if skip > 0.0 {
@@ -443,7 +469,6 @@ impl AppState {
                     bot.update(&mut app.sim);
                 }
                 app.sim.step(1.0 / 60.0);
-                // Keep only what still matters once we are caught up.
                 app.sim.events.retain(|e| matches!(e, Event::Won | Event::Lost));
             }
             app.started = true;
@@ -457,12 +482,13 @@ impl AppState {
             self.seed = seed_from_clock(&self.window);
         }
         self.sim = Sim::new(self.seed);
-        self.bot = self.demo.then(|| Bot::new(Strategy::Factory));
+        self.bot = self.demo.then(|| Bot::new(Strategy::Toyshop));
         self.timestep.reset();
         self.started = true;
         self.tool = Tool::None;
         self.rot = Dir::N;
-        self.last_paint = None;
+        self.bounce_reach = None;
+        self.aim_origin = None;
         self.popups.clear();
         self.toast_ttl = 0.0;
         self.dirty.iter_mut().for_each(|d| *d = true);
@@ -490,13 +516,30 @@ impl AppState {
         self.audio.unlock();
         self.start();
         self.tool = if self.tool == tool { Tool::None } else { tool };
-        self.last_paint = None;
+        self.aim_origin = None;
+        if self.tool != Tool::Build(Kind::Trampoline) {
+            self.bounce_reach = None;
+        }
         self.audio.play_note(1, 520.0, 640.0, 0.0, 0.05, 0.05);
     }
 
     fn rotate(&mut self) {
         self.rot = self.rot.cw();
         self.audio.play_note(1, 700.0, 760.0, 0.0, 0.04, 0.04);
+    }
+
+    fn cycle_hop(&mut self) {
+        self.bounce_reach = match self.bounce_reach {
+            None => Some(2),
+            Some(r) if r < MAX_BOUNCE => Some(r + 1),
+            Some(_) => None,
+        };
+        let label = match self.bounce_reach {
+            None => "Trampoline hop: Auto (snaps to receivers, or 4 tiles)".to_string(),
+            Some(r) => format!("Trampoline hop: {r} tiles (press H for Auto)"),
+        };
+        self.say(&label);
+        self.audio.play_note(1, 560.0, 720.0, 0.0, 0.05, 0.045);
     }
 
     fn start(&mut self) {
@@ -515,6 +558,29 @@ impl AppState {
             self.restart(self.sim.phase == Phase::Won);
         }
         true
+    }
+
+    /// Effective `(dir, reach)` for a trampoline previewed or dragged at `tile`.
+    fn trampoline_aim(&self, origin: Tile) -> (Dir, u8) {
+        if self.aim_origin == Some(origin)
+            && let Some(hover) = self.hover_tile()
+            && hover != origin
+        {
+            let d = Vec2::new((hover.x - origin.x) as f32, (hover.z - origin.z) as f32);
+            let dir = Dir::nearest(d);
+            let along = match dir {
+                Dir::N => origin.z - hover.z,
+                Dir::S => hover.z - origin.z,
+                Dir::E => hover.x - origin.x,
+                Dir::W => origin.x - hover.x,
+            };
+            let reach = along.clamp(1, MAX_BOUNCE as i32) as u8;
+            return (dir, reach);
+        }
+        let reach = self
+            .bounce_reach
+            .unwrap_or_else(|| self.sim.auto_bounce_reach(origin, self.rot));
+        (self.rot, reach)
     }
 
     // ------------------------------------------------------------- picking
@@ -545,8 +611,7 @@ impl AppState {
         self.sim.world.raycast(origin, dir)
     }
 
-    /// The tree, boulder or machine under the pointer (they stand up out of the snow, so the
-    /// ground point behind them is not enough).
+    /// The tree, boulder, toybox or trampoline under the pointer.
     fn pick_object(&self, screen: Vec2, ground: Vec3) -> Option<Tile> {
         let (origin, dir) = self.ray(screen);
         let around = Tile::of(Vec2::new(ground.x, ground.z));
@@ -562,7 +627,7 @@ impl AppState {
                     }
                 } else {
                     match self.sim.structure_at(t).map(|s| s.kind) {
-                        Some(Kind::Belt) => 0.2,
+                        Some(Kind::Trampoline) => 0.3,
                         Some(Kind::Sleigh) => 1.2,
                         Some(_) => 1.0,
                         None => continue,
@@ -592,8 +657,7 @@ impl AppState {
     fn try_build(&mut self, kind: Kind, tile: Tile) -> bool {
         match self.sim.build(kind, tile, self.rot) {
             Ok(()) => {
-                self.last_paint = Some(tile);
-                if kind != Kind::Belt {
+                if kind != Kind::Trampoline {
                     self.tool = Tool::None;
                 }
                 true
@@ -622,7 +686,7 @@ impl AppState {
         self.pointer = Some(screen);
         self.pointer_down = true;
         self.drag_walk = false;
-        self.last_paint = None;
+        self.aim_origin = None;
         let Some(ground) = self.pick_ground(screen) else {
             return;
         };
@@ -635,6 +699,22 @@ impl AppState {
                     self.drag_walk = true;
                 }
             },
+            Tool::Build(Kind::Trampoline) => {
+                let tile = Tile::of(flat);
+                match self.sim.can_build(Kind::Trampoline, tile) {
+                    Ok(()) => {
+                        // Start aiming: releasing here places with auto-snap, dragging aims to exact tile!
+                        self.aim_origin = Some(tile);
+                    }
+                    Err(BuildError::TooFar) => {
+                        self.sim.set_goal(Goal::Walk(tile.center()));
+                    }
+                    Err(err) => {
+                        self.say(err.message());
+                        self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
+                    }
+                }
+            }
             Tool::Build(kind) => {
                 self.try_build(kind, Tile::of(flat));
             }
@@ -663,44 +743,31 @@ impl AppState {
             return;
         };
         let flat = Vec2::new(ground.x, ground.z);
-        match self.tool {
-            Tool::None if self.drag_walk => self.sim.set_goal(Goal::Walk(flat)),
-            Tool::Build(Kind::Belt) => {
-                // Drag to lay a run of belts, each one pointing at the next.
-                let target = Tile::of(flat);
-                let Some(mut last) = self.last_paint else {
-                    return;
-                };
-                let mut guard = 0;
-                while last != target && guard < 12 {
-                    guard += 1;
-                    let d = Vec2::new((target.x - last.x) as f32, (target.z - last.z) as f32);
-                    let dir = Dir::nearest(d);
-                    let next = last.step(dir);
-                    self.rot = dir;
-                    if self.sim.structure_at(last).is_some_and(|s| s.kind == Kind::Belt) {
-                        let _ = self.sim.build(Kind::Belt, last, dir);
-                    }
-                    // Running into something already built ends the run pointing at it,
-                    // so a feeder can join a main line without turning it.
-                    if self.sim.structure_at(next).is_some() {
-                        self.last_paint = None;
-                        break;
-                    }
-                    if !self.try_build(Kind::Belt, next) {
-                        break;
-                    }
-                    last = next;
-                }
-            }
-            _ => {}
+        if self.tool == Tool::None && self.drag_walk {
+            self.sim.set_goal(Goal::Walk(flat));
         }
     }
 
     fn pointer_up(&mut self) {
+        if let Some(origin) = self.aim_origin.take()
+            && self.tool == Tool::Build(Kind::Trampoline)
+            && !self.demo
+            && self.sim.phase == Phase::Playing
+        {
+            let (dir, reach) = self.trampoline_aim(origin);
+            self.rot = dir;
+            if let Err(err) = self.sim.build_trampoline(origin, dir, reach) {
+                match err {
+                    BuildError::TooFar => self.sim.set_goal(Goal::Walk(origin.center())),
+                    _ => {
+                        self.say(err.message());
+                        self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
+                    }
+                }
+            }
+        }
         self.pointer_down = false;
         self.drag_walk = false;
-        self.last_paint = None;
     }
 
     fn wheel(&mut self, delta: f32) {
@@ -708,7 +775,6 @@ impl AppState {
     }
 
     fn on_key(&mut self, ev: &KeyboardEvent, down: bool) {
-        // Leave browser shortcuts alone, but always let a key-up through so nothing sticks.
         if down && (ev.ctrl_key() || ev.meta_key() || ev.alt_key()) {
             return;
         }
@@ -765,8 +831,12 @@ impl AppState {
                 self.select(Tool::Build(Kind::BUILDABLE[i]));
             }
             "x" | "delete" | "backspace" => self.select(Tool::Remove),
-            "q" | "escape" => self.tool = Tool::None,
+            "q" | "escape" => {
+                self.tool = Tool::None;
+                self.aim_origin = None;
+            }
             "r" => self.rotate(),
+            "h" if self.tool == Tool::Build(Kind::Trampoline) => self.cycle_hop(),
             "=" | "+" => self.wheel(-1.0),
             "-" => self.wheel(1.0),
             _ => {}
@@ -844,11 +914,13 @@ impl AppState {
                     self.pop(tile.center(), 1.1, format!("+1 {}", item_name(item)), "tn-pop");
                 }
                 Event::Built { tile, kind } => {
-                    if kind == Kind::Belt {
-                        self.audio.play_note(1, 500.0, 420.0, 0.0, 0.05, 0.05);
+                    if kind == Kind::Trampoline {
+                        self.audio.play_note(1, 360.0, 620.0, 0.0, 0.09, 0.055);
+                        self.pop(tile.center(), 1.0, "Boing!".into(), "tn-pop tn-pop-build");
                     } else {
-                        self.audio.play_wood_thump(0.8);
-                        self.audio.play_note(1, 392.0, 587.0, 0.03, 0.14, 0.06);
+                        self.audio.play_wood_thump(0.75);
+                        self.audio.play_note(1, 523.25, 659.25, 0.02, 0.10, 0.055);
+                        self.audio.play_note(0, 783.99, 1046.5, 0.07, 0.12, 0.04);
                         self.pop(tile.center(), 1.3, kind.name().into(), "tn-pop tn-pop-build");
                     }
                 }
@@ -856,6 +928,17 @@ impl AppState {
                 Event::Produced { tile, item } => {
                     if item == Item::Part && self.near_camera(tile) {
                         self.audio.play_stone_clack(0.35, true);
+                    }
+                }
+                Event::Bounce { from, item, .. } => {
+                    if self.near_camera(from) && self.time - self.last_bounce_sfx > 0.11 {
+                        self.last_bounce_sfx = self.time;
+                        let (lo, hi) = match item {
+                            Item::Wood => (240.0, 440.0),
+                            Item::Ore => (340.0, 660.0),
+                            Item::Part => (420.0, 820.0),
+                        };
+                        self.audio.play_note(0, lo, hi, 0.0, 0.085, 0.032);
                     }
                 }
                 Event::Delivered { total, .. } => {
@@ -869,8 +952,8 @@ impl AppState {
                 }
                 Event::PocketsFull { item } => {
                     self.say(match item {
-                        Item::Wood => "Pockets full of wood \u{2014} feed a fire or build something",
-                        Item::Ore => "Pockets full of ore \u{2014} take it to a Tinker Bench",
+                        Item::Wood => "Pockets full of wood \u{2014} feed a fire or place a toybox",
+                        Item::Ore => "Pockets full of ore \u{2014} take it to a Teddy Toybox",
                         Item::Part => "Arms full of runners \u{2014} take them to the sleigh",
                     });
                     self.audio.play_note(2, 240.0, 200.0, 0.0, 0.08, 0.04);
@@ -879,7 +962,7 @@ impl AppState {
                     if tile == self.sim.campfire_tile {
                         self.say("The campfire is burning low!");
                     } else {
-                        self.say("A brazier is burning low");
+                        self.say("A Yule Brazier is burning low");
                     }
                     self.audio.play_creak_warning();
                 }
@@ -887,7 +970,7 @@ impl AppState {
                     if tile == self.sim.campfire_tile {
                         self.say("The campfire is down to embers \u{2014} feed it wood!");
                     } else {
-                        self.say("A brazier has gone out");
+                        self.say("A Yule Brazier has gone out");
                     }
                     self.audio.play_wind_gust(0.7);
                 }
@@ -941,24 +1024,24 @@ impl AppState {
                 "<p class=\"tn-card-big\">{} <small>/ {PARTS_GOAL} runners</small></p>",
                 self.sim.delivered
             ));
-            let tip = if !has(Kind::Cutter) {
-                "Tip: a Woodcutter facing the campfire keeps it fed, so you never have to."
-            } else if !has(Kind::Bench) {
-                "Tip: build a Tinker Bench facing the sleigh and feed it wood and star ore."
-            } else if !has(Kind::Drill) {
-                "Tip: a Star Drill on the deposit, belted home, hauls ore while you do other things."
+            let tip = if !has(Kind::NutcrackerBox) {
+                "Tip: a Nutcracker Toybox bouncing logs into the campfire keeps it fed all night."
+            } else if !has(Kind::Workshop) {
+                "Tip: place a Teddy Toybox facing the sleigh and feed it wood and star ore."
+            } else if !has(Kind::MinerBox) {
+                "Tip: a Tin-Bot Toybox by the fallen star, bounced home on Trampolines, hauls ore for you."
             } else {
-                "Tip: more woodcutters, and a second bench, make runners faster."
+                "Tip: another Nutcracker Toybox, or a second Teddy Toybox, makes runners faster."
             };
             html.push_str(&format!("<p>{tip}</p>"));
         }
         html.push_str(&format!(
-            "<p class=\"tn-card-stats\">Wood {} by hand, {} by machine &bull; Ore {} by hand, {} by machine &bull; {} things built{}</p>",
+            "<p class=\"tn-card-stats\">Wood {} by hand, {} by Nutcrackers &bull; Ore {} by hand, {} by Tin-Bots &bull; {} bounces{}</p>",
             s.wood_by_hand,
-            s.wood_by_machine,
+            s.wood_by_toy,
             s.ore_by_hand,
-            s.ore_by_machine,
-            s.built,
+            s.ore_by_toy,
+            s.bounces,
             if s.blackouts > 0 { format!(" &bull; froze {}&times;", s.blackouts) } else { String::new() },
         ));
         html.push_str(if self.sim.phase == Phase::Won {
@@ -985,7 +1068,16 @@ impl AppState {
         let s = self.sim.structure_at(tile)?;
         let name = s.kind.name();
         Some(match s.kind {
-            Kind::Belt => return None,
+            Kind::Trampoline => {
+                let dest = s.landing_tile();
+                match self.sim.structure_at(dest).map(|d| d.kind) {
+                    Some(k) => format!("Trampoline \u{2014} bounces {} tiles into the {}", s.reach, k.name()),
+                    None => format!(
+                        "Trampoline \u{2014} bounces {} tiles into open snow. Place a trampoline or receiver where it lands",
+                        s.reach
+                    ),
+                }
+            }
             Kind::Sleigh => format!("Sleigh \u{2014} {} of {PARTS_GOAL} runners fitted", self.sim.delivered),
             Kind::Campfire | Kind::Brazier if s.fuel > 0.0 => {
                 format!(
@@ -995,24 +1087,35 @@ impl AppState {
                 )
             }
             Kind::Campfire => "Campfire \u{2014} embers only. Feed it wood!".into(),
-            Kind::Brazier => "Brazier \u{2014} out. Feed it wood to light it".into(),
-            Kind::Cutter | Kind::Drill | Kind::Bench => match s.status {
-                Status::Cold => format!("{name} \u{2014} frozen stiff: it needs a lit fire nearby"),
+            Kind::Brazier => "Yule Brazier \u{2014} out. Feed it wood to light it".into(),
+            Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop => match s.status {
+                Status::Cold => format!("{name} \u{2014} springs frozen shut: needs a lit fire or glowing star nearby"),
                 Status::Blocked if sim_dead_end(&self.sim, s) => {
                     format!(
-                        "{name} \u{2014} tray full and nothing in front of it. Lay a belt there, or take it by hand"
+                        "{name} \u{2014} chute full and nothing in front. Place a Trampoline there, or take it by hand"
                     )
                 }
-                Status::Blocked => format!("{name} \u{2014} tray full: whatever it feeds is backed up"),
-                Status::Starved if s.kind == Kind::Cutter => {
-                    format!("{name} \u{2014} no pines in reach right now (they grow back)")
+                Status::Blocked => format!("{name} \u{2014} chute full: whatever it feeds is backed up"),
+                Status::Starved if s.kind == Kind::NutcrackerBox => {
+                    format!("{name} \u{2014} Nutcrackers waiting for pines to grow back")
                 }
-                Status::Starved if s.kind == Kind::Drill => format!("{name} \u{2014} no star ore in reach"),
-                Status::Starved => format!("{name} \u{2014} needs wood and ore ({} wood, {} ore in)", s.wood, s.ore),
-                _ if s.kind == Kind::Bench => {
-                    format!("{name} \u{2014} hammering ({} wood, {} ore in)", s.wood, s.ore)
+                Status::Starved if s.kind == Kind::MinerBox => {
+                    format!("{name} \u{2014} Tin-Bots have mined every star boulder in reach")
                 }
-                _ => format!("{name} \u{2014} working ({} in the tray)", s.out),
+                Status::Starved => format!(
+                    "{name} \u{2014} Teddy needs wood and ore ({} wood, {} ore in)",
+                    s.wood, s.ore
+                ),
+                _ if s.kind == Kind::Workshop => {
+                    format!(
+                        "{name} \u{2014} Teddy hammering runners ({} wood, {} ore in)",
+                        s.wood, s.ore
+                    )
+                }
+                _ if s.kind == Kind::NutcrackerBox => {
+                    format!("{name} \u{2014} Nutcrackers chopping pines ({} in chute)", s.out)
+                }
+                _ => format!("{name} \u{2014} Tin-Bots mining star ore ({} in chute)", s.out),
             },
         })
     }
@@ -1032,20 +1135,33 @@ impl AppState {
         }
         if let Tool::Build(kind) = self.tool {
             let (wood, ore) = kind.cost();
-            let hint = match kind {
-                Kind::Belt => "drag to lay a run; things ride it in the arrow's direction",
-                Kind::Cutter => "needs pines in its square and a fire's glow; saws wood out of its front",
-                Kind::Brazier => "feed it wood: warmth for you, power for machines",
-                Kind::Bench => "1 wood + 1 ore \u{2192} 1 runner, out of its front. Face it at the sleigh",
-                Kind::Drill => "needs star ore in its square; the star itself keeps it warm",
-                _ => "",
-            };
             let cost = if ore > 0 {
                 format!("{wood} wood + {ore} ore")
             } else {
                 format!("{wood} wood")
             };
-            // Where would its output go from the spot under the pointer?
+            if kind == Kind::Trampoline {
+                let preview = self.aim_origin.or_else(|| self.hover_tile()).map(|origin| {
+                    let (dir, reach) = self.trampoline_aim(origin);
+                    let (dx, dz) = dir.delta();
+                    let dest = origin.offset(dx * reach as i32, dz * reach as i32);
+                    match sim.structure_at(dest).map(|s| s.kind) {
+                        Some(k) => format!(" Hops {reach} tiles into the {}.", k.name()),
+                        None => format!(" Hops {reach} tiles into open snow."),
+                    }
+                });
+                return format!(
+                    "Trampoline ({cost}) \u{2014} bounces cargo over trees and lakes. Click to place, drag to aim, R turns, H hop.{}",
+                    preview.unwrap_or_default()
+                );
+            }
+            let hint = match kind {
+                Kind::NutcrackerBox => "Nutcracker toys march out to chop pines and toss logs out the front",
+                Kind::Brazier => "feed it wood: warmth for you, and thaws nearby wind-up toyboxes",
+                Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 runner. Face it at the sleigh",
+                Kind::MinerBox => "Tin-Bot toys stomp out to chip star ore; the glowing star keeps them wound",
+                _ => "",
+            };
             let feeds = self.hover_tile().filter(|_| kind != Kind::Brazier).map(|tile| {
                 let pines = sim.world.count_in_reach(tile, NodeKind::Pine);
                 let ore_near = sim.world.count_in_reach(tile, NodeKind::StarOre);
@@ -1054,8 +1170,8 @@ impl AppState {
                     None => "Nothing in front yet.".to_string(),
                 };
                 match kind {
-                    Kind::Cutter => format!(" Reaches {pines} pines. {front}"),
-                    Kind::Drill => format!(" Reaches {ore_near} boulders. {front}"),
+                    Kind::NutcrackerBox => format!(" Reaches {pines} pines. {front}"),
+                    Kind::MinerBox => format!(" Reaches {ore_near} boulders. {front}"),
                     _ => format!(" {front}"),
                 }
             });
@@ -1066,34 +1182,34 @@ impl AppState {
             );
         }
         if self.tool == Tool::Remove {
-            return "Pack up: click a machine or belt to take it back for a full refund. Q cancels.".into();
+            return "Pack up: click a toybox, brazier, or trampoline for a full refund. Q cancels.".into();
         }
         let fire = sim.campfire();
-        if fire.fuel < 2.0 && !has(Kind::Cutter) {
+        if fire.fuel < 2.0 && !has(Kind::NutcrackerBox) {
             return "The campfire is dying. Chop a pine (click it), then click the fire to feed it.".into();
         }
-        if !has(Kind::Cutter) {
+        if !has(Kind::NutcrackerBox) {
             return if p.wood < 6 {
                 "Chop pines for wood: click a tree, or walk up and hold Space.".into()
             } else {
-                "Build a Woodcutter [2] beside the pines, inside the fire's ring, pointing at the campfire.".into()
+                "Place a Nutcracker Toybox [2] beside the pines inside the fire's ring, and bounce logs to the fire with Trampolines [1].".into()
             };
         }
-        if !has(Kind::Bench) {
+        if !has(Kind::Workshop) {
             return if p.ore < 2 {
                 "Star ore glows out past the firelight \u{2014} follow the gold marker, mine some, hurry back.".into()
             } else {
-                "Build a Tinker Bench [4] right against the sleigh, pointing at it.".into()
+                "Place a Teddy Toybox [4] right against the sleigh, pointing at it.".into()
             };
         }
         if sim.delivered == 0 {
-            return "Give the bench wood and ore (click it). Runners come out of its front.".into();
+            return "Give the Teddy Toybox wood and ore (click it). Runners pop out its front.".into();
         }
-        if !has(Kind::Drill) {
-            return "A Star Drill [5] on the deposit and a belt [1] home would haul the ore for you.".into();
+        if !has(Kind::MinerBox) {
+            return "A Tin-Bot Toybox [5] by the fallen star and a chain of Trampolines [1] will bounce ore all the way home.".into();
         }
         format!(
-            "{} of {PARTS_GOAL} runners fitted. Keep the lines moving \u{2014} and the fires fed.",
+            "{} of {PARTS_GOAL} runners fitted. Keep the toys wound and the trampolines hopping!",
             sim.delivered
         )
     }
@@ -1148,14 +1264,12 @@ impl AppState {
         self.hud.rot.class("tn-tool tn-util");
         self.hud.rot_label.text(dir_label(self.rot));
 
-        // Frost creeps in from the edges as the elf gets cold.
         let frost = ((70.0 - p.warmth) / 70.0).clamp(0.0, 1.0);
         self.hud.frost.style(&format!("opacity:{:.2}", frost * frost));
         self.hud
             .intro
             .class(if self.started { "tn-intro is-gone" } else { "tn-intro" });
 
-        // Status line: a fresh message wins, then whatever is under the pointer, then the coach.
         self.toast_ttl = (self.toast_ttl - dt).max(0.0);
         let line = if self.demo {
             "Attract mode: a bot is playing. Remove ?demo from the address to play yourself.".to_string()
@@ -1184,7 +1298,7 @@ impl AppState {
         self.sync_markers();
     }
 
-    /// Floating numbers and the little fuel tags over fires and benches.
+    /// Floating numbers and fuel/stock tags over fires and Teddy toyboxes.
     fn sync_layer(&mut self, dt: f32) {
         for p in &mut self.popups {
             p.ttl -= dt;
@@ -1209,7 +1323,7 @@ impl AppState {
                     };
                     (format!("{logs}"), class, 1.45)
                 }
-                Kind::Bench => (format!("{}w {}o", s.wood, s.ore), "tn-tag tn-tag-bench", 1.55),
+                Kind::Workshop => (format!("{}w {}o", s.wood, s.ore), "tn-tag tn-tag-bench", 1.55),
                 _ => continue,
             };
             let Some(at) = self.project(self.sim.world.point(s.centre()) + Vec3::Y * lift) else {
@@ -1262,7 +1376,6 @@ impl AppState {
             if on_screen {
                 return ("display:none".into(), String::new());
             }
-            // The camera looks due north, so world X/Z map straight onto screen right/down.
             let d = target - Vec2::new(this.cam_target.x, this.cam_target.z);
             let dir = d.normalize_or_zero();
             let rx = w * 0.5 - 46.0;
@@ -1315,7 +1428,6 @@ impl AppState {
             });
         }
         self.handle_events();
-        // Attract mode moves on to a fresh valley once the result has had its moment.
         if self.demo && self.sim.phase != Phase::Playing && now_ms - self.over_at_ms > 10000.0 {
             self.restart(true);
         }
@@ -1329,7 +1441,6 @@ impl AppState {
 
     fn lighting(&self) -> LightingEnv {
         let p = self.sim.night_progress();
-        // Dusk -> deep night -> the first blush of dawn.
         let dusk = (
             [0.12, 0.09, 0.23],
             [0.52, 0.40, 0.50],
@@ -1367,7 +1478,6 @@ impl AppState {
             point_col: [[0.0; 3]; 4],
         };
 
-        // The elf's lantern, then the three nearest fires / stars.
         let elf = self.sim.world.point(self.sim.player.pos);
         env.point_pos[0] = elf + Vec3::Y * 1.3;
         env.point_col[0] = [0.34, 0.29, 0.21];
@@ -1420,8 +1530,8 @@ impl AppState {
         Mat4::from_translation(self.sim.world.point(tile.center())) * Mat4::from_rotation_y(dir.yaw())
     }
 
-    /// A belt lies along the slope it is built on.
-    fn belt_model(&self, tile: Tile, dir: Dir) -> Mat4 {
+    /// A trampoline sits flush with the slope it is placed on.
+    fn pad_model(&self, tile: Tile, dir: Dir) -> Mat4 {
         let w = &self.sim.world;
         let c = tile.center();
         let dx = w.height_at(c + Vec2::new(0.45, 0.0)) - w.height_at(c - Vec2::new(0.45, 0.0));
@@ -1430,6 +1540,37 @@ impl AppState {
         Mat4::from_translation(w.point(c))
             * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, normal))
             * Mat4::from_rotation_y(dir.yaw())
+    }
+
+    fn draw_item(&self, item: Item, m: Mat4) {
+        let (mesh, glow) = match item {
+            Item::Wood => (&self.meshes.wood, 0.0),
+            Item::Ore => (&self.meshes.ore_item, 0.55),
+            Item::Part => (&self.meshes.part, 0.28),
+        };
+        self.renderer.draw_mesh(mesh, m, [1.0, 1.0, 1.0], 0.4, glow);
+    }
+
+    /// Draw a glowing beaded parabolic arc from `from` to `to` (for trampoline aiming & network view).
+    fn draw_bounce_arc(&self, from: Tile, to: Tile, color: [f32; 3], alpha: f32, bead_scale: f32, show_ring: bool) {
+        let arc = self.sim.bounce_arc_height(from, to);
+        let a = self.sim.world.point(from.center()) + Vec3::Y * 0.26;
+        let b = self.sim.world.point(to.center()) + Vec3::Y * 0.26;
+        let beads = (from.cheb(to).max(1) * 3 + 3).min(18);
+        let flow = (self.time * 1.4).fract();
+        for i in 1..beads {
+            let u = ((i as f32 + flow) / beads as f32).min(0.98);
+            let p = a.lerp(b, u) + Vec3::Y * (4.0 * u * (1.0 - u) * arc);
+            let s = bead_scale * (0.75 + 0.35 * (u * std::f32::consts::PI).sin());
+            let m = Mat4::from_translation(p) * Mat4::from_scale(Vec3::splat(s));
+            self.renderer.draw_translucent(&self.meshes.gem, m, color, 1.0, alpha);
+        }
+        if show_ring {
+            let dest_y = self.sim.world.point(to.center()) + Vec3::Y * 0.28;
+            let pulse = 0.92 + 0.1 * (self.time * 5.0).sin();
+            let rm = Mat4::from_translation(dest_y) * Mat4::from_scale(Vec3::splat(pulse));
+            self.renderer.draw_overlay(&self.meshes.landing_ring, rm, color, 1.0);
+        }
     }
 
     fn ring_mesh(&mut self, centre: Vec2, radius: f32) -> Option<(i32, i32, i32)> {
@@ -1462,7 +1603,6 @@ impl AppState {
         }
         let aspect = target_w as f32 / target_h.max(1) as f32;
 
-        // Rebuild a couple of terrain chunks a frame (all of them on the first frame).
         let mut budget = if self.chunks.iter().all(|c| c.is_none()) {
             usize::MAX
         } else {
@@ -1482,7 +1622,6 @@ impl AppState {
             }
         }
 
-        // Camera: a fixed tilt looking due north, so the grid reads cleanly.
         let elf = self.sim.world.point(self.sim.player.pos);
         let k = (1.0 - (-7.0 * raw_dt).exp()).clamp(0.0, 1.0);
         self.cam_target += (elf - self.cam_target) * k;
@@ -1531,32 +1670,49 @@ impl AppState {
         let mut flames: Vec<(Mat4, bool)> = Vec::new();
         let mut gems: Vec<(Vec3, [f32; 3])> = Vec::new();
         let mut bay: Option<Mat4> = None;
+        let show_network = self.tool == Tool::Build(Kind::Trampoline);
+        let mut network_arcs: Vec<(Tile, Tile)> = Vec::new();
+
         for s in self.sim.structures() {
             let ground = self.sim.world.point(s.centre());
             match s.kind {
-                Kind::Belt => {
-                    let m = self.belt_model(s.tile, s.dir);
-                    self.renderer.draw_mesh(&self.meshes.belt, m, white, 0.2, 0.0);
+                Kind::Trampoline => {
+                    let m = self.pad_model(s.tile, s.dir);
+                    self.renderer.draw_shadow(&self.meshes.trampoline_base, m, ground.y);
+                    self.renderer
+                        .draw_mesh(&self.meshes.trampoline_base, m, white, 0.35, 0.0);
+                    // Springy boing oscillation on landing & launch!
+                    let spring = if s.since_output < 0.45 {
+                        (-s.since_output * 11.0).exp() * (s.since_output * 26.0).sin()
+                    } else {
+                        0.0
+                    };
+                    let dip = if s.item.is_some() && s.status != Status::Blocked {
+                        -0.045 * (s.progress * std::f32::consts::PI).sin()
+                    } else {
+                        0.0
+                    };
+                    let pad_m = m
+                        * Mat4::from_translation(Vec3::Y * (spring * 0.08 + dip))
+                        * Mat4::from_scale(Vec3::new(1.0 - spring * 0.08, 1.0 + spring * 0.18, 1.0 - spring * 0.08));
+                    self.renderer
+                        .draw_mesh(&self.meshes.trampoline_pad, pad_m, white, 0.35, 0.05);
+
                     if let Some(item) = s.item {
-                        let c = s.tile.center();
-                        let at = if s.progress < 0.5 {
-                            c + s.from.vec() * (0.5 - s.progress)
+                        let idle_hop = if s.status == Status::Blocked {
+                            (t * 6.5 + ground.x * 1.7).sin().abs() * 0.24
                         } else {
-                            c + s.dir.vec() * (s.progress - 0.5)
+                            0.0
                         };
-                        let heading = if s.progress < 0.5 { s.from.opposite() } else { s.dir };
-                        let pos = self.sim.world.point(at) + Vec3::Y * 0.12;
-                        let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(heading.yaw());
-                        let (mesh, glow) = match item {
-                            Item::Wood => (&self.meshes.wood, 0.0),
-                            Item::Ore => (&self.meshes.ore_item, 0.5),
-                            Item::Part => (&self.meshes.part, 0.25),
-                        };
-                        self.renderer.draw_mesh(mesh, im, white, 0.4, glow);
+                        let pos = ground + Vec3::Y * (0.24 + dip + idle_hop);
+                        let im = Mat4::from_translation(pos) * Mat4::from_rotation_y(s.dir.yaw());
+                        self.draw_item(item, im);
+                    }
+                    if show_network && self.near_camera(s.tile) {
+                        network_arcs.push((s.tile, s.landing_tile()));
                     }
                 }
                 Kind::Sleigh => {
-                    // The wreck slowly rights itself as the runners go on.
                     let lean = 1.0 - goal_frac;
                     let lift = if won { 0.25 + 0.08 * (t * 2.0).sin() } else { 0.0 };
                     let m = Mat4::from_translation(ground + Vec3::Y * (lift - 0.07 * lean))
@@ -1600,67 +1756,92 @@ impl AppState {
                         gems.push((ground + Vec3::Y * 1.2, [1.0, 0.45, 0.2]));
                     }
                 }
-                Kind::Cutter | Kind::Drill | Kind::Bench => {
+                Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop => {
                     let m = self.tile_model(s.tile, s.dir);
                     let working = s.status == Status::Working;
                     let kick = (1.0 - s.since_output * 5.0).max(0.0);
                     let squash = Mat4::from_scale(Vec3::new(1.0 + 0.06 * kick, 1.0 - 0.08 * kick, 1.0 + 0.06 * kick));
                     let body = m * squash;
                     let phase = t + s.tile.x as f32 * 0.37 + s.tile.z as f32 * 0.71;
+                    let key_spin = if working { phase * 5.5 } else { 0.3 };
+
                     match s.kind {
-                        Kind::Cutter => {
-                            self.renderer.draw_shadow(&self.meshes.cutter, body, ground.y);
-                            self.renderer.draw_mesh(&self.meshes.cutter, body, white, 0.2, 0.0);
-                            let spin = if working { phase * 16.0 } else { 0.4 };
-                            let saw =
-                                m * Mat4::from_translation(Vec3::new(0.6, 0.42, 0.08)) * Mat4::from_rotation_x(spin);
-                            self.renderer.draw_mesh(&self.meshes.saw, saw, white, 0.8, 0.0);
+                        Kind::NutcrackerBox => {
+                            self.renderer.draw_shadow(&self.meshes.nutcracker_box, body, ground.y);
+                            self.renderer
+                                .draw_mesh(&self.meshes.nutcracker_box, body, white, 0.25, 0.0);
+                            let lid_m = body
+                                * Mat4::from_translation(Vec3::new(0.0, 0.48, 0.36))
+                                * Mat4::from_rotation_x(s.lid_open * 1.55);
+                            self.renderer
+                                .draw_mesh(&self.meshes.nutcracker_lid, lid_m, white, 0.25, 0.0);
+                            let key_m = body
+                                * Mat4::from_translation(Vec3::new(0.0, 0.29, 0.38))
+                                * Mat4::from_rotation_z(key_spin);
+                            self.renderer
+                                .draw_mesh(&self.meshes.windup_key, key_m, white, 0.65, 0.08);
                         }
-                        Kind::Drill => {
-                            self.renderer.draw_shadow(&self.meshes.drill, body, ground.y);
-                            self.renderer.draw_mesh(&self.meshes.drill, body, white, 0.3, 0.0);
-                            let (drop, spin) = if working {
-                                (-0.14 - 0.1 * (phase * 9.0).sin(), phase * 14.0)
-                            } else {
-                                (0.0, 0.0)
-                            };
-                            let bit = m
-                                * Mat4::from_translation(Vec3::new(0.0, 0.86 + drop, 0.0))
-                                * Mat4::from_rotation_y(spin);
-                            self.renderer.draw_mesh(&self.meshes.drill_bit, bit, white, 0.8, 0.0);
+                        Kind::MinerBox => {
+                            self.renderer.draw_shadow(&self.meshes.miner_box, body, ground.y);
+                            self.renderer.draw_mesh(&self.meshes.miner_box, body, white, 0.35, 0.08);
+                            let lid_m = body
+                                * Mat4::from_translation(Vec3::new(0.0, 0.48, 0.36))
+                                * Mat4::from_rotation_x(s.lid_open * 1.55);
+                            self.renderer
+                                .draw_mesh(&self.meshes.miner_lid, lid_m, white, 0.35, 0.08);
+                            let key_m = body
+                                * Mat4::from_translation(Vec3::new(0.0, 0.29, 0.38))
+                                * Mat4::from_rotation_z(key_spin);
+                            self.renderer
+                                .draw_mesh(&self.meshes.windup_key, key_m, white, 0.65, 0.08);
                         }
                         _ => {
-                            self.renderer.draw_shadow(&self.meshes.bench, body, ground.y);
-                            self.renderer.draw_mesh(&self.meshes.bench, body, white, 0.2, 0.0);
+                            self.renderer.draw_shadow(&self.meshes.workshop, body, ground.y);
+                            self.renderer.draw_mesh(&self.meshes.workshop, body, white, 0.25, 0.0);
+                            // Clockwork Teddy Bear behind the workbench!
+                            let bounce = if working { (phase * 8.0).sin().abs() * 0.04 } else { 0.0 };
+                            let cold_slump = if s.status == Status::Cold { -0.22 } else { 0.0 };
+                            let teddy_m = body
+                                * Mat4::from_translation(Vec3::new(0.04, 0.44 + bounce, 0.14))
+                                * Mat4::from_rotation_x(cold_slump);
+                            self.renderer.draw_mesh(&self.meshes.teddy, teddy_m, white, 0.2, 0.12);
+                            let key_m = teddy_m
+                                * Mat4::from_translation(Vec3::new(0.0, 0.22, 0.14))
+                                * Mat4::from_rotation_z(key_spin)
+                                * Mat4::from_scale(Vec3::splat(0.65));
+                            self.renderer
+                                .draw_mesh(&self.meshes.windup_key, key_m, white, 0.65, 0.08);
                             let swing = if working {
-                                (phase * 8.0).sin().max(0.0) * 0.95
+                                (phase * 8.0).sin().max(0.0) * 1.05
                             } else {
                                 0.35
                             };
-                            let hammer =
-                                m * Mat4::from_translation(Vec3::new(0.2, 0.62, 0.22)) * Mat4::from_rotation_x(swing);
-                            self.renderer.draw_mesh(&self.meshes.hammer, hammer, white, 0.6, 0.0);
+                            let hammer = teddy_m
+                                * Mat4::from_translation(Vec3::new(0.18, 0.24, -0.02))
+                                * Mat4::from_rotation_x(swing);
+                            self.renderer.draw_mesh(&self.meshes.hammer, hammer, white, 0.65, 0.05);
                             // Finished runners wait on the bench.
                             for i in 0..s.out.min(3) {
-                                let pm = m * Mat4::from_translation(Vec3::new(-0.26 + 0.2 * i as f32, 0.49, -0.2));
-                                self.renderer.draw_mesh(&self.meshes.part, pm, white, 0.5, 0.25);
+                                let pm = m * Mat4::from_translation(Vec3::new(-0.26 + 0.2 * i as f32, 0.47, -0.24));
+                                self.draw_item(Item::Part, pm);
                             }
                         }
                     }
-                    if s.kind != Kind::Bench {
-                        let mesh = if s.kind == Kind::Cutter {
-                            &self.meshes.wood
+
+                    if s.kind != Kind::Workshop {
+                        let item = if s.kind == Kind::NutcrackerBox {
+                            Item::Wood
                         } else {
-                            &self.meshes.ore_item
+                            Item::Ore
                         };
                         for i in 0..s.out.min(4) {
                             let pm =
                                 m * Mat4::from_translation(Vec3::new(
                                     -0.12 + 0.24 * (i % 2) as f32,
-                                    0.26 + 0.14 * (i / 2) as f32,
-                                    -0.36,
-                                )) * Mat4::from_scale(Vec3::splat(0.8));
-                            self.renderer.draw_mesh(mesh, pm, white, 0.3, 0.0);
+                                    0.20 + 0.13 * (i / 2) as f32,
+                                    -0.43,
+                                )) * Mat4::from_scale(Vec3::splat(0.78));
+                            self.draw_item(item, pm);
                         }
                     }
                     let bob = Vec3::Y * (1.45 + 0.07 * (t * 3.0 + ground.x).sin());
@@ -1670,6 +1851,122 @@ impl AppState {
                         Status::Blocked if sim_dead_end(&self.sim, s) => gems.push((ground + bob, [1.0, 0.3, 0.3])),
                         _ => {}
                     }
+                }
+            }
+        }
+
+        // --- live wind-up toys marching, chopping, mining, and carrying cargo!
+        for toy in self.sim.toys() {
+            if toy.state == ToyState::Inside {
+                continue;
+            }
+            let base = self.sim.world.point(toy.pos);
+            let walking = matches!(toy.state, ToyState::GoingOut | ToyState::Returning);
+            let hop = if walking {
+                (toy.walk_phase * 2.0).sin().abs() * 0.055
+            } else {
+                0.0
+            };
+            let waddle = if walking { toy.walk_phase.sin() * 0.08 } else { 0.0 };
+            let yaw = (-toy.facing.x).atan2(-toy.facing.y);
+            let root = Mat4::from_translation(base + Vec3::Y * hop)
+                * Mat4::from_rotation_y(yaw)
+                * Mat4::from_rotation_z(waddle)
+                * Mat4::from_scale(Vec3::splat(1.06));
+            let stride = if walking { toy.walk_phase.sin() * 0.75 } else { 0.0 };
+            let arm_swing = if toy.carrying.is_some() {
+                2.55
+            } else if toy.state == ToyState::Working {
+                let chop_cycle = (toy.work_timer * 7.0).sin();
+                1.35 + 1.25 * chop_cycle
+            } else {
+                -stride * 0.5
+            };
+            let key_spin = t * 8.5 + toy.slot as f32 * 2.0;
+
+            match toy.kind {
+                ToyKind::Nutcracker => {
+                    self.renderer.draw_shadow(&self.meshes.nutcracker_body, root, base.y);
+                    self.renderer
+                        .draw_mesh(&self.meshes.nutcracker_body, root, white, 0.22, 0.16);
+                    for (x, sign) in [(-0.06, 1.0), (0.06, -1.0)] {
+                        let leg = root
+                            * Mat4::from_translation(Vec3::new(x, 0.21, 0.0))
+                            * Mat4::from_rotation_x(stride * sign);
+                        self.renderer
+                            .draw_mesh(&self.meshes.nutcracker_leg, leg, white, 0.18, 0.14);
+                    }
+                    let arm =
+                        root * Mat4::from_translation(Vec3::new(0.145, 0.43, 0.0)) * Mat4::from_rotation_x(arm_swing);
+                    self.renderer
+                        .draw_mesh(&self.meshes.nutcracker_arm, arm, white, 0.35, 0.15);
+                }
+                ToyKind::TinBot => {
+                    self.renderer.draw_shadow(&self.meshes.tinbot_body, root, base.y);
+                    self.renderer
+                        .draw_mesh(&self.meshes.tinbot_body, root, white, 0.55, 0.24);
+                    for (x, sign) in [(-0.075, 1.0), (0.075, -1.0)] {
+                        let leg = root
+                            * Mat4::from_translation(Vec3::new(x, 0.20, 0.0))
+                            * Mat4::from_rotation_x(stride * sign);
+                        self.renderer.draw_mesh(&self.meshes.tinbot_leg, leg, white, 0.45, 0.18);
+                    }
+                    let arm =
+                        root * Mat4::from_translation(Vec3::new(0.18, 0.42, 0.0)) * Mat4::from_rotation_x(arm_swing);
+                    self.renderer.draw_mesh(&self.meshes.tinbot_arm, arm, white, 0.55, 0.22);
+                }
+            }
+            // Spinning wind-up key on every toy's back!
+            let key_m = root
+                * Mat4::from_translation(Vec3::new(0.0, 0.34, 0.11))
+                * Mat4::from_rotation_z(key_spin)
+                * Mat4::from_scale(Vec3::splat(0.50));
+            self.renderer
+                .draw_mesh(&self.meshes.windup_key, key_m, white, 0.7, 0.12);
+
+            // Cargo carried proudly overhead!
+            if let Some(cargo) = toy.carrying {
+                let cm =
+                    root * Mat4::from_translation(Vec3::new(0.0, 0.90, -0.04)) * Mat4::from_scale(Vec3::splat(0.85));
+                self.draw_item(cargo, cm);
+            }
+        }
+
+        // --- flying items bouncing in parabolic arcs across the snow!
+        for f in self.sim.flying() {
+            let pos = f.world_pos(&self.sim.world);
+            let dir_v = f.to.center() - f.from.center();
+            let yaw = (-dir_v.x).atan2(-dir_v.y);
+            let spin = match f.item {
+                Item::Part => Mat4::from_rotation_x((0.5 - f.t) * 1.1),
+                _ => Mat4::from_rotation_x(f.t * TAU * 1.5) * Mat4::from_rotation_z(f.t * 3.0),
+            };
+            let m = Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw) * spin;
+            let ground_y = self.sim.world.height_at(Vec2::new(pos.x, pos.z));
+            let shadow_mesh = match f.item {
+                Item::Wood => &self.meshes.wood,
+                Item::Ore => &self.meshes.ore_item,
+                Item::Part => &self.meshes.part,
+            };
+            self.renderer.draw_shadow(shadow_mesh, m, ground_y);
+            self.draw_item(f.item, m);
+
+            // Sparkle trail beads behind mid-air items!
+            let trail_col = match f.item {
+                Item::Wood => [1.0, 0.90, 0.65],
+                Item::Ore => [1.0, 0.86, 0.38],
+                Item::Part => [1.0, 0.78, 0.30],
+            };
+            for back in [0.09f32, 0.18] {
+                let u = f.t - back;
+                if u > 0.02 {
+                    let mut ghost_f = *f;
+                    ghost_f.t = u;
+                    let tp = ghost_f.world_pos(&self.sim.world);
+                    let s = if back < 0.12 { 0.055 } else { 0.036 };
+                    let tm = Mat4::from_translation(tp) * Mat4::from_scale(Vec3::splat(s));
+                    self.renderer
+                        .draw_translucent(&self.meshes.gem, tm, trail_col, 1.0, 0.72);
                 }
             }
         }
@@ -1717,11 +2014,16 @@ impl AppState {
             self.renderer.draw_mesh(&self.meshes.gem, m, *col, 0.0, 1.0);
         }
 
-        // --- the sleigh's loading bay: anything pointed into it delivers
+        // --- the sleigh's loading bay
         if let Some(m) = bay {
             let alpha = 0.5 + 0.3 * self.deliver_flash;
             self.renderer
                 .draw_translucent(&self.meshes.bay, m, [1.0, 0.82, 0.32], 1.0, alpha);
+        }
+
+        // --- existing trampoline network arcs (when building trampolines)
+        for (from, to) in network_arcs {
+            self.draw_bounce_arc(from, to, [0.55, 1.0, 0.72], 0.45, 0.045, false);
         }
 
         // --- the edge of the warmth
@@ -1742,6 +2044,10 @@ impl AppState {
             }
         }
         let ghost = match self.tool {
+            Tool::Build(Kind::Trampoline) if !self.demo && self.sim.phase == Phase::Playing => self
+                .aim_origin
+                .or_else(|| self.hover_tile())
+                .map(|tile| (Kind::Trampoline, tile)),
             Tool::Build(kind) if !self.demo && self.sim.phase == Phase::Playing => {
                 self.hover_tile().map(|tile| (kind, tile))
             }
@@ -1772,29 +2078,44 @@ impl AppState {
                 Err(BuildError::TooFar) => [1.5, 1.2, 0.45],
                 Err(_) => [1.7, 0.4, 0.4],
             };
-            let m = if kind == Kind::Belt {
-                self.belt_model(tile, self.rot)
+            if kind == Kind::Trampoline {
+                let (dir, reach) = self.trampoline_aim(tile);
+                let m = self.pad_model(tile, dir);
+                self.renderer
+                    .draw_translucent(&self.meshes.trampoline_base, m, tint, 0.55, 0.62);
+                self.renderer
+                    .draw_translucent(&self.meshes.trampoline_pad, m, tint, 0.55, 0.68);
+                let (dx, dz) = dir.delta();
+                let dest = tile.offset(dx * reach as i32, dz * reach as i32);
+                let has_target = self.sim.structure_at(dest).is_some_and(|s| s.kind.is_receiver());
+                let arc_col = if ok.is_err() {
+                    tint
+                } else if has_target {
+                    [1.0, 0.90, 0.35]
+                } else {
+                    [0.55, 1.0, 0.75]
+                };
+                self.draw_bounce_arc(tile, dest, arc_col, 0.9, 0.075, true);
             } else {
-                self.tile_model(tile, self.rot)
-            };
-            let mesh = match kind {
-                Kind::Belt => &self.meshes.belt,
-                Kind::Cutter => &self.meshes.cutter,
-                Kind::Drill => &self.meshes.drill,
-                Kind::Brazier => &self.meshes.brazier,
-                _ => &self.meshes.bench,
-            };
-            self.renderer.draw_translucent(mesh, m, tint, 0.55, 0.62);
-            let flat = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.3);
-            if matches!(kind, Kind::Cutter | Kind::Drill) {
-                self.renderer.draw_overlay(&self.meshes.reach, flat, tint, 1.0);
-            }
-            if kind != Kind::Brazier {
-                let ahead = tile.step(self.rot);
-                let am = Mat4::from_translation(self.sim.world.point(ahead.center()) + Vec3::Y * 0.32)
-                    * Mat4::from_rotation_y(self.rot.yaw())
-                    * Mat4::from_scale(Vec3::splat(0.8));
-                self.renderer.draw_overlay(&self.meshes.arrow, am, tint, 1.0);
+                let m = self.tile_model(tile, self.rot);
+                let mesh = match kind {
+                    Kind::NutcrackerBox => &self.meshes.nutcracker_box,
+                    Kind::MinerBox => &self.meshes.miner_box,
+                    Kind::Brazier => &self.meshes.brazier,
+                    _ => &self.meshes.workshop,
+                };
+                self.renderer.draw_translucent(mesh, m, tint, 0.55, 0.62);
+                let flat = Mat4::from_translation(self.sim.world.point(tile.center()) + Vec3::Y * 0.3);
+                if matches!(kind, Kind::NutcrackerBox | Kind::MinerBox) {
+                    self.renderer.draw_overlay(&self.meshes.reach, flat, tint, 1.0);
+                }
+                if kind != Kind::Brazier {
+                    let ahead = tile.step(self.rot);
+                    let am = Mat4::from_translation(self.sim.world.point(ahead.center()) + Vec3::Y * 0.32)
+                        * Mat4::from_rotation_y(self.rot.yaw())
+                        * Mat4::from_scale(Vec3::splat(0.8));
+                    self.renderer.draw_overlay(&self.meshes.arrow, am, tint, 1.0);
+                }
             }
         } else if self.tool == Tool::Remove
             && !self.demo
@@ -1816,7 +2137,7 @@ impl AppState {
                     Some(n) if n.kind == NodeKind::Pine && n.amount > 0 => 2.5,
                     Some(_) => 1.1,
                     None => match self.sim.structure_at(tile).map(|s| s.kind) {
-                        Some(Kind::Belt) => 0.6,
+                        Some(Kind::Trampoline) => 0.75,
                         Some(Kind::Sleigh) => 1.9,
                         _ => 1.75,
                     },
@@ -1852,7 +2173,7 @@ impl AppState {
     }
 }
 
-/// A machine whose output has nowhere to go: nothing at all stands in front of it.
+/// A toybox whose output has nowhere to go: nothing at all stands in front of it.
 fn sim_dead_end(sim: &Sim, s: &Structure) -> bool {
     sim.structure_at(s.tile.step(s.dir)).is_none()
 }
@@ -1889,11 +2210,11 @@ fn build_dom(document: &Document) {
             format!("{wood}w")
         };
         let short = match kind {
-            Kind::Belt => "Belt",
-            Kind::Cutter => "Cutter",
+            Kind::Trampoline => "Bounce",
+            Kind::NutcrackerBox => "Nutcracker",
             Kind::Brazier => "Brazier",
-            Kind::Bench => "Bench",
-            _ => "Drill",
+            Kind::Workshop => "Teddy",
+            _ => "Tin-Bot",
         };
         bar.push_str(&format!(
             r#"<button id="tn-tool-{i}" class="tn-tool" type="button" title="{}"><i class="tn-sw tn-sw-{i}"></i><b>{short}</b><small>{cost}</small><kbd>{}</kbd></button>"#,
@@ -1901,8 +2222,8 @@ fn build_dom(document: &Document) {
             i + 1
         ));
     }
-    bar.push_str(r#"<button id="tn-rot" class="tn-tool tn-util" type="button" title="Turn what you build"><b>Turn</b><small id="tn-rot-dir">north</small><kbd>R</kbd></button>"#);
-    bar.push_str(r#"<button id="tn-del" class="tn-tool tn-util" type="button" title="Pack a machine back up for a refund"><b>Pack up</b><small>refund</small><kbd>X</kbd></button>"#);
+    bar.push_str(r#"<button id="tn-rot" class="tn-tool tn-util" type="button" title="Turn what you place"><b>Turn</b><small id="tn-rot-dir">north</small><kbd>R</kbd></button>"#);
+    bar.push_str(r#"<button id="tn-del" class="tn-tool tn-util" type="button" title="Pack a toybox or trampoline back up for a refund"><b>Pack up</b><small>refund</small><kbd>X</kbd></button>"#);
     add("tn-build", "tn-build", &bar);
 }
 
@@ -1942,7 +2263,9 @@ pub fn run() -> Result<(), String> {
         let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 2 {
-                st.borrow_mut().tool = Tool::None;
+                let mut st = st.borrow_mut();
+                st.tool = Tool::None;
+                st.aim_origin = None;
                 return;
             }
             if ev.button() == 0 && active.get().is_none() {
@@ -1976,8 +2299,6 @@ pub fn run() -> Result<(), String> {
                 active.set(None);
                 let mut st = st.borrow_mut();
                 st.pointer_up();
-                // Touch has no hover: forget where the finger was once it lifts.
-                // (With a tool out, the ghost stays where you last touched.)
                 if ev.pointer_type() != "mouse" && st.tool == Tool::None {
                     st.pointer = None;
                 }

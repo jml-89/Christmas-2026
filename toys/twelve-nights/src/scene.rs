@@ -1,9 +1,10 @@
-//! Low-poly meshes for the valley and everything in it. Machines face -Z (north) at rest.
+//! Low-poly meshes for the valley, toyboxes, wind-up toys, and springy trampolines.
+//! Structures and figures face -Z (north) at rest.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use engine::mesh::{MeshBuilder, MeshData};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 use crate::sim::Item;
 use crate::world::{Ground, MAP, NodeKind, Tile, World, tile_hash};
@@ -24,13 +25,23 @@ const PINE_LIGHT: Rgb = [0.17, 0.47, 0.30];
 const BARK: Rgb = [0.36, 0.23, 0.14];
 const WOOD: Rgb = [0.66, 0.45, 0.26];
 const WOOD_DARK: Rgb = [0.46, 0.30, 0.17];
-const RED: Rgb = [0.84, 0.13, 0.16];
+const RED: Rgb = [0.86, 0.14, 0.17];
+const DEEP_RED: Rgb = [0.58, 0.09, 0.12];
 const CANDY_WHITE: Rgb = [0.98, 0.97, 0.95];
 const GOLD: Rgb = [1.0, 0.80, 0.28];
+const BRASS: Rgb = [0.88, 0.66, 0.24];
 const IRON: Rgb = [0.25, 0.27, 0.33];
-const STEEL: Rgb = [0.70, 0.74, 0.80];
+const STEEL: Rgb = [0.74, 0.78, 0.85];
+const BLACK: Rgb = [0.10, 0.10, 0.14];
 const GREEN: Rgb = [0.16, 0.58, 0.32];
+const BOUNCE_GREEN: Rgb = [0.18, 0.78, 0.44];
+const BOUNCE_DARK: Rgb = [0.09, 0.34, 0.22];
+const COBALT: Rgb = [0.20, 0.40, 0.78];
+const COBALT_DARK: Rgb = [0.12, 0.23, 0.48];
+const TEDDY: Rgb = [0.66, 0.42, 0.22];
+const TEDDY_LIGHT: Rgb = [0.88, 0.73, 0.52];
 const SKIN: Rgb = [0.98, 0.80, 0.66];
+const CHEEK: Rgb = [0.96, 0.50, 0.48];
 const STAR_ROCK: Rgb = [0.24, 0.22, 0.40];
 const STAR_GLOW: Rgb = [1.0, 0.86, 0.42];
 const STAR_CYAN: Rgb = [0.50, 0.92, 1.0];
@@ -191,7 +202,6 @@ pub fn build_ring(world: &World, centre: Vec2, radius: f32) -> MeshData {
         let a1 = (i as f32 + 0.55) / dashes as f32 * TAU;
         let lift = Vec3::Y * 0.07;
         let p = |a: f32, r: f32| world.point(centre + Vec2::new(a.cos(), a.sin()) * r) + lift;
-        // Wound so the dash faces up.
         mb.push_quad(
             p(a0, radius - 0.07),
             p(a1, radius - 0.07),
@@ -209,7 +219,6 @@ pub fn build_ring(world: &World, centre: Vec2, radius: f32) -> MeshData {
 pub fn build_sleigh() -> MeshData {
     let mut mb = MeshBuilder::new();
     let dark_red = shade(RED, 0.72);
-    // Runners.
     for z in [-0.52, 0.52] {
         mb.add_box(Vec3::new(0.0, 0.07, z), Vec3::new(2.5, 0.07, 0.09), GOLD);
         mb.add_box_transformed(
@@ -221,7 +230,6 @@ pub fn build_sleigh() -> MeshData {
             mb.add_box(Vec3::new(x, 0.21, z), Vec3::new(0.07, 0.24, 0.07), GOLD);
         }
     }
-    // Tub.
     mb.add_box(Vec3::new(0.0, 0.42, 0.0), Vec3::new(2.3, 0.18, 1.15), dark_red);
     mb.add_box(Vec3::new(0.0, 0.68, -0.56), Vec3::new(2.3, 0.40, 0.09), RED);
     mb.add_box(Vec3::new(0.0, 0.68, 0.56), Vec3::new(2.3, 0.40, 0.09), RED);
@@ -231,7 +239,6 @@ pub fn build_sleigh() -> MeshData {
         Vec3::new(0.09, 0.62, 1.15),
         RED,
     );
-    // Gold trim and the bench seat.
     mb.add_box(Vec3::new(0.0, 0.89, -0.56), Vec3::new(2.34, 0.05, 0.11), GOLD);
     mb.add_box(Vec3::new(0.0, 0.89, 0.56), Vec3::new(2.34, 0.05, 0.11), GOLD);
     mb.add_box(Vec3::new(-1.13, 1.27, 0.0), Vec3::new(0.11, 0.05, 1.19), GOLD);
@@ -240,11 +247,9 @@ pub fn build_sleigh() -> MeshData {
         Vec3::new(0.6, 0.12, 1.0),
         [0.30, 0.16, 0.10],
     );
-    // The sack, slumped in the back.
     mb.add_icosphere(Vec3::new(0.35, 0.92, 0.0), 0.52, 1, [0.62, 0.20, 0.16]);
     mb.add_icosphere(Vec3::new(0.38, 1.38, 0.02), 0.2, 0, [0.52, 0.16, 0.13]);
     mb.add_box(Vec3::new(0.38, 1.26, 0.02), Vec3::new(0.3, 0.06, 0.3), GOLD);
-    // Scale the whole wreck up so it visibly fills its 3x2 footprint.
     let mut big = MeshBuilder::new();
     big.add_mesh(&mb.build(), Mat4::from_scale(Vec3::new(1.12, 1.12, 1.4)));
     big.build()
@@ -310,6 +315,7 @@ pub fn build_embers() -> MeshData {
     mb.build()
 }
 
+/// Festive Yule Brazier with brass trim and holly accents.
 pub fn build_brazier() -> MeshData {
     let mut mb = MeshBuilder::new();
     for i in 0..3 {
@@ -317,15 +323,20 @@ pub fn build_brazier() -> MeshData {
         let t = Mat4::from_translation(Vec3::new(a.cos() * 0.3, 0.0, a.sin() * 0.3))
             * Mat4::from_rotation_y(-a)
             * Mat4::from_rotation_z(0.3);
-        mb.add_cylinder_transformed(t, 0.04, 0.04, 0.5, 4, IRON);
+        mb.add_cylinder_transformed(t, 0.042, 0.04, 0.5, 5, IRON);
     }
-    mb.add_cylinder(Vec3::new(0.0, 0.42, 0.0), 0.16, 0.36, 0.2, 8, IRON);
-    mb.add_cylinder(Vec3::new(0.0, 0.62, 0.0), 0.38, 0.38, 0.04, 8, shade(IRON, 1.4));
-    mb.add_cylinder(Vec3::new(0.0, 0.62, 0.0), 0.3, 0.3, 0.05, 8, [0.13, 0.10, 0.09]);
+    mb.add_cylinder(Vec3::new(0.0, 0.42, 0.0), 0.17, 0.37, 0.2, 8, IRON);
+    mb.add_cylinder(Vec3::new(0.0, 0.62, 0.0), 0.39, 0.39, 0.045, 8, GOLD);
+    mb.add_cylinder(Vec3::new(0.0, 0.62, 0.0), 0.31, 0.31, 0.05, 8, [0.13, 0.10, 0.09]);
+    // Festive holly berries on the rim.
+    for i in 0..4 {
+        let a = i as f32 / 4.0 * TAU + 0.4;
+        mb.add_icosphere(Vec3::new(a.cos() * 0.38, 0.64, a.sin() * 0.38), 0.045, 0, RED);
+    }
     mb.build()
 }
 
-// --------------------------------------------------------------- machines
+// ------------------------------------------------------ trampolines & toyboxes
 
 fn striped_post(mb: &mut MeshBuilder, base: Vec3, h: f32, r: f32) {
     let bands = 4;
@@ -336,132 +347,319 @@ fn striped_post(mb: &mut MeshBuilder, base: Vec3, h: f32, r: f32) {
     }
 }
 
-/// A candy-striped belt tile: runs toward -Z.
-pub fn build_belt() -> MeshData {
+/// Trampoline base: four coiled spring legs and a low candy-cane frame ring.
+pub fn build_trampoline_base() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(
-        Vec3::new(0.0, 0.05, 0.0),
-        Vec3::new(0.78, 0.10, 1.0),
-        [0.20, 0.22, 0.28],
+    // Low base ring resting on the snow.
+    mb.add_cylinder(Vec3::new(0.0, 0.0, 0.0), 0.44, 0.44, 0.04, 10, BOUNCE_DARK);
+    // Coiled springs at four corners.
+    for i in 0..4 {
+        let a = i as f32 / 4.0 * TAU + std::f32::consts::FRAC_PI_4;
+        let x = a.cos() * 0.33;
+        let z = a.sin() * 0.33;
+        mb.add_cylinder(Vec3::new(x, 0.03, z), 0.06, 0.06, 0.035, 6, GOLD);
+        mb.add_cylinder(Vec3::new(x, 0.065, z), 0.045, 0.045, 0.04, 6, STEEL);
+        mb.add_cylinder(Vec3::new(x, 0.105, z), 0.055, 0.055, 0.035, 6, GOLD);
+    }
+    // Centre spring coil.
+    mb.add_cylinder(Vec3::new(0.0, 0.04, 0.0), 0.12, 0.10, 0.09, 8, STEEL);
+    mb.build()
+}
+
+/// Trampoline bouncy mat + candy rim + golden launch arrow pointing -Z.
+/// Drawn separately from the base so it squashes and rebounds on every *BOING*.
+pub fn build_trampoline_pad() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Candy-striped segmented rim around the drum.
+    let segs = 8;
+    for i in 0..segs {
+        let a = i as f32 / segs as f32 * TAU;
+        let col = if i % 2 == 0 { RED } else { CANDY_WHITE };
+        let m = Mat4::from_translation(Vec3::new(a.cos() * 0.38, 0.17, a.sin() * 0.38)) * Mat4::from_rotation_y(-a);
+        mb.add_box_transformed(m, Vec3::new(0.09, 0.085, 0.31), col);
+    }
+    // Taut emerald-green bouncy surface (Gift Chute homage!).
+    mb.add_cylinder(Vec3::new(0.0, 0.135, 0.0), 0.37, 0.37, 0.075, 10, BOUNCE_GREEN);
+    mb.add_cylinder(
+        Vec3::new(0.0, 0.21, 0.0),
+        0.33,
+        0.33,
+        0.012,
+        10,
+        shade(BOUNCE_GREEN, 1.12),
     );
-    // Rails.
-    for x in [-0.41, 0.41] {
-        for i in 0..4 {
-            let z = -0.375 + i as f32 * 0.25;
-            let col = if i % 2 == 0 { RED } else { CANDY_WHITE };
-            mb.add_box(Vec3::new(x, 0.09, z), Vec3::new(0.08, 0.18, 0.25), col);
-        }
-    }
-    // Chevrons showing which way it runs.
-    let chev = [0.62, 0.66, 0.74];
-    for z in [0.24, -0.18] {
-        let tip = Vec3::new(0.0, 0.105, z - 0.2);
-        let l = Vec3::new(-0.24, 0.105, z + 0.02);
-        let r = Vec3::new(0.24, 0.105, z + 0.02);
-        let li = Vec3::new(-0.24, 0.105, z + 0.14);
-        let ri = Vec3::new(0.24, 0.105, z + 0.14);
-        let ti = Vec3::new(0.0, 0.105, z - 0.08);
-        mb.push_quad(tip, l, li, ti, chev);
-        mb.push_quad(tip, ti, ri, r, chev);
-    }
+    // Crisp golden launch arrow painted on top pointing -Z.
+    let y = 0.228;
+    mb.push_triangle(
+        Vec3::new(0.0, y, -0.26),
+        Vec3::new(-0.18, y, -0.02),
+        Vec3::new(0.18, y, -0.02),
+        GOLD,
+    );
+    ground_quad(&mut mb, Vec2::new(-0.07, -0.02), Vec2::new(0.07, 0.22), y, GOLD);
     mb.build()
 }
 
-pub fn build_cutter() -> MeshData {
+/// Classic brass butterfly wind-up key, origin at the shaft entry along +Z; spin about Z.
+pub fn build_windup_key() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.28, 0.08), Vec3::new(0.72, 0.56, 0.62), WOOD);
-    mb.add_box(Vec3::new(0.0, 0.10, 0.08), Vec3::new(0.78, 0.2, 0.68), WOOD_DARK);
-    // Pitched green roof.
-    for (x, rot) in [(-0.2, 0.6), (0.2, -0.6)] {
-        mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(x, 0.7, 0.08)) * Mat4::from_rotation_z(rot),
-            Vec3::new(0.56, 0.07, 0.78),
-            GREEN,
-        );
+    let shaft = Mat4::from_rotation_x(FRAC_PI_2);
+    mb.add_cylinder_transformed(shaft, 0.028, 0.028, 0.18, 6, BRASS);
+    // Two flat bow loops on either side of the key head.
+    for x in [-0.11, 0.11] {
+        let ring = Mat4::from_translation(Vec3::new(x, 0.0, 0.20)) * Mat4::from_rotation_x(FRAC_PI_2);
+        mb.add_cylinder_transformed(ring, 0.095, 0.095, 0.032, 8, GOLD);
+        let hole = Mat4::from_translation(Vec3::new(x, 0.0, 0.205)) * Mat4::from_rotation_x(FRAC_PI_2);
+        mb.add_cylinder_transformed(hole, 0.042, 0.042, 0.036, 6, shade(BRASS, 0.65));
     }
-    mb.add_box(Vec3::new(0.0, 0.86, 0.08), Vec3::new(0.1, 0.06, 0.8), SNOW);
-    // Output chute at the front.
-    mb.add_box(Vec3::new(0.0, 0.2, -0.36), Vec3::new(0.4, 0.1, 0.24), IRON);
-    // Arm that carries the saw out to the side.
-    mb.add_box(Vec3::new(0.46, 0.42, 0.08), Vec3::new(0.24, 0.08, 0.1), IRON);
+    mb.add_box(Vec3::new(0.0, 0.0, 0.20), Vec3::new(0.16, 0.06, 0.038), GOLD);
     mb.build()
 }
 
-/// The woodcutter's blade: a disc in the YZ plane centred on the origin, spun about X.
-pub fn build_saw() -> MeshData {
+/// Painted wooden Nutcracker Toybox (chest base + front log chute), facing -Z.
+pub fn build_nutcracker_box() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let t = Mat4::from_rotation_z(FRAC_PI_2) * Mat4::from_translation(Vec3::new(0.0, -0.02, 0.0));
-    mb.add_cylinder_transformed(t, 0.3, 0.3, 0.04, 10, STEEL);
-    for i in 0..5 {
-        let a = i as f32 / 5.0 * TAU;
-        mb.add_box_transformed(
-            Mat4::from_rotation_x(a) * Mat4::from_translation(Vec3::new(0.0, 0.31, 0.0)),
-            Vec3::new(0.05, 0.1, 0.1),
-            shade(STEEL, 0.75),
-        );
+    // Base plinth.
+    mb.add_box(Vec3::new(0.0, 0.06, 0.02), Vec3::new(0.84, 0.12, 0.78), WOOD_DARK);
+    // Painted festive crimson walls around an open chest cavity.
+    mb.add_box(Vec3::new(0.0, 0.29, 0.34), Vec3::new(0.78, 0.38, 0.08), RED);
+    mb.add_box(Vec3::new(-0.35, 0.29, 0.02), Vec3::new(0.08, 0.38, 0.70), GREEN);
+    mb.add_box(Vec3::new(0.35, 0.29, 0.02), Vec3::new(0.08, 0.38, 0.70), GREEN);
+    // Front wall with little toy doorway opening & candy stripes.
+    mb.add_box(Vec3::new(-0.23, 0.29, -0.30), Vec3::new(0.24, 0.38, 0.08), RED);
+    mb.add_box(Vec3::new(0.23, 0.29, -0.30), Vec3::new(0.24, 0.38, 0.08), RED);
+    mb.add_box(Vec3::new(0.0, 0.43, -0.30), Vec3::new(0.28, 0.10, 0.09), GOLD);
+    // Cozy interior floor.
+    mb.add_box(
+        Vec3::new(0.0, 0.16, 0.02),
+        Vec3::new(0.64, 0.08, 0.58),
+        [0.18, 0.11, 0.09],
+    );
+    // Golden corner clasps & top rim.
+    for (x, z) in [(-0.38, -0.32), (0.38, -0.32), (-0.38, 0.36), (0.38, 0.36)] {
+        mb.add_box(Vec3::new(x, 0.29, z), Vec3::new(0.07, 0.40, 0.07), GOLD);
     }
-    mb.add_box(Vec3::ZERO, Vec3::new(0.07, 0.12, 0.12), RED);
+    // Front output tray lip at -Z.
+    mb.add_box(Vec3::new(0.0, 0.14, -0.43), Vec3::new(0.42, 0.07, 0.22), WOOD);
+    mb.add_box(Vec3::new(0.0, 0.15, -0.53), Vec3::new(0.44, 0.08, 0.04), GOLD);
     mb.build()
 }
 
-pub fn build_drill() -> MeshData {
+/// Hinged lid for the Nutcracker Toybox. Origin is along the back hinge (pivots about X).
+pub fn build_nutcracker_lid() -> MeshData {
     let mut mb = MeshBuilder::new();
-    let blue: Rgb = [0.22, 0.42, 0.78];
-    mb.add_box(Vec3::new(0.0, 0.08, 0.0), Vec3::new(0.8, 0.16, 0.8), IRON);
-    for (x, z) in [(-0.3, -0.3), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] {
-        let lean = Mat4::from_translation(Vec3::new(x, 0.14, z))
-            * Mat4::from_quat(Quat::from_rotation_arc(
-                Vec3::Y,
-                Vec3::new(-x * 0.55, 1.0, -z * 0.55).normalize(),
-            ));
-        mb.add_cylinder_transformed(lean, 0.045, 0.04, 0.82, 4, blue);
-    }
-    mb.add_box(Vec3::new(0.0, 0.92, 0.0), Vec3::new(0.42, 0.2, 0.42), blue);
-    mb.add_box(Vec3::new(0.0, 1.04, 0.0), Vec3::new(0.46, 0.05, 0.46), GOLD);
-    mb.add_box(Vec3::new(0.0, 0.2, -0.4), Vec3::new(0.36, 0.1, 0.2), shade(IRON, 1.3));
+    mb.add_box(Vec3::new(0.0, 0.04, -0.35), Vec3::new(0.84, 0.08, 0.76), RED);
+    mb.add_box(Vec3::new(0.0, 0.09, -0.35), Vec3::new(0.76, 0.04, 0.68), GOLD);
+    // Candy stripe across the top + little pine-crest emblem.
+    mb.add_box(Vec3::new(0.0, 0.115, -0.35), Vec3::new(0.68, 0.025, 0.58), GREEN);
+    mb.add_cylinder(Vec3::new(0.0, 0.125, -0.35), 0.12, 0.0, 0.20, 6, GOLD);
     mb.build()
 }
 
-/// The drill's bit: points down, origin at the top of the shaft.
-pub fn build_drill_bit() -> MeshData {
+/// Starry cobalt-and-brass Tin-Bot Toybox (chest base + front ore chute), facing -Z.
+pub fn build_miner_box() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_cylinder(Vec3::new(0.0, -0.36, 0.0), 0.07, 0.07, 0.36, 6, STEEL);
-    let flip = Mat4::from_translation(Vec3::new(0.0, -0.36, 0.0)) * Mat4::from_rotation_x(std::f32::consts::PI);
-    mb.add_cylinder_transformed(flip, 0.17, 0.0, 0.36, 6, GOLD);
-    mb.add_box(Vec3::new(0.0, -0.4, 0.0), Vec3::new(0.36, 0.04, 0.05), shade(GOLD, 0.8));
+    mb.add_box(Vec3::new(0.0, 0.06, 0.02), Vec3::new(0.84, 0.12, 0.78), IRON);
+    mb.add_box(Vec3::new(0.0, 0.29, 0.34), Vec3::new(0.78, 0.38, 0.08), COBALT);
+    mb.add_box(Vec3::new(-0.35, 0.29, 0.02), Vec3::new(0.08, 0.38, 0.70), COBALT);
+    mb.add_box(Vec3::new(0.35, 0.29, 0.02), Vec3::new(0.08, 0.38, 0.70), COBALT);
+    // Front tin doorway + rivets.
+    mb.add_box(Vec3::new(-0.23, 0.29, -0.30), Vec3::new(0.24, 0.38, 0.08), COBALT_DARK);
+    mb.add_box(Vec3::new(0.23, 0.29, -0.30), Vec3::new(0.24, 0.38, 0.08), COBALT_DARK);
+    mb.add_box(Vec3::new(0.0, 0.43, -0.30), Vec3::new(0.28, 0.10, 0.09), GOLD);
+    mb.add_box(
+        Vec3::new(0.0, 0.16, 0.02),
+        Vec3::new(0.64, 0.08, 0.58),
+        [0.10, 0.13, 0.22],
+    );
+    // Silver riveted corners & glowing star emblems on the sides.
+    for (x, z) in [(-0.38, -0.32), (0.38, -0.32), (-0.38, 0.36), (0.38, 0.36)] {
+        mb.add_box(Vec3::new(x, 0.29, z), Vec3::new(0.07, 0.40, 0.07), STEEL);
+    }
+    for x in [-0.40, 0.40] {
+        mb.add_icosphere(Vec3::new(x, 0.30, 0.02), 0.09, 0, STAR_GLOW);
+    }
+    // Output chute at -Z.
+    mb.add_box(Vec3::new(0.0, 0.14, -0.43), Vec3::new(0.40, 0.07, 0.22), STEEL);
+    mb.add_box(Vec3::new(0.0, 0.15, -0.53), Vec3::new(0.42, 0.08, 0.04), GOLD);
     mb.build()
 }
 
-pub fn build_bench() -> MeshData {
+/// Hinged lid for the Tin-Bot Toybox, pivoting along its back hinge about X.
+pub fn build_miner_lid() -> MeshData {
     let mut mb = MeshBuilder::new();
-    for (x, z) in [(-0.34, -0.26), (0.34, -0.26), (-0.34, 0.3), (0.34, 0.3)] {
-        mb.add_box(Vec3::new(x, 0.2, z), Vec3::new(0.09, 0.4, 0.09), WOOD_DARK);
+    mb.add_box(Vec3::new(0.0, 0.04, -0.35), Vec3::new(0.84, 0.08, 0.76), COBALT);
+    mb.add_box(Vec3::new(0.0, 0.09, -0.35), Vec3::new(0.76, 0.04, 0.68), GOLD);
+    mb.add_icosphere(Vec3::new(0.0, 0.16, -0.35), 0.11, 0, STAR_GLOW);
+    mb.build()
+}
+
+/// Teddy Toybox (Tinker Workshop): an opened festive toy chest with candy-striped canopy,
+/// mini workbench, anvil, and golden front runner slide at -Z.
+pub fn build_workshop() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Toybox chest base.
+    mb.add_box(Vec3::new(0.0, 0.20, 0.02), Vec3::new(0.84, 0.38, 0.76), WOOD);
+    mb.add_box(Vec3::new(0.0, 0.08, 0.02), Vec3::new(0.88, 0.14, 0.80), DEEP_RED);
+    for (x, z) in [(-0.40, -0.34), (0.40, -0.34), (-0.40, 0.38), (0.40, 0.38)] {
+        mb.add_box(Vec3::new(x, 0.20, z), Vec3::new(0.07, 0.40, 0.07), GOLD);
     }
-    mb.add_box(Vec3::new(0.0, 0.44, 0.02), Vec3::new(0.86, 0.09, 0.74), WOOD);
-    // Back board with tools, and a striped awning.
-    mb.add_box(Vec3::new(0.0, 0.76, 0.36), Vec3::new(0.86, 0.62, 0.06), WOOD_DARK);
-    striped_post(&mut mb, Vec3::new(-0.38, 0.48, 0.34), 0.72, 0.045);
-    striped_post(&mut mb, Vec3::new(0.38, 0.48, 0.34), 0.72, 0.045);
+    // Bench tabletop.
+    mb.add_box(Vec3::new(0.0, 0.42, 0.02), Vec3::new(0.90, 0.08, 0.78), WOOD_DARK);
+    // Low back rail & candy-striped canopy posts (open-backed so the Clockwork Teddy is always visible!).
+    mb.add_box(Vec3::new(0.0, 0.52, 0.37), Vec3::new(0.84, 0.14, 0.06), RED);
+    striped_post(&mut mb, Vec3::new(-0.39, 0.46, 0.35), 0.76, 0.045);
+    striped_post(&mut mb, Vec3::new(0.39, 0.46, 0.35), 0.76, 0.045);
     for i in 0..5 {
         let x = -0.36 + i as f32 * 0.18;
         let col = if i % 2 == 0 { RED } else { CANDY_WHITE };
         mb.add_box_transformed(
-            Mat4::from_translation(Vec3::new(x, 1.2, 0.12)) * Mat4::from_rotation_x(-0.42),
-            Vec3::new(0.18, 0.05, 0.62),
+            Mat4::from_translation(Vec3::new(x, 1.24, 0.12)) * Mat4::from_rotation_x(-0.40),
+            Vec3::new(0.18, 0.05, 0.64),
             col,
         );
     }
-    // An anvil and the output lip.
-    mb.add_box(Vec3::new(-0.12, 0.54, -0.02), Vec3::new(0.3, 0.1, 0.2), IRON);
-    mb.add_box(Vec3::new(0.0, 0.4, -0.42), Vec3::new(0.4, 0.06, 0.14), shade(IRON, 1.3));
+    // Mini anvil and golden output runner chute.
+    mb.add_box(Vec3::new(-0.14, 0.51, -0.14), Vec3::new(0.28, 0.10, 0.18), IRON);
+    mb.add_box(Vec3::new(0.0, 0.39, -0.44), Vec3::new(0.42, 0.06, 0.16), GOLD);
     mb.build()
 }
 
-/// The bench's mallet: pivots about its origin (the end of the handle), head toward -Z.
+/// Clockwork Teddy Bear sitting behind the Teddy Toybox anvil, facing -Z.
+pub fn build_teddy() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Plump fuzzy torso & cream belly.
+    mb.add_icosphere(Vec3::new(0.0, 0.20, 0.0), 0.17, 1, TEDDY);
+    mb.add_icosphere(Vec3::new(0.0, 0.19, -0.11), 0.10, 1, TEDDY_LIGHT);
+    // Festive red bow tie!
+    mb.add_box(Vec3::new(-0.07, 0.33, -0.13), Vec3::new(0.08, 0.06, 0.04), RED);
+    mb.add_box(Vec3::new(0.07, 0.33, -0.13), Vec3::new(0.08, 0.06, 0.04), RED);
+    mb.add_icosphere(Vec3::new(0.0, 0.33, -0.14), 0.03, 0, GOLD);
+    // Round bear head, ears, cream muzzle, button eyes & brass tinker goggles.
+    mb.add_icosphere(Vec3::new(0.0, 0.46, 0.0), 0.15, 1, TEDDY);
+    mb.add_icosphere(Vec3::new(0.0, 0.43, -0.13), 0.065, 1, TEDDY_LIGHT);
+    mb.add_icosphere(Vec3::new(0.0, 0.45, -0.19), 0.028, 0, BLACK);
+    for x in [-0.12, 0.12] {
+        mb.add_icosphere(Vec3::new(x, 0.58, 0.0), 0.055, 0, TEDDY);
+        mb.add_icosphere(Vec3::new(x, 0.58, -0.025), 0.032, 0, TEDDY_LIGHT);
+        // Button eyes.
+        mb.add_icosphere(Vec3::new(x * 0.46, 0.49, -0.135), 0.022, 0, BLACK);
+        // Brass tinker goggles on forehead!
+        mb.add_icosphere(Vec3::new(x * 0.48, 0.55, -0.12), 0.042, 0, GOLD);
+        mb.add_icosphere(Vec3::new(x * 0.48, 0.55, -0.145), 0.026, 0, STAR_CYAN);
+    }
+    // Left paw steadying the work.
+    mb.add_icosphere(Vec3::new(-0.17, 0.24, -0.10), 0.065, 0, TEDDY);
+    mb.build()
+}
+
+/// The Teddy's golden toy mallet: pivots about its origin (end of handle), head toward -Z.
 pub fn build_hammer() -> MeshData {
     let mut mb = MeshBuilder::new();
-    mb.add_box(Vec3::new(0.0, 0.0, -0.17), Vec3::new(0.04, 0.04, 0.34), WOOD);
-    mb.add_box(Vec3::new(0.0, 0.0, -0.34), Vec3::new(0.2, 0.12, 0.12), STEEL);
+    mb.add_box(Vec3::new(0.0, 0.0, -0.15), Vec3::new(0.04, 0.04, 0.30), WOOD);
+    mb.add_box(Vec3::new(0.0, 0.0, -0.30), Vec3::new(0.18, 0.11, 0.11), GOLD);
+    mb.build()
+}
+
+// --------------------------------------------------------- live wind-up toys
+
+/// Clockwork Nutcracker body (scarlet coat, gold braid, white beard, tall black shako), facing -Z.
+/// Origin at feet level (`y = 0`), legs & axe arm attached separately.
+pub fn build_nutcracker_body() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Royal scarlet coat & black belt with gold buckle.
+    mb.add_box(Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.24, 0.26, 0.18), RED);
+    mb.add_box(Vec3::new(0.0, 0.23, 0.0), Vec3::new(0.25, 0.05, 0.19), BLACK);
+    mb.add_box(Vec3::new(0.0, 0.23, -0.095), Vec3::new(0.07, 0.06, 0.025), GOLD);
+    for y in [0.31, 0.38, 0.44] {
+        mb.add_box(Vec3::new(0.0, y, -0.092), Vec3::new(0.16, 0.02, 0.02), GOLD);
+    }
+    // Gold epaulets & off arm.
+    for x in [-0.145, 0.145] {
+        mb.add_box(Vec3::new(x, 0.46, 0.0), Vec3::new(0.09, 0.045, 0.11), GOLD);
+    }
+    mb.add_box(Vec3::new(-0.145, 0.34, 0.0), Vec3::new(0.065, 0.21, 0.075), RED);
+    mb.add_box(Vec3::new(-0.145, 0.23, 0.0), Vec3::new(0.07, 0.045, 0.08), CANDY_WHITE);
+    // Wooden head, sculpted white beard, mustache, rosy cheeks & eyes.
+    mb.add_box(Vec3::new(0.0, 0.56, 0.0), Vec3::new(0.20, 0.18, 0.19), SKIN);
+    mb.add_box(Vec3::new(0.0, 0.46, -0.06), Vec3::new(0.18, 0.10, 0.14), CANDY_WHITE);
+    mb.add_box(Vec3::new(0.0, 0.53, -0.10), Vec3::new(0.17, 0.032, 0.03), BLACK);
+    for x in [-0.05, 0.05] {
+        mb.add_icosphere(Vec3::new(x, 0.59, -0.098), 0.022, 0, BLACK);
+        mb.add_icosphere(Vec3::new(x * 1.45, 0.56, -0.092), 0.024, 0, CHEEK);
+    }
+    // Tall black shako with gold band & bright red plume!
+    mb.add_cylinder(Vec3::new(0.0, 0.65, 0.0), 0.11, 0.12, 0.22, 8, BLACK);
+    mb.add_cylinder(Vec3::new(0.0, 0.67, 0.0), 0.124, 0.124, 0.04, 8, GOLD);
+    mb.add_cylinder(Vec3::new(0.0, 0.87, 0.0), 0.045, 0.015, 0.11, 6, RED);
+    mb.build()
+}
+
+/// One marching Nutcracker leg (white trouser + black boot with gold cuff), hip at origin.
+pub fn build_nutcracker_leg() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.085, 0.14, 0.09), CANDY_WHITE);
+    mb.add_box(Vec3::new(0.0, -0.17, -0.02), Vec3::new(0.095, 0.08, 0.14), BLACK);
+    mb.add_box(Vec3::new(0.0, -0.135, -0.01), Vec3::new(0.10, 0.02, 0.10), GOLD);
+    mb.build()
+}
+
+/// Nutcracker's working right arm holding a woodcutter's hatchet, shoulder at origin.
+pub fn build_nutcracker_arm() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -0.09, 0.0), Vec3::new(0.065, 0.20, 0.075), RED);
+    mb.add_box(Vec3::new(0.0, -0.19, 0.0), Vec3::new(0.07, 0.045, 0.08), CANDY_WHITE);
+    // Hatchet pointing -Z.
+    mb.add_box(Vec3::new(0.0, -0.20, -0.13), Vec3::new(0.032, 0.032, 0.30), WOOD);
+    mb.add_box(Vec3::new(0.0, -0.18, -0.27), Vec3::new(0.028, 0.14, 0.09), STEEL);
+    mb.build()
+}
+
+/// Retro wind-up Tin-Bot body (cobalt & silver tin torso, glowing golden visor eyes, star antenna), facing -Z.
+pub fn build_tinbot_body() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    // Chunky cobalt & silver tin torso with chest gauge.
+    mb.add_box(Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.28, 0.26, 0.22), COBALT);
+    mb.add_box(Vec3::new(0.0, 0.35, -0.112), Vec3::new(0.18, 0.14, 0.025), STEEL);
+    mb.add_icosphere(Vec3::new(0.0, 0.35, -0.13), 0.045, 0, STAR_GLOW);
+    mb.add_box(Vec3::new(0.0, 0.21, 0.0), Vec3::new(0.24, 0.05, 0.18), GOLD);
+    // Left tin arm.
+    mb.add_box(Vec3::new(-0.18, 0.34, 0.0), Vec3::new(0.075, 0.22, 0.08), STEEL);
+    mb.add_box(Vec3::new(-0.18, 0.22, -0.03), Vec3::new(0.06, 0.05, 0.10), RED);
+    // Boxy silver robot head with glowing golden visor + antenna.
+    mb.add_box(Vec3::new(0.0, 0.56, 0.0), Vec3::new(0.22, 0.17, 0.20), STEEL);
+    mb.add_box(Vec3::new(0.0, 0.57, -0.104), Vec3::new(0.17, 0.06, 0.025), STAR_GLOW);
+    for x in [-0.12, 0.12] {
+        mb.add_cylinder_transformed(
+            Mat4::from_translation(Vec3::new(x, 0.56, 0.0)) * Mat4::from_rotation_z(FRAC_PI_2),
+            0.035,
+            0.035,
+            0.03,
+            6,
+            GOLD,
+        );
+    }
+    // Antenna with glowing cyan star tip.
+    mb.add_cylinder(Vec3::new(0.0, 0.65, 0.0), 0.018, 0.014, 0.16, 5, GOLD);
+    mb.add_icosphere(Vec3::new(0.0, 0.83, 0.0), 0.05, 0, STAR_CYAN);
+    mb.build()
+}
+
+/// One stomping Tin-Bot leg, hip at origin.
+pub fn build_tinbot_leg() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.085, 0.13, 0.09), STEEL);
+    mb.add_box(Vec3::new(0.0, -0.165, -0.02), Vec3::new(0.11, 0.07, 0.16), RED);
+    mb.build()
+}
+
+/// Tin-Bot's working right arm holding a golden star-ore pickaxe, shoulder at origin.
+pub fn build_tinbot_arm() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    mb.add_box(Vec3::new(0.0, -0.09, 0.0), Vec3::new(0.075, 0.20, 0.08), STEEL);
+    mb.add_box(Vec3::new(0.0, -0.19, -0.14), Vec3::new(0.032, 0.032, 0.32), WOOD);
+    // Double-pointed golden pickaxe head.
+    mb.add_box(Vec3::new(0.0, -0.19, -0.29), Vec3::new(0.04, 0.24, 0.06), GOLD);
     mb.build()
 }
 
@@ -509,14 +707,11 @@ pub fn build_item(item: Item) -> MeshData {
 /// Pip the elf mechanic, about 0.95 tall, facing -Z. Legs and the tool arm are separate.
 pub fn build_elf_body() -> MeshData {
     let mut mb = MeshBuilder::new();
-    // Tunic.
     mb.add_cylinder(Vec3::new(0.0, 0.26, 0.0), 0.22, 0.14, 0.34, 7, GREEN);
     mb.add_cylinder(Vec3::new(0.0, 0.24, 0.0), 0.235, 0.235, 0.05, 7, [0.20, 0.13, 0.10]);
     mb.add_box(Vec3::new(0.0, 0.265, -0.225), Vec3::new(0.07, 0.07, 0.03), GOLD);
-    // Scarf.
     mb.add_cylinder(Vec3::new(0.0, 0.58, 0.0), 0.16, 0.16, 0.06, 7, RED);
     mb.add_box(Vec3::new(0.1, 0.5, 0.13), Vec3::new(0.07, 0.2, 0.04), RED);
-    // Head, ears, nose.
     mb.add_icosphere(Vec3::new(0.0, 0.73, 0.0), 0.155, 1, SKIN);
     mb.add_box(
         Vec3::new(0.0, 0.71, -0.16),
@@ -532,15 +727,13 @@ pub fn build_elf_body() -> MeshData {
         mb.add_box(
             Vec3::new(x * 0.055, 0.755, -0.142),
             Vec3::new(0.028, 0.035, 0.02),
-            [0.10, 0.10, 0.14],
+            BLACK,
         );
     }
-    // Hat with a bobble that flops backward.
     mb.add_cylinder(Vec3::new(0.0, 0.83, 0.0), 0.16, 0.16, 0.05, 7, CANDY_WHITE);
     let hat = Mat4::from_translation(Vec3::new(0.0, 0.87, 0.0)) * Mat4::from_rotation_x(0.38);
     mb.add_cylinder_transformed(hat, 0.145, 0.0, 0.3, 7, RED);
     mb.add_icosphere(Vec3::new(0.0, 1.13, 0.11), 0.05, 0, CANDY_WHITE);
-    // The off arm, and a little pack.
     mb.add_box_transformed(
         Mat4::from_translation(Vec3::new(-0.2, 0.44, 0.0)) * Mat4::from_rotation_z(-0.22),
         Vec3::new(0.07, 0.24, 0.08),
@@ -597,6 +790,20 @@ pub fn build_arrow() -> MeshData {
     mb.build()
 }
 
+/// A flat glowing circular landing ring on the ground for trampoline aiming.
+pub fn build_landing_ring() -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let w: Rgb = [1.0, 1.0, 1.0];
+    let segs = 14;
+    for i in 0..segs {
+        let a0 = i as f32 / segs as f32 * TAU;
+        let a1 = (i + 1) as f32 / segs as f32 * TAU;
+        let p = |a: f32, r: f32| Vec3::new(a.cos() * r, 0.0, a.sin() * r);
+        mb.push_quad(p(a0, 0.30), p(a1, 0.30), p(a1, 0.43), p(a0, 0.43), w);
+    }
+    mb.build()
+}
+
 /// The outline of a square `size` tiles across, centred on the origin.
 pub fn build_square_outline(size: f32, thickness: f32) -> MeshData {
     build_rect_outline(size, size, thickness)
@@ -623,7 +830,7 @@ pub fn build_marker() -> MeshData {
     mb.build()
 }
 
-/// A little gem for machine status lights and snowflakes.
+/// A little gem for status lights, bounce arc beads, sparkle trails, and snowflakes.
 pub fn build_gem() -> MeshData {
     let mut mb = MeshBuilder::new();
     mb.add_icosphere(Vec3::ZERO, 1.0, 0, [1.0, 1.0, 1.0]);

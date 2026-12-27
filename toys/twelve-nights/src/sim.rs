@@ -1,13 +1,14 @@
 //! Twelve Nights — the rules. One elf, one crashed sleigh, one very cold night.
 //!
-//! Heat is the whole economy: fires keep the elf alive *and* power the machines, fires eat
-//! wood, and wood is also what every machine and belt is built from. Automate the fuel and
-//! you are free to walk further; walk further and you find the star ore the sleigh needs.
+//! Heat is the whole economy: fires keep the elf alive *and* thaw your wind-up toyboxes, fires
+//! eat wood, and wood is also what every toybox and trampoline is built from. Automate the fuel
+//! with Nutcracker toys and bouncing trampolines so you are free to walk further and bring home
+//! the star ore the sleigh needs.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use crate::world::{Dir, MAP, NodeKind, ORE_HEAT_RADIUS, Tile, WALK_RADIUS, World};
 
@@ -34,13 +35,32 @@ pub const BURN_SECS: f32 = 10.0;
 pub const CHOP_SECS: f32 = 0.7;
 pub const MINE_SECS: f32 = 1.0;
 pub const HAND_SECS: f32 = 0.16;
-pub const CUTTER_SECS: f32 = 3.0;
-pub const DRILL_SECS: f32 = 3.4;
-pub const BENCH_SECS: f32 = 4.0;
-pub const BELT_SPEED: f32 = 1.7;
+
+/// Seconds a clockwork Nutcracker spends chopping one log at a pine (2 per box).
+pub const NUTCRACKER_WORK_SECS: f32 = 3.6;
+/// Seconds a wind-up Tin-Bot spends chipping one star ore (2 per box).
+pub const TINBOT_WORK_SECS: f32 = 4.4;
+/// How fast wind-up toys march across the snow.
+pub const TOY_WALK_SPEED: f32 = 2.7;
+/// Number of wind-up toys inside each harvester toybox.
+pub const TOYS_PER_BOX: u8 = 2;
+
+/// Seconds the Teddy Toybox takes to hammer 1 wood + 1 ore into a sleigh runner.
+pub const WORKSHOP_SECS: f32 = 4.0;
+
+/// Maximum tiles a trampoline bounces an item in a single hop.
+pub const MAX_BOUNCE: u8 = 5;
+/// Default hop distance when placing a trampoline in open snow.
+pub const DEFAULT_BOUNCE: u8 = 4;
+/// Base flight time plus per-tile duration of a trampoline arc.
+pub const BOUNCE_BASE_SECS: f32 = 0.24;
+pub const BOUNCE_PER_TILE_SECS: f32 = 0.085;
+/// Brief squash-and-launch beat on a trampoline pad before firing.
+pub const BOUNCE_DWELL_SECS: f32 = 0.14;
+
 pub const OUT_CAP: u8 = 4;
-pub const BENCH_WOOD_CAP: u8 = 6;
-pub const BENCH_ORE_CAP: u8 = 6;
+pub const WORKSHOP_WOOD_CAP: u8 = 6;
+pub const WORKSHOP_ORE_CAP: u8 = 6;
 
 pub const WARM_RATE: f32 = 16.0;
 pub const BLACKOUT_PENALTY_SECS: f32 = 20.0;
@@ -56,38 +76,44 @@ pub enum Item {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
-    Belt,
-    Cutter,
-    Drill,
+    Trampoline,
+    NutcrackerBox,
+    MinerBox,
     Brazier,
-    Bench,
+    Workshop,
     Sleigh,
     Campfire,
 }
 
 impl Kind {
     /// What the player can build, in build-bar order.
-    pub const BUILDABLE: [Kind; 5] = [Kind::Belt, Kind::Cutter, Kind::Brazier, Kind::Bench, Kind::Drill];
+    pub const BUILDABLE: [Kind; 5] = [
+        Kind::Trampoline,
+        Kind::NutcrackerBox,
+        Kind::Brazier,
+        Kind::Workshop,
+        Kind::MinerBox,
+    ];
 
     /// `(wood, ore)` to build one.
     pub fn cost(self) -> (u32, u32) {
         match self {
-            Kind::Belt => (1, 0),
-            Kind::Cutter => (6, 0),
+            Kind::Trampoline => (3, 0),
+            Kind::NutcrackerBox => (6, 0),
             Kind::Brazier => (5, 0),
-            Kind::Bench => (8, 2),
-            Kind::Drill => (8, 2),
+            Kind::Workshop => (8, 2),
+            Kind::MinerBox => (8, 2),
             Kind::Sleigh | Kind::Campfire => (0, 0),
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Belt => "Candy Belt",
-            Kind::Cutter => "Woodcutter",
-            Kind::Drill => "Star Drill",
-            Kind::Brazier => "Brazier",
-            Kind::Bench => "Tinker Bench",
+            Kind::Trampoline => "Trampoline",
+            Kind::NutcrackerBox => "Nutcracker Toybox",
+            Kind::MinerBox => "Tin-Bot Toybox",
+            Kind::Brazier => "Yule Brazier",
+            Kind::Workshop => "Teddy Toybox",
             Kind::Sleigh => "Sleigh",
             Kind::Campfire => "Campfire",
         }
@@ -101,23 +127,30 @@ impl Kind {
     }
 
     pub fn needs_heat(self) -> bool {
-        matches!(self, Kind::Cutter | Kind::Drill | Kind::Bench)
+        matches!(self, Kind::NutcrackerBox | Kind::MinerBox | Kind::Workshop)
     }
 
     pub fn is_fire(self) -> bool {
         matches!(self, Kind::Brazier | Kind::Campfire)
     }
+
+    pub fn is_receiver(self) -> bool {
+        matches!(
+            self,
+            Kind::Trampoline | Kind::Campfire | Kind::Brazier | Kind::Workshop | Kind::Sleigh
+        )
+    }
 }
 
-/// Why a machine is (not) running — drives the little status icons.
+/// Why a toybox or trampoline is (not) running — drives the status gems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Working,
-    /// Outside every fire's glow.
+    /// Outside every fire's glow (springs frozen stiff).
     Cold,
     /// Nothing to harvest in reach, or missing ingredients.
     Starved,
-    /// Output tray is full and the tile in front will not take it.
+    /// Output tray is full or landing spot will not take the item.
     Blocked,
     Idle,
 }
@@ -127,27 +160,30 @@ pub struct Structure {
     pub kind: Kind,
     pub tile: Tile,
     pub dir: Dir,
+    /// For Trampolines: hop distance in tiles (`1..=MAX_BOUNCE`). `1` for toyboxes.
+    pub reach: u8,
     pub timer: f32,
     pub wood: u8,
     pub ore: u8,
     pub out: u8,
     pub fuel: f32,
-    /// Belts carry one item at a time.
+    /// Trampolines hold one item on the pad before springing it into the air.
     pub item: Option<Item>,
     pub progress: f32,
-    /// Which way the belt's item came from (for drawing side-loads).
-    pub from: Dir,
     pub status: Status,
-    /// Seconds since this machine last produced something (for a visual kick).
+    /// Seconds since this toybox/trampoline last launched or produced (for squash/boing kick).
     pub since_output: f32,
+    /// 0 = shut (cold), 1 = open (warm & active), for toybox lids.
+    pub lid_open: f32,
 }
 
 impl Structure {
-    fn new(kind: Kind, tile: Tile, dir: Dir) -> Self {
+    fn new(kind: Kind, tile: Tile, dir: Dir, reach: u8) -> Self {
         Self {
             kind,
             tile,
             dir,
+            reach: reach.clamp(1, MAX_BOUNCE),
             timer: 0.0,
             wood: 0,
             ore: 0,
@@ -155,9 +191,9 @@ impl Structure {
             fuel: 0.0,
             item: None,
             progress: 0.0,
-            from: dir.opposite(),
             status: Status::Idle,
             since_output: 9.0,
+            lid_open: 0.0,
         }
     }
 
@@ -180,13 +216,114 @@ impl Structure {
         Vec2::new(self.tile.x as f32 + w as f32 * 0.5, self.tile.z as f32 + d as f32 * 0.5)
     }
 
+    /// Tile where this trampoline bounces items, or where a toybox drops its output.
+    pub fn landing_tile(&self) -> Tile {
+        let (dx, dz) = self.dir.delta();
+        let r = if self.kind == Kind::Trampoline {
+            self.reach.clamp(1, MAX_BOUNCE) as i32
+        } else {
+            1
+        };
+        self.tile.offset(dx * r, dz * r)
+    }
+
     pub fn output_item(&self) -> Option<Item> {
         match self.kind {
-            Kind::Cutter => Some(Item::Wood),
-            Kind::Drill => Some(Item::Ore),
-            Kind::Bench => Some(Item::Part),
+            Kind::NutcrackerBox => Some(Item::Wood),
+            Kind::MinerBox => Some(Item::Ore),
+            Kind::Workshop => Some(Item::Part),
             _ => None,
         }
+    }
+}
+
+/// An item mid-flight in a parabolic arc between a trampoline and its landing tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlyingItem {
+    pub item: Item,
+    pub from: Tile,
+    pub to: Tile,
+    /// 0 at launch, 1 at landing.
+    pub t: f32,
+    pub duration: f32,
+    /// Peak height above the straight segment from `from` to `to`.
+    pub arc: f32,
+}
+
+impl FlyingItem {
+    /// World-space 3D position along the parabolic bounce arc.
+    pub fn world_pos(&self, world: &World) -> Vec3 {
+        let a = world.point(self.from.center()) + Vec3::Y * 0.24;
+        let b = world.point(self.to.center()) + Vec3::Y * 0.24;
+        let u = self.t.clamp(0.0, 1.0);
+        a.lerp(b, u) + Vec3::Y * (4.0 * u * (1.0 - u) * self.arc)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToyKind {
+    Nutcracker,
+    TinBot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToyState {
+    /// Tucked inside the toybox (resting, cold, blocked, or starved).
+    Inside,
+    /// Marching out across the snow to a pine or fallen star.
+    GoingOut,
+    /// Chopping wood or chipping star ore.
+    Working,
+    /// Carrying harvested wood/ore back to the toybox.
+    Returning,
+}
+
+/// A live clockwork toy belonging to a harvester toybox.
+#[derive(Clone, Debug)]
+pub struct Toy {
+    pub home_id: u16,
+    pub home_tile: Tile,
+    pub kind: ToyKind,
+    pub slot: u8,
+    pub state: ToyState,
+    pub pos: Vec2,
+    pub facing: Vec2,
+    pub target_node: Option<u16>,
+    pub work_pos: Vec2,
+    pub work_timer: f32,
+    pub work_duration: f32,
+    pub carrying: Option<Item>,
+    pub walk_phase: f32,
+    pub rest: f32,
+}
+
+impl Toy {
+    fn new(home_id: u16, home_tile: Tile, kind: ToyKind, slot: u8) -> Self {
+        let work_duration = match kind {
+            ToyKind::Nutcracker => NUTCRACKER_WORK_SECS,
+            ToyKind::TinBot => TINBOT_WORK_SECS,
+        };
+        Self {
+            home_id,
+            home_tile,
+            kind,
+            slot,
+            state: ToyState::Inside,
+            pos: home_tile.center(),
+            facing: Vec2::new(0.0, -1.0),
+            target_node: None,
+            work_pos: home_tile.center(),
+            work_timer: 0.0,
+            work_duration,
+            carrying: None,
+            walk_phase: slot as f32 * 2.1,
+            // Stagger the pair so one marches out right away and the second follows on beat.
+            rest: if slot == 0 { 0.05 } else { 1.35 },
+        }
+    }
+
+    pub fn work_progress(&self) -> f32 {
+        (self.work_timer / self.work_duration.max(0.01)).clamp(0.0, 1.0)
     }
 }
 
@@ -225,7 +362,7 @@ pub enum BuildError {
 impl BuildError {
     pub fn message(self) -> &'static str {
         match self {
-            BuildError::OutOfBounds | BuildError::BadGround => "Too steep or icy to build here",
+            BuildError::OutOfBounds | BuildError::BadGround => "Too steep or icy to place here",
             BuildError::Occupied => "Something is already there",
             BuildError::TooFar => "Too far away — walk closer",
             BuildError::NeedWood => "Not enough wood",
@@ -264,9 +401,15 @@ pub enum Event {
         tile: Tile,
         kind: Kind,
     },
-    /// A machine harvested or crafted something.
+    /// A toybox finished harvesting or crafting something.
     Produced {
         tile: Tile,
+        item: Item,
+    },
+    /// A trampoline launched an item into the air.
+    Bounce {
+        from: Tile,
+        to: Tile,
         item: Item,
     },
     Delivered {
@@ -290,10 +433,11 @@ pub enum Event {
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
     pub wood_by_hand: u32,
-    pub wood_by_machine: u32,
+    pub wood_by_toy: u32,
     pub ore_by_hand: u32,
-    pub ore_by_machine: u32,
+    pub ore_by_toy: u32,
     pub parts_by_hand: u32,
+    pub bounces: u32,
     pub built: u32,
     pub blackouts: u32,
     /// Seconds left on the clock when the last runner went in.
@@ -364,6 +508,8 @@ pub struct Sim {
     structures: Vec<Option<Structure>>,
     grid: Vec<u16>,
     free_ids: Vec<u16>,
+    toys: Vec<Toy>,
+    flying: Vec<FlyingItem>,
     heat: Vec<(Vec2, f32)>,
     move_input: Vec2,
     use_held: bool,
@@ -416,6 +562,8 @@ impl Sim {
             structures: Vec::new(),
             grid: vec![NO_ID; (MAP * MAP) as usize],
             free_ids: Vec::new(),
+            toys: Vec::new(),
+            flying: Vec::new(),
             heat: Vec::new(),
             move_input: Vec2::ZERO,
             use_held: false,
@@ -432,8 +580,8 @@ impl Sim {
             side_sign: 1.0,
             regrown: Vec::new(),
         };
-        sim.place(Structure::new(Kind::Sleigh, sleigh_tile, Dir::S));
-        let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S);
+        sim.place(Structure::new(Kind::Sleigh, sleigh_tile, Dir::S, 1));
+        let mut fire = Structure::new(Kind::Campfire, campfire_tile, Dir::S, 1);
         fire.fuel = 9.0;
         sim.place(fire);
         sim.rebuild_heat();
@@ -474,6 +622,14 @@ impl Sim {
         self.structures.iter().flatten()
     }
 
+    pub fn toys(&self) -> &[Toy] {
+        &self.toys
+    }
+
+    pub fn flying(&self) -> &[FlyingItem] {
+        &self.flying
+    }
+
     pub fn campfire(&self) -> &Structure {
         self.structure_at(self.campfire_tile).expect("campfire")
     }
@@ -495,27 +651,73 @@ impl Sim {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
-    /// Is anything standing on this tile (machine, tree or boulder)?
+    /// Is anything standing on this tile (structure, tree or boulder)?
     pub fn occupied(&self, tile: Tile) -> bool {
         self.structure_id_at(tile).is_some() || self.world.node_id_at(tile).is_some()
     }
 
-    /// Could a machine go here, ignoring reach and cost?
+    /// Could a toybox or brazier go here, ignoring reach and cost?
     pub fn site_free(&self, tile: Tile) -> bool {
         self.world.buildable_ground(tile) && !self.occupied(tile)
     }
 
-    /// Could a belt go here? Belts are less fussy: slopes and lake ice are fine.
-    pub fn belt_free(&self, tile: Tile) -> bool {
-        self.world.belt_ground(tile) && !self.occupied(tile)
+    /// Could a trampoline go here? Trampolines cope with slopes and lake ice; only bare rock stops them.
+    pub fn trampoline_free(&self, tile: Tile) -> bool {
+        self.world.trampoline_ground(tile) && !self.occupied(tile)
+    }
+
+    /// Pick a smart hop distance for a trampoline at `tile` facing `dir`: snap to the first
+    /// receiver within `1..=MAX_BOUNCE`, otherwise default to `DEFAULT_BOUNCE`.
+    pub fn auto_bounce_reach(&self, tile: Tile, dir: Dir) -> u8 {
+        let (dx, dz) = dir.delta();
+        for d in 1..=MAX_BOUNCE {
+            let dest = tile.offset(dx * d as i32, dz * d as i32);
+            if !dest.in_bounds() {
+                return (d - 1).max(1);
+            }
+            if self.structure_at(dest).is_some_and(|s| s.kind.is_receiver()) {
+                return d;
+            }
+        }
+        let mut best = DEFAULT_BOUNCE;
+        while best > 1 && !tile.offset(dx * best as i32, dz * best as i32).in_bounds() {
+            best -= 1;
+        }
+        best
+    }
+
+    /// Peak height for a parabolic bounce from `from` to `to`, high enough to sail over pines and ridges.
+    pub fn bounce_arc_height(&self, from: Tile, to: Tile) -> f32 {
+        let dist = from.cheb(to).max(1) as f32;
+        let a = self.world.tile_height(from) + 0.24;
+        let b = self.world.tile_height(to) + 0.24;
+        let samples = (dist as i32 * 2).max(2);
+        let mut max_bump = 0.0f32;
+        for i in 1..samples {
+            let u = i as f32 / samples as f32;
+            let p = from.center().lerp(to.center(), u);
+            let line_y = a + (b - a) * u;
+            let ground_y = self.world.height_at(p);
+            let tree_top = if self
+                .world
+                .node_at(Tile::of(p))
+                .is_some_and(|n| n.kind == NodeKind::Pine && n.amount > 0)
+            {
+                1.35
+            } else {
+                0.0
+            };
+            max_bump = max_bump.max((ground_y + tree_top) - line_y);
+        }
+        (0.95 + dist * 0.36).max(max_bump + 0.7)
     }
 
     pub fn can_build(&self, kind: Kind, tile: Tile) -> Result<(), BuildError> {
         if !tile.in_bounds() {
             return Err(BuildError::OutOfBounds);
         }
-        let ground_ok = if kind == Kind::Belt {
-            self.world.belt_ground(tile)
+        let ground_ok = if kind == Kind::Trampoline {
+            self.world.trampoline_ground(tile)
         } else {
             self.world.buildable_ground(tile)
         };
@@ -525,16 +727,16 @@ impl Sim {
         if self.world.node_id_at(tile).is_some() {
             return Err(BuildError::Occupied);
         }
-        let relay = match self.structure_at(tile) {
-            // Laying a belt over a belt just re-aims it.
-            Some(s) if s.kind == Kind::Belt && kind == Kind::Belt => true,
+        let reaim = match self.structure_at(tile) {
+            // Placing a trampoline over a trampoline just re-aims it for free.
+            Some(s) if s.kind == Kind::Trampoline && kind == Kind::Trampoline => true,
             Some(_) => return Err(BuildError::Occupied),
             None => false,
         };
         if tile.center().distance(self.player.pos) > BUILD_REACH {
             return Err(BuildError::TooFar);
         }
-        if !relay {
+        if !reaim {
             let (wood, ore) = kind.cost();
             if self.player.wood < wood {
                 return Err(BuildError::NeedWood);
@@ -576,7 +778,7 @@ impl Sim {
             return n.amount > 0;
         }
         match self.structure_at(tile) {
-            Some(s) if s.kind == Kind::Belt => s.item.is_some(),
+            Some(s) if s.kind == Kind::Trampoline => s.item.is_some(),
             Some(_) => true,
             None => false,
         }
@@ -616,25 +818,57 @@ impl Sim {
     }
 
     pub fn build(&mut self, kind: Kind, tile: Tile, dir: Dir) -> Result<(), BuildError> {
-        self.can_build(kind, tile)?;
-        if let Some(id) = self.structure_id_at(tile) {
-            // Re-aim an existing belt.
-            if let Some(s) = self.structures[id as usize].as_mut() {
-                s.dir = dir;
-            }
-            return Ok(());
+        if kind == Kind::Trampoline {
+            let reach = self.auto_bounce_reach(tile, dir);
+            return self.build_trampoline(tile, dir, reach);
         }
+        self.can_build(kind, tile)?;
         let (wood, ore) = kind.cost();
         self.player.wood -= wood;
         self.player.ore -= ore;
-        self.place(Structure::new(kind, tile, dir));
+        let id = self.place(Structure::new(kind, tile, dir, 1));
+        if matches!(kind, Kind::NutcrackerBox | Kind::MinerBox) {
+            let toy_kind = if kind == Kind::NutcrackerBox {
+                ToyKind::Nutcracker
+            } else {
+                ToyKind::TinBot
+            };
+            for slot in 0..TOYS_PER_BOX {
+                self.toys.push(Toy::new(id, tile, toy_kind, slot));
+            }
+        }
         self.stats.built += 1;
         self.events.push(Event::Built { tile, kind });
         self.rebuild_heat();
         Ok(())
     }
 
-    /// Pack a machine back up: full refund, and anything inside it goes into your pockets.
+    /// Build or re-aim a Trampoline with an explicit hop distance (`1..=MAX_BOUNCE`).
+    pub fn build_trampoline(&mut self, tile: Tile, dir: Dir, reach: u8) -> Result<(), BuildError> {
+        self.can_build(Kind::Trampoline, tile)?;
+        let reach = reach.clamp(1, MAX_BOUNCE);
+        if let Some(id) = self.structure_id_at(tile) {
+            if let Some(s) = self.structures[id as usize].as_mut() {
+                s.dir = dir;
+                s.reach = reach;
+            }
+            return Ok(());
+        }
+        let (wood, ore) = Kind::Trampoline.cost();
+        self.player.wood -= wood;
+        self.player.ore -= ore;
+        self.place(Structure::new(Kind::Trampoline, tile, dir, reach));
+        self.stats.built += 1;
+        self.events.push(Event::Built {
+            tile,
+            kind: Kind::Trampoline,
+        });
+        self.rebuild_heat();
+        Ok(())
+    }
+
+    /// Pack a toybox, brazier, or trampoline back up: full refund, including anything inside,
+    /// carried by its toys, or flying toward it.
     pub fn remove(&mut self, tile: Tile) -> bool {
         let Some(id) = self.structure_id_at(tile) else {
             return false;
@@ -652,6 +886,7 @@ impl Sim {
         let mut wood = wood + s.wood as u32 + s.fuel.floor() as u32;
         let mut ore = ore + s.ore as u32;
         let mut parts = 0;
+
         for item in s.item.into_iter().chain(
             s.output_item()
                 .into_iter()
@@ -663,6 +898,39 @@ impl Sim {
                 Item::Part => parts += 1,
             }
         }
+
+        // Pack any wind-up toys back into the box (refunding anything in their hands).
+        let mut kept_toys = Vec::with_capacity(self.toys.len());
+        for toy in self.toys.drain(..) {
+            if toy.home_id == id {
+                if let Some(item) = toy.carrying {
+                    match item {
+                        Item::Wood => wood += 1,
+                        Item::Ore => ore += 1,
+                        Item::Part => parts += 1,
+                    }
+                }
+            } else {
+                kept_toys.push(toy);
+            }
+        }
+        self.toys = kept_toys;
+
+        // Catch any mid-air items currently heading straight for the removed structure.
+        let mut kept_flying = Vec::with_capacity(self.flying.len());
+        for f in std::mem::take(&mut self.flying) {
+            if self.structure_id_at(f.to) == Some(id) {
+                match f.item {
+                    Item::Wood => wood += 1,
+                    Item::Ore => ore += 1,
+                    Item::Part => parts += 1,
+                }
+            } else {
+                kept_flying.push(f);
+            }
+        }
+        self.flying = kept_flying;
+
         // A refund may overfill your pockets; you just cannot pick up more until they empty.
         self.player.wood += wood;
         self.player.ore += ore;
@@ -675,7 +943,7 @@ impl Sim {
         true
     }
 
-    fn place(&mut self, s: Structure) {
+    fn place(&mut self, s: Structure) -> u16 {
         let id = self.free_ids.pop().unwrap_or_else(|| {
             self.structures.push(None);
             (self.structures.len() - 1) as u16
@@ -687,46 +955,53 @@ impl Sim {
             }
         }
         self.structures[id as usize] = Some(s);
+        id
     }
 
-    /// Shortest run of free tiles from `from` to a tile beside `target`, as belts to lay.
-    /// `from` itself is the first belt; the last belt points into `target`.
-    pub fn route_belts(&self, from: Tile, target: Tile, avoid: &[Tile]) -> Option<Vec<(Tile, Dir)>> {
+    /// Shortest chain of trampolines from `from` landing into `target`.
+    /// `from` itself is the first trampoline; items leap cleanly over intervening obstacles.
+    pub fn route_trampolines(&self, from: Tile, target: Tile, avoid: &[Tile]) -> Option<Vec<(Tile, Dir, u8)>> {
         let target_id = self.structure_id_at(target);
         let is_target = |t: Tile| match target_id {
             Some(id) => self.structure_id_at(t) == Some(id),
             None => t == target,
         };
-        let free = |t: Tile| self.belt_free(t) && !avoid.contains(&t);
+        let free = |t: Tile| self.trampoline_free(t) && !avoid.contains(&t);
         if !free(from) {
             return None;
         }
         let mut prev: Vec<i32> = vec![-2; (MAP * MAP) as usize];
+        let mut prev_hop: Vec<(Dir, u8)> = vec![(Dir::N, 1); (MAP * MAP) as usize];
         let mut queue = VecDeque::new();
         prev[from.idx()] = -1;
         queue.push_back(from);
         while let Some(t) = queue.pop_front() {
             for dir in Dir::ALL {
-                let n = t.step(dir);
-                if !n.in_bounds() {
-                    continue;
-                }
-                if is_target(n) {
-                    // Walk the chain back.
-                    let mut path = vec![(t, dir)];
-                    let mut cur = t;
-                    while prev[cur.idx()] >= 0 {
-                        let p = prev[cur.idx()];
-                        let pt = Tile::new(p % MAP, p / MAP);
-                        path.push((pt, Dir::between(pt, cur).expect("adjacent")));
-                        cur = pt;
+                let (dx, dz) = dir.delta();
+                // Try longer jumps first so paths prefer graceful big arcs.
+                for reach in (1..=MAX_BOUNCE).rev() {
+                    let n = t.offset(dx * reach as i32, dz * reach as i32);
+                    if !n.in_bounds() {
+                        continue;
                     }
-                    path.reverse();
-                    return Some(path);
-                }
-                if prev[n.idx()] == -2 && free(n) {
-                    prev[n.idx()] = t.idx() as i32;
-                    queue.push_back(n);
+                    if is_target(n) {
+                        let mut path = vec![(t, dir, reach)];
+                        let mut cur = t;
+                        while prev[cur.idx()] >= 0 {
+                            let p = prev[cur.idx()];
+                            let (pdir, preach) = prev_hop[cur.idx()];
+                            let pt = Tile::new(p % MAP, p / MAP);
+                            path.push((pt, pdir, preach));
+                            cur = pt;
+                        }
+                        path.reverse();
+                        return Some(path);
+                    }
+                    if prev[n.idx()] == -2 && free(n) {
+                        prev[n.idx()] = t.idx() as i32;
+                        prev_hop[n.idx()] = (dir, reach);
+                        queue.push_back(n);
+                    }
                 }
             }
         }
@@ -741,6 +1016,8 @@ impl Sim {
         }
         self.time += dt;
         self.rebuild_heat();
+        self.step_flying(dt);
+        self.step_toys(dt);
         self.step_structures(dt);
 
         let mut regrown = std::mem::take(&mut self.regrown);
@@ -779,8 +1056,41 @@ impl Sim {
         }
     }
 
+    /// Count items already flying toward the structure on `dest`.
+    fn incoming_count(&self, dest_id: u16, filter: Option<Item>) -> usize {
+        self.flying
+            .iter()
+            .filter(|f| self.structure_id_at(f.to) == Some(dest_id) && filter.is_none_or(|want| f.item == want))
+            .count()
+    }
+
+    /// Whether `dest` can accept `item` once a launched bounce finishes, accounting for items already in flight.
+    fn can_receive_after_flight(&self, dest: Tile, item: Item) -> bool {
+        let Some(id) = self.structure_id_at(dest) else {
+            return false;
+        };
+        let Some(s) = self.structures[id as usize].as_ref() else {
+            return false;
+        };
+        match (s.kind, item) {
+            (Kind::Trampoline, _) => s.item.is_none() && self.incoming_count(id, None) == 0,
+            (Kind::Brazier | Kind::Campfire, Item::Wood) => {
+                let inc = self.incoming_count(id, Some(Item::Wood)) as f32;
+                s.fuel + inc <= FUEL_CAP - 1.0
+            }
+            (Kind::Workshop, Item::Wood) => {
+                (s.wood as usize) + self.incoming_count(id, Some(Item::Wood)) < WORKSHOP_WOOD_CAP as usize
+            }
+            (Kind::Workshop, Item::Ore) => {
+                (s.ore as usize) + self.incoming_count(id, Some(Item::Ore)) < WORKSHOP_ORE_CAP as usize
+            }
+            (Kind::Sleigh, Item::Part) => true,
+            _ => false,
+        }
+    }
+
     /// Offer an item to whatever stands on `tile`.
-    fn give(&mut self, tile: Tile, item: Item, from: Dir) -> bool {
+    fn give(&mut self, tile: Tile, item: Item) -> bool {
         let Some(id) = self.structure_id_at(tile) else {
             return false;
         };
@@ -788,21 +1098,21 @@ impl Sim {
             return false;
         };
         match (s.kind, item) {
-            (Kind::Belt, _) if s.item.is_none() => {
+            (Kind::Trampoline, _) if s.item.is_none() => {
                 s.item = Some(item);
                 s.progress = 0.0;
-                s.from = from;
+                s.since_output = 0.0;
                 true
             }
             (Kind::Brazier | Kind::Campfire, Item::Wood) if s.fuel <= FUEL_CAP - 1.0 => {
                 s.fuel += 1.0;
                 true
             }
-            (Kind::Bench, Item::Wood) if s.wood < BENCH_WOOD_CAP => {
+            (Kind::Workshop, Item::Wood) if s.wood < WORKSHOP_WOOD_CAP => {
                 s.wood += 1;
                 true
             }
-            (Kind::Bench, Item::Ore) if s.ore < BENCH_ORE_CAP => {
+            (Kind::Workshop, Item::Ore) if s.ore < WORKSHOP_ORE_CAP => {
                 s.ore += 1;
                 true
             }
@@ -818,12 +1128,205 @@ impl Sim {
         }
     }
 
+    fn step_flying(&mut self, dt: f32) {
+        let mut landed = Vec::new();
+        let mut i = 0;
+        while i < self.flying.len() {
+            self.flying[i].t += dt / self.flying[i].duration.max(0.05);
+            if self.flying[i].t >= 1.0 {
+                landed.push(self.flying.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        for f in landed {
+            if !self.give(f.to, f.item) && !self.give(f.from, f.item) {
+                // Safety net: nothing is ever lost even if a receiver filled up mid-air.
+                *self.player.slot(f.item) += 1;
+            }
+        }
+    }
+
+    fn step_toys(&mut self, dt: f32) {
+        let n_toys = self.toys.len();
+        for idx in 0..n_toys {
+            let home_id = self.toys[idx].home_id;
+            let Some(home) = self.structures.get(home_id as usize).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            let home_tile = home.tile;
+            let home_out = home.out;
+            let warm = self.is_warm(home_tile.center());
+            let kind = self.toys[idx].kind;
+            let slot = self.toys[idx].slot;
+            let (want, item) = match kind {
+                ToyKind::Nutcracker => (NodeKind::Pine, Item::Wood),
+                ToyKind::TinBot => (NodeKind::StarOre, Item::Ore),
+            };
+
+            let state = self.toys[idx].state;
+            match state {
+                ToyState::Inside => {
+                    let toy = &mut self.toys[idx];
+                    toy.pos = home_tile.center();
+                    toy.carrying = None;
+                    if !warm || home_out >= OUT_CAP {
+                        toy.rest = 0.2;
+                        continue;
+                    }
+                    if toy.rest > 0.0 {
+                        toy.rest -= dt;
+                        continue;
+                    }
+                    // Prefer a different tree/boulder from our box-mate so they fan out across the grove.
+                    let sibling_target = self
+                        .toys
+                        .iter()
+                        .enumerate()
+                        .find(|(j, other)| *j != idx && other.home_id == home_id)
+                        .and_then(|(_, other)| other.target_node);
+                    if let Some(nid) = self.world.best_node_in_reach_excluding(home_tile, want, sibling_target) {
+                        let node_c = self.world.nodes[nid as usize].tile.center();
+                        let work_pos = toy_work_spot(home_tile.center(), node_c, want, slot);
+                        let toy = &mut self.toys[idx];
+                        toy.target_node = Some(nid);
+                        toy.work_pos = work_pos;
+                        toy.work_timer = 0.0;
+                        toy.state = ToyState::GoingOut;
+                    }
+                }
+                ToyState::GoingOut => {
+                    if !warm {
+                        let toy = &mut self.toys[idx];
+                        toy.target_node = None;
+                        toy.state = ToyState::Returning;
+                        continue;
+                    }
+                    let still_good = self.toys[idx]
+                        .target_node
+                        .is_some_and(|nid| self.world.nodes[nid as usize].amount > 0);
+                    if !still_good {
+                        let sibling_target = self
+                            .toys
+                            .iter()
+                            .enumerate()
+                            .find(|(j, other)| *j != idx && other.home_id == home_id)
+                            .and_then(|(_, other)| other.target_node);
+                        if let Some(nid) = self.world.best_node_in_reach_excluding(home_tile, want, sibling_target) {
+                            let node_c = self.world.nodes[nid as usize].tile.center();
+                            let work_pos = toy_work_spot(home_tile.center(), node_c, want, slot);
+                            let toy = &mut self.toys[idx];
+                            toy.target_node = Some(nid);
+                            toy.work_pos = work_pos;
+                        } else {
+                            let toy = &mut self.toys[idx];
+                            toy.target_node = None;
+                            toy.state = ToyState::Returning;
+                            continue;
+                        }
+                    }
+                    let nid = self.toys[idx].target_node.expect("live target");
+                    let node_c = self.world.nodes[nid as usize].tile.center();
+                    let toy = &mut self.toys[idx];
+                    let to = toy.work_pos - toy.pos;
+                    let d = to.length();
+                    let step = TOY_WALK_SPEED * dt;
+                    if d <= step + 0.04 {
+                        toy.pos = toy.work_pos;
+                        toy.facing = (node_c - toy.pos).normalize_or(toy.facing);
+                        toy.work_timer = 0.0;
+                        toy.state = ToyState::Working;
+                    } else {
+                        let dir = to / d;
+                        toy.pos += dir * step;
+                        toy.facing = dir;
+                        toy.walk_phase += step * 5.2;
+                    }
+                }
+                ToyState::Working => {
+                    if !warm {
+                        let toy = &mut self.toys[idx];
+                        toy.target_node = None;
+                        toy.state = ToyState::Returning;
+                        continue;
+                    }
+                    let Some(nid) = self.toys[idx].target_node else {
+                        self.toys[idx].state = ToyState::Returning;
+                        continue;
+                    };
+                    if self.world.nodes[nid as usize].amount == 0 {
+                        self.toys[idx].target_node = None;
+                        self.toys[idx].state = ToyState::GoingOut;
+                        continue;
+                    }
+                    let node_tile = self.world.nodes[nid as usize].tile;
+                    let node_c = node_tile.center();
+                    let finished = {
+                        let toy = &mut self.toys[idx];
+                        toy.facing = (node_c - toy.pos).normalize_or(toy.facing);
+                        toy.work_timer += dt;
+                        toy.work_timer >= toy.work_duration
+                    };
+                    if finished {
+                        let emptied = self.world.take_from(nid);
+                        if emptied || item == Item::Ore {
+                            self.events.push(Event::NodeChanged { tile: node_tile });
+                        }
+                        let toy = &mut self.toys[idx];
+                        toy.carrying = Some(item);
+                        toy.target_node = None;
+                        toy.work_timer = 0.0;
+                        toy.state = ToyState::Returning;
+                    }
+                }
+                ToyState::Returning => {
+                    let home_c = home_tile.center();
+                    let arrived = {
+                        let toy = &mut self.toys[idx];
+                        let to = home_c - toy.pos;
+                        let d = to.length();
+                        let step = TOY_WALK_SPEED * dt;
+                        if d <= step + 0.08 {
+                            toy.pos = home_c;
+                            true
+                        } else {
+                            let dir = to / d;
+                            toy.pos += dir * step;
+                            toy.facing = dir;
+                            toy.walk_phase += step * 5.2;
+                            false
+                        }
+                    };
+                    if arrived {
+                        let carried = self.toys[idx].carrying.take();
+                        self.toys[idx].state = ToyState::Inside;
+                        self.toys[idx].rest = 0.25;
+                        if let Some(delivered_item) = carried {
+                            if let Some(home) = self.structures[home_id as usize].as_mut() {
+                                home.out = home.out.saturating_add(1);
+                                home.since_output = 0.0;
+                            }
+                            match delivered_item {
+                                Item::Wood => self.stats.wood_by_toy += 1,
+                                _ => self.stats.ore_by_toy += 1,
+                            }
+                            self.events.push(Event::Produced {
+                                tile: home_tile,
+                                item: delivered_item,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn step_structures(&mut self, dt: f32) {
         for id in 0..self.structures.len() {
             let Some(s) = self.structures[id].as_ref() else {
                 continue;
             };
-            let (kind, tile, dir) = (s.kind, s.tile, s.dir);
+            let (kind, tile, dir, reach) = (s.kind, s.tile, s.dir, s.reach);
             match kind {
                 Kind::Campfire | Kind::Brazier => {
                     let s = self.structures[id].as_mut().unwrap();
@@ -837,50 +1340,36 @@ impl Sim {
                         }
                     }
                 }
-                Kind::Cutter | Kind::Drill => {
+                Kind::NutcrackerBox | Kind::MinerBox => {
                     let warm = self.is_warm(tile.center());
-                    let (want, period, item) = if kind == Kind::Cutter {
-                        (NodeKind::Pine, CUTTER_SECS, Item::Wood)
+                    let (want, item) = if kind == Kind::NutcrackerBox {
+                        (NodeKind::Pine, Item::Wood)
                     } else {
-                        (NodeKind::StarOre, DRILL_SECS, Item::Ore)
+                        (NodeKind::StarOre, Item::Ore)
                     };
-                    let out = self.structures[id].as_ref().unwrap().out;
-                    let mut status = Status::Working;
-                    let mut harvested = None;
-                    if !warm {
-                        status = Status::Cold;
-                    } else if out >= OUT_CAP {
-                        status = Status::Blocked;
-                    } else if let Some(nid) = self.world.best_node_in_reach(tile, want) {
-                        let s = self.structures[id].as_mut().unwrap();
-                        s.timer += dt;
-                        if s.timer >= period {
-                            s.timer = 0.0;
-                            s.out += 1;
-                            s.since_output = 0.0;
-                            harvested = Some(nid);
-                        }
-                    } else {
-                        status = Status::Starved;
-                    }
-                    if let Some(nid) = harvested {
-                        let node_tile = self.world.nodes[nid as usize].tile;
-                        let emptied = self.world.take_from(nid);
-                        if emptied || item == Item::Ore {
-                            self.events.push(Event::NodeChanged { tile: node_tile });
-                        }
-                        match item {
-                            Item::Wood => self.stats.wood_by_machine += 1,
-                            _ => self.stats.ore_by_machine += 1,
-                        }
-                        self.events.push(Event::Produced { tile, item });
-                    }
                     self.push_output(id, tile, dir, item);
+                    let out = self.structures[id].as_ref().unwrap().out;
+                    let any_active = self
+                        .toys
+                        .iter()
+                        .any(|t| t.home_id == id as u16 && t.state != ToyState::Inside);
+                    let has_node = self.world.best_node_in_reach(tile, want).is_some();
+                    let status = if !warm {
+                        Status::Cold
+                    } else if out >= OUT_CAP && !any_active {
+                        Status::Blocked
+                    } else if any_active || has_node {
+                        Status::Working
+                    } else {
+                        Status::Starved
+                    };
                     let s = self.structures[id].as_mut().unwrap();
                     s.status = status;
                     s.since_output += dt;
+                    let target_lid = if warm { 1.0 } else { 0.0 };
+                    s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                 }
-                Kind::Bench => {
+                Kind::Workshop => {
                     let warm = self.is_warm(tile.center());
                     let s = self.structures[id].as_mut().unwrap();
                     let mut crafted = false;
@@ -890,7 +1379,7 @@ impl Sim {
                         Status::Blocked
                     } else if s.wood >= 1 && s.ore >= 1 {
                         s.timer += dt;
-                        if s.timer >= BENCH_SECS {
+                        if s.timer >= WORKSHOP_SECS {
                             s.timer = 0.0;
                             s.wood -= 1;
                             s.ore -= 1;
@@ -903,19 +1392,49 @@ impl Sim {
                         Status::Starved
                     };
                     s.since_output += dt;
+                    let target_lid = if warm { 1.0 } else { 0.0 };
+                    s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                     if crafted {
                         self.events.push(Event::Produced { tile, item: Item::Part });
                     }
                     self.push_output(id, tile, dir, Item::Part);
                 }
-                Kind::Belt => {
-                    let s = self.structures[id].as_mut().unwrap();
-                    let Some(item) = s.item else { continue };
-                    s.progress = (s.progress + BELT_SPEED * dt).min(1.0);
-                    if s.progress >= 1.0 && self.give(tile.step(dir), item, dir.opposite()) {
+                Kind::Trampoline => {
+                    let (item, ready, dest) = {
+                        let s = self.structures[id].as_mut().unwrap();
+                        s.since_output += dt;
+                        let Some(item) = s.item else {
+                            s.status = Status::Idle;
+                            continue;
+                        };
+                        s.progress = (s.progress + dt / BOUNCE_DWELL_SECS).min(1.0);
+                        (item, s.progress >= 1.0, s.landing_tile())
+                    };
+                    if ready && self.can_receive_after_flight(dest, item) {
+                        let arc = self.bounce_arc_height(tile, dest);
+                        let duration = BOUNCE_BASE_SECS + reach as f32 * BOUNCE_PER_TILE_SECS;
                         let s = self.structures[id].as_mut().unwrap();
                         s.item = None;
                         s.progress = 0.0;
+                        s.since_output = 0.0;
+                        s.status = Status::Working;
+                        self.flying.push(FlyingItem {
+                            item,
+                            from: tile,
+                            to: dest,
+                            t: 0.0,
+                            duration,
+                            arc,
+                        });
+                        self.stats.bounces += 1;
+                        self.events.push(Event::Bounce {
+                            from: tile,
+                            to: dest,
+                            item,
+                        });
+                    } else if ready {
+                        let s = self.structures[id].as_mut().unwrap();
+                        s.status = Status::Blocked;
                     }
                 }
                 Kind::Sleigh => {}
@@ -924,7 +1443,7 @@ impl Sim {
     }
 
     fn push_output(&mut self, id: usize, tile: Tile, dir: Dir, item: Item) {
-        if self.structures[id].as_ref().is_some_and(|s| s.out > 0) && self.give(tile.step(dir), item, dir.opposite()) {
+        if self.structures[id].as_ref().is_some_and(|s| s.out > 0) && self.give(tile.step(dir), item) {
             self.structures[id].as_mut().unwrap().out -= 1;
         }
     }
@@ -1031,7 +1550,7 @@ impl Sim {
             // Pines only slow you down: there is room to brush past a trunk.
             return n.kind == NodeKind::StarOre;
         }
-        self.structure_at(t).is_some_and(|s| s.kind != Kind::Belt)
+        self.structure_at(t).is_some_and(|s| s.kind != Kind::Trampoline)
     }
 
     fn nav_slow(&self, t: Tile) -> bool {
@@ -1230,7 +1749,7 @@ impl Sim {
                         }
                     } else {
                         match self.structure_at(t).map(|s| s.kind) {
-                            Some(Kind::Belt) | None => 0.0,
+                            Some(Kind::Trampoline) | None => 0.0,
                             Some(Kind::Sleigh) => 0.52,
                             Some(_) => 0.4,
                         }
@@ -1323,13 +1842,13 @@ impl Sim {
             Kind::Campfire | Kind::Brazier => {
                 (p.wood > 0 && s.fuel <= FUEL_CAP - 1.0).then_some(Move::Give(Item::Wood))
             }
-            Kind::Cutter | Kind::Drill => s.output_item().filter(|_| s.out > 0).map(Move::Take),
-            Kind::Bench => {
+            Kind::NutcrackerBox | Kind::MinerBox => s.output_item().filter(|_| s.out > 0).map(Move::Take),
+            Kind::Workshop => {
                 if s.out > 0 && p.room(Item::Part) {
                     Some(Move::Take(Item::Part))
                 } else {
-                    let want_ore = p.ore > 0 && s.ore < BENCH_ORE_CAP;
-                    let want_wood = p.wood > 0 && s.wood < BENCH_WOOD_CAP;
+                    let want_ore = p.ore > 0 && s.ore < WORKSHOP_ORE_CAP;
+                    let want_wood = p.wood > 0 && s.wood < WORKSHOP_WOOD_CAP;
                     match (want_ore, want_wood) {
                         (true, true) if s.wood < s.ore => Some(Move::Give(Item::Wood)),
                         (true, _) => Some(Move::Give(Item::Ore)),
@@ -1339,7 +1858,7 @@ impl Sim {
                     }
                 }
             }
-            Kind::Belt => s.item.map(Move::Take),
+            Kind::Trampoline => s.item.map(Move::Take),
             Kind::Sleigh => (p.parts > 0).then_some(Move::Give(Item::Part)),
         };
         let Some(next) = next else {
@@ -1362,7 +1881,7 @@ impl Sim {
         match next {
             Move::Take(item) => {
                 let s = self.structures[id as usize].as_mut().unwrap();
-                if s.kind == Kind::Belt {
+                if s.kind == Kind::Trampoline {
                     s.item = None;
                     s.progress = 0.0;
                 } else {
@@ -1383,8 +1902,8 @@ impl Sim {
                             by_hand: true,
                         });
                     }
-                    (Kind::Bench, Item::Wood) => s.wood += 1,
-                    (Kind::Bench, _) => s.ore += 1,
+                    (Kind::Workshop, Item::Wood) => s.wood += 1,
+                    (Kind::Workshop, _) => s.ore += 1,
                     _ => s.fuel += 1.0,
                 }
                 self.events.push(Event::Gave { tile, item });
@@ -1405,4 +1924,12 @@ impl Sim {
         self.time = (self.time + BLACKOUT_PENALTY_SECS).min(NIGHT_SECS);
         self.events.push(Event::Blackout);
     }
+}
+
+fn toy_work_spot(home: Vec2, node: Vec2, kind: NodeKind, slot: u8) -> Vec2 {
+    let from_node = (home - node).normalize_or(Vec2::X);
+    let perp = Vec2::new(-from_node.y, from_node.x);
+    let side = if slot == 0 { -0.22 } else { 0.22 };
+    let stand = if kind == NodeKind::Pine { 0.56 } else { 0.68 };
+    node + from_node * stand + perp * side
 }

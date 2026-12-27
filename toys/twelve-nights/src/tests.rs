@@ -24,7 +24,7 @@ fn play(seed: u64, strategy: Strategy) -> (Sim, Bot) {
     (sim, bot)
 }
 
-/// A sim with the elf loaded up and standing still by the fire, for poking at machines.
+/// A sim with the elf loaded up and standing still by the fire, for poking at toyboxes.
 fn workshop(seed: u64) -> Sim {
     let mut sim = Sim::new(seed);
     sim.player.wood = WOOD_CAP;
@@ -84,7 +84,7 @@ fn every_crash_site_has_what_a_night_needs() {
             }
         }
 
-        // Somewhere inside the campfire's glow a woodcutter would reach plenty of pines.
+        // Somewhere inside the campfire's glow a Nutcracker Toybox would reach plenty of pines.
         let fire = camp.offset(0, 1).center();
         let mut best = 0;
         for dz in -7..=7 {
@@ -96,7 +96,7 @@ fn every_crash_site_has_what_a_night_needs() {
                 }
             }
         }
-        assert!(best >= 6, "seed {seed}: best woodcutter site only reaches {best} pines");
+        assert!(best >= 6, "seed {seed}: best nutcracker site only reaches {best} pines");
 
         // The first fallen star is a short (cold) walk away and holds enough for the whole job.
         let near = w.deposits[0];
@@ -246,44 +246,48 @@ fn felled_pines_grow_back() {
 fn building_checks_ground_reach_and_pockets() {
     let mut sim = Sim::new(3);
     let spot = open_tile(&sim);
-    assert_eq!(sim.build(Kind::Cutter, spot, Dir::N), Err(BuildError::NeedWood));
+    assert_eq!(sim.build(Kind::NutcrackerBox, spot, Dir::N), Err(BuildError::NeedWood));
     sim.player.wood = WOOD_CAP;
-    assert_eq!(sim.build(Kind::Bench, spot, Dir::N), Err(BuildError::NeedOre));
+    assert_eq!(sim.build(Kind::Workshop, spot, Dir::N), Err(BuildError::NeedOre));
     assert_eq!(
-        sim.build(Kind::Cutter, sim.campfire_tile, Dir::N),
+        sim.build(Kind::NutcrackerBox, sim.campfire_tile, Dir::N),
         Err(BuildError::Occupied)
     );
     assert_eq!(
-        sim.build(Kind::Cutter, sim.sleigh_tile.offset(2, 1), Dir::N),
+        sim.build(Kind::NutcrackerBox, sim.sleigh_tile.offset(2, 1), Dir::N),
         Err(BuildError::Occupied)
     );
     let far = sim.world.deposits[0].offset(3, 0);
-    assert_eq!(sim.build(Kind::Belt, far, Dir::N), Err(BuildError::TooFar));
+    assert_eq!(sim.build(Kind::Trampoline, far, Dir::N), Err(BuildError::TooFar));
     assert_eq!(
-        sim.build(Kind::Belt, Tile::new(1, 1), Dir::N),
+        sim.build(Kind::Trampoline, Tile::new(1, 1), Dir::N),
         Err(BuildError::BadGround)
     );
 
-    assert_eq!(sim.build(Kind::Cutter, spot, Dir::N), Ok(()));
+    assert_eq!(sim.build(Kind::NutcrackerBox, spot, Dir::N), Ok(()));
     assert_eq!(sim.player.wood, WOOD_CAP - 6);
-    assert_eq!(sim.build(Kind::Belt, spot, Dir::N), Err(BuildError::Occupied));
+    assert_eq!(sim.toys().len(), TOYS_PER_BOX as usize);
+    assert_eq!(sim.build(Kind::Trampoline, spot, Dir::N), Err(BuildError::Occupied));
 
-    // Belts re-aim for free; everything refunds in full.
-    let belt = spot.step(Dir::N);
-    assert_eq!(sim.build(Kind::Belt, belt, Dir::N), Ok(()));
+    // Trampolines re-aim for free; everything refunds in full and packs its toys away.
+    let pad = spot.step(Dir::N);
+    assert_eq!(sim.build_trampoline(pad, Dir::N, 4), Ok(()));
     let wood = sim.player.wood;
-    assert_eq!(sim.build(Kind::Belt, belt, Dir::E), Ok(()));
+    assert_eq!(sim.build_trampoline(pad, Dir::E, 3), Ok(()));
     assert_eq!(sim.player.wood, wood);
-    assert_eq!(sim.structure_at(belt).unwrap().dir, Dir::E);
-    assert!(sim.remove(belt));
+    let s = sim.structure_at(pad).unwrap();
+    assert_eq!(s.dir, Dir::E);
+    assert_eq!(s.reach, 3);
+    assert!(sim.remove(pad));
     assert!(sim.remove(spot));
+    assert!(sim.toys().is_empty(), "packing up a toybox puts its toys away");
     assert_eq!(sim.player.wood, WOOD_CAP);
     assert!(!sim.remove(sim.campfire_tile));
     assert!(!sim.remove(sim.sleigh_tile));
 }
 
 #[test]
-fn machines_only_run_in_the_warm() {
+fn toyboxes_only_march_out_in_the_warm() {
     let mut sim = workshop(11);
     // Find a spot beside pines but outside every glow.
     let cold_site = (0..MAP)
@@ -301,13 +305,17 @@ fn machines_only_run_in_the_warm() {
         .expect("a cold grove");
     sim.player.pos = cold_site.center() + Vec2::new(1.2, 0.0);
     sim.player.warmth = 100.0;
-    sim.build(Kind::Cutter, cold_site, Dir::N).unwrap();
+    sim.build(Kind::NutcrackerBox, cold_site, Dir::N).unwrap();
     run(&mut sim, 8.0);
-    let cutter = sim.structure_at(cold_site).unwrap();
-    assert_eq!(cutter.status, Status::Cold);
-    assert_eq!(cutter.out, 0);
+    let box_st = sim.structure_at(cold_site).unwrap();
+    assert_eq!(box_st.status, Status::Cold);
+    assert_eq!(box_st.out, 0);
+    assert!(
+        sim.toys().iter().all(|t| t.state == ToyState::Inside),
+        "frozen nutcrackers should stay inside the box"
+    );
 
-    // Light a brazier next to it and it comes to life.
+    // Light a brazier next to it and the Nutcrackers march out and chop wood!
     let brazier = Dir::ALL
         .into_iter()
         .map(|d| cold_site.step(d))
@@ -325,10 +333,18 @@ fn machines_only_run_in_the_warm() {
     sim.set_goal(Goal::Use(brazier));
     run(&mut sim, 3.0);
     assert!(sim.structure_at(brazier).unwrap().lit());
-    run(&mut sim, CUTTER_SECS * 2.0 + 1.0);
-    let cutter = sim.structure_at(cold_site).unwrap();
-    assert!(cutter.out >= 2, "cutter made {} wood", cutter.out);
-    assert_eq!(sim.stats.wood_by_machine as u8, cutter.out);
+
+    let mut saw_outside = false;
+    for _ in 0..((NUTCRACKER_WORK_SECS * 2.5 + 3.0) / DT) as u32 {
+        sim.step(DT);
+        if sim.toys().iter().any(|t| t.state != ToyState::Inside) {
+            saw_outside = true;
+        }
+    }
+    assert!(saw_outside, "nutcracker toys never marched out to chop");
+    let box_st = sim.structure_at(cold_site).unwrap();
+    assert!(box_st.out >= 2, "nutcrackers only brought {} wood", box_st.out);
+    assert_eq!(sim.stats.wood_by_toy as u8, box_st.out);
 }
 
 #[test]
@@ -349,75 +365,71 @@ fn star_ore_keeps_you_warm_until_it_is_mined_out() {
 }
 
 #[test]
-fn belts_carry_items_in_order_without_losing_any() {
+fn trampolines_bounce_items_across_gaps_without_losing_any() {
     let mut sim = workshop(3);
     let start = open_tile(&sim);
-    // A short line of belts ending at nothing: items queue up, none vanish.
-    let mut line = vec![start];
-    for _ in 0..3 {
-        let next = line.last().unwrap().step(Dir::E);
-        if !sim.site_free(next) {
-            break;
-        }
-        line.push(next);
-    }
-    assert!(line.len() >= 3);
-    for t in &line {
-        sim.build(Kind::Belt, *t, Dir::E).unwrap();
-    }
-    let count = |sim: &Sim| {
-        line.iter()
-            .filter(|t| sim.structure_at(**t).unwrap().item.is_some())
-            .count()
-    };
-    // Drop wood on the first belt via a cutter-less trick: remove and rebuild is overkill, so
-    // feed it by hand through the public API instead — a belt only takes from machines, so we
-    // check the hand-off rule through a bench.
-    let bench = start.step(Dir::W);
-    assert!(sim.site_free(bench));
+    // Teddy workshop on `box_tile` outputs east onto pad 1, which hops 2 tiles east onto pad 2.
+    let box_tile = start.step(Dir::W);
+    let pad1 = start;
+    let pad2 = start.offset(2, 0);
+    assert!(sim.site_free(box_tile));
+    assert!(sim.trampoline_free(pad1));
+    assert!(sim.trampoline_free(pad2));
     sim.player.wood = WOOD_CAP;
     sim.player.ore = ORE_CAP;
-    sim.build(Kind::Bench, bench, Dir::E).unwrap();
-    sim.set_goal(Goal::Use(bench));
+    sim.build(Kind::Workshop, box_tile, Dir::E).unwrap();
+    sim.build_trampoline(pad1, Dir::E, 2).unwrap();
+    // pad2 points into open snow so items queue safely on pad2 and pad1 without vanishing.
+    sim.build_trampoline(pad2, Dir::E, 3).unwrap();
+    sim.player.wood = WOOD_CAP;
+    sim.player.ore = ORE_CAP;
+
+    sim.set_goal(Goal::Use(box_tile));
     run(&mut sim, 3.0);
     let stocked = {
-        let b = sim.structure_at(bench).unwrap();
+        let b = sim.structure_at(box_tile).unwrap();
         b.wood.min(b.ore) as usize
     };
-    assert!(stocked >= 4, "bench only stocked for {stocked}");
-    run(&mut sim, BENCH_SECS * 8.0 + 6.0);
+    assert!(stocked >= 4, "workshop only stocked for {stocked}");
 
-    // The belts are full (one item per belt), the rest wait in the bench's tray.
-    assert_eq!(count(&sim), line.len());
-    let b = sim.structure_at(bench).unwrap();
-    let made = line.len() + b.out as usize;
+    let mut saw_flying = false;
+    for _ in 0..((WORKSHOP_SECS * 8.0 + 6.0) / DT) as u32 {
+        sim.step(DT);
+        if !sim.flying().is_empty() {
+            saw_flying = true;
+        }
+    }
+    assert!(saw_flying, "items should fly in parabolic arcs between trampolines");
+    assert!(sim.stats.bounces >= 1);
+
+    let p1 = sim.structure_at(pad1).unwrap();
+    let p2 = sim.structure_at(pad2).unwrap();
+    let b = sim.structure_at(box_tile).unwrap();
+    assert_eq!(p1.item, Some(Item::Part));
+    assert_eq!(p2.item, Some(Item::Part));
+    let made = 2 + b.out as usize + sim.flying().len();
     assert_eq!(
         made + b.wood.min(b.ore) as usize,
         stocked.max(made),
         "nothing lost or invented"
     );
-    assert!(
-        line.iter()
-            .all(|t| sim.structure_at(*t).unwrap().item == Some(Item::Part))
-    );
     assert_eq!(sim.delivered, 0);
 
-    // Take one off the end by hand and the queue shuffles up.
-    let end = *line.last().unwrap();
-    sim.player.pos = end.center() + Vec2::new(0.0, 0.9);
-    sim.set_goal(Goal::Use(end));
+    // Take one off the end trampoline by hand and the queue bounces forward.
+    sim.player.pos = pad2.center() + Vec2::new(0.0, 0.9);
+    sim.set_goal(Goal::Use(pad2));
     run(&mut sim, 0.5);
     assert!(sim.player.parts >= 1);
 }
 
 #[test]
-fn a_bench_against_the_sleigh_delivers_runners() {
+fn a_teddy_workshop_against_the_sleigh_delivers_runners() {
     let mut sim = workshop(3);
     let bench = sim.sleigh_tile.offset(2, 2);
-    sim.build(Kind::Bench, bench, Dir::N).unwrap();
+    sim.build(Kind::Workshop, bench, Dir::N).unwrap();
     sim.set_goal(Goal::Use(bench));
     run(&mut sim, 3.0);
-    run(&mut sim, BENCH_SECS * 3.0 + 1.0);
+    run(&mut sim, WORKSHOP_SECS * 3.0 + 1.0);
     assert_eq!(sim.delivered, 3);
     assert!(sim.events.iter().any(|e| matches!(
         e,
@@ -437,22 +449,29 @@ fn a_bench_against_the_sleigh_delivers_runners() {
 }
 
 #[test]
-fn belt_routes_lead_into_the_target() {
+fn trampoline_routes_chain_across_the_valley_into_the_target() {
     let sim = Sim::new(8);
     let from = sim.campfire_tile.offset(-3, 2);
-    assert!(sim.belt_free(from));
-    let route = sim.route_belts(from, sim.campfire_tile, &[]).expect("a route");
+    assert!(sim.trampoline_free(from));
+    let route = sim.route_trampolines(from, sim.campfire_tile, &[]).expect("a route");
     assert_eq!(route[0].0, from);
     for pair in route.windows(2) {
-        assert_eq!(pair[0].0.step(pair[0].1), pair[1].0, "belts must chain");
+        let (dx, dz) = pair[0].1.delta();
+        let land = pair[0].0.offset(dx * pair[0].2 as i32, dz * pair[0].2 as i32);
+        assert_eq!(land, pair[1].0, "trampolines must chain to exact landing tiles");
+        assert!((1..=MAX_BOUNCE).contains(&pair[0].2));
     }
-    let (last, dir) = *route.last().unwrap();
-    assert_eq!(last.step(dir), sim.campfire_tile);
-    assert!(route.iter().all(|(t, _)| sim.belt_free(*t)));
-    // The sleigh is three tiles wide: any of them will do as the end of the line.
-    let to_sleigh = sim.route_belts(from, sim.sleigh_tile, &[]).expect("a route");
-    let (last, dir) = *to_sleigh.last().unwrap();
-    assert_eq!(sim.structure_at(last.step(dir)).unwrap().kind, Kind::Sleigh);
+    let (last, dir, reach) = *route.last().unwrap();
+    let (dx, dz) = dir.delta();
+    assert_eq!(last.offset(dx * reach as i32, dz * reach as i32), sim.campfire_tile);
+    assert!(route.iter().all(|(t, _, _)| sim.trampoline_free(*t)));
+
+    // The sleigh is three tiles wide: any of them will do as the landing bay.
+    let to_sleigh = sim.route_trampolines(from, sim.sleigh_tile, &[]).expect("a route");
+    let (last, dir, reach) = *to_sleigh.last().unwrap();
+    let (dx, dz) = dir.delta();
+    let land = last.offset(dx * reach as i32, dz * reach as i32);
+    assert_eq!(sim.structure_at(land).unwrap().kind, Kind::Sleigh);
 }
 
 #[test]
@@ -496,9 +515,9 @@ fn the_night_is_lost_at_dawn_if_nothing_is_done() {
 }
 
 #[test]
-fn a_factory_wins_every_night_with_time_to_spare() {
+fn a_toyshop_wins_every_night_with_time_to_spare() {
     for seed in 1..=40u64 {
-        let (sim, bot) = play(seed * 7919, Strategy::Factory);
+        let (sim, bot) = play(seed * 7919, Strategy::Toyshop);
         assert_eq!(sim.phase, Phase::Won, "seed {seed}: delivered {}", sim.delivered);
         assert!(
             sim.stats.time_to_spare > 90.0,
@@ -508,9 +527,10 @@ fn a_factory_wins_every_night_with_time_to_spare() {
         assert_eq!(sim.stats.blackouts, 0, "seed {seed}: bot froze");
         assert_eq!(bot.skipped, 0, "seed {seed}: plan had unbuildable steps");
         assert!(
-            sim.stats.ore_by_machine > sim.stats.ore_by_hand,
-            "seed {seed}: drill never paid off"
+            sim.stats.ore_by_toy > sim.stats.ore_by_hand,
+            "seed {seed}: Tin-Bot toybox never paid off"
         );
+        assert!(sim.stats.bounces > 30, "seed {seed}: trampolines barely bounced");
     }
 }
 
@@ -527,7 +547,7 @@ fn doing_everything_by_hand_is_not_enough() {
         );
         best = best.max(sim.delivered);
     }
-    // ...but it should feel close enough that a couple of machines obviously tip it.
+    // ...but it should feel close enough that a couple of toyboxes obviously tip it.
     assert!(
         best >= PARTS_GOAL / 2,
         "hand-only peaked at {best}: by-hand play is hopeless, not just slow"
@@ -536,19 +556,20 @@ fn doing_everything_by_hand_is_not_enough() {
 
 #[test]
 fn whole_nights_replay_identically() {
-    let (a, _) = play(31337, Strategy::Factory);
-    let (b, _) = play(31337, Strategy::Factory);
+    let (a, _) = play(31337, Strategy::Toyshop);
+    let (b, _) = play(31337, Strategy::Toyshop);
     assert_eq!(a.time, b.time);
     assert_eq!(a.player.pos, b.player.pos);
     assert_eq!(a.stats.built, b.stats.built);
-    assert_eq!(a.stats.wood_by_machine, b.stats.wood_by_machine);
+    assert_eq!(a.stats.wood_by_toy, b.stats.wood_by_toy);
+    assert_eq!(a.stats.bounces, b.stats.bounces);
 }
 
 /// Not a test: prints how both strategies fare, for tuning. `cargo test -p twelve-nights lab -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn lab() {
-    for strategy in [Strategy::Factory, Strategy::HandOnly] {
+    for strategy in [Strategy::Toyshop, Strategy::HandOnly] {
         let mut wins = 0;
         let n = 120u64;
         for seed in 1..=n {
@@ -556,17 +577,18 @@ fn lab() {
             let won = sim.phase == Phase::Won;
             wins += won as u32;
             println!(
-                "{strategy:?} seed {seed:>3}: {} delivered {:>2} spare {:>4.0}s built {:>3} skipped {} blackouts {} hand w/o {}/{} machine w/o {}/{} [{}]",
+                "{strategy:?} seed {seed:>3}: {} delivered {:>2} spare {:>4.0}s built {:>3} bounces {:>3} skipped {} blackouts {} hand w/o {}/{} toy w/o {}/{} [{}]",
                 if won { "WON " } else { "lost" },
                 sim.delivered,
                 sim.stats.time_to_spare,
                 sim.stats.built,
+                sim.stats.bounces,
                 bot.skipped,
                 sim.stats.blackouts,
                 sim.stats.wood_by_hand,
                 sim.stats.ore_by_hand,
-                sim.stats.wood_by_machine,
-                sim.stats.ore_by_machine,
+                sim.stats.wood_by_toy,
+                sim.stats.ore_by_toy,
                 bot.debug(),
             );
         }
