@@ -38,6 +38,9 @@ pub struct GenDef {
     /// Who puts it up (singular, plural).
     pub maker: &'static str,
     pub makers: &'static str,
+    /// What they do to one of them ("hangs" for one maker, "hang" for several).
+    pub puts_up: &'static str,
+    pub put_up: &'static str,
     pub blurb: &'static str,
     /// Price of the first hire.
     pub base_cost: f64,
@@ -52,6 +55,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Fairy Lights",
         maker: "nephew with a staple gun",
         makers: "nephews with staple guns",
+        puts_up: "hangs",
+        put_up: "hang",
         blurb: "A string of bulbs, stapled wherever there is still house showing.",
         base_cost: 15.0,
         glow: 1.0,
@@ -61,6 +66,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Light-Up Reindeer",
         maker: "wire-bender in the garage",
         makers: "wire-benders in the garage",
+        puts_up: "bends",
+        put_up: "bend",
         blurb: "Wire-frame, slightly startled, grazing on the lawn.",
         base_cost: 150.0,
         glow: 25.0,
@@ -70,6 +77,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Inflatable Snowman",
         maker: "neighbour with a foot pump",
         makers: "neighbours with foot pumps",
+        puts_up: "inflates",
+        put_up: "inflate",
         blurb: "Lit from within. Each one is bigger than the last.",
         base_cost: 4_000.0,
         glow: 400.0,
@@ -79,6 +88,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Rooftop Santa",
         maker: "roofer, cash in hand",
         makers: "roofers, cash in hand",
+        puts_up: "bolts down",
+        put_up: "bolt down",
         blurb: "Sleigh, reindeer and a structural engineer's letter of concern.",
         base_cost: 120_000.0,
         glow: 5_500.0,
@@ -88,6 +99,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Music Sync Rig",
         maker: "roadie",
         makers: "roadies",
+        puts_up: "wires up",
+        put_up: "wire up",
         blurb: "Every bulb pulses to the beat. The beat does not stop.",
         base_cost: 4_000_000.0,
         glow: 65_000.0,
@@ -97,6 +110,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Laser Projector",
         maker: "laser technician",
         makers: "laser technicians",
+        puts_up: "aligns",
+        put_up: "align",
         blurb: "Sweeps festive beams across the house, the clouds and Gary's bedroom.",
         base_cost: 1.5e8,
         glow: 900_000.0,
@@ -106,6 +121,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Mega Tree",
         maker: "rigging gang",
         makers: "rigging gangs",
+        puts_up: "raises",
+        put_up: "raise",
         blurb: "A spiral of light on a pole. It grows.",
         base_cost: 6.0e9,
         glow: 11_000_000.0,
@@ -115,6 +132,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Searchlight",
         maker: "army surplus dealer",
         makers: "army surplus dealers",
+        puts_up: "delivers",
+        put_up: "deliver",
         blurb: "Ex-military. Tells the whole county where Christmas is.",
         base_cost: 2.5e11,
         glow: 140_000_000.0,
@@ -124,6 +143,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Drone Swarm",
         maker: "drone hangar",
         makers: "drone hangars",
+        puts_up: "launches",
+        put_up: "launch",
         blurb: "Hundreds of drones holding a tree-shaped formation over the roof.",
         base_cost: 1.0e13,
         glow: 1.9e9,
@@ -133,6 +154,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         name: "Orbital Mirror",
         maker: "launch pad",
         makers: "launch pads",
+        puts_up: "launches",
+        put_up: "launch",
         blurb: "Borrows sunlight from the other side of the planet.",
         base_cost: 4.0e14,
         glow: 2.3e10,
@@ -1464,9 +1487,15 @@ pub fn fmt_power(kw: f64) -> String {
 pub fn fmt_duration(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     if s >= 3600 {
-        format!("{}h {:02}m", s / 3600, (s % 3600) / 60)
+        match (s % 3600) / 60 {
+            0 => format!("{}h", s / 3600),
+            m => format!("{}h {m:02}m", s / 3600),
+        }
     } else if s >= 60 {
-        format!("{}m {:02}s", s / 60, s % 60)
+        match s % 60 {
+            0 => format!("{}m", s / 60),
+            r => format!("{}m {r:02}s", s / 60),
+        }
     } else {
         format!("{s}s")
     }
@@ -2056,7 +2085,9 @@ mod tests {
             assert_eq!(fmt_power(kw), want, "{kw}");
         }
         assert_eq!(fmt_duration(59.0), "59s");
+        assert_eq!(fmt_duration(60.0), "1m");
         assert_eq!(fmt_duration(125.0), "2m 05s");
+        assert_eq!(fmt_duration(7200.0), "2h");
         assert_eq!(fmt_duration(3.0 * 3600.0 + 7.0 * 60.0), "3h 07m");
     }
 
