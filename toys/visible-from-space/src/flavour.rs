@@ -98,6 +98,7 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
             "Children ask to be driven past \"the bright house\" again",
             "Inflatable snowman \"watching us\", claims resident at number 9",
             "Collection tin by the gate described as \"heavy\"",
+            "Auntie seen with her address book and a look of purpose",
         ],
         3 => &[
             "SUBURB DIVIDED OVER \"THE HOUSE\"",
@@ -110,6 +111,7 @@ pub fn headlines(tier: usize) -> &'static [&'static str] {
             "Estate agent lists nearby home as \"naturally well lit\"",
             "Roosters three towns over now crowing at 11pm",
             "Nephews confirm they \"haven't been home since Tuesday\"",
+            "Nan \"only made a few calls\"; four hundred more nephews report for duty",
         ],
         5 => &[
             "PILOTS ASKED TO STOP USING SUBURBAN HOUSE AS A WAYPOINT",

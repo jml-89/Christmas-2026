@@ -9,6 +9,7 @@ use crate::sim::{
 #[derive(Clone, Copy, Debug)]
 enum Buy {
     Gen(usize),
+    Boss(usize),
     Grid,
     Offer(Offer),
 }
@@ -16,6 +17,7 @@ enum Buy {
 fn apply(sim: &mut Sim, buy: Buy) -> bool {
     match buy {
         Buy::Gen(i) => sim.buy_gen(i, BuyAmount::One) == 1,
+        Buy::Boss(i) => sim.buy_boss(i),
         Buy::Grid => sim.buy_grid() >= 1,
         Buy::Offer(o) => sim.buy_offer(o),
     }
@@ -25,11 +27,19 @@ fn apply(sim: &mut Sim, buy: Buy) -> bool {
 fn projected(sim: &Sim, horizon: f64) -> f64 {
     let per_glow = CROWD_PER_GLOW * TIP_PER_HEAD * sim.reach();
     let (hung, cap, rate) = (sim.glow_hung(), sim.glow_capacity(), sim.hang_rate());
-    if hung >= cap || rate <= 0.0 {
+    // The organisers keep adding crew, so the pace of hanging itself rises steadily.
+    let accel = sim.hang_accel();
+    if hung >= cap || (rate <= 0.0 && accel <= 0.0) {
         return per_glow * hung.min(cap) * horizon;
     }
-    let t = ((cap - hung) / rate).min(horizon);
-    per_glow * (hung * t + 0.5 * rate * t * t + cap * (horizon - t))
+    let room = cap - hung;
+    let full = if accel > 0.0 {
+        ((rate * rate + 2.0 * accel * room).sqrt() - rate) / accel
+    } else {
+        room / rate
+    };
+    let t = full.min(horizon);
+    per_glow * (hung * t + 0.5 * rate * t * t + accel * t * t * t / 6.0 + cap * (horizon - t))
 }
 
 /// The purchase that does most for the tin per coin, and its price. Looks further ahead the
@@ -39,6 +49,7 @@ fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
     let now = projected(sim, horizon);
     let mut options: Vec<Buy> = Vec::new();
     options.extend((0..GEN_COUNT).filter(|&i| sim.gen_unlocked(i)).map(Buy::Gen));
+    options.extend((0..GEN_COUNT).filter(|&i| sim.boss_unlocked(i)).map(Buy::Boss));
     options.push(Buy::Grid);
     options.extend(sim.offers().into_iter().map(Buy::Offer));
     let mut scored: Vec<(Buy, f64, f64)> = Vec::new();
@@ -51,6 +62,7 @@ fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
         }
         let cost = match buy {
             Buy::Gen(i) => sim.gen_cost(i, 1),
+            Buy::Boss(i) => sim.boss_cost(i),
             Buy::Grid => sim.grid_cost_for(sim.grid_buy_count()),
             Buy::Offer(o) => sim.offer_cost(o),
         };
@@ -177,7 +189,7 @@ fn the_title_can_be_earned_in_an_evening_or_two() {
     let secs = play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| s.tier() >= SPACE_TIER).expect("visible from space");
     println!("visible from space after {}", fmt_duration(secs));
     assert!(
-        (1.5 * 3600.0..=4.0 * 3600.0).contains(&secs),
+        (1.25 * 3600.0..=4.0 * 3600.0).contains(&secs),
         "took {}",
         fmt_duration(secs)
     );
@@ -254,7 +266,7 @@ fn survey() {
             }
             if !note.is_empty() {
                 println!(
-                    "{name} {:>9} glow={:>7} hang={:>7}/s coins/s={:>7} grid={:>2} dark={:.0}% crew={:?} kit={:?} {note}",
+                    "{name} {:>9} glow={:>7} hang={:>7}/s coins/s={:>7} grid={:>2} dark={:.0}% crew={:?} bosses={:?} recruits={:?} kit={:?} {note}",
                     fmt_duration(sim.played),
                     fmt_num(sim.glow()),
                     fmt_num(sim.hang_rate()),
@@ -262,6 +274,8 @@ fn survey() {
                     sim.grid_level,
                     100.0 * dark_secs / sim.played,
                     sim.crew,
+                    sim.bosses,
+                    sim.recruits.map(|r| r as u64),
                     sim.kit,
                 );
             }

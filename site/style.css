@@ -6316,7 +6316,7 @@ body {
   padding-top: 3.3rem;
 }
 
-.vfs-glow {
+.vfs-big {
   font-size: clamp(2rem, 6.4vw, 3.4rem);
   font-weight: 900;
   line-height: 1;
@@ -6325,7 +6325,7 @@ body {
   color: var(--toy-accent, #ffd166);
 }
 
-.vfs-glow small {
+.vfs-big small {
   margin-left: 0.4rem;
   font-size: 0.34em;
   font-weight: 800;
@@ -6335,7 +6335,7 @@ body {
 }
 
 .vfs-rate {
-  font-size: 0.95rem;
+  font-size: 0.86rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
@@ -6345,7 +6345,7 @@ body {
 }
 
 .vfs-tin {
-  font-size: 0.86rem;
+  font-size: 0.95rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   color: #ffe9a8;
@@ -6613,6 +6613,19 @@ body {
 
 .vfs-up {
   background: rgba(30, 62, 60, 0.86);
+}
+
+/* Whoever hires a crew for you, tucked under that crew. */
+.vfs-boss {
+  align-self: flex-end;
+  width: calc(100% - 1.5rem);
+  min-height: 3.4rem;
+  margin-top: -0.12rem;
+  background: rgba(52, 44, 80, 0.86);
+}
+
+.vfs-boss .vfs-ico {
+  font-size: 1.1rem;
 }
 
 .vfs-stats b {
