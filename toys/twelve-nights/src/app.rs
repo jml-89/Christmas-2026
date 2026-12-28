@@ -14,8 +14,8 @@ use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
     Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, Event, FUEL_CAP, GREMLIN_DEMAND,
-    Goal, Item, Kind, ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS,
-    YETI_DEMAND,
+    Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
+    YETI_BOUNCE_RADIUS, YETI_DEMAND, night_at,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -35,6 +35,7 @@ const HUD_HTML: &str = r#"
   <span id="tn-step-2" class="tn-pip">Yeti</span>
   <b id="tn-clock-label">0:00</b>
 </div>
+<div class="tn-row"><label>Night</label><div id="tn-night" class="tn-track tn-night"><i id="tn-night-fill"></i><span id="tn-night-label">Night 1 of 12</span></div></div>
 <div class="tn-row"><label>Warmth</label><div id="tn-warm" class="tn-track tn-warm"><i id="tn-warm-fill"></i></div></div>
 <div class="tn-row"><label>Sleigh</label><div class="tn-track tn-sleigh"><i id="tn-sleigh-fill"></i><span id="tn-sleigh-label">0 / 40 baubles</span></div></div>
 <div class="tn-pockets">
@@ -46,11 +47,12 @@ const HUD_HTML: &str = r#"
 
 const INTRO_HTML: &str = r#"
 <h2>Twelve Nights</h2>
-<p class="tn-intro-sub">One long polar night &mdash; push outward into the dark.</p>
+<p class="tn-intro-sub">Hang 40 Baubles on the Sleigh. Every night is colder than the last.</p>
 <ul>
-  <li><b>String Christmas lights.</b> Lit fires within reach link up with glowing garlands that warm the snow between outposts.</li>
-  <li><b>Craft luminous Baubles.</b> Wake Nutcrackers, Tin-Bots, Teddies, and springy Trampolines to bounce supplies across the valley.</li>
-  <li><b>Satisfy the Gremlin &amp; Yeti.</b> Meet their demands to open deeper rings, turn them into friendly helpers, chase live <b>Starfalls</b>, and light the Sleigh with 40 Baubles.</li>
+  <li><b>Beat the twelve nights.</b> Lift off by Night 6 for Gold, Night 9 for Silver, Night 12 for Bronze. There is no dawn and no game over &mdash; only the cold, and it keeps deepening.</li>
+  <li><b>Let the toys do the work.</b> Nutcrackers chop, Tin-Bots mine, Teddies craft Baubles, Trampolines bounce it all home. Hands alone are far too slow.</li>
+  <li><b>String Christmas lights.</b> Lit fires within reach link up with garlands: warm, fast paths into the dark. Freeze out there and you lose your pockets and a long thaw by the fire.</li>
+  <li><b>Pay the Gremlin &amp; the Yeti.</b> Baubles open the deeper rings, where the rich star ore is.</li>
 </ul>
 <p class="tn-intro-keys">Tap or click to walk &amp; use &bull; Drag buildings to move &bull; Drag from bar to place &bull; WASD + Space &bull; 1&ndash;5 build &bull; X pack up</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
@@ -103,6 +105,9 @@ struct Hud {
     warm_fill: Node,
     sleigh_fill: Node,
     sleigh_label: Node,
+    night: Node,
+    night_fill: Node,
+    night_label: Node,
     wood: Node,
     ore: Node,
     bauble: Node,
@@ -200,6 +205,8 @@ struct AppState {
     drag: DragState,
     /// Queued walk-and-build target when the player places a building slightly beyond BUILD_REACH.
     pending_build: Option<(Kind, Tile)>,
+    /// Queued walk-and-pack-up target when the player packs up something out of reach.
+    pending_remove: Option<Tile>,
 
     cam_target: Vec3,
     cam_pos: Vec3,
@@ -253,7 +260,7 @@ fn item_name(item: Item) -> &'static str {
 impl AppState {
     fn new(page: &Page) -> Result<Self, String> {
         let hud = Hud::new(page);
-        page.node("btn-reset").text("New Night");
+        page.node("btn-reset").text("New Valley");
         page.node("btn-alley").style("display:none");
         page.node("hud-meter").show(false);
 
@@ -360,6 +367,7 @@ impl AppState {
             active_pointer: None,
             drag: DragState::None,
             pending_build: None,
+            pending_remove: None,
             cam_target: start,
             cam_pos: start + Vec3::new(0.0, 12.0, 9.0),
             zoom: 1.0,
@@ -619,6 +627,28 @@ impl AppState {
         }
     }
 
+    /// Pack up the thing on `tile`, walking over first if the elf cannot reach it.
+    fn try_remove(&mut self, tile: Tile) -> bool {
+        match self.sim.can_remove(tile) {
+            Ok(()) => {
+                self.pending_remove = None;
+                self.sim.remove(tile)
+            }
+            Err(BuildError::TooFar) => {
+                self.pending_remove = Some(tile);
+                let to = tile.center() - self.sim.player.pos;
+                let stop = tile.center() - to.normalize_or_zero() * (BUILD_REACH - 1.8).max(1.0);
+                self.sim.set_goal(Goal::Walk(stop));
+                self.say("Walking over to pack it up\u{2026}");
+                false
+            }
+            Err(_) => {
+                self.pending_remove = None;
+                false
+            }
+        }
+    }
+
     fn pointer_down(&mut self, screen: Vec2, is_touch: bool) {
         self.audio.unlock();
         if !self.started {
@@ -633,6 +663,7 @@ impl AppState {
         self.pointer_is_touch = is_touch;
         self.drag = DragState::None;
         self.pending_build = None;
+        self.pending_remove = None;
         let Some(ground) = self.pick_ground(screen) else {
             return;
         };
@@ -675,14 +706,12 @@ impl AppState {
                     .pick_object(screen, ground)
                     .filter(|t| self.sim.structure_at(*t).is_some())
                     .unwrap_or(Tile::of(flat));
-                if !self.sim.remove(tile) {
-                    match self.sim.structure_at(tile).map(|s| s.kind) {
-                        Some(Kind::Sleigh | Kind::Campfire | Kind::GremlinGate | Kind::YetiGate) => {
-                            self.say("That stays where it is");
-                        }
-                        Some(_) => self.sim.set_goal(Goal::Walk(tile.center())),
-                        None => self.sim.set_goal(Goal::Walk(flat)),
+                match self.sim.structure_at(tile).map(|s| s.kind) {
+                    Some(kind) if kind.is_movable() => {
+                        self.try_remove(tile);
                     }
+                    Some(_) => self.say("That stays where it is"),
+                    None => self.sim.set_goal(Goal::Walk(flat)),
                 }
             }
         }
@@ -768,7 +797,7 @@ impl AppState {
             },
             DragState::MoveBuilding { from, .. } => {
                 if screen.is_some_and(|s| Self::screen_over_el(&self.hud.del, s, 8.0)) {
-                    if self.sim.remove(from) {
+                    if self.try_remove(from) {
                         self.say("Packed up \u{2014} full refund!");
                     }
                     return;
@@ -1065,12 +1094,26 @@ impl AppState {
                     self.audio.play_wind_gust(0.7);
                 }
                 Event::Blackout => {
-                    self.say(
-                        "You froze in the dark. The reindeer dragged you back to the fire \u{2014} pockets emptied.",
-                    );
+                    self.say("You froze in the dark and were dragged back to the fire \u{2014} pockets emptied, thawing out.");
+                    self.toast_ttl = 6.0;
+                    self.pending_build = None;
+                    self.pending_remove = None;
                     self.audio.play_wind_gust(1.0);
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     self.cam_target = self.sim.world.point(self.sim.player.pos);
+                }
+                Event::Nightfall { night } => {
+                    if night <= NIGHTS {
+                        self.say(&format!(
+                            "Night {night} of {NIGHTS} \u{2014} the cold bites harder. Stay near fires and lit garlands."
+                        ));
+                    } else if night == NIGHTS + 1 {
+                        self.say("The twelfth night has passed. No medal now \u{2014} but the Sleigh can still fly.");
+                    }
+                    if night <= NIGHTS + 1 {
+                        self.audio.play_wind_gust(0.8);
+                        self.audio.play_note(0, 392.0, 294.0, 0.0, 0.5, 0.05);
+                    }
                 }
                 Event::Won => {
                     self.over_at_ms = self.now_ms;
@@ -1095,12 +1138,28 @@ impl AppState {
         let lit_strands = self.sim.light_links().iter().filter(|l| l.lit).count();
         let mut html = String::new();
         html.push_str("<h3>The Sleigh lifts into the Aurora!</h3>");
+        let medal = Medal::for_night(s.clear_night);
         html.push_str(&format!(
-            "<p class=\"tn-card-big\">{} <small>polar night clear</small></p>",
+            "<p class=\"tn-card-big\">Night {} <small>{} &bull; {}</small></p>",
+            s.clear_night,
+            medal.map_or("no medal", Medal::name),
             clock(s.clear_secs)
         ));
+        html.push_str(&format!(
+            "<p>{}</p>",
+            match medal {
+                Some(Medal::Gold) => "Gold: off before the worst of the cold.".to_string(),
+                Some(Medal::Silver) => format!("Silver. Lift off by Night {} for Gold.", crate::sim::GOLD_NIGHT),
+                Some(Medal::Bronze) => format!("Bronze. Lift off by Night {} for Silver.", crate::sim::SILVER_NIGHT),
+                None => format!("Past the twelfth night. Lift off by Night {NIGHTS} for a medal."),
+            }
+        ));
         if let Some(best) = self.best {
-            html.push_str(&format!("<p>Best time: {}</p>", clock(best as f32)));
+            html.push_str(&format!(
+                "<p>Best: Night {} ({})</p>",
+                night_at(best as f32),
+                clock(best as f32)
+            ));
         }
         html.push_str(&format!(
             "<p class=\"tn-card-stats\">{} lit light strands &bull; {} starfalls &bull; {} bounces &bull; Wood {}/{} &bull; Ore {}/{}{}</p>",
@@ -1132,6 +1191,9 @@ impl AppState {
         }
         let s = self.sim.structure_at(tile)?;
         let name = s.kind.name();
+        if s.setting_up() {
+            return Some(format!("{name} \u{2014} setting up again after the move\u{2026}"));
+        }
         Some(match s.kind {
             Kind::GremlinGate if !s.unlocked => format!(
                 "Gremlin Gatekeeper \u{2014} demands {}/{} Baubles to open the Mid-Valley pass (bounce or hand them over)",
@@ -1286,6 +1348,12 @@ impl AppState {
                 note
             );
         }
+        if p.thaw > 0.0 {
+            return format!(
+                "Thawing out by the fire\u{2026} {:.0}s. Next time, turn back while the Warmth bar still has a third left.",
+                p.thaw.ceil()
+            );
+        }
         if !p.in_warmth && p.warmth < 40.0 {
             return "You are freezing \u{2014} get back to a fire, lit Christmas lights, or a glowing star!".into();
         }
@@ -1328,7 +1396,7 @@ impl AppState {
                 });
             let hint = match kind {
                 Kind::Trampoline => "auto-bounces cargo anywhere inside its ring (gates get Baubles first!)",
-                Kind::Brazier => "warmth & glowing Christmas-light corridor between fires",
+                Kind::Brazier => "warmth, and a lit garland to the next fire: a warm path you walk 30% faster",
                 Kind::NutcrackerBox => "Nutcrackers chop pines and bounce logs through nearby Trampolines",
                 Kind::Workshop => "Clockwork Teddy turns 1 wood + 1 ore \u{2192} 1 luminous Bauble",
                 Kind::MinerBox => "Tin-Bots chip star ore; the glowing star keeps them wound",
@@ -1380,14 +1448,32 @@ impl AppState {
                 );
             }
             return format!(
-                "Christmas lights reached the Yeti! Bounce or hand {}/{} Baubles to open the Starfall Basin.",
-                y.offered, YETI_DEMAND
+                "Christmas lights reached the Yeti! Bounce or hand {}/{} Baubles to open the Starfall Basin.{}",
+                y.offered,
+                YETI_DEMAND,
+                self.teddy_hint()
+            );
+        }
+        if sim.structures().filter(|s| s.kind == Kind::Workshop).count() < 2 {
+            return format!(
+                "Outer Starfall Basin is open: rich ore, bitter cold. {} of {BAUBLES_GOAL} hung.{}",
+                sim.delivered,
+                self.teddy_hint()
             );
         }
         format!(
             "Outer Starfall Basin is open! {} of {BAUBLES_GOAL} Baubles hung on the Sleigh \u{2014} use the Yeti's 10-tile Belly-Bounce!",
             sim.delivered
         )
+    }
+
+    /// One Teddy is the bottleneck of every toyshop; say so until there is a second.
+    fn teddy_hint(&self) -> &'static str {
+        if self.sim.structures().filter(|s| s.kind == Kind::Workshop).count() < 2 {
+            " One Teddy only makes a Bauble every 4 s \u{2014} a second Teddy Toybox [4] doubles the pace."
+        } else {
+            ""
+        }
     }
 
     fn sync_hud(&mut self, dt: f32) {
@@ -1402,8 +1488,8 @@ impl AppState {
             "{zone_name} \u{2022} Valley #{} \u{2022} {}",
             self.seed,
             match self.best {
-                Some(b) => format!("Best: {}", clock(b as f32)),
-                None => "Endless Night".into(),
+                Some(b) => format!("Best: Night {} ({})", night_at(b as f32), clock(b as f32)),
+                None => "Twelve Nights".into(),
             }
         ));
 
@@ -1421,6 +1507,21 @@ impl AppState {
             "tn-pip"
         });
         self.hud.clock.text(&clock(sim.time));
+        let night = sim.night();
+        let total = NIGHT_SECS * NIGHTS as f32;
+        self.hud
+            .night_fill
+            .style(&format!("width:{:.1}%", (sim.time / total).min(1.0) * 100.0));
+        self.hud.night_label.text(&match sim.medal() {
+            Some(medal) => format!("Night {night} of {NIGHTS} \u{2022} {} pace", medal.name()),
+            None => format!("Night {night} \u{2022} the long dark"),
+        });
+        self.hud.night.class(match sim.medal() {
+            Some(Medal::Gold) => "tn-track tn-night is-gold",
+            Some(Medal::Silver) => "tn-track tn-night is-silver",
+            Some(Medal::Bronze) => "tn-track tn-night is-bronze",
+            None => "tn-track tn-night is-dark",
+        });
         self.hud.warm_fill.style(&format!("width:{:.0}%", p.warmth));
         self.hud.warm.class(if p.in_warmth {
             "tn-track tn-warm is-warming"
@@ -1688,6 +1789,22 @@ impl AppState {
                         self.audio.play_note(2, 190.0, 140.0, 0.0, 0.12, 0.05);
                     }
                 }
+            }
+        }
+        if self.started
+            && !self.demo
+            && self.sim.phase == Phase::Playing
+            && let Some(tile) = self.pending_remove
+        {
+            match self.sim.can_remove(tile) {
+                Ok(()) => {
+                    self.pending_remove = None;
+                    if self.sim.remove(tile) {
+                        self.say("Packed up \u{2014} full refund!");
+                    }
+                }
+                Err(BuildError::TooFar) if self.sim.goal != Goal::None => {}
+                Err(_) => self.pending_remove = None,
             }
         }
         self.handle_events();
@@ -2823,6 +2940,9 @@ impl Hud {
             warm_fill: page.node("tn-warm-fill"),
             sleigh_fill: page.node("tn-sleigh-fill"),
             sleigh_label: page.node("tn-sleigh-label"),
+            night: page.node("tn-night"),
+            night_fill: page.node("tn-night-fill"),
+            night_label: page.node("tn-night-label"),
             wood: page.node("tn-wood"),
             ore: page.node("tn-ore"),
             bauble: page.node("tn-part"),

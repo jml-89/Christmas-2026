@@ -7,8 +7,8 @@
 use glam::Vec2;
 
 use crate::sim::{
-    BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Item, Kind, LIGHT_CHAIN_RADIUS, Phase, Sim, WALK_SPEED, WOOD_CAP,
-    WORKSHOP_ORE_CAP,
+    BAUBLE_CAP, BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Item, Kind, LIGHT_CHAIN_RADIUS, ORE_CAP, Phase, Sim,
+    WALK_SPEED, WOOD_CAP, WORKSHOP_ORE_CAP, WORKSHOP_WOOD_CAP,
 };
 use crate::world::{HARVEST_REACH, NodeKind, Tile};
 
@@ -36,6 +36,8 @@ pub struct Bot {
     warming: bool,
     stocking: bool,
     refuelling: bool,
+    /// Hand-only: out filling its pockets with ore and wood before the walk back to the Teddy.
+    hauling: bool,
     lighting_brazier: Option<Tile>,
     workshop: Option<Tile>,
     nutcrackers: Vec<Tile>,
@@ -55,6 +57,7 @@ impl Bot {
             warming: false,
             stocking: false,
             refuelling: false,
+            hauling: false,
             lighting_brazier: None,
             workshop: None,
             nutcrackers: Vec::new(),
@@ -145,6 +148,22 @@ impl Bot {
         }
 
         // 4. Deliver baubles in pockets to an unsatisfied gatekeeper first, otherwise the Sleigh.
+        //    With no trampolines, the Teddy beside the Sleigh hangs everything straight on it, so the
+        //    hand-only elf takes a pocketful back whenever a gatekeeper is still waiting.
+        if self.strategy == Strategy::HandOnly && sim.player.baubles == 0 {
+            let gate = if !sim.gremlin_unlocked() {
+                Some(sim.gremlin())
+            } else if !sim.yeti_unlocked() {
+                Some(sim.yeti())
+            } else {
+                None
+            };
+            let owed = gate.map_or(0, |g| g.demand().saturating_sub(g.offered));
+            if owed > 0 && sim.delivered >= owed.min(BAUBLE_CAP) {
+                sim.set_goal(Goal::Use(sim.sleigh_tile));
+                return;
+            }
+        }
         if sim.player.baubles > 0 {
             if !sim.gremlin_unlocked() && sim.gremlin().offered < sim.gremlin().demand() {
                 sim.set_goal(Goal::Use(sim.gremlin_tile));
@@ -159,6 +178,46 @@ impl Bot {
         let workshop = self
             .workshop
             .and_then(|t| sim.structure_at(t).map(|s| (t, s.ore, s.wood, s.out)));
+        // Hauling by hand, done as well as hands can: full pockets every trip, never one ore at a
+        // time. Hand-only lives on it; the toyshop elf pitches in whenever the plan is built and the
+        // Teddy is running short, rather than standing by the fire.
+        let hand_only = self.strategy == Strategy::HandOnly;
+        if self.plan_done()
+            && let Some((tile, ore, wood, _)) = workshop
+            && (hand_only || self.hauling || ore < 3)
+        {
+            let ore_left = sim
+                .world
+                .ore_nodes
+                .iter()
+                .map(|id| &sim.world.nodes[*id as usize])
+                .any(|n| n.amount > 0 && sim.tile_unlocked(n.tile));
+            if sim.player.ore == 0 && ore_left {
+                self.hauling = true;
+            }
+            if self.hauling {
+                if sim.player.ore < ORE_CAP && ore_left {
+                    self.mine(sim);
+                    return;
+                }
+                if hand_only && sim.player.wood < ORE_CAP {
+                    self.chop(sim);
+                    return;
+                }
+                self.hauling = false;
+            }
+            let can_give_ore = sim.player.ore > 0 && ore < WORKSHOP_ORE_CAP;
+            let can_give_wood = sim.player.wood > 0 && wood < WORKSHOP_WOOD_CAP;
+            if can_give_ore || (can_give_wood && wood < ore.max(1)) {
+                sim.set_goal(Goal::Use(tile));
+                return;
+            }
+            if hand_only && wood == 0 && ore > 0 {
+                self.chop(sim);
+                return;
+            }
+        }
+
         let next_ore_cost = self.plan.get(self.step).map_or(0, |s| s.kind.cost().1);
         if let Some((tile, ore, _, _)) = workshop
             && sim.player.ore > next_ore_cost
@@ -365,13 +424,35 @@ impl Bot {
         }
     }
 
+    /// A free tile beside the Sleigh, as close to the first Teddy Toybox as possible and inside
+    /// the same trampolines' rings, for a second one.
+    fn second_workshop_site(&self, sim: &Sim, first: Tile) -> Option<Tile> {
+        let sleigh = sim.sleigh_tile;
+        (-1..=2)
+            .flat_map(|dz| (-1..=3).map(move |dx| sleigh.offset(dx, dz)))
+            .filter(|t| sim.site_free(*t) && !self.taken.contains(t) && sim.is_warm(t.center()))
+            .filter(|t| {
+                let links = sim.bounce_links_for(Kind::Workshop, *t);
+                links.iter().any(|l| l.2 == Kind::Sleigh) && links.iter().any(|l| l.2 == Kind::Trampoline)
+            })
+            .min_by(|a, b| a.dist(first).total_cmp(&b.dist(first)).then(a.cmp(b)))
+    }
+
     fn plan_zone_1(&mut self, sim: &Sim) {
-        if self.strategy == Strategy::HandOnly {
-            return;
-        }
         let Some(workshop) = self.workshop else {
             return;
         };
+
+        // 0. One Teddy cannot keep up with a valley of Tin-Bots: a second one beside the Sleigh.
+        if self.strategy == Strategy::Toyshop
+            && let Some(site) = self.second_workshop_site(sim, workshop)
+        {
+            self.taken.push(site);
+            self.plan.push(Step {
+                kind: Kind::Workshop,
+                tile: site,
+            });
+        }
 
         // 1. String a Christmas-light Brazier chain from Campfire -> Friendly Gremlin -> Yeti Gate!
         // Friendly Gremlin sits at r ≈ 18.2 from Campfire (dist ~18) — one Brazier midway between
@@ -396,6 +477,10 @@ impl Bot {
                 }
             }
             last_anchor = target_anchor;
+        }
+        if self.strategy == Strategy::HandOnly {
+            // The lights still have to reach the Yeti; the elf keeps them fed by hand.
+            return;
         }
 
         // Link every placed Brazier into the wood-producing trampoline network so Nutcrackers keep

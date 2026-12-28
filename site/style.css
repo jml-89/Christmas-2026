@@ -5847,6 +5847,18 @@ body {
   transition: width 220ms ease-out;
 }
 
+/* The twelve nights: the bar fills as they pass, in the colour of the medal still on offer. */
+.tn-night > i {
+  background: linear-gradient(90deg, #3d4f9a, #8fa4ff);
+  transition: width 400ms linear, background 600ms ease;
+}
+
+.tn-night.is-gold { border-color: rgba(255, 211, 107, 0.8); }
+.tn-night.is-silver { border-color: rgba(214, 226, 240, 0.8); }
+.tn-night.is-bronze { border-color: rgba(214, 140, 86, 0.85); }
+.tn-night.is-dark { border-color: rgba(120, 130, 160, 0.5); }
+.tn-night.is-dark > i { background: #2a3050; }
+
 .tn-pockets {
   display: flex;
   gap: 0.3rem;

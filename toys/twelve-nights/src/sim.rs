@@ -22,6 +22,26 @@ pub const GREMLIN_DEMAND: u32 = 6;
 /// Baubles the Yeti Crossing demands (along with a lit Christmas-light chain) to open Zone 2.
 pub const YETI_DEMAND: u32 = 10;
 
+/// The polar night is counted in twelve "nights": each one is colder than the last, and the
+/// night the Sleigh lifts off on is the score.
+pub const NIGHTS: u32 = 12;
+/// Seconds one night lasts.
+pub const NIGHT_SECS: f32 = 45.0;
+/// Extra chill each new night adds, as a share of the first night's (it stops deepening after the twelfth).
+pub const NIGHT_CHILL_STEP: f32 = 0.12;
+/// Warmth lost per second out in the open on the first night, by ring (Inner, Mid-Valley, Outer Basin).
+pub const ZONE_CHILL: [f32; 3] = [3.0, 6.0, 9.0];
+/// Seconds the elf spends thawing by the campfire after freezing, unable to do anything.
+pub const BLACKOUT_THAW_SECS: f32 = 8.0;
+/// Walking-speed multiplier under a lit Christmas-light garland (trodden, lamplit snow).
+pub const LIGHT_ROAD_BOOST: f32 = 1.3;
+/// Seconds a toybox, brazier or trampoline takes to set up again after being moved.
+pub const MOVE_SETUP_SECS: f32 = 2.5;
+/// Lifting off on or before this night earns Gold.
+pub const GOLD_NIGHT: u32 = 6;
+/// Lifting off on or before this night earns Silver. Any later night up to the twelfth is Bronze.
+pub const SILVER_NIGHT: u32 = 9;
+
 pub const WOOD_CAP: u32 = 16;
 pub const ORE_CAP: u32 = 8;
 pub const BAUBLE_CAP: u32 = 8;
@@ -90,6 +110,39 @@ pub const WORKSHOP_ORE_CAP: u8 = 6;
 pub const WARM_RATE: f32 = 18.0;
 
 const PLAYER_RADIUS: f32 = 0.22;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Medal {
+    Bronze,
+    Silver,
+    Gold,
+}
+
+impl Medal {
+    /// The medal for lifting off on `night`, if it was within the twelve.
+    pub fn for_night(night: u32) -> Option<Medal> {
+        match night {
+            0 => None,
+            n if n <= GOLD_NIGHT => Some(Medal::Gold),
+            n if n <= SILVER_NIGHT => Some(Medal::Silver),
+            n if n <= NIGHTS => Some(Medal::Bronze),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Medal::Gold => "Gold",
+            Medal::Silver => "Silver",
+            Medal::Bronze => "Bronze",
+        }
+    }
+}
+
+/// The night a run is in after `secs` seconds (1-based; it keeps counting past the twelfth).
+pub fn night_at(secs: f32) -> u32 {
+    1 + (secs.max(0.0) / NIGHT_SECS) as u32
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -247,6 +300,8 @@ pub struct Structure {
     pub since_output: f32,
     /// 0 = shut (cold), 1 = open (warm & active), for toybox lids.
     pub lid_open: f32,
+    /// Seconds left before a just-moved structure works again (no heat, light, work or bounces).
+    pub setup: f32,
 }
 
 impl Structure {
@@ -267,15 +322,21 @@ impl Structure {
             status: Status::Idle,
             since_output: 9.0,
             lid_open: 0.0,
+            setup: 0.0,
         }
     }
 
     pub fn lit(&self) -> bool {
         match self.kind {
-            Kind::Campfire | Kind::Brazier => self.fuel > 0.0,
+            Kind::Campfire | Kind::Brazier => self.fuel > 0.0 && self.setup <= 0.0,
             Kind::GremlinGate | Kind::YetiGate => self.unlocked,
             _ => false,
         }
+    }
+
+    /// True while a just-moved structure is still being set up again.
+    pub fn setting_up(&self) -> bool {
+        self.setup > 0.0
     }
 
     pub fn friendly(&self) -> bool {
@@ -321,7 +382,7 @@ impl Structure {
         match self.kind {
             Kind::Campfire if self.fuel > 0.0 => CAMPFIRE_RADIUS,
             Kind::Campfire => EMBER_RADIUS,
-            Kind::Brazier if self.fuel > 0.0 => BRAZIER_RADIUS,
+            Kind::Brazier if self.lit() => BRAZIER_RADIUS,
             Kind::GremlinGate if self.unlocked => GREMLIN_HEAT_RADIUS,
             Kind::YetiGate if self.unlocked => YETI_HEAT_RADIUS,
             _ => 0.0,
@@ -622,6 +683,10 @@ pub enum Event {
         tile: Tile,
     },
     Blackout,
+    /// A new night began: the whole valley just got colder.
+    Nightfall {
+        night: u32,
+    },
     Won,
 }
 
@@ -638,6 +703,8 @@ pub struct Stats {
     pub starfalls: u32,
     /// Elapsed seconds when the sleigh ignited and lifted off.
     pub clear_secs: f32,
+    /// The night the sleigh lifted off on (0 until it does).
+    pub clear_night: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -654,6 +721,10 @@ pub struct Player {
     /// Progress through the current chop/mine/hand-over, 0..1.
     pub action_t: f32,
     pub in_warmth: bool,
+    /// True while walking a lit Christmas-light garland (faster going).
+    pub on_lights: bool,
+    /// Seconds left thawing by the campfire after freezing; the elf can do nothing until it runs out.
+    pub thaw: f32,
 }
 
 impl Player {
@@ -719,6 +790,7 @@ pub struct Sim {
     starfall_salt: u64,
     rescue_starfall_cd: f32,
     gate_warn_cd: f32,
+    night: u32,
     move_input: Vec2,
     use_held: bool,
     /// What the hands are busy with, and for how long.
@@ -764,6 +836,8 @@ impl Sim {
                 action: None,
                 action_t: 0.0,
                 in_warmth: true,
+                on_lights: false,
+                thaw: 0.0,
             },
             world,
             phase: Phase::Playing,
@@ -791,6 +865,7 @@ impl Sim {
             starfall_salt: 1,
             rescue_starfall_cd: 0.0,
             gate_warn_cd: 0.0,
+            night: 1,
             move_input: Vec2::ZERO,
             use_held: false,
             use_target: None,
@@ -857,13 +932,37 @@ impl Sim {
         self.world.zone_of(tile.center()) <= self.unlocked_zone()
     }
 
-    /// Warmth lost per second out in the open at `pos`. Deeper rings bite harder.
+    /// The night the run is in (1-based; it keeps counting past the twelfth).
+    pub fn night(&self) -> u32 {
+        self.night
+    }
+
+    /// 0..1 through the current night.
+    pub fn night_progress(&self) -> f32 {
+        (self.time / NIGHT_SECS).fract()
+    }
+
+    /// How much harder the cold bites tonight than on the first night.
+    pub fn night_chill(&self) -> f32 {
+        1.0 + NIGHT_CHILL_STEP * (self.night.min(NIGHTS) - 1) as f32
+    }
+
+    /// The medal a lift-off right now would earn.
+    pub fn medal(&self) -> Option<Medal> {
+        Medal::for_night(self.night)
+    }
+
+    /// Warmth lost per second out in the open at `pos`. Deeper rings and later nights bite harder.
     pub fn chill_at(&self, pos: Vec2) -> f32 {
-        match self.world.zone_of(pos) {
-            0 => 2.4,
-            1 => 3.4,
-            _ => 4.4,
-        }
+        ZONE_CHILL[self.world.zone_of(pos).min(2) as usize] * self.night_chill()
+    }
+
+    /// Is `pos` on the trodden snow under a lit Christmas-light garland?
+    pub fn on_lit_path(&self, pos: Vec2) -> bool {
+        let r2 = LIGHT_CORRIDOR_RADIUS * LIGHT_CORRIDOR_RADIUS;
+        self.warm_segments
+            .iter()
+            .any(|&(a, b)| point_segment_dist_sq(pos, a, b) <= r2)
     }
 
     /// Warmth lost per second at the elf's current position.
@@ -923,13 +1022,7 @@ impl Sim {
     }
 
     pub fn is_warm(&self, pos: Vec2) -> bool {
-        if self.heat.iter().any(|(c, r)| c.distance_squared(pos) <= r * r) {
-            return true;
-        }
-        let r2 = LIGHT_CORRIDOR_RADIUS * LIGHT_CORRIDOR_RADIUS;
-        self.warm_segments
-            .iter()
-            .any(|&(a, b)| point_segment_dist_sq(pos, a, b) <= r2)
+        self.heat.iter().any(|(c, r)| c.distance_squared(pos) <= r * r) || self.on_lit_path(pos)
     }
 
     /// Distance to the nearest warm spot (0 if already warm) and the point to head for.
@@ -1226,6 +1319,25 @@ impl Sim {
         if self.occupied(to) {
             return Err(BuildError::Occupied);
         }
+        // The elf carries it: both ends have to be within reach.
+        if from.center().distance(self.player.pos) > BUILD_REACH || to.center().distance(self.player.pos) > BUILD_REACH
+        {
+            return Err(BuildError::TooFar);
+        }
+        Ok(())
+    }
+
+    /// Whether the thing on `tile` can be packed up from where the elf stands.
+    pub fn can_remove(&self, tile: Tile) -> Result<(), BuildError> {
+        let Some(s) = self.structure_at(tile) else {
+            return Err(BuildError::BadGround);
+        };
+        if !s.kind.is_movable() {
+            return Err(BuildError::BadGround);
+        }
+        if s.centre().distance(self.player.pos) > BUILD_REACH {
+            return Err(BuildError::TooFar);
+        }
         Ok(())
     }
 
@@ -1371,6 +1483,7 @@ impl Sim {
             s.tile = to;
             s.dir = dir;
             s.since_output = 0.0;
+            s.setup = MOVE_SETUP_SECS;
         }
 
         for toy in &mut self.toys {
@@ -1411,9 +1524,12 @@ impl Sim {
         Ok(())
     }
 
-    /// Pack a toybox, brazier, or trampoline back up: full refund, including anything inside,
-    /// carried by its toys, or flying toward it.
+    /// Pack a toybox, brazier, or trampoline within reach back up: full refund, including anything
+    /// inside, carried by its toys, or flying toward it.
     pub fn remove(&mut self, tile: Tile) -> bool {
+        if self.can_remove(tile).is_err() {
+            return false;
+        }
         let Some(id) = self.structure_id_at(tile) else {
             return false;
         };
@@ -1708,6 +1824,11 @@ impl Sim {
             return;
         }
         self.time += dt;
+        let night = night_at(self.time);
+        if night != self.night {
+            self.night = night;
+            self.events.push(Event::Nightfall { night });
+        }
         self.gate_warn_cd = (self.gate_warn_cd - dt).max(0.0);
         self.rebuild_heat();
         self.step_starfalls(dt);
@@ -1728,6 +1849,7 @@ impl Sim {
         if self.delivered >= BAUBLES_GOAL {
             self.phase = Phase::Won;
             self.stats.clear_secs = self.time;
+            self.stats.clear_night = self.night;
             self.events.push(Event::Won);
         }
     }
@@ -1836,7 +1958,6 @@ impl Sim {
     fn reachable_bauble_potential(&self, max_zone: u8, include_delivered: bool) -> u32 {
         let mut ore = self.player.ore;
         let mut baubles = self.player.baubles + if include_delivered { self.delivered } else { 0 };
-        let mut has_workshop = false;
 
         for id in &self.world.ore_nodes {
             let n = &self.world.nodes[*id as usize];
@@ -1845,8 +1966,9 @@ impl Sim {
             }
         }
         for s in self.structures() {
+            // Ore sunk into a toybox comes straight back when it is packed up, so it is not lost.
+            ore += s.kind.cost().1;
             if s.kind == Kind::Workshop {
-                has_workshop = true;
                 ore += s.ore as u32;
                 baubles += s.out as u32;
             } else if s.kind == Kind::MinerBox {
@@ -1872,8 +1994,8 @@ impl Sim {
                 Item::Wood => {}
             }
         }
-        let ws_ore = if has_workshop { 0 } else { Kind::Workshop.cost().1 };
-        baubles + ore.saturating_sub(ws_ore)
+        // One Teddy Toybox has to stand (and keep its ore) for anything to be crafted at all.
+        baubles + ore.saturating_sub(Kind::Workshop.cost().1)
     }
 
     fn rebuild_heat(&mut self) {
@@ -2341,7 +2463,7 @@ impl Sim {
             };
             let home_tile = home.tile;
             let home_out = home.out;
-            let warm = self.is_warm(home_tile.center());
+            let warm = !home.setting_up() && self.is_warm(home_tile.center());
             let boost = self.gremlin_speed_at(home_tile.center());
             let walk_boost = if boost > 1.0 { 1.25 } else { 1.0 };
             let kind = self.toys[idx].kind;
@@ -2513,6 +2635,11 @@ impl Sim {
                 continue;
             };
             let (kind, tile, unlocked) = (s.kind, s.tile, s.unlocked);
+            let setting_up = s.setting_up();
+            if setting_up {
+                let s = self.structures[id].as_mut().unwrap();
+                s.setup = (s.setup - dt).max(0.0);
+            }
             match kind {
                 Kind::Campfire | Kind::Brazier => {
                     let burn = if kind == Kind::Brazier {
@@ -2532,7 +2659,7 @@ impl Sim {
                     }
                 }
                 Kind::NutcrackerBox | Kind::MinerBox => {
-                    let warm = self.is_warm(tile.center());
+                    let warm = !setting_up && self.is_warm(tile.center());
                     let (want, item) = if kind == Kind::NutcrackerBox {
                         (NodeKind::Pine, Item::Wood)
                     } else {
@@ -2561,7 +2688,7 @@ impl Sim {
                     s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                 }
                 Kind::Workshop => {
-                    let warm = self.is_warm(tile.center());
+                    let warm = !setting_up && self.is_warm(tile.center());
                     let boost = self.gremlin_speed_at(tile.center());
                     let s = self.structures[id].as_mut().unwrap();
                     let mut crafted = false;
@@ -2599,7 +2726,11 @@ impl Sim {
                     self.try_unlock_gate(id as u16);
                 }
                 Kind::Trampoline | Kind::GremlinGate | Kind::YetiGate => {
-                    self.step_relay(id, dt);
+                    if setting_up {
+                        self.structures[id].as_mut().unwrap().status = Status::Idle;
+                    } else {
+                        self.step_relay(id, dt);
+                    }
                 }
                 Kind::Sleigh => {}
             }
@@ -2696,13 +2827,18 @@ impl Sim {
     }
 
     fn step_player(&mut self, dt: f32) {
-        let mut wish = self.move_input;
+        let thawing = self.player.thaw > 0.0;
+        if thawing {
+            self.player.thaw = (self.player.thaw - dt).max(0.0);
+            self.goal = Goal::None;
+        }
+        let mut wish = if thawing { Vec2::ZERO } else { self.move_input };
         let mut use_tile = None;
         let manual = wish.length_squared() > 1e-4;
-        if self.use_held && !manual {
+        if self.use_held && !manual && !thawing {
             use_tile = self.focus();
         }
-        if !manual && !self.use_held {
+        if !manual && !self.use_held && !thawing {
             if self.stuck_count >= 3 {
                 self.goal = Goal::None;
                 self.stuck_count = 0;
@@ -2762,7 +2898,9 @@ impl Sim {
         }
 
         let shiver = if self.player.warmth < 25.0 { 0.72 } else { 1.0 };
-        let target_vel = wish * WALK_SPEED * shiver;
+        self.player.on_lights = self.on_lit_path(self.player.pos);
+        let road = if self.player.on_lights { LIGHT_ROAD_BOOST } else { 1.0 };
+        let target_vel = wish * WALK_SPEED * shiver * road;
         let k = (dt * 14.0).min(1.0);
         self.player.vel += (target_vel - self.player.vel) * k;
         if use_tile.is_some() && !manual {
@@ -2840,10 +2978,11 @@ impl Sim {
             }
             false
         };
+        // Scaled to the cheapest step (lit garland snow), so the estimate never overshoots.
         let h = |t: Tile| -> u32 {
             let dx = (t.x - goal_tile.x).unsigned_abs();
             let dz = (t.z - goal_tile.z).unsigned_abs();
-            10 * dx.max(dz) + 4 * dx.min(dz)
+            (10 * dx.max(dz) + 4 * dx.min(dz)) * 3 / 4
         };
         const NEIGHBOURS: [(i32, i32, u32); 8] = [
             (1, 0, 10),
@@ -2860,7 +2999,7 @@ impl Sim {
         let mut open = BinaryHeap::new();
         cost[start.idx()] = 0;
         open.push(Reverse((h(start), start.idx() as u32)));
-        let mut budget = 8000;
+        let mut budget = 12000;
         while let Some(Reverse((_, idx))) = open.pop() {
             let t = Tile::new(idx as i32 % MAP, idx as i32 / MAP);
             if beside(t) && (t == start || !self.nav_blocked(t) || use_tile.is_none()) {
@@ -2886,6 +3025,12 @@ impl Sim {
                 if dx != 0 && dz != 0 && (self.nav_blocked(t.offset(dx, 0)) || self.nav_blocked(t.offset(0, dz))) {
                     continue;
                 }
+                // Lit garlands are quicker going, so a walk bends to follow them.
+                let step = if self.on_lit_path(n.center()) {
+                    step * 3 / 4
+                } else {
+                    step
+                };
                 let ng = g + step + if self.nav_slow(n) { 18 } else { 0 };
                 if ng < cost[n.idx()] {
                     cost[n.idx()] = ng;
@@ -3229,6 +3374,8 @@ impl Sim {
         self.player.baubles = 0;
         self.player.vel = Vec2::ZERO;
         self.player.pos = self.campfire_tile.center() + Vec2::new(1.1, 0.6);
+        self.player.thaw = BLACKOUT_THAW_SECS;
+        self.player.action = None;
         self.goal = Goal::None;
         self.events.push(Event::Blackout);
     }

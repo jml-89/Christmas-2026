@@ -196,6 +196,67 @@ fn cold_bites_harder_in_deeper_rings_and_blackout_returns_you_to_camp() {
     assert!(sim.player.pos.distance(sim.campfire().centre()) < 2.0);
     assert_eq!(sim.stats.blackouts, 1);
     assert_eq!(sim.phase, Phase::Playing, "endless polar night has no dawn game-over");
+
+    // Freezing costs time as well as pockets: the elf thaws by the fire, deaf to every command.
+    let woke_at = sim.player.pos;
+    sim.set_goal(Goal::Walk(woke_at + Vec2::new(6.0, 0.0)));
+    sim.set_input(Vec2::X, true);
+    run(&mut sim, BLACKOUT_THAW_SECS - 0.5);
+    assert!(sim.player.thaw > 0.0);
+    assert!(sim.player.pos.distance(woke_at) < 0.05, "a thawing elf does not move");
+    run(&mut sim, 1.0);
+    assert_eq!(sim.player.thaw, 0.0);
+    assert!(
+        sim.player.pos.distance(woke_at) > 0.5,
+        "thawed out, the elf walks again"
+    );
+}
+
+#[test]
+fn each_night_is_colder_and_the_liftoff_night_sets_the_medal() {
+    let mut sim = Sim::new(5);
+    let c = sim.world.centre();
+    let basin = c + Vec2::new(35.0, 0.0);
+    assert_eq!(sim.night(), 1);
+    assert_eq!(sim.chill_at(basin), ZONE_CHILL[2]);
+
+    // Nightfall is announced once a night, and every night bites harder than the one before.
+    let mut last = sim.chill_at(basin);
+    run(&mut sim, 1.0);
+    for night in 2..=NIGHTS {
+        sim.events.clear();
+        run(&mut sim, NIGHT_SECS);
+        assert_eq!(sim.night(), night);
+        assert_eq!(
+            sim.events
+                .iter()
+                .filter(|e| matches!(e, Event::Nightfall { .. }))
+                .count(),
+            1
+        );
+        assert!(sim.events.contains(&Event::Nightfall { night }));
+        let chill = sim.chill_at(basin);
+        assert!(chill > last, "night {night} is no colder");
+        last = chill;
+    }
+    // By the twelfth night, an unlit stroll in the Outer Basin is a matter of seconds.
+    assert!(100.0 / last < 5.0, "twelfth-night basin lasts {:.1}s", 100.0 / last);
+    // The count runs on past twelve (there is no dawn), but the cold has done its worst.
+    run(&mut sim, NIGHT_SECS);
+    assert_eq!(sim.night(), NIGHTS + 1);
+    assert_eq!(sim.chill_at(basin), last);
+    assert_eq!(sim.phase, Phase::Playing);
+
+    assert_eq!(night_at(0.0), 1);
+    assert_eq!(night_at(NIGHT_SECS - 0.01), 1);
+    assert_eq!(night_at(NIGHT_SECS), 2);
+    assert_eq!(Medal::for_night(1), Some(Medal::Gold));
+    assert_eq!(Medal::for_night(GOLD_NIGHT), Some(Medal::Gold));
+    assert_eq!(Medal::for_night(GOLD_NIGHT + 1), Some(Medal::Silver));
+    assert_eq!(Medal::for_night(SILVER_NIGHT + 1), Some(Medal::Bronze));
+    assert_eq!(Medal::for_night(NIGHTS), Some(Medal::Bronze));
+    assert_eq!(Medal::for_night(NIGHTS + 1), None);
+    assert_eq!(Medal::for_night(0), None, "no medal before lift-off");
 }
 
 #[test]
@@ -293,10 +354,28 @@ fn christmas_light_chains_warm_the_corridor_and_go_dark_when_unfed() {
     );
     assert!(sim.is_warm(mid), "lit Christmas-light strand should warm the corridor");
 
+    // A lit garland is also a road: the elf walks it faster than open snow.
+    let along = (fire.center() - brazier.center()).normalize();
+    sim.player.pos = fire.center().lerp(brazier.center(), 0.8);
+    sim.set_input(along, false);
+    run(&mut sim, 0.5);
+    assert!(sim.player.on_lights);
+    let lit_speed = sim.player.vel.length();
+    assert!(
+        (lit_speed - WALK_SPEED * LIGHT_ROAD_BOOST).abs() < 0.05,
+        "speed on lights {lit_speed}"
+    );
+    sim.set_input(Vec2::ZERO, false);
+
     // Let the single log burn out -> strand dims and corridor chills again.
     run(&mut sim, BRAZIER_BURN_SECS + 1.0);
     assert!(!sim.structure_at(brazier).unwrap().lit());
     assert!(!sim.is_warm(mid));
+    sim.player.pos = fire.center().lerp(brazier.center(), 0.8);
+    sim.set_input(along, false);
+    run(&mut sim, 0.5);
+    assert!(!sim.player.on_lights);
+    assert!(sim.player.vel.length() <= WALK_SPEED + 0.05, "a dark strand is no road");
 }
 
 #[test]
@@ -617,6 +696,48 @@ fn rescue_starfall_prevents_softlock_when_zone_0_ore_is_lost() {
 }
 
 #[test]
+fn ore_sunk_into_toyboxes_does_not_summon_free_starfalls() {
+    let mut sim = Sim::new(7);
+    // Mine out the whole Inner Clearing and sink every ore into Tin-Bot Toyboxes, which refund in
+    // full when packed up. Nothing is lost, so no rescue Starfall is owed.
+    let mut mined = 0;
+    for id in sim.world.ore_nodes.clone() {
+        if sim.world.zone_of(sim.world.nodes[id as usize].tile.center()) == 0 {
+            while sim.world.nodes[id as usize].amount > 0 {
+                sim.world.take_from(id);
+                mined += 1;
+            }
+        }
+    }
+    let sites: Vec<Tile> = (-9..=9)
+        .flat_map(|dz| (-9..=9).map(move |dx| (dx, dz)))
+        .map(|(dx, dz)| sim.campfire_tile.offset(dx, dz))
+        .filter(|t| sim.site_free(*t))
+        .take(mined / 2)
+        .collect();
+    assert_eq!(sites.len(), mined / 2);
+    for t in &sites {
+        sim.player.wood = 8;
+        sim.player.ore = 2;
+        sim.player.pos = t.center() + Vec2::new(1.2, 0.0);
+        sim.build(Kind::MinerBox, *t).unwrap();
+    }
+    assert_eq!(sim.player.ore, 0);
+    // Give the scripted first Starfall (a Mid-Valley one at 40 s) time to pass as well.
+    let mut landed_in_clearing = 0;
+    for _ in 0..(60.0 / DT) as u32 {
+        sim.step(DT);
+        landed_in_clearing += sim
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::StarfallLanded { zone: 0, .. }))
+            .count();
+        sim.events.clear();
+    }
+    assert_eq!(landed_in_clearing, 0, "refundable ore was counted as lost");
+}
+
+#[test]
 fn buildings_can_be_moved_preserving_state_and_updating_links() {
     let mut sim = workshop(5);
     let a = open_tile(&sim);
@@ -637,9 +758,12 @@ fn buildings_can_be_moved_preserving_state_and_updating_links() {
         (s.wood, s.ore)
     };
     assert!(w_before > 0 && o_before > 0);
-    // Stand beyond BUILD_REACH — moving still works freely anywhere in unlocked zones!
+    // The elf carries it, so both ends must be within reach: no dragging things across the valley.
     sim.player.pos = sim.gremlin_tile.center();
-    assert!(a.center().distance(sim.player.pos) > BUILD_REACH || b.center().distance(sim.player.pos) > BUILD_REACH);
+    assert!(a.center().distance(sim.player.pos) > BUILD_REACH);
+    assert_eq!(sim.move_structure(a, b), Err(BuildError::TooFar));
+    assert!(!sim.remove(a), "packing up needs reach too");
+    sim.player.pos = a.center();
     assert_eq!(sim.move_structure(a, b), Ok(()));
     assert!(sim.structure_at(a).is_none());
     let moved = sim.structure_at(b).expect("workshop at new tile");
@@ -661,6 +785,24 @@ fn buildings_can_be_moved_preserving_state_and_updating_links() {
         .expect("third open tile");
     assert_eq!(sim.move_structure(a, c), Ok(()));
     assert!(sim.toys().iter().all(|t| t.home_tile == c));
+
+    // A moved Brazier takes a moment to set up: it gives no heat or light until it has.
+    sim.player.pos = a.center();
+    sim.player.wood = WOOD_CAP;
+    sim.build(Kind::Brazier, a).unwrap();
+    sim.set_goal(Goal::Use(a));
+    run(&mut sim, 1.0);
+    assert!(sim.structure_at(a).unwrap().lit());
+    let d = (-6..=6)
+        .flat_map(|dz| (-6..=6).map(move |dx| sim.campfire_tile.offset(dx, dz)))
+        .find(|t| ![a, b, c].contains(t) && sim.site_free(*t))
+        .expect("fourth open tile");
+    assert_eq!(sim.move_structure(a, d), Ok(()));
+    let moved = sim.structure_at(d).unwrap();
+    assert!(moved.setting_up() && !moved.lit() && moved.heat_radius() == 0.0);
+    run(&mut sim, MOVE_SETUP_SECS + 0.1);
+    assert!(sim.structure_at(d).unwrap().lit());
+    assert!(sim.remove(d));
 
     // Preview links ignore the source tile being dragged (no self-link ghost).
     sim.player.pos = a.center();
@@ -691,6 +833,7 @@ fn buildings_can_be_moved_preserving_state_and_updating_links() {
 
 #[test]
 fn toyshop_clears_all_spatial_zones_and_launches_sleigh() {
+    let mut golds = 0;
     for seed in 1..=20u64 {
         let (sim, bot) = play(seed * 7919, Strategy::Toyshop);
         assert_eq!(
@@ -717,6 +860,46 @@ fn toyshop_clears_all_spatial_zones_and_launches_sleigh() {
         assert_eq!(sim.stats.blackouts, 0, "seed {seed}: bot froze");
         assert_eq!(bot.skipped, 0, "seed {seed}: plan had skipped builds");
         assert!(sim.stats.bounces > 60, "seed {seed}: trampolines barely bounced");
+        let medal = Medal::for_night(sim.stats.clear_night);
+        assert!(
+            medal >= Some(Medal::Silver),
+            "seed {seed}: lifted off on night {} ({medal:?})",
+            sim.stats.clear_night
+        );
+        golds += u32::from(medal == Some(Medal::Gold));
+    }
+    assert!(golds >= 8, "Gold should be within the toyshop's reach: {golds}/20");
+}
+
+/// The other half of the balance pair: an elf who never winds up a toy can still do everything
+/// (both gates, the lights, all 40 Baubles), but nowhere near inside the twelve nights.
+#[test]
+fn hands_alone_launch_the_sleigh_but_never_inside_the_twelve_nights() {
+    let seeds = [7919u64, 15838, 23757, 31676];
+    let runs: Vec<Sim> = std::thread::scope(|scope| {
+        let handles: Vec<_> = seeds
+            .iter()
+            .map(|&seed| scope.spawn(move || play(seed, Strategy::HandOnly).0))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (seed, sim) in seeds.iter().zip(&runs) {
+        assert!(
+            sim.yeti_unlocked(),
+            "seed {seed}: hands alone never reached the Outer Basin"
+        );
+        assert!(
+            sim.delivered >= BAUBLES_GOAL / 2,
+            "seed {seed}: only {} hung",
+            sim.delivered
+        );
+        assert_eq!(sim.stats.bounces, 0);
+        assert!(
+            sim.night() > NIGHTS,
+            "seed {seed}: hand-only kept pace with a toyshop (night {})",
+            sim.night()
+        );
+        assert_eq!(Medal::for_night(sim.stats.clear_night), None);
     }
 }
 
@@ -735,25 +918,35 @@ fn whole_runs_replay_identically() {
 #[test]
 #[ignore]
 fn lab() {
-    let mut wins = 0;
-    let n = 40u64;
-    for seed in 1..=n {
-        let (sim, bot) = play(seed * 7919, Strategy::Toyshop);
-        let won = sim.phase == Phase::Won;
-        wins += won as u32;
+    for strategy in [Strategy::Toyshop, Strategy::HandOnly] {
+        let mut wins = 0;
+        let n = 40u64;
+        let mut medals = [0u32; 4];
+        for seed in 1..=n {
+            let (sim, bot) = play(seed * 7919, strategy);
+            let won = sim.phase == Phase::Won;
+            wins += won as u32;
+            let medal = Medal::for_night(sim.stats.clear_night);
+            medals[medal.map_or(0, |m| m as usize + 1)] += 1;
+            println!(
+                "seed {seed:>2}: {} night {:>2} {:<6} time {:>4.0}s zone {} del {:>2}/{BAUBLES_GOAL} starfalls {} lights {} bounces {:>3} skip {} blackouts {} [{}]",
+                if won { "WON " } else { "fail" },
+                sim.night(),
+                medal.map_or("-", Medal::name),
+                sim.time,
+                sim.unlocked_zone(),
+                sim.delivered,
+                sim.stats.starfalls,
+                sim.light_links().iter().filter(|l| l.lit).count(),
+                sim.stats.bounces,
+                bot.skipped,
+                sim.stats.blackouts,
+                bot.debug(),
+            );
+        }
         println!(
-            "seed {seed:>2}: {} time {:>4.0}s zone {} del {:>2}/{BAUBLES_GOAL} starfalls {} lights {} bounces {:>3} skip {} blackouts {} [{}]",
-            if won { "WON " } else { "fail" },
-            sim.time,
-            sim.unlocked_zone(),
-            sim.delivered,
-            sim.stats.starfalls,
-            sim.light_links().iter().filter(|l| l.lit).count(),
-            sim.stats.bounces,
-            bot.skipped,
-            sim.stats.blackouts,
-            bot.debug(),
+            "{strategy:?}: {wins}/{n} launched; gold {} silver {} bronze {} none {}",
+            medals[3], medals[2], medals[1], medals[0]
         );
     }
-    println!("Toyshop: {wins}/{n}");
 }
