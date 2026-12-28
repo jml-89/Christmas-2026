@@ -13,9 +13,9 @@ use web_sys::{Event as DomEvent, KeyboardEvent, PointerEvent, WheelEvent};
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
-    Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, Event, FUEL_CAP, GREMLIN_DEMAND,
-    Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, ORE_CAP, Phase, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP,
-    YETI_BOUNCE_RADIUS, YETI_DEMAND, night_at,
+    Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, DAWN_SECS, Event, FUEL_CAP,
+    GREMLIN_DEMAND, Gift, Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, ORE_CAP, Phase, SEASONED_GLOW, Sim, Status,
+    Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND, night_at,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -25,6 +25,8 @@ const WINS_KEY: &str = "twelve-nights-wins";
 const RETRY_DELAY_MS: f64 = 900.0;
 /// Pointer movement in CSS pixels before a press on a building or build button becomes a drag.
 const DRAG_THRESHOLD_PX: f32 = 12.0;
+/// Seconds a fresh gift offer ignores presses, so a tap already on its way cannot choose by accident.
+const GIFT_GUARD_SECS: f32 = 0.45;
 /// Upward screen offset while touch-dragging a building so the fingertip does not hide the target tile.
 const TOUCH_AIM_LIFT_PX: f32 = 46.0;
 
@@ -39,22 +41,31 @@ const HUD_HTML: &str = r#"
 <div class="tn-row"><label>Warmth</label><div id="tn-warm" class="tn-track tn-warm"><i id="tn-warm-fill"></i></div></div>
 <div class="tn-row"><label>Sleigh</label><div class="tn-track tn-sleigh"><i id="tn-sleigh-fill"></i><span id="tn-sleigh-label">0 / 40 baubles</span></div></div>
 <div class="tn-pockets">
-  <span class="tn-chip tn-c-wood"><i></i><b id="tn-wood">0</b><small>/16 wood</small></span>
-  <span class="tn-chip tn-c-ore"><i></i><b id="tn-ore">0</b><small>/8 ore</small></span>
-  <span class="tn-chip tn-c-part"><i></i><b id="tn-part">0</b><small>/8 baubles</small></span>
+  <span class="tn-chip tn-c-wood"><i></i><b id="tn-wood">0</b><small id="tn-wood-cap">/16 wood</small></span>
+  <span class="tn-chip tn-c-ore"><i></i><b id="tn-ore">0</b><small id="tn-ore-cap">/8 ore</small></span>
+  <span class="tn-chip tn-c-part"><i></i><b id="tn-part">0</b><small id="tn-part-cap">/8 baubles</small></span>
+</div>
+<div id="tn-gifts" class="tn-gifts"></div>
+"#;
+
+const GIFT_HTML: &str = r#"
+<div id="tn-gift-head" class="tn-gift-head"></div>
+<div class="tn-gift-row">
+  <button id="tn-gift-0" class="tn-gift-btn" type="button"><b id="tn-gift-0-name"></b><small id="tn-gift-0-blurb"></small><kbd>G</kbd></button>
+  <button id="tn-gift-1" class="tn-gift-btn" type="button"><b id="tn-gift-1-name"></b><small id="tn-gift-1-blurb"></small><kbd>H</kbd></button>
 </div>
 "#;
 
 const INTRO_HTML: &str = r#"
 <h2>Twelve Nights</h2>
-<p class="tn-intro-sub">Hang 40 Baubles on the Sleigh. Every night is colder than the last.</p>
+<p class="tn-intro-sub">Hang 40 Baubles on the Sleigh before dawn ends the twelfth night.</p>
 <ul>
-  <li><b>Beat the twelve nights.</b> Lift off by Night 6 for Gold, Night 9 for Silver, Night 12 for Bronze. There is no dawn and no game over &mdash; only the cold, and it keeps deepening.</li>
-  <li><b>Let the toys do the work.</b> Nutcrackers chop, Tin-Bots mine, Teddies craft Baubles, Trampolines bounce it all home. Hands alone are far too slow.</li>
-  <li><b>String Christmas lights.</b> Lit fires within reach link up with garlands: warm, fast paths into the dark. Freeze out there and you lose your pockets and a long thaw by the fire.</li>
-  <li><b>Pay the Gremlin &amp; the Yeti.</b> Baubles open the deeper rings, where the rich star ore is.</li>
+  <li><b>Twelve nights, then dawn.</b> Lift off by Night 6 for Gold, Night 9 for Silver, Night 12 for Bronze. At dawn the run is over, flown or not.</li>
+  <li><b>A gift every nightfall.</b> Each night is colder, but the North Wind leaves a choice of two gifts. Take the one your valley needs.</li>
+  <li><b>Let the toys do the work.</b> Nutcrackers chop, Tin-Bots mine, Teddies craft Baubles, Trampolines bounce it all home &mdash; but only beside a burning fire, a lit garland or a glowing star.</li>
+  <li><b>Pay the Gremlin &amp; the Yeti.</b> Baubles open the deeper rings, where the rich star ore is. Freeze out there and you lose your pockets and a long thaw.</li>
 </ul>
-<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; Drag buildings to move &bull; Drag from bar to place &bull; WASD + Space &bull; 1&ndash;5 build &bull; X pack up</p>
+<p class="tn-intro-keys">Tap or click to walk &amp; use &bull; Drag buildings to move &bull; Drag from bar to place &bull; WASD + Space &bull; 1&ndash;5 build &bull; X pack up &bull; G / H take a gift</p>
 <p class="tn-intro-go">Tap or press any key to begin</p>
 "#;
 
@@ -111,6 +122,12 @@ struct Hud {
     wood: Node,
     ore: Node,
     bauble: Node,
+    caps: [Node; 3],
+    gifts: Node,
+    gift: Node,
+    gift_head: Node,
+    gift_names: [Node; 2],
+    gift_blurbs: [Node; 2],
     build_bar: Node,
     tools: Vec<Node>,
     del: Node,
@@ -226,6 +243,8 @@ struct AppState {
     deliver_flash: f32,
     starfall_flash: f32,
     last_bounce_sfx: f32,
+    /// Seconds the current gift offer has been on screen.
+    gift_age: f32,
     hud: Hud,
     best: Option<u32>,
     wins: u32,
@@ -352,6 +371,7 @@ impl AppState {
             sim,
             bot: demo.then(|| Bot::new(Strategy::Toyshop)),
             demo,
+            gift_age: 0.0,
             seed,
             timestep: FixedTimestep::new(1.0 / 60.0),
             time: 0.0,
@@ -393,7 +413,7 @@ impl AppState {
                     bot.update(&mut app.sim);
                 }
                 app.sim.step(1.0 / 60.0);
-                app.sim.events.retain(|e| matches!(e, Event::Won));
+                app.sim.events.retain(|e| matches!(e, Event::Won | Event::Dawn));
             }
             app.started = true;
             app.cam_target = app.sim.world.point(app.sim.player.pos);
@@ -427,6 +447,15 @@ impl AppState {
         self.audio.unlock();
         let muted = self.audio.toggle_mute();
         self.hud.mute.text(if muted { "SFX: OFF" } else { "SFX: ON" });
+    }
+
+    /// Take gift `which` (0 or 1) of the two on offer.
+    fn choose_gift(&mut self, which: usize) {
+        self.audio.unlock();
+        if self.demo || !self.started || self.gift_age < GIFT_GUARD_SECS {
+            return;
+        }
+        self.sim.choose_gift(which);
     }
 
     fn say(&mut self, text: &str) {
@@ -798,7 +827,7 @@ impl AppState {
             DragState::MoveBuilding { from, .. } => {
                 if screen.is_some_and(|s| Self::screen_over_el(&self.hud.del, s, 8.0)) {
                     if self.try_remove(from) {
-                        self.say("Packed up \u{2014} full refund!");
+                        self.say("Packed up \u{2014} refunded!");
                     }
                     return;
                 }
@@ -900,6 +929,8 @@ impl AppState {
                 let i = (k.as_bytes()[0] - b'1') as usize;
                 self.select(Tool::Build(Kind::BUILDABLE[i]));
             }
+            "g" => self.choose_gift(0),
+            "h" => self.choose_gift(1),
             "x" | "delete" | "backspace" => self.select(Tool::Remove),
             "q" | "escape" => {
                 self.tool = Tool::None;
@@ -1103,17 +1134,42 @@ impl AppState {
                     self.cam_target = self.sim.world.point(self.sim.player.pos);
                 }
                 Event::Nightfall { night } => {
-                    if night <= NIGHTS {
+                    if night == NIGHTS {
+                        self.say(
+                            "The twelfth night. Dawn is coming \u{2014} hang the last Baubles or stay in the snow.",
+                        );
+                    } else {
                         self.say(&format!(
-                            "Night {night} of {NIGHTS} \u{2014} the cold bites harder. Stay near fires and lit garlands."
+                            "Night {night} of {NIGHTS} \u{2014} colder still, and the North Wind has left a gift."
                         ));
-                    } else if night == NIGHTS + 1 {
-                        self.say("The twelfth night has passed. No medal now \u{2014} but the Sleigh can still fly.");
                     }
-                    if night <= NIGHTS + 1 {
-                        self.audio.play_wind_gust(0.8);
-                        self.audio.play_note(0, 392.0, 294.0, 0.0, 0.5, 0.05);
-                    }
+                    self.toast_ttl = 4.5;
+                    self.audio.play_wind_gust(0.8);
+                    self.audio.play_note(0, 392.0, 294.0, 0.0, 0.5, 0.05);
+                }
+                Event::GiftOffered => {
+                    self.gift_age = 0.0;
+                    self.audio.play_chimney_chime(6, false);
+                }
+                Event::GiftTaken { gift } => {
+                    self.say(&format!("{} \u{2014} {}.", gift.name(), gift.blurb()));
+                    self.audio.play_chimney_chime(10, true);
+                    self.pop(
+                        self.sim.player.pos,
+                        2.0,
+                        gift.name().to_uppercase(),
+                        "tn-pop tn-pop-gate",
+                    );
+                }
+                Event::Dawn => {
+                    self.over_at_ms = self.now_ms;
+                    self.tool = Tool::None;
+                    self.drag = DragState::None;
+                    self.pending_build = None;
+                    self.pending_remove = None;
+                    self.audio.play_wind_gust(0.6);
+                    self.audio.play_fanfare(FanfareKind::Gutter);
+                    self.show_card();
                 }
                 Event::Won => {
                     self.over_at_ms = self.now_ms;
@@ -1137,6 +1193,44 @@ impl AppState {
         let s = &self.sim.stats;
         let lit_strands = self.sim.light_links().iter().filter(|l| l.lit).count();
         let mut html = String::new();
+        let gifts = if self.sim.gifts().is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = self.sim.gifts().iter().map(|g| g.name()).collect();
+            format!("<p class=\"tn-card-stats\">Gifts: {}</p>", names.join(" &bull; "))
+        };
+        if self.sim.phase == Phase::Dawn {
+            html.push_str("<h3>Dawn. The Sleigh never flew.</h3>");
+            html.push_str(&format!(
+                "<p class=\"tn-card-big\">{} / {BAUBLES_GOAL} <small>Baubles hung</small></p>",
+                self.sim.delivered
+            ));
+            html.push_str(match self.sim.unlocked_zone() {
+                0 => "<p>The Gremlin never opened his pass. Get a Teddy Toybox crafting early and pay him first.</p>",
+                1 => "<p>The Yeti slept through it. Light a garland chain to him: the rich ore is beyond.</p>",
+                _ => {
+                    "<p>So close. More Tin-Bots on the Outer Basin stars, and a second Teddy to keep up with them.</p>"
+                }
+            });
+            html.push_str(&gifts);
+            html.push_str(&format!(
+                "<p class=\"tn-card-stats\">{} starfalls &bull; {} bounces &bull; Wood {}/{} &bull; Ore {}/{}{}</p>",
+                s.starfalls,
+                s.bounces,
+                s.wood_by_hand,
+                s.wood_by_toy,
+                s.ore_by_hand,
+                s.ore_by_toy,
+                if s.blackouts > 0 {
+                    format!(" &bull; froze {}&times;", s.blackouts)
+                } else {
+                    String::new()
+                },
+            ));
+            html.push_str("<p class=\"tn-card-go\">Tap to try this valley again &bull; <b>N</b> for a new one</p>");
+            self.hud.card.html(&html);
+            return;
+        }
         html.push_str("<h3>The Sleigh lifts into the Aurora!</h3>");
         let medal = Medal::for_night(s.clear_night);
         html.push_str(&format!(
@@ -1151,9 +1245,10 @@ impl AppState {
                 Some(Medal::Gold) => "Gold: off before the worst of the cold.".to_string(),
                 Some(Medal::Silver) => format!("Silver. Lift off by Night {} for Gold.", crate::sim::GOLD_NIGHT),
                 Some(Medal::Bronze) => format!("Bronze. Lift off by Night {} for Silver.", crate::sim::SILVER_NIGHT),
-                None => format!("Past the twelfth night. Lift off by Night {NIGHTS} for a medal."),
+                None => String::new(),
             }
         ));
+        html.push_str(&gifts);
         if let Some(best) = self.best {
             html.push_str(&format!(
                 "<p>Best: Night {} ({})</p>",
@@ -1246,7 +1341,7 @@ impl AppState {
                 )
             }
             Kind::Campfire => {
-                "Campfire \u{2014} embers only. Feed it wood to relight your Christmas-light chains!".into()
+                "Campfire \u{2014} embers only: warm enough for you, not for toyboxes or garlands. Feed it wood!".into()
             }
             Kind::Brazier => {
                 "Yule Brazier \u{2014} out. Feed it wood to light it and power its Christmas lights".into()
@@ -1331,6 +1426,9 @@ impl AppState {
         if sim.phase == Phase::Won {
             return "The Sleigh has launched into the Aurora! Tap for a new valley.".into();
         }
+        if sim.phase == Phase::Dawn {
+            return "Dawn broke with the Sleigh still in the snow. Tap to try this valley again.".into();
+        }
         if let DragState::MoveBuilding { from, kind } = self.drag {
             if self
                 .pointer
@@ -1408,6 +1506,14 @@ impl AppState {
             return "Pack up: tap or click a toybox, brazier, or trampoline for a full refund. Q cancels.".into();
         }
         let fire = sim.campfire();
+        if sim.embers()
+            && sim
+                .structures()
+                .any(|s| s.kind.needs_heat() && s.status == Status::Cold)
+        {
+            return "The campfire is out! Embers keep you warm, but toyboxes need a burning fire \u{2014} feed it wood."
+                .into();
+        }
         if fire.fuel < 2.0 && !has(Kind::NutcrackerBox) {
             return "The campfire is dying. Chop a pine (tap it), then tap the fire to feed it.".into();
         }
@@ -1512,15 +1618,21 @@ impl AppState {
         self.hud
             .night_fill
             .style(&format!("width:{:.1}%", (sim.time / total).min(1.0) * 100.0));
-        self.hud.night_label.text(&match sim.medal() {
-            Some(medal) => format!("Night {night} of {NIGHTS} \u{2022} {} pace", medal.name()),
-            None => format!("Night {night} \u{2022} the long dark"),
+        let night = night.min(NIGHTS);
+        self.hud.night_label.text(&match (sim.phase, sim.medal()) {
+            (Phase::Dawn, _) => "Dawn".to_string(),
+            (_, Some(Medal::Bronze)) if night >= NIGHTS - 1 => {
+                format!("Night {night} \u{2022} dawn in {}", clock(sim.secs_to_dawn()))
+            }
+            (_, Some(medal)) => format!("Night {night} of {NIGHTS} \u{2022} {} pace", medal.name()),
+            (_, None) => format!("Night {night} of {NIGHTS}"),
         });
-        self.hud.night.class(match sim.medal() {
-            Some(Medal::Gold) => "tn-track tn-night is-gold",
-            Some(Medal::Silver) => "tn-track tn-night is-silver",
-            Some(Medal::Bronze) => "tn-track tn-night is-bronze",
-            None => "tn-track tn-night is-dark",
+        self.hud.night.class(match (sim.phase, sim.medal()) {
+            (Phase::Dawn, _) | (_, None) => "tn-track tn-night is-dark",
+            (_, Some(Medal::Gold)) => "tn-track tn-night is-gold",
+            (_, Some(Medal::Silver)) => "tn-track tn-night is-silver",
+            (_, Some(Medal::Bronze)) if night >= NIGHTS => "tn-track tn-night is-bronze is-last",
+            (_, Some(Medal::Bronze)) => "tn-track tn-night is-bronze",
         });
         self.hud.warm_fill.style(&format!("width:{:.0}%", p.warmth));
         self.hud.warm.class(if p.in_warmth {
@@ -1538,6 +1650,36 @@ impl AppState {
         self.hud.wood.text(&p.wood.to_string());
         self.hud.ore.text(&p.ore.to_string());
         self.hud.bauble.text(&p.baubles.to_string());
+        for (i, (item, name)) in [(Item::Wood, "wood"), (Item::Ore, "ore"), (Item::Bauble, "baubles")]
+            .into_iter()
+            .enumerate()
+        {
+            self.hud.caps[i].text(&format!("/{} {name}", p.cap(item)));
+        }
+        let owned: Vec<&str> = sim.gifts().iter().map(|g| g.name()).collect();
+        self.hud.gifts.text(&owned.join(" \u{2022} "));
+
+        self.gift_age += dt;
+        let offer = sim
+            .gift_offer()
+            .filter(|_| self.started && !self.demo && sim.phase == Phase::Playing);
+        self.hud.gift.class(match offer {
+            Some(_) if self.gift_age < GIFT_GUARD_SECS => "tn-gift is-on is-fresh",
+            Some(_) => "tn-gift is-on",
+            None => "tn-gift",
+        });
+        if let Some(offer) = offer {
+            let more = sim.gifts_waiting().saturating_sub(1);
+            self.hud.gift_head.text(&if more > 0 {
+                format!("The North Wind left a gift \u{2014} choose one ({more} more waiting)")
+            } else {
+                "The North Wind left a gift \u{2014} choose one".to_string()
+            });
+            for (i, gift) in offer.into_iter().enumerate() {
+                self.hud.gift_names[i].text(gift.name());
+                self.hud.gift_blurbs[i].text(gift.blurb());
+            }
+        }
 
         let dragging_building = matches!(
             self.drag,
@@ -1800,7 +1942,7 @@ impl AppState {
                 Ok(()) => {
                     self.pending_remove = None;
                     if self.sim.remove(tile) {
-                        self.say("Packed up \u{2014} full refund!");
+                        self.say("Packed up \u{2014} refunded!");
                     }
                 }
                 Err(BuildError::TooFar) if self.sim.goal != Goal::None => {}
@@ -1848,6 +1990,20 @@ impl AppState {
             [0.28, 0.50, 0.56],
             [0.12, 0.14, 0.22],
         );
+        // The nights deepen one by one, and the twelfth pales toward dawn.
+        let deep = (self.sim.time / DAWN_SECS).clamp(0.0, 1.0);
+        let dawn = match self.sim.phase {
+            Phase::Dawn => 1.0,
+            Phase::Won => 0.0,
+            Phase::Playing => ((self.sim.time - (DAWN_SECS - NIGHT_SECS)) / NIGHT_SECS)
+                .clamp(0.0, 1.0)
+                .powi(2),
+        };
+        let dim = if self.sim.phase == Phase::Won {
+            1.0
+        } else {
+            1.0 - 0.3 * deep * (1.0 - dawn)
+        };
         let (a, b, t) = if self.sim.phase == Phase::Won {
             (solstice, festival, 1.0)
         } else if p < 0.45 {
@@ -1856,8 +2012,8 @@ impl AppState {
             (aurora, solstice, (p - 0.45) / 0.55)
         };
         let flash = self.starfall_flash * 0.18;
-        let clear = lerp3(a.0, b.0, t);
-        let key_base = lerp3(a.1, b.1, t);
+        let clear = lerp3(scale3(lerp3(a.0, b.0, t), dim), [0.42, 0.27, 0.3], dawn * 0.85);
+        let key_base = lerp3(scale3(lerp3(a.1, b.1, t), dim), [0.95, 0.7, 0.55], dawn * 0.8);
         let mut env = LightingEnv {
             clear_color: [clear[0] + flash * 0.4, clear[1] + flash * 0.3, clear[2] + flash * 0.1],
             fog_color: scale3(clear, 1.28),
@@ -1867,8 +2023,8 @@ impl AppState {
                 key_base[1] + flash * 0.8,
                 key_base[2] + flash * 0.3,
             ],
-            sky_color: lerp3(a.2, b.2, t),
-            ground_color: lerp3(a.3, b.3, t),
+            sky_color: lerp3(scale3(lerp3(a.2, b.2, t), dim), [0.62, 0.42, 0.44], dawn * 0.8),
+            ground_color: lerp3(scale3(lerp3(a.3, b.3, t), dim), [0.2, 0.14, 0.2], dawn * 0.6),
             point_pos: [Vec3::ZERO; 4],
             point_col: [[0.0; 3]; 4],
         };
@@ -2659,7 +2815,7 @@ impl AppState {
         let warm_hubs: Vec<(Vec2, f32, [f32; 3])> = self
             .sim
             .structures()
-            .filter(|s| s.heat_radius() > 0.0 && moving_from != Some(s.tile))
+            .filter(|s| self.sim.glow_radius(s) > 0.0 && moving_from != Some(s.tile))
             .map(|s| {
                 let col = match s.kind {
                     Kind::GremlinGate => [0.55, 1.0, 0.52],
@@ -2667,7 +2823,7 @@ impl AppState {
                     _ if s.fuel > 0.0 => [1.0, 0.62, 0.22],
                     _ => [1.0, 0.35, 0.2],
                 };
-                (s.centre(), s.heat_radius(), col)
+                (s.centre(), self.sim.glow_radius(s), col)
             })
             .collect();
         for (centre, radius, col) in warm_hubs {
@@ -2705,7 +2861,12 @@ impl AppState {
             }
         }
         if let Some((Kind::Brazier, tile, move_from)) = ghost {
-            if let Some(key) = self.ring_mesh(tile.center(), BRAZIER_RADIUS) {
+            let glow = if self.sim.has_gift(Gift::SeasonedLogs) {
+                BRAZIER_RADIUS + SEASONED_GLOW
+            } else {
+                BRAZIER_RADIUS
+            };
+            if let Some(key) = self.ring_mesh(tile.center(), glow) {
                 ring_draws.push((key, [1.0, 0.9, 0.6], 0.6));
             }
             // Preview glowing Christmas-light garlands to every anchor within 12.5 tiles!
@@ -2903,6 +3064,11 @@ impl Hud {
         let mark_camp = page.add("tn-mark-camp", "tn-mark tn-mark-camp", "");
         let mark_gate = page.add("tn-mark-gate", "tn-mark tn-mark-gate", "");
         let intro = page.add("tn-intro", "tn-intro", INTRO_HTML);
+        // The gift card rides in the bottom stack, just above the status line.
+        let gift = match page.query(".toy-bottom-hud").el() {
+            Some(stack) => page.add_in(stack, "div", "tn-gift", "tn-gift", GIFT_HTML),
+            None => page.add("tn-gift", "tn-gift", GIFT_HTML),
+        };
 
         let mut bar = String::new();
         for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
@@ -2946,6 +3112,12 @@ impl Hud {
             wood: page.node("tn-wood"),
             ore: page.node("tn-ore"),
             bauble: page.node("tn-part"),
+            caps: ["tn-wood-cap", "tn-ore-cap", "tn-part-cap"].map(|id| page.node(id)),
+            gifts: page.node("tn-gifts"),
+            gift,
+            gift_head: page.node("tn-gift-head"),
+            gift_names: [0, 1].map(|i| page.node(&format!("tn-gift-{i}-name"))),
+            gift_blurbs: [0, 1].map(|i| page.node(&format!("tn-gift-{i}-blurb"))),
             tools: (0..Kind::BUILDABLE.len())
                 .map(|i| page.node(&format!("tn-tool-{i}")))
                 .collect(),
@@ -3014,6 +3186,19 @@ pub fn run() -> Result<(), String> {
     app.on_click("btn-reset", AppState::new_night)?;
     app.on_click("btn-mute", AppState::toggle_mute)?;
     app.on_click("tn-del", |s| s.select(Tool::Remove))?;
+    for which in 0..2 {
+        let Some(btn) = app.page.el(&format!("tn-gift-{which}")) else {
+            continue;
+        };
+        let target = btn.clone();
+        app.on(&target, "pointerdown", move |s, ev: PointerEvent| {
+            ev.prevent_default();
+            let _ = btn.blur();
+            if ev.button() == 0 {
+                s.choose_gift(which);
+            }
+        })?;
+    }
     for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
         let Some(btn) = app.page.el(&format!("tn-tool-{i}")) else {
             continue;

@@ -195,7 +195,11 @@ fn cold_bites_harder_in_deeper_rings_and_blackout_returns_you_to_camp() {
     assert_eq!(sim.player.wood, 0, "pockets should be emptied");
     assert!(sim.player.pos.distance(sim.campfire().centre()) < 2.0);
     assert_eq!(sim.stats.blackouts, 1);
-    assert_eq!(sim.phase, Phase::Playing, "endless polar night has no dawn game-over");
+    assert_eq!(
+        sim.phase,
+        Phase::Playing,
+        "freezing is a setback, not the end of the run"
+    );
 
     // Freezing costs time as well as pockets: the elf thaws by the fire, deaf to every command.
     let woke_at = sim.player.pos;
@@ -241,11 +245,8 @@ fn each_night_is_colder_and_the_liftoff_night_sets_the_medal() {
     }
     // By the twelfth night, an unlit stroll in the Outer Basin is a matter of seconds.
     assert!(100.0 / last < 5.0, "twelfth-night basin lasts {:.1}s", 100.0 / last);
-    // The count runs on past twelve (there is no dawn), but the cold has done its worst.
-    run(&mut sim, NIGHT_SECS);
-    assert_eq!(sim.night(), NIGHTS + 1);
-    assert_eq!(sim.chill_at(basin), last);
     assert_eq!(sim.phase, Phase::Playing);
+    assert!(sim.secs_to_dawn() < NIGHT_SECS);
 
     assert_eq!(night_at(0.0), 1);
     assert_eq!(night_at(NIGHT_SECS - 0.01), 1);
@@ -829,6 +830,245 @@ fn buildings_can_be_moved_preserving_state_and_updating_links() {
     );
 }
 
+// ------------------------------------------------------------------ nights, gifts and dawn
+
+#[test]
+fn dawn_ends_the_run_whether_or_not_the_sleigh_flew() {
+    let mut sim = Sim::new(5);
+    sim.delivered = 17;
+    run(&mut sim, DAWN_SECS - 1.0);
+    assert_eq!(sim.phase, Phase::Playing);
+    assert_eq!(sim.night(), NIGHTS);
+    sim.events.clear();
+    run(&mut sim, 2.0);
+    assert_eq!(sim.phase, Phase::Dawn);
+    assert_eq!(
+        sim.events,
+        vec![Event::Dawn],
+        "dawn is announced once, with no thirteenth nightfall"
+    );
+    assert_eq!(sim.stats.clear_night, 0, "no lift-off night, so no medal");
+    assert_eq!(sim.delivered, 17, "what was hung stays on the card");
+
+    // Nothing moves after dawn, and the last gift is gone with the night.
+    let frozen = sim.time;
+    assert_eq!(sim.gift_offer(), None);
+    assert_eq!(sim.choose_gift(0), None);
+    run(&mut sim, 5.0);
+    assert_eq!(sim.time, frozen);
+
+    // A Sleigh that is full a moment before dawn still flies.
+    let mut sim = Sim::new(5);
+    run(&mut sim, DAWN_SECS - 1.0);
+    sim.delivered = BAUBLES_GOAL;
+    run(&mut sim, 0.5);
+    assert_eq!(sim.phase, Phase::Won);
+    assert_eq!(Medal::for_night(sim.stats.clear_night), Some(Medal::Bronze));
+}
+
+#[test]
+fn the_north_wind_leaves_a_choice_of_two_gifts_every_nightfall() {
+    let mut sim = Sim::new(11);
+    run(&mut sim, NIGHT_SECS - 1.0);
+    assert_eq!(sim.gift_offer(), None, "the first night brings nothing");
+    run(&mut sim, 2.0);
+    let first = sim.gift_offer().expect("a gift at the second nightfall");
+    assert_ne!(first[0], first[1]);
+    assert!(sim.events.contains(&Event::GiftOffered));
+    assert_eq!(sim.gifts_waiting(), 1);
+
+    // An unopened gift waits; the next nightfall queues behind it rather than replacing it.
+    run(&mut sim, NIGHT_SECS);
+    assert_eq!(sim.gift_offer(), Some(first));
+    assert_eq!(sim.gifts_waiting(), 2);
+    assert_eq!(sim.choose_gift(2), None, "there are only two to choose between");
+
+    // Taking one puts the next on offer at once. A lasting gift is never offered twice.
+    let mut taken = Vec::new();
+    for round in 0..(NIGHTS - 1) {
+        if sim.gift_offer().is_none() {
+            run(&mut sim, NIGHT_SECS);
+        }
+        let offer = sim.gift_offer().expect("an offer every nightfall");
+        assert_ne!(offer[0], offer[1]);
+        for g in offer {
+            assert!(!taken.contains(&g), "round {round}: {g:?} was offered again");
+        }
+        // Prefer a lasting gift so the pool really does run dry.
+        let pick = usize::from(!offer[0].is_lasting() && offer[1].is_lasting());
+        let got = sim.choose_gift(pick).unwrap();
+        assert_eq!(got, offer[pick]);
+        assert!(sim.events.contains(&Event::GiftTaken { gift: got }));
+        if got.is_lasting() {
+            assert!(sim.has_gift(got));
+            taken.push(got);
+        }
+    }
+    assert_eq!(sim.phase, Phase::Playing);
+    assert_eq!(sim.gifts_waiting(), 0);
+    assert_eq!(sim.gifts(), &taken[..]);
+    assert!(
+        taken.len() >= Gift::LASTING.len() - 1,
+        "only {} lasting gifts in a whole run",
+        taken.len()
+    );
+
+    // The same valley offers the same gifts to the same choices.
+    let offers = |seed: u64| {
+        let mut sim = Sim::new(seed);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            run(&mut sim, NIGHT_SECS + 0.1);
+            seen.push(sim.gift_offer().unwrap());
+            sim.choose_gift(0);
+        }
+        seen
+    };
+    assert_eq!(offers(11), offers(11));
+    assert_ne!(offers(11), offers(12));
+}
+
+#[test]
+fn every_gift_does_what_it_says() {
+    let fresh = || Sim::new(5);
+    let basin = fresh().world.centre() + Vec2::new(35.0, 0.0);
+
+    let mut sim = fresh();
+    sim.grant_gift(Gift::Snowshoes);
+    assert_eq!(sim.walk_speed(), WALK_SPEED * SNOWSHOES_SPEED);
+    sim.set_goal(Goal::Walk(sim.player.pos + Vec2::new(0.0, 5.0)));
+    run(&mut sim, 0.6);
+    assert!((sim.player.vel.length() - WALK_SPEED * SNOWSHOES_SPEED).abs() < 0.05);
+
+    let mut sim = fresh();
+    sim.grant_gift(Gift::DeepPockets);
+    assert_eq!(sim.player.cap(Item::Wood), 2 * WOOD_CAP);
+    assert_eq!(sim.player.cap(Item::Ore), 2 * ORE_CAP);
+    assert_eq!(sim.player.cap(Item::Bauble), 2 * BAUBLE_CAP);
+    sim.player.wood = WOOD_CAP;
+    assert!(sim.player.room(Item::Wood));
+
+    // A Fur Coat halves the cold, and a frozen elf keeps what it was carrying.
+    let mut sim = fresh();
+    sim.grant_gift(Gift::FurCoat);
+    assert_eq!(sim.chill_at(basin), fresh().chill_at(basin) * FUR_COAT_CHILL);
+    sim.player.ore = 3;
+    sim.player.pos = basin;
+    sim.player.warmth = 1.0;
+    run(&mut sim, 1.0);
+    assert_eq!(sim.stats.blackouts, 1);
+    assert_eq!(sim.player.ore, 3);
+    assert!(sim.player.thaw > 0.0, "the thaw is still owed");
+
+    // Seasoned Logs: the fire lasts twice as long and throws its glow further.
+    let mut sim = fresh();
+    sim.grant_gift(Gift::SeasonedLogs);
+    let start = sim.campfire().fuel;
+    run(&mut sim, BURN_SECS);
+    assert!((start - sim.campfire().fuel - 1.0 / SEASONED_BURN).abs() < 0.02);
+    assert_eq!(sim.glow_radius(sim.campfire()), CAMPFIRE_RADIUS + SEASONED_GLOW);
+    let edge = sim.campfire().centre() + Vec2::new(CAMPFIRE_RADIUS + 1.5, 0.0);
+    assert!(sim.is_warm(edge) && !fresh().is_warm(edge));
+
+    let mut sim = fresh();
+    sim.grant_gift(Gift::SilverThimble);
+    assert_eq!(sim.workshop_secs(), WORKSHOP_SECS / SILVER_THIMBLE_SPEED);
+    sim.grant_gift(Gift::TinselRoads);
+    assert_eq!(sim.road_boost(), TINSEL_ROAD_BOOST);
+    sim.grant_gift(Gift::TinselRoads);
+    assert_eq!(sim.gifts().len(), 2, "a lasting gift is held once");
+
+    // Oiled Springs: the same Nutcracker box brings in more wood over the same minute.
+    let harvest = |oiled: bool| {
+        let mut sim = workshop(3);
+        if oiled {
+            sim.grant_gift(Gift::OiledSprings);
+        }
+        let site = (-6..=6)
+            .flat_map(|dz| (-6..=6).map(move |dx| (dx, dz)))
+            .map(|(dx, dz)| sim.campfire_tile.offset(dx, dz))
+            .filter(|t| sim.site_free(*t) && sim.is_warm(t.center()))
+            .max_by_key(|t| sim.world.count_in_reach(*t, NodeKind::Pine))
+            .unwrap();
+        sim.player.pos = site.center() + Vec2::new(1.0, 0.0);
+        sim.build(Kind::NutcrackerBox, site).unwrap();
+        sim.player.wood = 0;
+        let mut taken = 0;
+        for _ in 0..12 {
+            sim.set_goal(Goal::Use(site));
+            run(&mut sim, 5.0);
+            taken += sim.player.wood;
+            sim.player.wood = 0;
+        }
+        taken
+    };
+    let (plain, oiled) = (harvest(false), harvest(true));
+    assert!(plain >= 8, "the Nutcrackers barely worked: {plain}");
+    assert!(oiled as f32 >= plain as f32 * 1.2, "oiled {oiled} vs plain {plain}");
+
+    // The two instant gifts.
+    let mut sim = fresh();
+    run(&mut sim, 10.0 * BURN_SECS);
+    assert!(sim.embers());
+    sim.grant_gift(Gift::YuleLog);
+    assert_eq!(sim.campfire().fuel, FUEL_CAP);
+    assert_eq!(sim.player.wood, WOOD_CAP);
+    assert!(sim.gifts().is_empty(), "an instant gift is not kept");
+    let before = sim.falling_stars().len();
+    sim.grant_gift(Gift::ShootingStar);
+    assert_eq!(sim.falling_stars().len(), before + 1);
+    assert_eq!(
+        sim.falling_stars().last().unwrap().zone,
+        0,
+        "it lands in the deepest open ring"
+    );
+}
+
+#[test]
+fn embers_keep_the_elf_warm_but_stop_the_toyshop() {
+    let mut sim = workshop(5);
+    let site = (0..3)
+        .rev()
+        .map(|dx| sim.sleigh_tile.offset(dx, 2))
+        .find(|t| sim.site_free(*t))
+        .unwrap();
+    assert!(site.center().distance(sim.campfire().centre()) < EMBER_RADIUS);
+    sim.build(Kind::Workshop, site).unwrap();
+
+    // Let the fire die. The embers still warm the elf, but the Teddy's springs freeze.
+    run(&mut sim, 10.0 * BURN_SECS);
+    assert!(sim.embers());
+    assert!(sim.is_warm(site.center()) && sim.player.in_warmth);
+    assert!(!sim.winds_toys(site.center()));
+    sim.set_goal(Goal::Use(site));
+    run(&mut sim, WORKSHOP_SECS * 3.0);
+    let s = sim.structure_at(site).unwrap();
+    assert_eq!((s.wood, s.ore, s.status), (6, 6, Status::Cold));
+    assert_eq!(sim.delivered, 0, "a Teddy crafted on embers");
+
+    // One log and the toyshop is back, hanging Baubles on the Sleigh beside it.
+    sim.player.wood = 2;
+    sim.set_goal(Goal::Use(sim.campfire_tile));
+    run(&mut sim, WORKSHOP_SECS * 2.0 + 2.0);
+    assert!(!sim.embers());
+    assert!(sim.delivered >= 2);
+}
+
+#[test]
+fn packing_up_a_fire_does_not_hand_back_burning_logs() {
+    let mut sim = workshop(7919);
+    let spot = open_tile(&sim);
+    sim.build(Kind::Brazier, spot).unwrap();
+    sim.set_goal(Goal::Use(spot));
+    run(&mut sim, 4.0);
+    assert_eq!(sim.player.wood, 0);
+    assert!(sim.structure_at(spot).unwrap().fuel > 10.0);
+    // A Brazier is not a chest: only the Brazier itself comes back, so pockets stay inside their cap.
+    assert!(sim.remove(spot));
+    assert_eq!(sim.player.wood, Kind::Brazier.cost().0);
+    assert!(sim.player.wood <= WOOD_CAP);
+}
+
 // ---------------------------------------------------------------- spatial progression balance
 
 #[test]
@@ -871,10 +1111,10 @@ fn toyshop_clears_all_spatial_zones_and_launches_sleigh() {
     assert!(golds >= 8, "Gold should be within the toyshop's reach: {golds}/20");
 }
 
-/// The other half of the balance pair: an elf who never winds up a toy can still do everything
-/// (both gates, the lights, all 40 Baubles), but nowhere near inside the twelve nights.
+/// The other half of the balance pair: an elf who never winds up a harvester or lays a trampoline
+/// can still do everything (both gates, the lights), but only just beats the dawn, if at all.
 #[test]
-fn hands_alone_launch_the_sleigh_but_never_inside_the_twelve_nights() {
+fn hands_alone_only_just_beat_the_dawn() {
     let seeds = [7919u64, 15838, 23757, 31676];
     let runs: Vec<Sim> = std::thread::scope(|scope| {
         let handles: Vec<_> = seeds
@@ -884,6 +1124,7 @@ fn hands_alone_launch_the_sleigh_but_never_inside_the_twelve_nights() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (seed, sim) in seeds.iter().zip(&runs) {
+        assert_ne!(sim.phase, Phase::Playing, "seed {seed}: the run never ended");
         assert!(
             sim.yeti_unlocked(),
             "seed {seed}: hands alone never reached the Outer Basin"
@@ -894,12 +1135,15 @@ fn hands_alone_launch_the_sleigh_but_never_inside_the_twelve_nights() {
             sim.delivered
         );
         assert_eq!(sim.stats.bounces, 0);
-        assert!(
-            sim.night() > NIGHTS,
-            "seed {seed}: hand-only kept pace with a toyshop (night {})",
-            sim.night()
-        );
-        assert_eq!(Medal::for_night(sim.stats.clear_night), None);
+        if sim.phase == Phase::Won {
+            assert!(
+                sim.stats.clear_night > SILVER_NIGHT,
+                "seed {seed}: hand-only kept pace with a toyshop (night {})",
+                sim.stats.clear_night
+            );
+        } else {
+            assert_eq!(Medal::for_night(sim.stats.clear_night), None);
+        }
     }
 }
 
@@ -929,11 +1173,12 @@ fn lab() {
             let medal = Medal::for_night(sim.stats.clear_night);
             medals[medal.map_or(0, |m| m as usize + 1)] += 1;
             println!(
-                "seed {seed:>2}: {} night {:>2} {:<6} time {:>4.0}s zone {} del {:>2}/{BAUBLES_GOAL} starfalls {} lights {} bounces {:>3} skip {} blackouts {} [{}]",
+                "seed {seed:>2}: {} night {:>2} {:<6} time {:>4.0}s gifts {:?} zone {} del {:>2}/{BAUBLES_GOAL} starfalls {} lights {} bounces {:>3} skip {} blackouts {} [{}]",
                 if won { "WON " } else { "fail" },
                 sim.night(),
                 medal.map_or("-", Medal::name),
                 sim.time,
+                sim.gifts().iter().map(|g| &g.name()[..4]).collect::<Vec<_>>(),
                 sim.unlocked_zone(),
                 sim.delivered,
                 sim.stats.starfalls,
@@ -948,5 +1193,36 @@ fn lab() {
             "{strategy:?}: {wins}/{n} launched; gold {} silver {} bronze {} none {}",
             medals[3], medals[2], medals[1], medals[0]
         );
+    }
+}
+
+/// What each gift is worth on its own: `cargo test -p twelve-nights gift_lab -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn gift_lab() {
+    for strategy in [Strategy::Toyshop, Strategy::HandOnly] {
+        let mut rows: Vec<(String, f32, u32)> = Vec::new();
+        for gift in std::iter::once(None).chain(Gift::LASTING.into_iter().map(Some)) {
+            let (mut total, mut wins) = (0.0, 0);
+            for seed in 1..=16u64 {
+                let mut sim = Sim::new(seed * 7919);
+                let mut bot = Bot::new(strategy);
+                bot.refuse_gifts = true;
+                if let Some(g) = gift {
+                    sim.grant_gift(g);
+                }
+                while sim.phase == Phase::Playing {
+                    bot.update(&mut sim);
+                    sim.step(DT);
+                    sim.events.clear();
+                }
+                total += sim.time;
+                wins += u32::from(sim.phase == Phase::Won);
+            }
+            rows.push((gift.map_or("(none)", Gift::name).to_string(), total / 16.0, wins));
+        }
+        for (name, mean, wins) in rows {
+            println!("{strategy:?} {name:<14} mean {mean:>4.0}s  won {wins}/16");
+        }
     }
 }
