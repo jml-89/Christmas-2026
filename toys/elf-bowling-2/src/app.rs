@@ -1,13 +1,9 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, Projector, Store, clamp_span};
+use glam::{Mat4, Quat, Vec3};
+use web_sys::{Event, KeyboardEvent, PointerEvent};
 
 use crate::balls::BallKind;
 use crate::controls::{FourTapMeter, TapResult, TapStage};
@@ -100,26 +96,26 @@ enum ElfMood {
     Taunt,
 }
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    scoreboard: Option<HtmlElement>,
-    bubbles: Option<HtmlElement>,
-    mode_btn: Option<HtmlElement>,
-    mute_btn: Option<HtmlElement>,
-    ball_rack: Option<HtmlElement>,
-    ball_btns: [Option<HtmlElement>; BallKind::ALL.len()],
-    shop_overlay: Option<HtmlElement>,
-    shop_title: Option<HtmlElement>,
-    shop_cards: [Option<HtmlElement>; 3],
-    end_overlay: Option<HtmlElement>,
-    end_body: Option<HtmlElement>,
+struct Hud {
+    pins: Node,
+    status: Node,
+    scoreboard: Node,
+    bubbles: Node,
+    mode_btn: Node,
+    mute_btn: Node,
+    ball_rack: Node,
+    ball_btns: [Node; BallKind::ALL.len()],
+    shop_overlay: Node,
+    shop_title: Node,
+    shop_cards: [Node; 3],
+    end_overlay: Node,
+    end_body: Node,
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
 
@@ -169,26 +165,19 @@ struct AppState {
     flying_crown: Option<FlyingCrown>,
     fx_rng: Rng,
     last_time_ms: Option<f64>,
-    last_hud_pins: String,
-    last_hud_status: String,
-    last_scoreboard_html: String,
-    last_bubbles_html: String,
-    last_shop_visible: bool,
-    last_end_visible: bool,
+    shop_visible: bool,
+    end_visible: bool,
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        if let Some(body) = document.body() {
-            body.set_class_name(&format!("{} toy-eb2", body.class_name()));
-        }
+    fn new(page: &Page) -> Result<Self, String> {
+        page.add_body_class("toy-eb2");
 
-        let url = document.url().unwrap_or_default();
+        let url = page.url();
         let demo_mode = url.contains("?demo") || url.contains("&demo");
 
-        let hud = build_hud_refs(&document);
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let hud = build_hud(page);
+        let renderer = Renderer::from_canvas(&page.canvas)?;
 
         let stage_bundles = StageId::ALL
             .iter()
@@ -272,7 +261,8 @@ impl AppState {
         } else {
             GameMode::Championship
         };
-        let best_score = load_best_score(&window, initial_mode);
+        let store = page.store();
+        let best_score = store.get(initial_mode.storage_key());
         let mut run = RunState::new(initial_mode, 2026);
         if initial_mode == GameMode::Overkill
             && let Some(level) = url
@@ -286,8 +276,8 @@ impl AppState {
         let sim = Bowling2Sim::new(2026);
 
         let mut state = Self {
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -330,12 +320,8 @@ impl AppState {
             flying_crown: None,
             fx_rng: Rng::new(777_888),
             last_time_ms: None,
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
-            last_scoreboard_html: String::new(),
-            last_bubbles_html: String::new(),
-            last_shop_visible: false,
-            last_end_visible: false,
+            shop_visible: false,
+            end_visible: false,
         };
 
         state.load_current_stage();
@@ -397,7 +383,7 @@ impl AppState {
         self.audio.set_roll_rumble(0.0, false);
         let seed = (self.fx_rng.next_u64() ^ 0x2026_BEEF).max(1);
         self.run = RunState::new(mode, seed);
-        self.best_score = load_best_score(&self.window, mode);
+        self.best_score = self.store.get(mode.storage_key());
         self.load_current_stage();
         self.meter.reset();
         self.chatter.clear();
@@ -413,6 +399,10 @@ impl AppState {
         self.sync_ball_rack_ui();
         self.sync_overlays();
         self.sync_hud(true);
+    }
+
+    fn restart(&mut self) {
+        self.start_new_run(self.run.mode);
     }
 
     fn cycle_mode(&mut self) {
@@ -454,9 +444,7 @@ impl AppState {
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     fn snap_camera_to_stage(&mut self) {
@@ -477,7 +465,7 @@ impl AppState {
         }
         if matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver) {
             if !self.lane_break_playing() {
-                self.start_new_run(self.run.mode);
+                self.restart();
             }
             return;
         }
@@ -603,7 +591,7 @@ impl AppState {
             "6" => self.select_ball(BallKind::JumboJingle),
             "q" | "Q" => self.select_ball(self.sim.selected_ball.prev()),
             "e" | "E" => self.select_ball(self.sim.selected_ball.next()),
-            "r" | "R" => self.start_new_run(self.run.mode),
+            "r" | "R" => self.restart(),
             "m" | "M" => self.toggle_mute(),
             _ => {}
         }
@@ -625,7 +613,7 @@ impl AppState {
             }
             RunPhase::Victory | RunPhase::GameOver => {
                 if !self.lane_break_playing() {
-                    self.start_new_run(self.run.mode);
+                    self.restart();
                 }
                 self.demo_timer = 2.5;
             }
@@ -767,15 +755,15 @@ impl AppState {
             self.sync_hud(true);
         }
         // The end screen waits for the lane to finish falling.
-        if self.sim.lane_broken && !self.last_end_visible && !self.lane_break_playing() {
+        if self.sim.lane_broken && !self.end_visible && !self.lane_break_playing() {
             self.sync_overlays();
             self.sync_hud(true);
         }
 
         self.update_particles(dt);
         self.update_camera(dt);
-        let view_proj = self.render_scene();
-        self.sync_bubbles(&view_proj);
+        let cam = self.render_scene();
+        self.sync_bubbles(&cam);
         self.sync_hud(false);
     }
 
@@ -976,7 +964,7 @@ impl AppState {
     fn on_roll_recorded(&mut self, report: &RollReport, standing: &[(usize, ElfKind)]) {
         if self.best_score.is_none_or(|b| self.run.score > b) {
             self.best_score = Some(self.run.score);
-            save_best_score(&self.window, self.run.mode, self.run.score);
+            self.store.set(self.run.mode.storage_key(), self.run.score);
         }
 
         if report.is_strike {
@@ -1192,16 +1180,9 @@ impl AppState {
         self.cam_shake = (self.cam_shake - dt * 0.65).max(0.0);
     }
 
-    fn render_scene(&mut self) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let cw = (self.canvas.client_width().max(1) as f64 * dpr).round() as u32;
-        let ch = (self.canvas.client_height().max(1) as f64 * dpr).round() as u32;
-        if self.canvas.width() != cw || self.canvas.height() != ch {
-            self.canvas.set_width(cw);
-            self.canvas.set_height(ch);
-        }
-
-        let aspect = (cw as f32) / (ch.max(1) as f32);
+    fn render_scene(&mut self) -> Projector {
+        let vp = self.page.fit_canvas();
+        let aspect = vp.aspect();
         let fov = if aspect < 0.85 {
             56.0_f32.to_radians()
         } else {
@@ -1220,7 +1201,7 @@ impl AppState {
 
         let env = self.sim.stage.lighting();
         self.renderer
-            .begin_frame_env(cw as i32, ch as i32, &env, view_proj, eye);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, eye);
 
         let bundle = self.stage_bundle();
         let broken = self.sim.lane_broken;
@@ -1526,40 +1507,27 @@ impl AppState {
             self.renderer.draw_mesh(&self.snow_mesh, m, [1.0, 1.0, 1.0], 0.0, 0.55);
         }
 
-        view_proj
+        vp.projector(view_proj)
     }
 
-    fn sync_bubbles(&mut self, view_proj: &Mat4) {
-        let Some(layer) = &self.hud.bubbles else { return };
-        if self.chatter.bubbles().is_empty() || self.run.phase != RunPhase::Playing {
-            if !self.last_bubbles_html.is_empty() {
-                layer.set_inner_html("");
-                self.last_bubbles_html.clear();
-            }
-            return;
-        }
-        let w = self.canvas.client_width().max(1) as f32;
-        let h = self.canvas.client_height().max(1) as f32;
-
+    fn sync_bubbles(&mut self, cam: &Projector) {
+        let (w, h) = (cam.size.x, cam.size.y);
         let mut html = String::new();
-        for b in self.chatter.bubbles() {
-            let Some(elf) = self.sim.elves.get(b.elf_id) else {
+        let bubbles = if self.run.phase == RunPhase::Playing {
+            self.chatter.bubbles()
+        } else {
+            &[]
+        };
+        for b in bubbles {
+            let Some(elf) = self.sim.elves.get(b.elf_id).filter(|elf| !elf.removed) else {
                 continue;
             };
-            if elf.removed {
-                continue;
-            }
             let world = elf.com + Vec3::new(0.0, elf.kind.height() * 0.62, 0.0);
-            let clip = *view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-            if clip.w <= 0.1 {
+            let Some(ndc) = cam.ndc(world).filter(|ndc| ndc.x.abs() <= 1.05 && ndc.y.abs() <= 1.05) else {
                 continue;
-            }
-            let ndc = clip.truncate() / clip.w;
-            if ndc.x.abs() > 1.05 || ndc.y.abs() > 1.05 {
-                continue;
-            }
-            let sx = ((ndc.x * 0.5 + 0.5) * w).clamp(80.0, (w - 80.0).max(80.0));
-            let sy = ((0.5 - ndc.y * 0.5) * h).clamp(72.0, (h - 140.0).max(72.0));
+            };
+            let sx = clamp_span((ndc.x * 0.5 + 0.5) * w, 80.0, w - 80.0);
+            let sy = clamp_span((0.5 - ndc.y * 0.5) * h, 72.0, h - 140.0);
             let tone_cls = match b.tone {
                 BubbleTone::Quip => "tone-quip",
                 BubbleTone::Panic => "tone-panic",
@@ -1573,128 +1541,110 @@ impl AppState {
                 text = b.text,
             ));
         }
-
-        if html != self.last_bubbles_html {
-            layer.set_inner_html(&html);
-            self.last_bubbles_html = html;
-        }
+        self.hud.bubbles.html(&html);
     }
 
-    fn sync_mode_button(&self) {
-        if let Some(btn) = &self.hud.mode_btn {
-            btn.set_text_content(Some(&format!("Mode: {} \u{25B8}", self.run.mode.label())));
-        }
+    fn sync_mode_button(&mut self) {
+        self.hud
+            .mode_btn
+            .text(&format!("Mode: {} \u{25B8}", self.run.mode.label()));
     }
 
-    fn sync_ball_rack_ui(&self) {
-        let Some(rack) = &self.hud.ball_rack else { return };
+    fn sync_ball_rack_ui(&mut self) {
         let visible = self.sim.phase == Phase::Aiming && self.run.phase == RunPhase::Playing;
-        rack.set_hidden(!visible);
+        self.hud.ball_rack.show(visible);
         let rec = self.sim.stage.recommended_ball();
-        for (kind, btn) in BallKind::ALL.into_iter().zip(&self.hud.ball_btns) {
-            if let Some(btn) = btn {
-                let mut cls = String::from("eb2-ball-btn");
-                if self.sim.selected_ball == kind {
-                    cls.push_str(" is-selected");
-                }
-                if rec == kind {
-                    cls.push_str(" is-recommended");
-                }
-                btn.set_class_name(&cls);
+        for (kind, btn) in BallKind::ALL.into_iter().zip(&mut self.hud.ball_btns) {
+            let mut cls = String::from("eb2-ball-btn");
+            if self.sim.selected_ball == kind {
+                cls.push_str(" is-selected");
             }
+            if rec == kind {
+                cls.push_str(" is-recommended");
+            }
+            btn.class(&cls);
         }
     }
 
     fn sync_overlays(&mut self) {
         let show_shop = self.run.phase == RunPhase::ProShop;
-        if let Some(shop) = &self.hud.shop_overlay {
-            shop.set_hidden(!show_shop);
-            if show_shop && !self.last_shop_visible {
-                if let Some(title) = &self.hud.shop_title {
-                    let text = if self.run.mode == GameMode::Overkill {
-                        let next = StageId::Overkill((self.run.round + 1).min(OVERKILL_MAX_LEVEL as usize) as u8);
-                        format!("OVERKILL Pro Shop — No Caps! Next: {} Elves", next.formation().len())
-                    } else {
-                        format!("Workshop Pro Shop — Pick 1 Upgrade for Round {}", self.run.round + 1)
-                    };
-                    title.set_text_content(Some(&text));
-                }
-                for i in 0..3 {
-                    if let Some(card) = &self.hud.shop_cards[i] {
-                        if let Some(&perk) = self.run.shop_choices.get(i) {
-                            card.set_hidden(false);
-                            let cur = self.run.perks.count(perk);
-                            let lv_tag = if cur > 0 {
-                                format!("Lv {} \u{2192} {}", cur, cur + 1)
-                            } else {
-                                "NEW".to_string()
-                            };
-                            card.set_inner_html(&format!(
-                                r#"<div class="eb2-card-top"><span class="eb2-card-badge">{badge}</span><span class="eb2-card-lv">{lv}</span></div><div class="eb2-card-name">{name}</div><div class="eb2-card-desc">{desc}</div><div class="eb2-card-key">Click or press {key}</div>"#,
-                                badge = perk.badge(),
-                                lv = lv_tag,
-                                name = perk.name(),
-                                desc = perk.description(),
-                                key = i + 1,
-                            ));
-                        } else {
-                            card.set_hidden(true);
-                        }
-                    }
-                }
+        self.hud.shop_overlay.show(show_shop);
+        if show_shop && !self.shop_visible {
+            let text = if self.run.mode == GameMode::Overkill {
+                let next = StageId::Overkill((self.run.round + 1).min(OVERKILL_MAX_LEVEL as usize) as u8);
+                format!("OVERKILL Pro Shop — No Caps! Next: {} Elves", next.formation().len())
+            } else {
+                format!("Workshop Pro Shop — Pick 1 Upgrade for Round {}", self.run.round + 1)
+            };
+            self.hud.shop_title.text(&text);
+            for (i, card) in self.hud.shop_cards.iter_mut().enumerate() {
+                let Some(&perk) = self.run.shop_choices.get(i) else {
+                    card.show(false);
+                    continue;
+                };
+                card.show(true);
+                let cur = self.run.perks.count(perk);
+                let lv_tag = if cur > 0 {
+                    format!("Lv {} \u{2192} {}", cur, cur + 1)
+                } else {
+                    "NEW".to_string()
+                };
+                card.html(&format!(
+                    r#"<div class="eb2-card-top"><span class="eb2-card-badge">{badge}</span><span class="eb2-card-lv">{lv}</span></div><div class="eb2-card-name">{name}</div><div class="eb2-card-desc">{desc}</div><div class="eb2-card-key">Click or press {key}</div>"#,
+                    badge = perk.badge(),
+                    lv = lv_tag,
+                    name = perk.name(),
+                    desc = perk.description(),
+                    key = i + 1,
+                ));
             }
         }
-        self.last_shop_visible = show_shop;
+        self.shop_visible = show_shop;
 
         let show_end = matches!(self.run.phase, RunPhase::Victory | RunPhase::GameOver) && !self.lane_break_playing();
-        if let Some(end) = &self.hud.end_overlay {
-            end.set_hidden(!show_end);
-            if show_end
-                && !self.last_end_visible
-                && let Some(body) = &self.hud.end_body
-            {
-                let heading = match (self.run.mode, self.run.phase) {
-                    (GameMode::Overkill, RunPhase::Victory) => "💥 YOU BROKE THE LANE! 💥",
-                    (GameMode::Overkill, _) => "🧨 OVERKILL OVER!",
-                    (_, RunPhase::Victory) => "🏆 NORTH POLE CHAMPION!",
-                    (GameMode::Championship, _) => "❄️ CHAMPIONSHIP FAILED!",
-                    _ => "❄️ ENDLESS RUN COMPLETE!",
-                };
-                let elves_down: usize = self.run.history.iter().map(|h| h.knocked).sum();
-                let strikes = self.run.history.iter().filter(|h| h.is_strike).count();
-                let best_text = self
-                    .best_score
-                    .map(|b| b.to_string())
-                    .unwrap_or_else(|| "—".to_string());
-                let perks_html = if self.run.perks.total_perks() == 0 {
-                    "<span class=\"eb2-perk-chip\">Pure Vanilla</span>".to_string()
-                } else {
-                    self.run
-                        .perks
-                        .summary_badges()
-                        .into_iter()
-                        .map(|(p, c)| {
-                            if c > 1 {
-                                format!("<span class=\"eb2-perk-chip\">{} x{}</span>", p.name(), c)
-                            } else {
-                                format!("<span class=\"eb2-perk-chip\">{}</span>", p.name())
-                            }
-                        })
-                        .collect::<String>()
-                };
-                body.set_inner_html(&format!(
+        self.hud.end_overlay.show(show_end);
+        if show_end && !self.end_visible {
+            let heading = match (self.run.mode, self.run.phase) {
+                (GameMode::Overkill, RunPhase::Victory) => "💥 YOU BROKE THE LANE! 💥",
+                (GameMode::Overkill, _) => "🧨 OVERKILL OVER!",
+                (_, RunPhase::Victory) => "🏆 NORTH POLE CHAMPION!",
+                (GameMode::Championship, _) => "❄️ CHAMPIONSHIP FAILED!",
+                _ => "❄️ ENDLESS RUN COMPLETE!",
+            };
+            let elves_down: usize = self.run.history.iter().map(|h| h.knocked).sum();
+            let strikes = self.run.history.iter().filter(|h| h.is_strike).count();
+            let best_text = self
+                .best_score
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "—".to_string());
+            let perks_html = if self.run.perks.total_perks() == 0 {
+                "<span class=\"eb2-perk-chip\">Pure Vanilla</span>".to_string()
+            } else {
+                self.run
+                    .perks
+                    .summary_badges()
+                    .into_iter()
+                    .map(|(p, c)| {
+                        if c > 1 {
+                            format!("<span class=\"eb2-perk-chip\">{} x{}</span>", p.name(), c)
+                        } else {
+                            format!("<span class=\"eb2-perk-chip\">{}</span>", p.name())
+                        }
+                    })
+                    .collect::<String>()
+            };
+            self.hud.end_body.html(&format!(
                     r#"<h2 class="eb2-end-title">{heading}</h2>
                         <div class="eb2-end-score">{score} PTS</div>
                         <div class="eb2-end-meta">Best: {best} &bull; Rounds: {rounds} &bull; Strikes: {strikes} &bull; Elves Down: {elves_down}</div>
                         <div class="eb2-end-perks">{perks}</div>"#,
-                    score = self.run.score,
-                    best = best_text,
-                    rounds = self.run.history.len(),
-                    perks = perks_html,
-                ));
-            }
+                score = self.run.score,
+                best = best_text,
+                rounds = self.run.history.len(),
+                perks = perks_html,
+            ));
         }
-        self.last_end_visible = show_end;
+        self.end_visible = show_end;
     }
 
     fn sync_hud(&mut self, force: bool) {
@@ -1731,12 +1681,7 @@ impl AppState {
             ),
             GameMode::Practice(_) => format!("Rack {} • Score {} • Best {}", self.run.round, self.run.score, best_str),
         };
-        if force || pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins_text));
-            }
-            self.last_hud_pins = pins_text;
-        }
+        self.hud.pins.text(&pins_text);
 
         // 2. Scoreboard: one slim line under the top bar, so the rack stays in view.
         let stage = self.sim.stage;
@@ -1776,12 +1721,7 @@ impl AppState {
         ));
         board_html.push_str("</div>");
 
-        if force || board_html != self.last_scoreboard_html {
-            if let Some(el) = &self.hud.scoreboard {
-                el.set_inner_html(&board_html);
-            }
-            self.last_scoreboard_html = board_html;
-        }
+        self.hud.scoreboard.html(&board_html);
 
         // 3. Bottom Status / 5th-Tap Power Action Flash!
         let power_ready = self.sim.can_trigger_power();
@@ -1850,155 +1790,83 @@ impl AppState {
             }
         };
 
-        if force || status_text != self.last_hud_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status_text));
-                el.set_class_name(if power_ready {
-                    "hud-banner is-power-ready"
-                } else {
-                    "hud-banner"
-                });
-            }
-            self.last_hud_status = status_text;
+        // The banner's class follows its text, as it always has: only on a change or a forced sync.
+        if self.hud.status.text(&status_text) || force {
+            self.hud.status.class(if power_ready {
+                "hud-banner is-power-ready"
+            } else {
+                "hud-banner"
+            });
         }
     }
 }
 
-fn build_hud_refs(document: &Document) -> HudRefs {
-    let get_el = |id: &str| {
-        document
-            .get_element_by_id(id)
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+fn build_hud(page: &Page) -> Hud {
+    // Inject compact ball rack pill into .toy-bottom-hud above the status banner. The shell's
+    // timing meter stays hidden: the aim guide on the lane shows every tap's effect.
+    let ball_btns_html: String = BallKind::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| {
+            format!(
+                "<button id=\"eb2-ball-{i}\" class=\"eb2-ball-btn\" type=\"button\" style=\"--ball-accent:{};\">\
+                 <span class=\"eb2-ball-key\">{}</span><span class=\"eb2-ball-name\">{}</span></button>",
+                kind.accent_css(),
+                i + 1,
+                kind.short_label()
+            )
+        })
+        .collect();
+    let ball_rack = match page.document.query_selector(".toy-bottom-hud").ok().flatten() {
+        Some(bottom) => {
+            let rack = page.add_in(&bottom, "div", "eb2-ball-rack", "eb2-ball-rack", &ball_btns_html);
+            if let (Some(rack_el), Some(status)) = (rack.el(), page.el("hud-status")) {
+                let _ = bottom.insert_before(rack_el, Some(&status));
+            }
+            rack
+        }
+        None => Node::default(),
     };
 
-    // Inject compact ball rack pill into .toy-bottom-hud above the status banner
-    let mut ball_rack: Option<HtmlElement> = None;
-    let mut ball_btns: [Option<HtmlElement>; BallKind::ALL.len()] = Default::default();
-    if let Some(bottom) = document.query_selector(".toy-bottom-hud").ok().flatten()
-        && let Ok(rack_el) = document.create_element("div")
-    {
-        rack_el.set_id("eb2-ball-rack");
-        rack_el.set_class_name("eb2-ball-rack");
-        for (i, kind) in BallKind::ALL.into_iter().enumerate() {
-            if let Ok(btn) = document.create_element("button") {
-                btn.set_id(&format!("eb2-ball-{i}"));
-                btn.set_class_name("eb2-ball-btn");
-                let _ = btn.set_attribute("type", "button");
-                let _ = btn.set_attribute("style", &format!("--ball-accent:{};", kind.accent_css()));
-                btn.set_inner_html(&format!(
-                    "<span class=\"eb2-ball-key\">{}</span><span class=\"eb2-ball-name\">{}</span>",
-                    i + 1,
-                    kind.short_label()
-                ));
-                let _ = rack_el.append_child(&btn);
-                ball_btns[i] = btn.dyn_into::<HtmlElement>().ok();
-            }
-        }
-        // The shell's timing meter stays hidden: the aim guide on the lane shows every tap's effect.
-        let status_node = document.get_element_by_id("hud-status");
-        let _ = bottom.insert_before(&rack_el, status_node.as_ref().map(|e| e.as_ref()));
-        ball_rack = rack_el.dyn_into::<HtmlElement>().ok();
-    }
+    let cards_html: String = (0..3)
+        .map(|i| format!("<button id=\"eb2-shop-card-{i}\" class=\"eb2-shop-card\" type=\"button\"></button>"))
+        .collect();
+    let mut shop_overlay = page.add(
+        "eb2-shop",
+        "eb2-modal",
+        &format!(
+            "<div class=\"eb2-modal-panel\"><h2 id=\"eb2-shop-title\" class=\"eb2-modal-title\">Workshop Pro Shop</h2>\
+             <div class=\"eb2-shop-grid\">{cards_html}</div></div>"
+        ),
+    );
+    shop_overlay.show(false);
 
-    // Inject Pro Shop Overlay
-    let mut shop_overlay: Option<HtmlElement> = None;
-    let mut shop_title: Option<HtmlElement> = None;
-    let mut shop_cards: [Option<HtmlElement>; 3] = [None, None, None];
-    if let Some(body) = document.body()
-        && let Ok(wrap) = document.create_element("div")
-    {
-        wrap.set_id("eb2-shop");
-        wrap.set_class_name("eb2-modal");
-        let _ = wrap.set_attribute("hidden", "");
-        if let Ok(panel) = document.create_element("div") {
-            panel.set_class_name("eb2-modal-panel");
-            if let Ok(h2) = document.create_element("h2") {
-                h2.set_id("eb2-shop-title");
-                h2.set_class_name("eb2-modal-title");
-                h2.set_text_content(Some("Workshop Pro Shop"));
-                let _ = panel.append_child(&h2);
-                shop_title = h2.dyn_into::<HtmlElement>().ok();
-            }
-            if let Ok(grid) = document.create_element("div") {
-                grid.set_class_name("eb2-shop-grid");
-                for (i, slot) in shop_cards.iter_mut().enumerate() {
-                    if let Ok(card) = document.create_element("button") {
-                        card.set_id(&format!("eb2-shop-card-{i}"));
-                        card.set_class_name("eb2-shop-card");
-                        let _ = card.set_attribute("type", "button");
-                        let _ = grid.append_child(&card);
-                        *slot = card.dyn_into::<HtmlElement>().ok();
-                    }
-                }
-                let _ = panel.append_child(&grid);
-            }
-            let _ = wrap.append_child(&panel);
-        }
-        let _ = body.append_child(&wrap);
-        shop_overlay = wrap.dyn_into::<HtmlElement>().ok();
-    }
+    let mut end_overlay = page.add(
+        "eb2-end",
+        "eb2-modal",
+        "<div class=\"eb2-modal-panel eb2-end-panel\"><div id=\"eb2-end-body\"></div>\
+         <div class=\"eb2-end-actions\">\
+         <button id=\"eb2-play-again\" class=\"pill-btn pill-primary\" type=\"button\">Play Again</button>\
+         <button id=\"eb2-try-endless\" class=\"pill-btn\" type=\"button\">Endless Chaos</button>\
+         <button id=\"eb2-try-overkill\" class=\"pill-btn eb2-overkill-btn\" type=\"button\">OVERKILL</button>\
+         </div></div>",
+    );
+    end_overlay.show(false);
 
-    // Inject Victory / GameOver Overlay
-    let mut end_overlay: Option<HtmlElement> = None;
-    let mut end_body: Option<HtmlElement> = None;
-    if let Some(body) = document.body()
-        && let Ok(wrap) = document.create_element("div")
-    {
-        wrap.set_id("eb2-end");
-        wrap.set_class_name("eb2-modal");
-        let _ = wrap.set_attribute("hidden", "");
-        if let Ok(panel) = document.create_element("div") {
-            panel.set_class_name("eb2-modal-panel eb2-end-panel");
-            if let Ok(inner) = document.create_element("div") {
-                inner.set_id("eb2-end-body");
-                let _ = panel.append_child(&inner);
-                end_body = inner.dyn_into::<HtmlElement>().ok();
-            }
-            if let Ok(actions) = document.create_element("div") {
-                actions.set_class_name("eb2-end-actions");
-                if let Ok(b1) = document.create_element("button") {
-                    b1.set_id("eb2-play-again");
-                    b1.set_class_name("pill-btn pill-primary");
-                    let _ = b1.set_attribute("type", "button");
-                    b1.set_text_content(Some("Play Again"));
-                    let _ = actions.append_child(&b1);
-                }
-                if let Ok(b2) = document.create_element("button") {
-                    b2.set_id("eb2-try-endless");
-                    b2.set_class_name("pill-btn");
-                    let _ = b2.set_attribute("type", "button");
-                    b2.set_text_content(Some("Endless Chaos"));
-                    let _ = actions.append_child(&b2);
-                }
-                if let Ok(b3) = document.create_element("button") {
-                    b3.set_id("eb2-try-overkill");
-                    b3.set_class_name("pill-btn eb2-overkill-btn");
-                    let _ = b3.set_attribute("type", "button");
-                    b3.set_text_content(Some("OVERKILL"));
-                    let _ = actions.append_child(&b3);
-                }
-                let _ = panel.append_child(&actions);
-            }
-            let _ = wrap.append_child(&panel);
-        }
-        let _ = body.append_child(&wrap);
-        end_overlay = wrap.dyn_into::<HtmlElement>().ok();
-    }
-
-    HudRefs {
-        pins: get_el("hud-pins"),
-        status: get_el("hud-status"),
-        scoreboard: get_el("hud-scoreboard"),
-        bubbles: get_el("hud-bubbles"),
-        mode_btn: get_el("btn-alley"),
-        mute_btn: get_el("btn-mute"),
+    Hud {
+        pins: page.node("hud-pins"),
+        status: page.node("hud-status"),
+        scoreboard: page.node("hud-scoreboard"),
+        bubbles: page.node("hud-bubbles"),
+        mode_btn: page.node("btn-alley"),
+        mute_btn: page.node("btn-mute"),
         ball_rack,
-        ball_btns,
+        ball_btns: std::array::from_fn(|i| page.node(&format!("eb2-ball-{i}"))),
         shop_overlay,
-        shop_title,
-        shop_cards,
+        shop_title: page.node("eb2-shop-title"),
+        shop_cards: std::array::from_fn(|i| page.node(&format!("eb2-shop-card-{i}"))),
         end_overlay,
-        end_body,
+        end_body: page.node("eb2-end-body"),
     }
 }
 
@@ -2129,194 +1997,53 @@ fn elf_arm_rotations(elf: &ElfPin, elapsed: f32, mood: ElfMood) -> (Quat, Quat) 
     }
 }
 
-fn load_best_score(window: &Window, mode: GameMode) -> Option<u32> {
-    let storage = window.local_storage().ok()??;
-    let raw = storage.get_item(mode.storage_key()).ok()??;
-    raw.parse::<u32>().ok()
-}
-
-fn save_best_score(window: &Window, mode: GameMode, score: u32) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(mode.storage_key(), &score.to_string());
-    }
+/// A click on an injected control: it stops at the control, and optionally drops focus.
+fn on_press(
+    app: &App<AppState>,
+    id: &str,
+    blur: bool,
+    mut f: impl FnMut(&mut AppState) + 'static,
+) -> Result<(), String> {
+    let Some(el) = app.page.el(id) else {
+        return Ok(());
+    };
+    let target = el.clone();
+    app.on(&target, "click", move |s, ev: Event| {
+        ev.stop_propagation();
+        if blur {
+            let _ = el.blur();
+        }
+        f(s);
+    })
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
-
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+    app.on_canvas("pointerdown", {
+        let page = page.clone();
+        move |s, ev: PointerEvent| {
             ev.prevent_default();
-            st.borrow_mut().on_pointer_down(&ev, now_ms());
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
+            s.on_pointer_down(&ev, page.now_ms());
+        }
+    })?;
+    app.no_context_menu()?;
+    app.on_window("keydown", move |s, ev: KeyboardEvent| s.on_key_down(&ev, page.now_ms()))?;
 
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_click("btn-alley", AppState::cycle_mode)?;
+    app.on_click("btn-reset", AppState::restart)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-alley") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            st.borrow_mut().cycle_mode();
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("mode button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-reset") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            let mode = st.borrow().run.mode;
-            st.borrow_mut().start_new_run(mode);
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("reset button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-mute") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            st.borrow_mut().toggle_mute();
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("mute button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    // Bind Ball Rack buttons
     for (i, kind) in BallKind::ALL.into_iter().enumerate() {
-        if let Some(btn) = document.get_element_by_id(&format!("eb2-ball-{i}")) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-                ev.stop_propagation();
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                st.borrow_mut().select_ball(kind);
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("ball button bind failed: {e:?}"))?;
-            cb.forget();
-        }
+        on_press(&app, &format!("eb2-ball-{i}"), true, move |s| s.select_ball(kind))?;
     }
-
-    // Bind 3 Pro Shop card buttons
     for i in 0..3 {
-        if let Some(card) = document.get_element_by_id(&format!("eb2-shop-card-{i}")) {
-            let st = Rc::clone(&state);
-            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-                ev.stop_propagation();
-                st.borrow_mut().pick_shop_perk(i);
-            });
-            card.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("shop card bind failed: {e:?}"))?;
-            cb.forget();
-        }
+        on_press(&app, &format!("eb2-shop-card-{i}"), false, move |s| s.pick_shop_perk(i))?;
     }
+    on_press(&app, "eb2-play-again", false, AppState::restart)?;
+    on_press(&app, "eb2-try-endless", false, |s| s.start_new_run(GameMode::Endless))?;
+    on_press(&app, "eb2-try-overkill", false, |s| s.start_new_run(GameMode::Overkill))?;
 
-    // Bind End Screen buttons
-    if let Some(btn) = document.get_element_by_id("eb2-play-again") {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.stop_propagation();
-            let mode = st.borrow().run.mode;
-            st.borrow_mut().start_new_run(mode);
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("play-again bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    if let Some(btn) = document.get_element_by_id("eb2-try-endless") {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.stop_propagation();
-            st.borrow_mut().start_new_run(GameMode::Endless);
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("endless bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    if let Some(btn) = document.get_element_by_id("eb2-try-overkill") {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.stop_propagation();
-            st.borrow_mut().start_new_run(GameMode::Overkill);
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("overkill bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }

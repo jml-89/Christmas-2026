@@ -1,13 +1,9 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, Projector, Store, clamp_span};
+use glam::{Mat4, Quat, Vec3};
+use web_sys::{KeyboardEvent, PointerEvent};
 
 use crate::controls::{FourTapMeter, TapResult, TapStage};
 use crate::levels::{AlleyId, HazardKind};
@@ -71,26 +67,24 @@ enum ElfMood {
     Taunt,
 }
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    scoreboard: Option<HtmlElement>,
-    bubbles: Option<HtmlElement>,
-    alley_btn: Option<HtmlElement>,
-    meter: Option<HtmlElement>,
-    meter_track: Option<HtmlElement>,
-    meter_needle: Option<HtmlElement>,
-    meter_left: Option<HtmlElement>,
-    meter_center: Option<HtmlElement>,
-    meter_right: Option<HtmlElement>,
-    steps: [Option<HtmlElement>; 4],
-    mute_btn: Option<HtmlElement>,
+struct Hud {
+    pins: Node,
+    status: Node,
+    scoreboard: Node,
+    bubbles: Node,
+    alley_btn: Node,
+    meter: Node,
+    meter_track: Node,
+    meter_needle: Node,
+    meter_labels: [Node; 3],
+    steps: [Node; 4],
+    mute_btn: Node,
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
 
@@ -125,40 +119,25 @@ struct AppState {
     fx: Vec<FxParticle>,
     fx_rng: Rng,
     last_time_ms: Option<f64>,
-    last_hud_pins: String,
-    last_hud_status: String,
-    last_scoreboard_html: String,
-    last_bubbles_html: String,
-    last_meter_stage: Option<TapStage>,
-    last_meter_visible: Option<bool>,
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+    fn new(page: &Page) -> Result<Self, String> {
+        let hud = Hud {
+            pins: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            scoreboard: page.node("hud-scoreboard"),
+            bubbles: page.node("hud-bubbles"),
+            alley_btn: page.node("btn-alley"),
+            meter: page.node("hud-meter"),
+            meter_track: page.node("meter-track"),
+            meter_needle: page.node("meter-needle"),
+            meter_labels: ["meter-left", "meter-center", "meter-right"].map(|id| page.node(id)),
+            steps: ["step-0", "step-1", "step-2", "step-3"].map(|id| page.node(id)),
+            mute_btn: page.node("btn-mute"),
         };
 
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            scoreboard: get_el("hud-scoreboard"),
-            bubbles: get_el("hud-bubbles"),
-            alley_btn: get_el("btn-alley"),
-            meter: get_el("hud-meter"),
-            meter_track: get_el("meter-track"),
-            meter_needle: get_el("meter-needle"),
-            meter_left: get_el("meter-left"),
-            meter_center: get_el("meter-center"),
-            meter_right: get_el("meter-right"),
-            steps: [get_el("step-0"), get_el("step-1"), get_el("step-2"), get_el("step-3")],
-            mute_btn: get_el("btn-mute"),
-        };
-
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
 
         let upload_alley = |id: AlleyId| -> Result<GpuAlleyBundle, String> {
             let s = scene::build_alley_scene(id);
@@ -229,22 +208,16 @@ impl AppState {
             });
         }
 
-        let best_scores = [
-            load_best_score(&window, AlleyId::PineLodge),
-            load_best_score(&window, AlleyId::GlacierCavern),
-            load_best_score(&window, AlleyId::SantasWorkshop),
-            load_best_score(&window, AlleyId::CandyRamps),
-            load_best_score(&window, AlleyId::AlpineMoguls),
-            load_best_score(&window, AlleyId::SkiJump),
-        ];
+        let store = page.store();
+        let best_scores = AlleyId::ALL.map(|id| store.get(id.storage_key()));
 
         let initial_alley = AlleyId::PineLodge;
         let mut sim = BowlingSim::new(2026);
         sim.set_alley(initial_alley);
 
         let mut state = Self {
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -274,12 +247,6 @@ impl AppState {
             fx: Vec::with_capacity(140),
             fx_rng: Rng::new(2026_777),
             last_time_ms: None,
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
-            last_scoreboard_html: String::new(),
-            last_bubbles_html: String::new(),
-            last_meter_stage: None,
-            last_meter_visible: None,
         };
         state.sync_alley_button();
         state.sync_scoreboard_dom();
@@ -297,14 +264,13 @@ impl AppState {
         self.select_alley(self.alley.next());
     }
 
-    fn sync_alley_button(&self) {
-        if let Some(btn) = &self.hud.alley_btn {
-            btn.set_text_content(Some(&format!("Alley: {} ▸", self.alley.name())));
-            let _ = btn.set_attribute(
-                "title",
-                &format!("{} — Click or press 1-6 to switch alley", self.alley.subtitle()),
-            );
-        }
+    fn sync_alley_button(&mut self) {
+        let btn = &mut self.hud.alley_btn;
+        btn.text(&format!("Alley: {} ▸", self.alley.name()));
+        btn.attr(
+            "title",
+            &format!("{} — Click or press 1-6 to switch alley", self.alley.subtitle()),
+        );
     }
 
     fn new_game(&mut self) {
@@ -324,9 +290,7 @@ impl AppState {
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     fn handle_primary_tap(&mut self, now_ms: f64) {
@@ -613,7 +577,7 @@ impl AppState {
                 let is_new_best = self.best_scores[idx].map(|b| final_score > b).unwrap_or(true);
                 if is_new_best {
                     self.best_scores[idx] = Some(final_score);
-                    save_best_score(&self.window, self.alley, final_score);
+                    self.store.set(self.alley.storage_key(), final_score);
                 }
                 self.audio.play_fanfare(FanfareKind::GameOver);
                 self.spawn_celebration_confetti(44);
@@ -756,8 +720,8 @@ impl AppState {
         self.cam_target = self.cam_target.lerp(desired_target, cam_lerp);
 
         self.sync_hud();
-        let view_proj = self.render();
-        self.sync_speech_bubbles(view_proj);
+        let cam = self.render();
+        self.sync_speech_bubbles(&cam);
     }
 
     fn sync_scoreboard_dom(&mut self) {
@@ -793,12 +757,7 @@ impl AppState {
             r#"<div class="sb-summary"><span class="sb-summary-lbl">TOTAL</span><span class="sb-summary-val">{total}</span></div>"#
         ));
 
-        if html != self.last_scoreboard_html {
-            if let Some(el) = &self.hud.scoreboard {
-                el.set_inner_html(&html);
-            }
-            self.last_scoreboard_html = html;
-        }
+        self.hud.scoreboard.html(&html);
     }
 
     fn sync_hud(&mut self) {
@@ -810,76 +769,46 @@ impl AppState {
         } else {
             format!("Frame {frame}/10 • Best: {best_str}")
         };
-        if pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins_text));
-            }
-            self.last_hud_pins = pins_text;
-        }
+        self.hud.pins.text(&pins_text);
 
         let meter_visible = self.sim.phase == Phase::Aiming && !self.scoreboard.is_game_over();
-        if self.last_meter_visible != Some(meter_visible) {
-            if let Some(meter_el) = &self.hud.meter {
-                meter_el.set_hidden(!meter_visible);
-            }
-            self.last_meter_visible = Some(meter_visible);
-        }
+        self.hud.meter.show(meter_visible);
 
         if meter_visible {
             let stage = self.meter.stage();
-            if self.last_meter_stage != Some(stage) {
-                let stage_idx = stage as usize;
-                for (i, step_el) in self.hud.steps.iter().enumerate() {
-                    if let Some(el) = step_el {
-                        let cls = if i < stage_idx {
-                            "meter-step is-done"
-                        } else if i == stage_idx {
-                            "meter-step is-active"
-                        } else {
-                            "meter-step"
-                        };
-                        el.set_class_name(cls);
-                    }
-                }
-                if let Some(meter_el) = &self.hud.meter {
-                    let stage_cls = match stage {
-                        TapStage::Position => "timing-meter stage-pos",
-                        TapStage::Direction => "timing-meter stage-dir",
-                        TapStage::Spin => "timing-meter stage-spin",
-                        TapStage::Power => "timing-meter stage-power",
-                    };
-                    meter_el.set_class_name(stage_cls);
-                }
-                if let Some(track) = &self.hud.meter_track {
-                    let track_cls = match stage {
-                        TapStage::Spin => "meter-track mode-spin",
-                        TapStage::Power => "meter-track mode-power",
-                        _ => "meter-track",
-                    };
-                    track.set_class_name(track_cls);
-                }
-                let (l, c, r) = match stage {
-                    TapStage::Position => ("LEFT LANE", "CENTER", "RIGHT LANE"),
-                    TapStage::Direction => ("AIM LEFT", "STRAIGHT", "AIM RIGHT"),
-                    TapStage::Spin => ("HOOK LEFT", "NO SPIN", "HOOK RIGHT"),
-                    TapStage::Power => ("SOFT", "STRONG", "MAX POWER"),
-                };
-                if let Some(el) = &self.hud.meter_left {
-                    el.set_text_content(Some(l));
-                }
-                if let Some(el) = &self.hud.meter_center {
-                    el.set_text_content(Some(c));
-                }
-                if let Some(el) = &self.hud.meter_right {
-                    el.set_text_content(Some(r));
-                }
-                self.last_meter_stage = Some(stage);
+            let stage_idx = stage as usize;
+            for (i, step) in self.hud.steps.iter_mut().enumerate() {
+                step.class(if i < stage_idx {
+                    "meter-step is-done"
+                } else if i == stage_idx {
+                    "meter-step is-active"
+                } else {
+                    "meter-step"
+                });
+            }
+            self.hud.meter.class(match stage {
+                TapStage::Position => "timing-meter stage-pos",
+                TapStage::Direction => "timing-meter stage-dir",
+                TapStage::Spin => "timing-meter stage-spin",
+                TapStage::Power => "timing-meter stage-power",
+            });
+            self.hud.meter_track.class(match stage {
+                TapStage::Spin => "meter-track mode-spin",
+                TapStage::Power => "meter-track mode-power",
+                _ => "meter-track",
+            });
+            let labels = match stage {
+                TapStage::Position => ["LEFT LANE", "CENTER", "RIGHT LANE"],
+                TapStage::Direction => ["AIM LEFT", "STRAIGHT", "AIM RIGHT"],
+                TapStage::Spin => ["HOOK LEFT", "NO SPIN", "HOOK RIGHT"],
+                TapStage::Power => ["SOFT", "STRONG", "MAX POWER"],
+            };
+            for (node, label) in self.hud.meter_labels.iter_mut().zip(labels) {
+                node.text(label);
             }
 
-            if let Some(needle) = &self.hud.meter_needle {
-                let pct = (self.meter.normalized_needle() * 100.0).clamp(1.0, 99.0);
-                let _ = needle.set_attribute("style", &format!("left: {pct:.1}%;"));
-            }
+            let pct = (self.meter.normalized_needle() * 100.0).clamp(1.0, 99.0);
+            self.hud.meter_needle.style(&format!("left: {pct:.1}%;"));
         }
 
         let status_text = match self.sim.phase {
@@ -965,47 +894,25 @@ impl AppState {
             },
         };
 
-        if status_text != self.last_hud_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status_text));
-            }
-            self.last_hud_status = status_text;
-        }
+        self.hud.status.text(&status_text);
     }
 
-    fn sync_speech_bubbles(&mut self, view_proj: Mat4) {
-        let Some(layer) = &self.hud.bubbles else {
-            return;
-        };
-        let bubbles = self.chatter.bubbles();
-        if bubbles.is_empty() {
-            if !self.last_bubbles_html.is_empty() {
-                layer.set_inner_html("");
-                self.last_bubbles_html.clear();
-            }
-            return;
-        }
-
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
+    fn sync_speech_bubbles(&mut self, cam: &Projector) {
+        let (vw, vh) = (cam.size.x, cam.size.y);
         let mut html = String::with_capacity(512);
 
-        for (slot_idx, b) in bubbles.iter().enumerate() {
+        for (slot_idx, b) in self.chatter.bubbles().iter().enumerate() {
             let Some(elf) = self.sim.elves.get(b.elf_id) else {
                 continue;
             };
             if elf.removed {
                 continue;
             }
-            let head_world = elf.com + Vec3::new(0.0, 0.72, 0.0);
-            let clip = view_proj * Vec4::new(head_world.x, head_world.y, head_world.z, 1.0);
-            if clip.w <= 0.1 {
+            let Some(at) = cam.screen(elf.com + Vec3::new(0.0, 0.72, 0.0)) else {
                 continue;
-            }
-            let ndc = clip.truncate() / clip.w;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(150.0, (vw - 150.0).max(150.0));
-            let py = (((1.0 - (ndc.y * 0.5 + 0.5)) * vh) - 10.0 - (slot_idx as f32) * 34.0)
-                .clamp(138.0, (vh - 165.0).max(138.0));
+            };
+            let px = clamp_span(at.x, 150.0, vw - 150.0);
+            let py = clamp_span(at.y - 10.0 - (slot_idx as f32) * 34.0, 138.0, vh - 165.0);
 
             let tone_cls = match b.tone {
                 BubbleTone::Quip => "tone-quip",
@@ -1019,10 +926,7 @@ impl AppState {
             ));
         }
 
-        if html != self.last_bubbles_html {
-            layer.set_inner_html(&html);
-            self.last_bubbles_html = html;
-        }
+        self.hud.bubbles.html(&html);
     }
 
     fn current_elf_mood(&self) -> ElfMood {
@@ -1048,16 +952,8 @@ impl AppState {
         }
     }
 
-    fn render(&mut self) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
+    fn render(&mut self) -> Projector {
+        let vp = self.page.fit_canvas();
 
         let t = self.sim.elapsed;
         let shake_offset = if self.cam_shake > 0.001 {
@@ -1072,8 +968,7 @@ impl AppState {
         let cam_pos = self.cam_pos + shake_offset;
         let cam_target = self.cam_target + shake_offset * 0.35;
 
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
-        let proj = glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), aspect, 0.1, 130.0);
+        let proj = glam::camera::rh::proj::opengl::perspective(52.0_f32.to_radians(), vp.aspect(), 0.1, 130.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
         let view_proj = proj * view;
 
@@ -1100,7 +995,7 @@ impl AppState {
         };
 
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, cam_pos);
 
         let bundle = &self.alley_bundles[self.alley as usize];
 
@@ -1325,7 +1220,7 @@ impl AppState {
                 .draw_mesh(&self.snow_mesh, m, visuals.snow_color, 0.0, 0.78);
         }
 
-        view_proj
+        vp.projector(view_proj)
     }
 }
 
@@ -1429,128 +1324,23 @@ fn elf_arm_rotations(elf: &crate::sim::ElfPin, elapsed: f32, mood: ElfMood) -> (
     }
 }
 
-fn load_best_score(window: &Window, alley: AlleyId) -> Option<u16> {
-    let storage = window.local_storage().ok()??;
-    let raw = storage.get_item(alley.storage_key()).ok()??;
-    raw.parse::<u16>().ok()
-}
-
-fn save_best_score(window: &Window, alley: AlleyId, score: u16) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(alley.storage_key(), &score.to_string());
-    }
-}
-
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
-
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+    app.on_canvas("pointerdown", {
+        let page = page.clone();
+        move |s, ev: PointerEvent| {
             ev.prevent_default();
-            st.borrow_mut().on_pointer_down(&ev, now_ms());
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-alley") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            st.borrow_mut().cycle_alley();
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("alley button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-reset") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            st.borrow_mut().new_game();
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("reset button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    if let Some(btn) = document.get_element_by_id("btn-mute") {
-        let st = Rc::clone(&state);
-        let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if let Some(el) = &btn_el {
-                let _ = el.blur();
-            }
-            st.borrow_mut().toggle_mute();
-        });
-        btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("mute button bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
+            s.on_pointer_down(&ev, page.now_ms());
         }
-    }));
+    })?;
+    app.no_context_menu()?;
+    app.on_window("keydown", move |s, ev: KeyboardEvent| s.on_key_down(&ev, page.now_ms()))?;
 
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
+    app.on_click("btn-alley", AppState::cycle_alley)?;
+    app.on_click("btn-reset", AppState::new_game)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    Ok(())
+    app.run(AppState::frame)
 }

@@ -1,17 +1,14 @@
 //! Browser front end: input, camera, HUD and drawing. All the rules live in `sim`.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
-use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
+use engine::ui::{App, Node, Page, PopupLook, Popups, Projector, Store, client_pos};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WheelEvent, Window};
+use web_sys::{Event as DomEvent, KeyboardEvent, PointerEvent, WheelEvent};
 
 use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
@@ -94,88 +91,29 @@ enum DragState {
     },
 }
 
-/// A DOM element whose text/style/class we only touch when they actually change.
-#[derive(Default)]
-struct Dom {
-    el: Option<HtmlElement>,
-    text: String,
-    style: String,
-    class: String,
-    html: String,
-}
-
-impl Dom {
-    fn new(el: Option<HtmlElement>) -> Self {
-        Self {
-            el,
-            ..Default::default()
-        }
-    }
-
-    fn text(&mut self, s: &str) {
-        if self.text != s {
-            self.text.clear();
-            self.text.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_text_content(Some(s));
-            }
-        }
-    }
-
-    fn html(&mut self, s: &str) {
-        if self.html != s {
-            self.html.clear();
-            self.html.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_inner_html(s);
-            }
-        }
-    }
-
-    fn style(&mut self, s: &str) {
-        if self.style != s {
-            self.style.clear();
-            self.style.push_str(s);
-            if let Some(el) = &self.el {
-                let _ = el.set_attribute("style", s);
-            }
-        }
-    }
-
-    fn class(&mut self, s: &str) {
-        if self.class != s {
-            self.class.clear();
-            self.class.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_class_name(s);
-            }
-        }
-    }
-}
-
 struct Hud {
-    sub: Dom,
-    status: Dom,
-    layer: Dom,
-    card: Dom,
-    mute: Dom,
-    steps: [Dom; 3],
-    clock: Dom,
-    warm: Dom,
-    warm_fill: Dom,
-    sleigh_fill: Dom,
-    sleigh_label: Dom,
-    wood: Dom,
-    ore: Dom,
-    bauble: Dom,
-    build_bar: Dom,
-    tools: Vec<Dom>,
-    del: Dom,
-    frost: Dom,
-    intro: Dom,
-    mark_ore: Dom,
-    mark_camp: Dom,
-    mark_gate: Dom,
+    sub: Node,
+    status: Node,
+    layer: Node,
+    card: Node,
+    mute: Node,
+    steps: [Node; 3],
+    clock: Node,
+    warm: Node,
+    warm_fill: Node,
+    sleigh_fill: Node,
+    sleigh_label: Node,
+    wood: Node,
+    ore: Node,
+    bauble: Node,
+    build_bar: Node,
+    tools: Vec<Node>,
+    del: Node,
+    frost: Node,
+    intro: Node,
+    mark_ore: Node,
+    mark_camp: Node,
+    mark_gate: Node,
 }
 
 struct Meshes {
@@ -221,14 +159,6 @@ struct Meshes {
     gem: GpuMesh,
 }
 
-struct Popup {
-    pos: Vec3,
-    text: String,
-    class: &'static str,
-    ttl: f32,
-    max_ttl: f32,
-}
-
 struct Flake {
     pos: Vec3,
     fall: f32,
@@ -245,8 +175,8 @@ struct Keys {
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
+    page: Page,
+    store: Store,
     renderer: Renderer,
     audio: SynthAudio,
     sim: Sim,
@@ -265,6 +195,8 @@ struct AppState {
     pointer: Option<Vec2>,
     pointer_down: bool,
     pointer_is_touch: bool,
+    /// The pointer that owns the current press; other fingers are ignored until it lifts.
+    active_pointer: Option<i32>,
     drag: DragState,
     /// Queued walk-and-build target when the player places a building slightly beyond BUILD_REACH.
     pending_build: Option<(Kind, Tile)>,
@@ -281,7 +213,7 @@ struct AppState {
 
     walk_phase: f32,
     snow: Vec<Flake>,
-    popups: Vec<Popup>,
+    popups: Popups,
     toast: String,
     toast_ttl: f32,
     deliver_flash: f32,
@@ -318,67 +250,14 @@ fn item_name(item: Item) -> &'static str {
     }
 }
 
-fn url_param(url: &str, key: &str) -> Option<String> {
-    let query = url.split_once('?')?.1;
-    let query = query.split('#').next().unwrap_or(query);
-    query.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (k == key).then(|| v.to_string())
-    })
-}
-
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        };
+    fn new(page: &Page) -> Result<Self, String> {
+        let hud = Hud::new(page);
+        page.node("btn-reset").text("New Night");
+        page.node("btn-alley").style("display:none");
+        page.node("hud-meter").show(false);
 
-        build_dom(&document);
-        if let Some(btn) = get_el("btn-reset") {
-            btn.set_text_content(Some("New Night"));
-        }
-        if let Some(btn) = get_el("btn-alley") {
-            let _ = btn.set_attribute("style", "display:none");
-        }
-        if let Some(meter) = get_el("hud-meter") {
-            meter.set_hidden(true);
-        }
-
-        let hud = Hud {
-            sub: Dom::new(get_el("hud-pins")),
-            status: Dom::new(get_el("hud-status")),
-            layer: Dom::new(get_el("hud-bubbles")),
-            card: Dom::new(get_el("hud-scoreboard")),
-            mute: Dom::new(get_el("btn-mute")),
-            steps: [
-                Dom::new(get_el("tn-step-0")),
-                Dom::new(get_el("tn-step-1")),
-                Dom::new(get_el("tn-step-2")),
-            ],
-            clock: Dom::new(get_el("tn-clock-label")),
-            warm: Dom::new(get_el("tn-warm")),
-            warm_fill: Dom::new(get_el("tn-warm-fill")),
-            sleigh_fill: Dom::new(get_el("tn-sleigh-fill")),
-            sleigh_label: Dom::new(get_el("tn-sleigh-label")),
-            wood: Dom::new(get_el("tn-wood")),
-            ore: Dom::new(get_el("tn-ore")),
-            bauble: Dom::new(get_el("tn-part")),
-            build_bar: Dom::new(get_el("tn-build")),
-            tools: (0..Kind::BUILDABLE.len())
-                .map(|i| Dom::new(get_el(&format!("tn-tool-{i}"))))
-                .collect(),
-            del: Dom::new(get_el("tn-del")),
-            frost: Dom::new(get_el("tn-frost")),
-            intro: Dom::new(get_el("tn-intro")),
-            mark_ore: Dom::new(get_el("tn-mark-ore")),
-            mark_camp: Dom::new(get_el("tn-mark-camp")),
-            mark_gate: Dom::new(get_el("tn-mark-gate")),
-        };
-
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         let up = |m| renderer.upload_mesh(&m);
         let meshes = Meshes {
             ore: up(scene::build_ore())?,
@@ -423,12 +302,13 @@ impl AppState {
             gem: up(scene::build_gem())?,
         };
 
-        let url = document.url().unwrap_or_default();
-        let demo = url_param(&url, "demo").is_some();
-        let seed = url_param(&url, "seed")
+        let demo = page.url_param("demo").is_some();
+        let seed = page
+            .url_param("seed")
             .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or_else(|| seed_from_clock(&window));
-        let skip = url_param(&url, "skip")
+            .unwrap_or_else(|| page.seed_from_clock());
+        let skip = page
+            .url_param("skip")
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(0.0);
 
@@ -447,18 +327,19 @@ impl AppState {
 
         let mut sim = Sim::new(seed);
         // `?sandbox`: start with full pockets, for trying out toys, lights & gates.
-        if url_param(&url, "sandbox").is_some() {
+        if page.url_param("sandbox").is_some() {
             sim.player.wood = WOOD_CAP;
             sim.player.ore = ORE_CAP;
             sim.player.baubles = 6;
         }
         let start = sim.world.point(sim.player.pos);
         let n_chunks = (CHUNKS_PER_SIDE * CHUNKS_PER_SIDE) as usize;
+        let store = page.store();
         let mut app = Self {
-            best: load_u32(&window, BEST_KEY),
-            wins: load_u32(&window, WINS_KEY).unwrap_or(0),
-            window,
-            canvas,
+            best: store.get(BEST_KEY),
+            wins: store.get(WINS_KEY).unwrap_or(0),
+            page: page.clone(),
+            store,
             renderer,
             audio: SynthAudio::new(),
             sim,
@@ -476,6 +357,7 @@ impl AppState {
             pointer: None,
             pointer_down: false,
             pointer_is_touch: false,
+            active_pointer: None,
             drag: DragState::None,
             pending_build: None,
             cam_target: start,
@@ -488,7 +370,7 @@ impl AppState {
             rings: HashMap::new(),
             walk_phase: 0.0,
             snow,
-            popups: Vec::new(),
+            popups: Popups::new(14),
             toast: String::new(),
             toast_ttl: 0.0,
             deliver_flash: 0.0,
@@ -513,7 +395,7 @@ impl AppState {
 
     fn restart(&mut self, new_valley: bool) {
         if new_valley {
-            self.seed = seed_from_clock(&self.window);
+            self.seed = self.page.seed_from_clock();
         }
         self.sim = Sim::new(self.seed);
         self.bot = self.demo.then(|| Bot::new(Strategy::Toyshop));
@@ -573,21 +455,14 @@ impl AppState {
 
     // ------------------------------------------------------------- picking
 
-    fn project(&self, p: Vec3) -> Option<Vec2> {
-        let clip = self.view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
-        if clip.w <= 0.1 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        let w = self.canvas.client_width().max(1) as f32;
-        let h = self.canvas.client_height().max(1) as f32;
-        Some(Vec2::new((ndc.x * 0.5 + 0.5) * w, (1.0 - (ndc.y * 0.5 + 0.5)) * h))
+    fn projector(&self) -> Projector {
+        let size = self.page.css_size();
+        Projector::new(self.view_proj, size.x, size.y)
     }
 
     fn ray(&self, screen: Vec2) -> (Vec3, Vec3) {
-        let w = self.canvas.client_width().max(1) as f32;
-        let h = self.canvas.client_height().max(1) as f32;
-        let ndc = Vec2::new(screen.x / w * 2.0 - 1.0, 1.0 - screen.y / h * 2.0);
+        let size = self.page.css_size();
+        let ndc = Vec2::new(screen.x / size.x * 2.0 - 1.0, 1.0 - screen.y / size.y * 2.0);
         let inv = self.view_proj.inverse();
         let near = inv.project_point3(Vec3::new(ndc.x, ndc.y, -1.0));
         let far = inv.project_point3(Vec3::new(ndc.x, ndc.y, 1.0));
@@ -635,8 +510,8 @@ impl AppState {
         best.map(|(_, t)| t)
     }
 
-    fn screen_over_el(el: &Option<HtmlElement>, screen: Vec2, pad: f32) -> bool {
-        let Some(el) = el else {
+    fn screen_over_el(node: &Node, screen: Vec2, pad: f32) -> bool {
+        let Some(el) = node.el() else {
             return false;
         };
         let rect = el.get_bounding_client_rect();
@@ -694,7 +569,7 @@ impl AppState {
             DragState::MoveBuilding { from, kind } => {
                 if self
                     .pointer
-                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar, s, 4.0))
                 {
                     return None;
                 }
@@ -703,7 +578,7 @@ impl AppState {
             DragState::PlaceBuilding { kind, .. } => {
                 if self
                     .pointer
-                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar, s, 4.0))
                 {
                     return None;
                 }
@@ -852,7 +727,7 @@ impl AppState {
             }
             DragState::PendingBarBuild { kind, start } => {
                 if screen.distance(start) >= DRAG_THRESHOLD_PX
-                    || !Self::screen_over_el(&self.hud.build_bar.el, screen, 0.0)
+                    || !Self::screen_over_el(&self.hud.build_bar, screen, 0.0)
                 {
                     self.drag = DragState::PlaceBuilding { kind, from_bar: true };
                     self.tool = Tool::Build(kind);
@@ -892,13 +767,13 @@ impl AppState {
                 Tool::Remove => {}
             },
             DragState::MoveBuilding { from, .. } => {
-                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0)) {
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.del, s, 8.0)) {
                     if self.sim.remove(from) {
                         self.say("Packed up \u{2014} full refund!");
                     }
                     return;
                 }
-                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0)) {
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar, s, 4.0)) {
                     return;
                 }
                 let Some(to) = target_tile else {
@@ -916,7 +791,7 @@ impl AppState {
                 self.select(Tool::Build(kind));
             }
             DragState::PlaceBuilding { kind, from_bar } => {
-                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0)) {
+                if screen.is_some_and(|s| Self::screen_over_el(&self.hud.build_bar, s, 4.0)) {
                     if from_bar {
                         self.tool = Tool::None;
                     }
@@ -1016,17 +891,8 @@ impl AppState {
     // -------------------------------------------------------------- events
 
     fn pop(&mut self, at: Vec2, lift: f32, text: String, class: &'static str) {
-        if self.popups.len() >= 14 {
-            self.popups.remove(0);
-        }
         let pos = self.sim.world.point(at) + Vec3::Y * lift;
-        self.popups.push(Popup {
-            pos,
-            text,
-            class,
-            ttl: 1.2,
-            max_ttl: 1.2,
-        });
+        self.popups.push(pos, text, class, 1.2);
     }
 
     fn near_camera(&self, tile: Tile) -> bool {
@@ -1212,10 +1078,10 @@ impl AppState {
                     let secs = self.sim.stats.clear_secs.round() as u32;
                     if !self.demo {
                         self.wins += 1;
-                        save_u32(&self.window, WINS_KEY, self.wins);
+                        self.store.set(WINS_KEY, self.wins);
                         if self.best.is_none_or(|b| secs < b) {
                             self.best = Some(secs);
-                            save_u32(&self.window, BEST_KEY, secs);
+                            self.store.set(BEST_KEY, secs);
                         }
                     }
                     self.show_card();
@@ -1406,7 +1272,7 @@ impl AppState {
         if let DragState::MoveBuilding { from, kind } = self.drag {
             if self
                 .pointer
-                .is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0))
+                .is_some_and(|s| Self::screen_over_el(&self.hud.del, s, 8.0))
             {
                 return format!("Release on Pack up for a full refund of {}.", kind.name());
             }
@@ -1434,7 +1300,7 @@ impl AppState {
             if matches!(self.drag, DragState::PlaceBuilding { .. })
                 && self
                     .pointer
-                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar.el, s, 4.0))
+                    .is_some_and(|s| Self::screen_over_el(&self.hud.build_bar, s, 4.0))
             {
                 return "Release over the bar to cancel placement.".into();
             }
@@ -1579,7 +1445,7 @@ impl AppState {
         let over_del = matches!(self.drag, DragState::MoveBuilding { .. })
             && self
                 .pointer
-                .is_some_and(|s| Self::screen_over_el(&self.hud.del.el, s, 8.0));
+                .is_some_and(|s| Self::screen_over_el(&self.hud.del, s, 8.0));
         self.hud.build_bar.class(if dragging_building {
             "tn-build is-dragging"
         } else {
@@ -1643,10 +1509,8 @@ impl AppState {
 
     /// Floating numbers and fuel/stock/demand tags over fires, workshops, and gatekeepers.
     fn sync_layer(&mut self, dt: f32) {
-        for p in &mut self.popups {
-            p.ttl -= dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(dt);
+        let cam = self.projector();
 
         let mut html = String::new();
         let here = self.sim.player.pos;
@@ -1697,7 +1561,7 @@ impl AppState {
                 }
                 _ => continue,
             };
-            let Some(at) = self.project(self.sim.world.point(s.centre()) + Vec3::Y * lift) else {
+            let Some(at) = cam.screen(self.sim.world.point(s.centre()) + Vec3::Y * lift) else {
                 continue;
             };
             html.push_str(&format!(
@@ -1705,15 +1569,10 @@ impl AppState {
                 at.x, at.y
             ));
         }
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
-            let Some(at) = self.project(p.pos + Vec3::Y * (age * 0.9)) else {
-                continue;
-            };
-            let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
+        for p in self.popups.placed(&cam, PopupLook::rise(0.9), Vec3::ZERO) {
             html.push_str(&format!(
-                r#"<div class="{}" style="left:{:.0}px;top:{:.0}px;opacity:{opacity:.2}">{}</div>"#,
-                p.class, at.x, at.y, p.text
+                r#"<div class="{}" style="left:{:.0}px;top:{:.0}px;opacity:{:.2}">{}</div>"#,
+                p.popup.class, p.x, p.y, p.opacity, p.popup.html
             ));
         }
         self.hud.layer.html(&html);
@@ -1721,8 +1580,8 @@ impl AppState {
 
     /// Edge-of-screen pointers to the nearest live unlocked star, camp, and next gatekeeper.
     fn sync_markers(&mut self) {
-        let w = self.canvas.client_width().max(1) as f32;
-        let h = self.canvas.client_height().max(1) as f32;
+        let cam = self.projector();
+        let (w, h) = (cam.size.x, cam.size.y);
         let here = self.sim.player.pos;
         let star = self
             .sim
@@ -1748,8 +1607,8 @@ impl AppState {
                 return ("display:none".into(), String::new());
             };
             let world = this.sim.world.point(target) + Vec3::Y * 0.5;
-            let on_screen = this
-                .project(world)
+            let on_screen = cam
+                .screen(world)
                 .is_some_and(|s| s.x > 30.0 && s.x < w - 30.0 && s.y > 70.0 && s.y < h - 120.0);
             if on_screen {
                 return ("display:none".into(), String::new());
@@ -2081,16 +1940,8 @@ impl AppState {
     }
 
     fn render(&mut self, raw_dt: f32) {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
-        let aspect = target_w as f32 / target_h.max(1) as f32;
+        let vp = self.page.fit_canvas();
+        let aspect = vp.aspect();
 
         let mut budget = if self.chunks.iter().all(|c| c.is_none()) {
             usize::MAX
@@ -2125,7 +1976,7 @@ impl AppState {
 
         let env = self.lighting();
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, self.view_proj, self.cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, self.view_proj, self.cam_pos);
         let white = [1.0, 1.0, 1.0];
         let t = self.time;
 
@@ -2925,251 +2776,138 @@ fn sim_dead_end(sim: &Sim, s: &Structure) -> bool {
         .is_some_and(|item| !sim.has_route_from_tile(s.tile, item))
 }
 
-/// Add the toy's own HUD elements to the shared page shell.
-fn build_dom(document: &Document) {
-    let Some(body) = document.body() else {
-        return;
-    };
-    body.set_class_name("toy-page toy-minimal-hud toy-twelve");
-    let add = |id: &str, class: &str, html: &str| {
-        if document.get_element_by_id(id).is_some() {
-            return;
+impl Hud {
+    /// Add the toy's own HUD elements to the shared page shell and take handles on all of it.
+    fn new(page: &Page) -> Self {
+        page.set_body_class("toy-page toy-minimal-hud toy-twelve");
+        let frost = page.add("tn-frost", "tn-frost", "");
+        page.add("tn-hud", "tn-hud", HUD_HTML);
+        let mark_ore = page.add("tn-mark-ore", "tn-mark tn-mark-ore", "");
+        let mark_camp = page.add("tn-mark-camp", "tn-mark tn-mark-camp", "");
+        let mark_gate = page.add("tn-mark-gate", "tn-mark tn-mark-gate", "");
+        let intro = page.add("tn-intro", "tn-intro", INTRO_HTML);
+
+        let mut bar = String::new();
+        for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
+            let (wood, ore) = kind.cost();
+            let cost = if ore > 0 {
+                format!("{wood}w {ore}o")
+            } else {
+                format!("{wood}w")
+            };
+            let short = match kind {
+                Kind::Trampoline => "Bounce",
+                Kind::NutcrackerBox => "Nutcracker",
+                Kind::Brazier => "Brazier",
+                Kind::Workshop => "Teddy",
+                _ => "Tin-Bot",
+            };
+            bar.push_str(&format!(
+                r#"<button id="tn-tool-{i}" class="tn-tool" type="button" title="{}"><i class="tn-sw tn-sw-{i}"></i><b>{short}</b><small>{cost}</small><kbd>{}</kbd></button>"#,
+                kind.name(),
+                i + 1
+            ));
         }
-        if let Ok(el) = document.create_element("div") {
-            el.set_id(id);
-            el.set_class_name(class);
-            el.set_inner_html(html);
-            let _ = body.append_child(&el);
+        bar.push_str(r#"<button id="tn-del" class="tn-tool tn-util" type="button" title="Pack a toybox or trampoline back up for a refund"><b>Pack up</b><small>refund</small><kbd>X</kbd></button>"#);
+        let build_bar = page.add("tn-build", "tn-build", &bar);
+
+        Self {
+            sub: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            layer: page.node("hud-bubbles"),
+            card: page.node("hud-scoreboard"),
+            mute: page.node("btn-mute"),
+            steps: [0, 1, 2].map(|i| page.node(&format!("tn-step-{i}"))),
+            clock: page.node("tn-clock-label"),
+            warm: page.node("tn-warm"),
+            warm_fill: page.node("tn-warm-fill"),
+            sleigh_fill: page.node("tn-sleigh-fill"),
+            sleigh_label: page.node("tn-sleigh-label"),
+            wood: page.node("tn-wood"),
+            ore: page.node("tn-ore"),
+            bauble: page.node("tn-part"),
+            tools: (0..Kind::BUILDABLE.len())
+                .map(|i| page.node(&format!("tn-tool-{i}")))
+                .collect(),
+            del: page.node("tn-del"),
+            build_bar,
+            frost,
+            intro,
+            mark_ore,
+            mark_camp,
+            mark_gate,
         }
-    };
-    add("tn-frost", "tn-frost", "");
-    add("tn-hud", "tn-hud", HUD_HTML);
-    add("tn-mark-ore", "tn-mark tn-mark-ore", "");
-    add("tn-mark-camp", "tn-mark tn-mark-camp", "");
-    add("tn-mark-gate", "tn-mark tn-mark-gate", "");
-    add("tn-intro", "tn-intro", INTRO_HTML);
-
-    let mut bar = String::new();
-    for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
-        let (wood, ore) = kind.cost();
-        let cost = if ore > 0 {
-            format!("{wood}w {ore}o")
-        } else {
-            format!("{wood}w")
-        };
-        let short = match kind {
-            Kind::Trampoline => "Bounce",
-            Kind::NutcrackerBox => "Nutcracker",
-            Kind::Brazier => "Brazier",
-            Kind::Workshop => "Teddy",
-            _ => "Tin-Bot",
-        };
-        bar.push_str(&format!(
-            r#"<button id="tn-tool-{i}" class="tn-tool" type="button" title="{}"><i class="tn-sw tn-sw-{i}"></i><b>{short}</b><small>{cost}</small><kbd>{}</kbd></button>"#,
-            kind.name(),
-            i + 1
-        ));
     }
-    bar.push_str(r#"<button id="tn-del" class="tn-tool tn-util" type="button" title="Pack a toybox or trampoline back up for a refund"><b>Pack up</b><small>refund</small><kbd>X</kbd></button>"#);
-    add("tn-build", "tn-build", &bar);
 }
 
-fn seed_from_clock(window: &Window) -> u64 {
-    let ms = window.performance().map(|p| p.now()).unwrap_or(0.0);
-    let wall = js_sys::Date::now();
-    (((wall as u64) ^ ((ms * 1000.0) as u64).rotate_left(17)) % 9000) + 1000
-}
-
-fn load_u32(window: &Window, key: &str) -> Option<u32> {
-    let storage = window.local_storage().ok()??;
-    storage.get_item(key).ok()??.parse::<u32>().ok()
-}
-
-fn save_u32(window: &Window, key: &str, val: u32) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(key, &val.to_string());
-    }
+fn is_touch(ev: &PointerEvent) -> bool {
+    ev.pointer_type() != "mouse"
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let active_pointer: Rc<std::cell::Cell<Option<i32>>> = Rc::new(std::cell::Cell::new(None));
-    let point = |ev: &PointerEvent| Vec2::new(ev.client_x() as f32, ev.client_y() as f32);
-
-    {
-        let st = Rc::clone(&state);
-        let active = Rc::clone(&active_pointer);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            ev.prevent_default();
-            if ev.button() == 2 {
-                let mut st = st.borrow_mut();
-                st.tool = Tool::None;
-                st.pending_build = None;
-                st.drag = DragState::None;
-                return;
-            }
-            if ev.button() == 0 && active.get().is_none() {
-                active.set(Some(ev.pointer_id()));
-                let is_touch = ev.pointer_type() != "mouse";
-                st.borrow_mut().pointer_down(point(&ev), is_touch);
-            }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let active = Rc::clone(&active_pointer);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if active.get().is_none_or(|id| id == ev.pointer_id()) {
-                let is_touch = ev.pointer_type() != "mouse";
-                st.borrow_mut().pointer_move(point(&ev), is_touch);
-            }
-        });
-        window
-            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_canvas("pointerdown", |s, ev: PointerEvent| {
+        ev.prevent_default();
+        if ev.button() == 2 {
+            s.tool = Tool::None;
+            s.pending_build = None;
+            s.drag = DragState::None;
+            return;
+        }
+        if ev.button() == 0 && s.active_pointer.is_none() {
+            s.active_pointer = Some(ev.pointer_id());
+            s.pointer_down(client_pos(&ev), is_touch(&ev));
+        }
+    })?;
+    app.on_window("pointermove", |s, ev: PointerEvent| {
+        if s.active_pointer.is_none_or(|id| id == ev.pointer_id()) {
+            s.pointer_move(client_pos(&ev), is_touch(&ev));
+        }
+    })?;
     for (name, cancelled) in [("pointerup", false), ("pointercancel", true)] {
-        let st = Rc::clone(&state);
-        let active = Rc::clone(&active_pointer);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if active.get() == Some(ev.pointer_id()) {
-                active.set(None);
-                let mut st = st.borrow_mut();
-                st.pointer_up(Some(point(&ev)), cancelled);
-                if ev.pointer_type() != "mouse" && st.tool == Tool::None {
-                    st.pointer = None;
+        app.on_window(name, move |s, ev: PointerEvent| {
+            if s.active_pointer == Some(ev.pointer_id()) {
+                s.active_pointer = None;
+                s.pointer_up(Some(client_pos(&ev)), cancelled);
+                if is_touch(&ev) && s.tool == Tool::None {
+                    s.pointer = None;
                 }
             }
-        });
-        window
-            .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-        cb.forget();
+        })?;
     }
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
-            let mut st = st.borrow_mut();
-            if !st.pointer_down {
-                st.pointer = None;
-            }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerleave", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerleave bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(WheelEvent)>::new(move |ev: WheelEvent| {
-            st.borrow_mut().wheel(ev.delta_y() as f32);
-        });
-        canvas
-            .add_event_listener_with_callback("wheel", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("wheel bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_canvas("pointerleave", |s, _ev: PointerEvent| {
+        if !s.pointer_down {
+            s.pointer = None;
+        }
+    })?;
+    app.no_context_menu()?;
+    app.on_canvas("wheel", |s, ev: WheelEvent| s.wheel(ev.delta_y() as f32))?;
     for (name, down) in [("keydown", true), ("keyup", false)] {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key(&ev, down);
-        });
-        window
-            .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-        cb.forget();
+        app.on_window(name, move |s, ev: KeyboardEvent| s.on_key(&ev, down))?;
     }
-    {
-        let st = Rc::clone(&state);
-        let active = Rc::clone(&active_pointer);
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            active.set(None);
-            st.borrow_mut().release_keys();
-        });
-        window
-            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("blur bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_window("blur", |s, _ev: DomEvent| {
+        s.active_pointer = None;
+        s.release_keys();
+    })?;
 
-    let bind_button = |id: &str, action: Box<dyn Fn(&mut AppState)>| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
-    };
-    bind_button("btn-reset", Box::new(AppState::new_night))?;
-    bind_button("btn-mute", Box::new(AppState::toggle_mute))?;
-    bind_button("tn-del", Box::new(|st| st.select(Tool::Remove)))?;
+    app.on_click("btn-reset", AppState::new_night)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
+    app.on_click("tn-del", |s| s.select(Tool::Remove))?;
     for (i, kind) in Kind::BUILDABLE.into_iter().enumerate() {
-        let id = format!("tn-tool-{i}");
-        if let Some(btn) = document.get_element_by_id(&id) {
-            let st = Rc::clone(&state);
-            let active = Rc::clone(&active_pointer);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-                ev.prevent_default();
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                if ev.button() == 0 && active.get().is_none() {
-                    active.set(Some(ev.pointer_id()));
-                    let is_touch = ev.pointer_type() != "mouse";
-                    st.borrow_mut().bar_pointer_down(kind, point(&ev), is_touch);
-                }
-            });
-            btn.add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} pointerdown bind failed: {e:?}"))?;
-            cb.forget();
-        }
+        let Some(btn) = app.page.el(&format!("tn-tool-{i}")) else {
+            continue;
+        };
+        let target = btn.clone();
+        app.on(&target, "pointerdown", move |s, ev: PointerEvent| {
+            ev.prevent_default();
+            let _ = btn.blur();
+            if ev.button() == 0 && s.active_pointer.is_none() {
+                s.active_pointer = Some(ev.pointer_id());
+                s.bar_pointer_down(kind, client_pos(&ev), is_touch(&ev));
+            }
+        })?;
     }
 
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-    Ok(())
+    app.run(AppState::frame)
 }

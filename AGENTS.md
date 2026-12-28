@@ -10,7 +10,7 @@
 
 ## Repo Layout & Commands
 
-- `crates/engine`: Shared low-poly WebGL2/Rust engine.
+- `crates/engine`: Shared low-poly WebGL2/Rust engine. `engine::ui` is the toys' UI kit (page shell, change-cached `Node`s, event wiring via `App`, `Store`, `Popups`, `Projector`): use it rather than raw `web_sys` plumbing in a toy.
 - `toys/*`: Self-contained playable toys (keep simulation logic natively testable in pure Rust and include a `toy.toml` manifest).
 - `xtask`: Static site generator (`cargo xtask build-site` outputs to `dist/`).
 - `site/`: Shared HTML/CSS templates for the Arcade Hub and toy canvas shell.

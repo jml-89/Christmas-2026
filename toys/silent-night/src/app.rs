@@ -1,15 +1,12 @@
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
-use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
+use engine::ui::{App, Node, Page, PopupLook, Popups, Projector, Store, clamp_span};
 use glam::{Mat4, Quat, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use web_sys::{KeyboardEvent, PointerEvent};
 
 use crate::levels::{LevelId, WatcherKind};
 use crate::scene::{self, CAT_Y, CAT_Z, DOG_Z, KID_Y, KID_Z, LANE_HALF};
@@ -41,14 +38,6 @@ struct Spark {
     max_ttl: f32,
     gravity: f32,
     spin_phase: f32,
-}
-
-struct Popup {
-    pos: Vec3,
-    html: String,
-    class: &'static str,
-    ttl: f32,
-    max_ttl: f32,
 }
 
 /// Expanding ring on the floor showing how far a noise carried.
@@ -93,13 +82,13 @@ struct Meshes {
     presents: Vec<GpuMesh>,
 }
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    popups: Option<HtmlElement>,
-    level_btn: Option<HtmlElement>,
-    results: Option<HtmlElement>,
-    mute_btn: Option<HtmlElement>,
+struct Hud {
+    pins: Node,
+    status: Node,
+    popups: Node,
+    level_btn: Node,
+    results: Node,
+    mute_btn: Node,
 }
 
 /// Santa as a marionette: joint angles in radians, positive = swung forward.
@@ -170,9 +159,9 @@ const FREEZE_POSES: [Pose; 4] = [
 ];
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
 
@@ -205,13 +194,9 @@ struct AppState {
     deliver_age: Option<f32>,
     step_alt: bool,
     sparks: Vec<Spark>,
-    popups: Vec<Popup>,
+    popups: Popups,
     rings: Vec<NoiseRing>,
     fx_rng: Rng,
-
-    last_hud_pins: String,
-    last_hud_status: String,
-    last_popups_html: String,
 }
 
 fn upload_room(renderer: &Renderer, sim: &SneakSim) -> Result<RoomMeshes, String> {
@@ -237,33 +222,20 @@ fn smooth(u: f32) -> f32 {
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+    fn new(page: &Page) -> Result<Self, String> {
+        let mut hud = Hud {
+            pins: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            popups: page.node("hud-bubbles"),
+            level_btn: page.node("btn-alley"),
+            results: page.node("hud-scoreboard"),
+            mute_btn: page.node("btn-mute"),
         };
+        page.node("btn-reset").text("Restart");
+        hud.results.attr("aria-label", "Delivery report");
+        page.set_body_class("toy-page toy-minimal-hud toy-silent-night");
 
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            popups: get_el("hud-bubbles"),
-            level_btn: get_el("btn-alley"),
-            results: get_el("hud-scoreboard"),
-            mute_btn: get_el("btn-mute"),
-        };
-        if let Some(reset_btn) = get_el("btn-reset") {
-            reset_btn.set_text_content(Some("Restart"));
-        }
-        if let Some(results) = &hud.results {
-            let _ = results.set_attribute("aria-label", "Delivery report");
-        }
-        if let Some(body) = document.body() {
-            body.set_class_name("toy-page toy-minimal-hud toy-silent-night");
-        }
-
-        let url = document.url().unwrap_or_default();
+        let url = page.url();
         let demo = url.contains("?demo") || url.contains("&demo");
         let level = url
             .split("level=")
@@ -273,7 +245,7 @@ impl AppState {
             .and_then(|n| LevelId::ALL.get((n as usize).wrapping_sub(1)).copied())
             .unwrap_or(LevelId::Cottage);
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         let sim = SneakSim::new(level);
         let room = upload_room(&renderer, &sim)?;
         let up = |data| renderer.upload_mesh(&data);
@@ -309,10 +281,11 @@ impl AppState {
             presents,
         };
 
-        let best_scores = LevelId::ALL.map(|id| load_best(&window, id));
-        let state = Self {
-            window,
-            canvas,
+        let store = page.store();
+        let best_scores = LevelId::ALL.map(|id| store.get(id.storage_key()));
+        let mut state = Self {
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -339,12 +312,9 @@ impl AppState {
             deliver_age: None,
             step_alt: false,
             sparks: Vec::with_capacity(260),
-            popups: Vec::new(),
+            popups: Popups::new(8),
             rings: Vec::new(),
             fx_rng: Rng::new(2026_1224),
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
-            last_popups_html: String::new(),
         };
         state.sync_level_button();
         Ok(state)
@@ -377,9 +347,7 @@ impl AppState {
         self.popups.clear();
         self.rings.clear();
         self.timestep.reset();
-        if let Some(el) = &self.hud.results {
-            el.set_inner_html("");
-        }
+        self.hud.results.html("");
         self.sync_level_button();
     }
 
@@ -391,22 +359,18 @@ impl AppState {
         self.select_level(self.sim.level);
     }
 
-    fn sync_level_button(&self) {
-        if let Some(btn) = &self.hud.level_btn {
-            let id = self.sim.level;
-            btn.set_text_content(Some(&format!("House: {} ▸", id.name())));
-            let _ = btn.set_attribute(
-                "title",
-                &format!("{} — Click or press 1-4 to switch house", id.subtitle()),
-            );
-        }
+    fn sync_level_button(&mut self) {
+        let id = self.sim.level;
+        self.hud.level_btn.text(&format!("House: {} ▸", id.name()));
+        self.hud.level_btn.attr(
+            "title",
+            &format!("{} — Click or press 1-4 to switch house", id.subtitle()),
+        );
     }
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     /// Button / finger / spacebar goes down.
@@ -452,9 +416,9 @@ impl AppState {
                     self.sim.resume();
                 } else {
                     self.ignore_until_ms = now_ms + 700.0;
-                    self.push_popup(
+                    self.popups.push(
                         self.santa_head(),
-                        "Still frozen — tap when it's clear".to_string(),
+                        "Still frozen — tap when it's clear",
                         "score-pop tone-miss",
                         1.4,
                     );
@@ -550,19 +514,6 @@ impl AppState {
         }
     }
 
-    fn push_popup(&mut self, pos: Vec3, html: String, class: &'static str, ttl: f32) {
-        if self.popups.len() >= 8 {
-            self.popups.remove(0);
-        }
-        self.popups.push(Popup {
-            pos,
-            html,
-            class,
-            ttl,
-            max_ttl: ttl,
-        });
-    }
-
     fn santa_head(&self) -> Vec3 {
         Vec3::new(self.sim.x, 1.9, 0.0)
     }
@@ -593,7 +544,8 @@ impl AppState {
                             radius: 3.0 + 3.5 * loudness,
                             age: 0.0,
                         });
-                        self.push_popup(self.santa_head(), "♪ jingle ♪".to_string(), "score-pop tone-miss", 0.9);
+                        self.popups
+                            .push(self.santa_head(), "♪ jingle ♪", "score-pop tone-miss", 0.9);
                     }
                 }
                 SneakEvent::Resumed => {}
@@ -606,7 +558,7 @@ impl AppState {
                 SneakEvent::DoubleTake { .. } => {}
                 SneakEvent::Investigate { idx } => {
                     let p = self.watcher_head(&self.sim.watchers[idx]);
-                    self.push_popup(p, "What was that?".to_string(), "score-pop tone-miss", 1.2);
+                    self.popups.push(p, "What was that?", "score-pop tone-miss", 1.2);
                 }
                 SneakEvent::CloseCall { points, combo } => {
                     self.audio.play_chimney_chime(combo.saturating_sub(1), combo >= 2);
@@ -618,7 +570,8 @@ impl AppState {
                         "Phew!".to_string()
                     };
                     let class = if combo >= 3 { "score-pop tone-big" } else { "score-pop" };
-                    self.push_popup(p, format!("+{points}<small>{label}</small>"), class, 1.3);
+                    self.popups
+                        .push(p, format!("+{points}<small>{label}</small>"), class, 1.3);
                 }
                 SneakEvent::Slick { points, combo } => {
                     self.audio.play_chimney_chime(combo.saturating_sub(1), false);
@@ -627,7 +580,7 @@ impl AppState {
                     } else {
                         "Smooth!".to_string()
                     };
-                    self.push_popup(
+                    self.popups.push(
                         self.santa_head(),
                         format!("+{points}<small>{label}</small>"),
                         "score-pop",
@@ -646,7 +599,7 @@ impl AppState {
                     } else {
                         format!("Past the {who}")
                     };
-                    self.push_popup(
+                    self.popups.push(
                         self.santa_head() + Vec3::Y * 0.5,
                         format!("+{points}<small>{label}</small>"),
                         if ghosted { "score-pop tone-big" } else { "score-pop" },
@@ -655,12 +608,8 @@ impl AppState {
                 }
                 SneakEvent::Wobble => {
                     self.audio.play_creak_warning();
-                    self.push_popup(
-                        self.santa_head(),
-                        "Wobbling… move soon!".to_string(),
-                        "score-pop tone-miss",
-                        1.4,
-                    );
+                    self.popups
+                        .push(self.santa_head(), "Wobbling… move soon!", "score-pop tone-miss", 1.4);
                 }
                 SneakEvent::Stumble => {
                     self.audio.play_wood_thump(0.6);
@@ -670,7 +619,8 @@ impl AppState {
                         radius: 5.0,
                         age: 0.0,
                     });
-                    self.push_popup(self.santa_head(), "Whoops!".to_string(), "score-pop tone-miss", 1.0);
+                    self.popups
+                        .push(self.santa_head(), "Whoops!", "score-pop tone-miss", 1.0);
                     self.cam_shake = 0.06;
                 }
                 SneakEvent::Caught {
@@ -689,14 +639,14 @@ impl AppState {
                     self.audio.play_bell_jingle(1.0);
                     self.caught_age = 0.0;
                     self.cam_shake = 0.16;
-                    self.push_popup(head + Vec3::Y * 0.4, shout.to_string(), "score-pop tone-big", 1.5);
+                    self.popups.push(head + Vec3::Y * 0.4, shout, "score-pop tone-big", 1.5);
                     let how = if skidding { "Skidded into view" } else { "Spotted" };
                     let text = match cookies_left {
                         0 => format!("{how} — out of cookies!"),
                         1 => format!("{how}! One cookie left"),
                         n => format!("{how}! {n} cookies left"),
                     };
-                    self.push_popup(self.santa_head(), text, "score-pop tone-miss", 1.6);
+                    self.popups.push(self.santa_head(), text, "score-pop tone-miss", 1.6);
                 }
                 SneakEvent::Respawned => {
                     self.audio.play_snow_plop();
@@ -705,12 +655,8 @@ impl AppState {
                     self.pose_blend = 0.0;
                     self.demo_queue.clear();
                     self.snap_camera = true;
-                    self.push_popup(
-                        self.santa_head(),
-                        "Tap to sneak again".to_string(),
-                        "score-pop tone-miss",
-                        1.8,
-                    );
+                    self.popups
+                        .push(self.santa_head(), "Tap to sneak again", "score-pop tone-miss", 1.8);
                 }
                 SneakEvent::Arrived => {
                     self.deliver_age = Some(0.0);
@@ -736,7 +682,7 @@ impl AppState {
                     self.new_best = won && !self.demo && self.best_scores[idx].map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best_scores[idx] = Some(score);
-                        save_best(&self.window, self.sim.level, score);
+                        self.store.set(self.sim.level.storage_key(), score);
                     }
                     self.show_results(won, stars, reason, time_bonus, cookie_bonus);
                 }
@@ -744,9 +690,8 @@ impl AppState {
         }
     }
 
-    fn show_results(&self, won: bool, stars: u8, reason: Option<LossReason>, time_bonus: u32, cookie_bonus: u32) {
-        let Some(el) = &self.hud.results else { return };
-        let star_str: String = (0..3).map(|i| if i < stars { '★' } else { '☆' }).collect();
+    fn show_results(&mut self, won: bool, stars: u8, reason: Option<LossReason>, time_bonus: u32, cookie_bonus: u32) {
+        let star_str = engine::ui::stars(stars as usize, 3);
         let verdict = match (won, reason) {
             (false, Some(LossReason::Sunrise)) => {
                 "Sunrise! The family is waking up — Santa has to dash. Keep moving next time!"
@@ -785,7 +730,7 @@ impl AppState {
         } else {
             String::new()
         };
-        el.set_inner_html(&format!(
+        self.hud.results.html(&format!(
             "<div class=\"result-card\">{star_line}\
              <div>{verdict}</div>\
              <div class=\"result-score\">Score {}</div>\
@@ -853,18 +798,15 @@ impl AppState {
             p.pos += p.vel * raw_dt;
         }
         self.sparks.retain(|p| p.ttl > 0.0 && p.pos.y > 0.0);
-        for p in &mut self.popups {
-            p.ttl -= raw_dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(raw_dt);
         for r in &mut self.rings {
             r.age += raw_dt;
         }
         self.rings.retain(|r| r.age < 0.8);
 
         self.sync_hud(now_ms);
-        let view_proj = self.render(raw_dt);
-        self.sync_popups(view_proj);
+        let cam = self.render(raw_dt);
+        self.sync_popups(&cam);
     }
 
     /// Who is the biggest worry on the stretch of floor Santa is on (or about to step onto)?
@@ -891,12 +833,7 @@ impl AppState {
             "{cookies} • Sunrise in {clock} • Score {} (Best {best_str})",
             self.sim.score
         );
-        if pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins_text));
-            }
-            self.last_hud_pins = pins_text;
-        }
+        self.hud.pins.text(&pins_text);
 
         let watched = self.sim.watchers.iter().any(|w| w.sees(self.sim.x));
         let worry = self.worst_watcher();
@@ -963,51 +900,20 @@ impl AppState {
             _ if self.sim.waiting_to_start() => prompt,
             _ => format!("{cookies} {clock} • {prompt}"),
         };
-        if status_text != self.last_hud_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status_text));
-            }
-            self.last_hud_status = status_text;
-        }
+        self.hud.status.text(&status_text);
     }
 
-    fn sync_popups(&mut self, view_proj: Mat4) {
-        let Some(layer) = &self.hud.popups else {
-            return;
-        };
-        if self.popups.is_empty() {
-            if !self.last_popups_html.is_empty() {
-                layer.set_inner_html("");
-                self.last_popups_html.clear();
-            }
-            return;
-        }
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
+    fn sync_popups(&mut self, cam: &Projector) {
+        let (vw, vh) = (cam.size.x, cam.size.y);
         let mut html = String::new();
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 0.7);
-            let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-            if clip.w <= 0.1 {
-                continue;
-            }
-            let ndc = clip.truncate() / clip.w;
-            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(70.0, (vh - 90.0).max(70.0));
-            let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
-            let pop = 1.0 + 0.5 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
-            let per_char = if p.class.contains("tone-big") { 9.5 } else { 5.2 };
-            let half = (p.html.chars().count() as f32 * per_char * pop).clamp(40.0, vw * 0.5 - 6.0) + 8.0;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(half, (vw - half).max(half));
-            html.push_str(&format!(
-                r#"<div class="{}" style="left:{px:.1}px;top:{py:.1}px;opacity:{opacity:.2};transform:translate(-50%,-100%) scale({pop:.2});">{}</div>"#,
-                p.class, p.html
-            ));
-        }
-        if html != self.last_popups_html {
-            layer.set_inner_html(&html);
-            self.last_popups_html = html;
-        }
+        self.popups.write(&mut html, cam, PopupLook::rise(0.7), |p| {
+            // Keep the whole label on screen: estimate its half-width from its text.
+            let per_char = if p.popup.class.contains("tone-big") { 9.5 } else { 5.2 };
+            let half = (p.popup.html.chars().count() as f32 * per_char * p.scale).clamp(40.0, vw * 0.5 - 6.0) + 8.0;
+            p.x = clamp_span(p.x, half, vw - half);
+            p.y = clamp_span(p.y, 70.0, vh - 90.0);
+        });
+        self.hud.popups.html(&html);
     }
 
     fn santa_pose(&self) -> Pose {
@@ -1251,20 +1157,12 @@ impl AppState {
         self.renderer.draw_mesh(mesh, model, tint, 0.0, 1.0);
     }
 
-    fn render(&mut self, raw_dt: f32) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
+    fn render(&mut self, raw_dt: f32) -> Projector {
+        let vp = self.page.fit_canvas();
 
         let t = self.sim.elapsed;
         let spec_goal = self.sim.spec.goal_x;
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
+        let aspect = vp.aspect();
         // Pull back on narrow (portrait) screens so there is always floor ahead to read.
         let portrait = aspect < 1.0;
         let dist = (9.4 / aspect).clamp(9.0, 15.5);
@@ -1273,7 +1171,7 @@ impl AppState {
         // The narrower the view, the further left Santa stands so the floor ahead stays readable.
         let lead = if portrait { 0.5 } else { 0.38 };
         // On short, wide screens the result card sits on the right, so frame the tree to the left.
-        let short = css_h < 480.0;
+        let short = vp.css.y < 480.0;
         let desired = if done {
             spec_goal + 0.6 + if short { half_w * 0.35 } else { 0.0 }
         } else {
@@ -1354,7 +1252,7 @@ impl AppState {
             point_col,
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, cam_pos);
 
         let r = &self.renderer;
         let m = &self.meshes;
@@ -1597,135 +1495,38 @@ impl AppState {
             }
         }
 
-        view_proj
-    }
-}
-
-fn load_best(window: &Window, id: LevelId) -> Option<u32> {
-    let storage = window.local_storage().ok()??;
-    storage.get_item(id.storage_key()).ok()??.parse::<u32>().ok()
-}
-
-fn save_best(window: &Window, id: LevelId, score: u32) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(id.storage_key(), &score.to_string());
+        vp.projector(view_proj)
     }
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
+    let now_ms = move || page.now_ms();
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
-
-    {
-        let st = Rc::clone(&state);
+    app.on_canvas("pointerdown", {
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+        move |s, ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
-                st.borrow_mut().pointer_down(ev.pointer_id(), now_ms());
+                s.pointer_down(ev.pointer_id(), now_ms());
             }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
+        }
+    })?;
     for name in ["pointerup", "pointercancel"] {
-        let st = Rc::clone(&state);
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            st.borrow_mut().pointer_up(ev.pointer_id(), now_ms());
-        });
-        window
-            .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-        cb.forget();
+        app.on_window(name, move |s, ev: PointerEvent| s.pointer_up(ev.pointer_id(), now_ms()))?;
     }
-
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
+    app.no_context_menu()?;
+    app.on_window("keydown", {
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
+        move |s, ev: KeyboardEvent| s.on_key_down(&ev, now_ms())
+    })?;
+    app.on_window("keyup", move |s, ev: KeyboardEvent| s.on_key_up(&ev, now_ms()))?;
 
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_up(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keyup bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_click("btn-alley", AppState::cycle_level)?;
+    app.on_click("btn-reset", AppState::restart)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    let bind_button = |id: &str, action: fn(&mut AppState)| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
-    };
-    bind_button("btn-alley", AppState::cycle_level)?;
-    bind_button("btn-reset", AppState::restart)?;
-    bind_button("btn-mute", AppState::toggle_mute)?;
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }

@@ -1,14 +1,11 @@
-use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
-use std::rc::Rc;
 
 use engine::audio::SynthAudio;
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::Rng;
-use glam::{Mat4, Quat, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, Popups, Projector, Store, on};
+use glam::{Mat4, Quat, Vec3};
+use web_sys::{Event as DomEvent, EventTarget, KeyboardEvent, PointerEvent};
 
 use crate::flavour;
 use crate::scene::{self, BULB_GROUPS};
@@ -54,140 +51,71 @@ const STAGE_ICONS: [&str; 6] = ["🏠", "🏘️", "🌆", "🌍", "🪐", "🌌
 const BLOOM_SECS: f32 = 0.9;
 const ZOOM_SECS: f32 = 7.0;
 
-/// A DOM node with a cache of what was last written to it, so the HUD only touches the page
-/// when something actually changed.
-struct Dom {
-    el: Option<HtmlElement>,
-    text: String,
-    class: String,
-    style: String,
-    hidden: Option<bool>,
-}
-
-impl Dom {
-    fn get(document: &Document, id: &str) -> Self {
-        Self {
-            el: document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok()),
-            text: String::new(),
-            class: String::new(),
-            style: String::new(),
-            hidden: None,
-        }
-    }
-
-    fn text(&mut self, s: &str) {
-        if self.text != s {
-            self.text.clear();
-            self.text.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_text_content(Some(s));
-            }
-        }
-    }
-
-    fn html(&mut self, s: &str) {
-        if self.text != s {
-            self.text.clear();
-            self.text.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_inner_html(s);
-            }
-        }
-    }
-
-    fn class(&mut self, s: &str) {
-        if self.class != s {
-            self.class.clear();
-            self.class.push_str(s);
-            if let Some(el) = &self.el {
-                el.set_class_name(s);
-            }
-        }
-    }
-
-    fn style(&mut self, s: &str) {
-        if self.style != s {
-            self.style.clear();
-            self.style.push_str(s);
-            if let Some(el) = &self.el {
-                let _ = el.set_attribute("style", s);
-            }
-        }
-    }
-
-    fn show(&mut self, visible: bool) {
-        if self.hidden != Some(!visible) {
-            self.hidden = Some(!visible);
-            if let Some(el) = &self.el {
-                el.set_hidden(!visible);
-            }
-        }
-    }
-}
-
 struct GenRow {
-    root: Dom,
-    rate: Dom,
-    cost: Dom,
-    count: Dom,
+    root: Node,
+    rate: Node,
+    cost: Node,
+    count: Node,
 }
 
-/// Whoever hires a crew for you: a smaller row tucked under the crew's own.
-struct BossRow {
-    root: Dom,
-    name: Dom,
-    sub: Dom,
-    cost: Dom,
+/// A button with a name, a line under it and a price: an organiser, the next piece of kit, the
+/// gate or the legacy line. Its parts are `#{stem}{tail}`, `#{stem}-name{tail}` and so on.
+struct Row {
+    root: Node,
+    name: Node,
+    sub: Node,
+    cost: Node,
 }
 
-/// The next piece of kit for a crew: the same button, relabelled as the crew grows.
-struct KitRow {
-    root: Dom,
-    name: Dom,
-    sub: Dom,
-    cost: Dom,
+impl Row {
+    fn new(page: &Page, stem: &str, tail: &str) -> Self {
+        Self {
+            root: page.node(&format!("{stem}{tail}")),
+            name: page.node(&format!("{stem}-name{tail}")),
+            sub: page.node(&format!("{stem}-sub{tail}")),
+            cost: page.node(&format!("{stem}-cost{tail}")),
+        }
+    }
 }
 
 struct Hud {
-    sub: Dom,
-    buy_btn: Dom,
-    reset_btn: Dom,
-    mute_btn: Dom,
-    crowd: Dom,
-    crowd_label: Dom,
-    tin: Dom,
-    rate: Dom,
-    seen: Dom,
-    news: Dom,
-    load: Dom,
-    load_bar: Dom,
-    grid_btn: Dom,
-    grid_name: Dom,
-    grid_sub: Dom,
-    grid_cost: Dom,
-    stage_name: Dom,
-    stage_sub: Dom,
-    crews_sub: Dom,
-    gate: KitRow,
-    legacy: KitRow,
-    legacy_level: Dom,
-    white: Dom,
-    ups_head: Dom,
-    ups_more: Dom,
-    ups: Vec<Dom>,
-    kits: Vec<KitRow>,
+    sub: Node,
+    buy_btn: Node,
+    reset_btn: Node,
+    mute_btn: Node,
+    crowd: Node,
+    crowd_label: Node,
+    tin: Node,
+    rate: Node,
+    seen: Node,
+    news: Node,
+    load: Node,
+    load_bar: Node,
+    grid_btn: Node,
+    grid_name: Node,
+    grid_sub: Node,
+    grid_cost: Node,
+    stage_name: Node,
+    stage_sub: Node,
+    crews_sub: Node,
+    gate: Row,
+    legacy: Row,
+    legacy_level: Node,
+    white: Node,
+    ups_head: Node,
+    ups_more: Node,
+    ups: Vec<Node>,
+    kits: Vec<Row>,
     gens: Vec<GenRow>,
-    bosses: Vec<BossRow>,
-    rival: Dom,
-    rival_bar: Dom,
-    rival_sub: Dom,
-    stats: Dom,
-    card: Dom,
-    pops: Dom,
-    lab_rival: Dom,
-    lab_visitor: Dom,
+    bosses: Vec<Row>,
+    rival: Node,
+    rival_bar: Node,
+    rival_sub: Node,
+    stats: Node,
+    card: Node,
+    pops: Node,
+    lab_rival: Node,
+    lab_visitor: Node,
 }
 
 struct DisplayGpu {
@@ -202,15 +130,6 @@ struct Spark {
     pos: Vec3,
     vel: Vec3,
     color: [f32; 3],
-    ttl: f32,
-    max_ttl: f32,
-}
-
-struct Popup {
-    x: f32,
-    y: f32,
-    text: String,
-    class: &'static str,
     ttl: f32,
     max_ttl: f32,
 }
@@ -259,8 +178,8 @@ fn framing(css_w: f32, css_h: f32) -> Framing {
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
+    page: Page,
+    store: Store,
     hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
@@ -316,7 +235,7 @@ struct AppState {
     card_open: bool,
     wipe_armed: f32,
     sparks: Vec<Spark>,
-    popups: Vec<Popup>,
+    popups: Popups,
     fx_rng: Rng,
     view_proj: Mat4,
     frame: Framing,
@@ -425,29 +344,15 @@ fn capitalise(s: &str) -> String {
 }
 
 /// Add the toy's own HUD to the shared page shell.
-fn build_dom(document: &Document) {
-    let Some(body) = document.body() else {
-        return;
-    };
-    body.set_class_name("toy-page toy-minimal-hud toy-vfs");
-    let add = |id: &str, class: &str, html: &str| {
-        if document.get_element_by_id(id).is_some() {
-            return;
-        }
-        if let Ok(el) = document.create_element("div") {
-            el.set_id(id);
-            el.set_class_name(class);
-            el.set_inner_html(html);
-            let _ = body.append_child(&el);
-        }
-    };
-    add("vfs-white", "vfs-white", "");
-    add("vfs-top", "vfs-top", HUD_HTML);
-    add("vfs-pops", "vfs-pops", "");
-    add("vfs-lab-rival", "vfs-label", "");
-    add("vfs-lab-visitor", "vfs-label vfs-label-tap", "");
-    add("vfs-panel", "vfs-panel", &panel_html());
-    add("vfs-card", "vfs-card", "");
+fn build_dom(page: &Page) {
+    page.set_body_class("toy-page toy-minimal-hud toy-vfs");
+    page.add("vfs-white", "vfs-white", "");
+    page.add("vfs-top", "vfs-top", HUD_HTML);
+    page.add("vfs-pops", "vfs-pops", "");
+    page.add("vfs-lab-rival", "vfs-label", "");
+    page.add("vfs-lab-visitor", "vfs-label vfs-label-tap", "");
+    page.add("vfs-panel", "vfs-panel", &panel_html());
+    page.add("vfs-card", "vfs-card", "");
 }
 
 fn upload_display(renderer: &Renderer, shown: &[u32; GEN_COUNT]) -> Result<DisplayGpu, String> {
@@ -604,30 +509,28 @@ struct View {
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        build_dom(&document);
-        let dom = |id: &str| Dom::get(&document, id);
+    fn new(page: &Page) -> Result<Self, String> {
+        build_dom(page);
+        let dom = |id: &str| page.node(id);
+        let numbered = |stem: &str, i: usize| page.node(&format!("{stem}-{i}"));
 
         let now = js_sys::Date::now();
         let seed = (now as u64) | 1;
-        let url = document.url().unwrap_or_default();
+        let url = page.url();
         let gift = url
             .split_once("gift=")
             .and_then(|(_, rest)| rest.split('&').next()?.parse::<f64>().ok())
             .filter(|g| g.is_finite() && *g > 0.0);
 
-        let storage = window.local_storage().ok().flatten();
-        let saved_text = storage.as_ref().and_then(|s| s.get_item(SAVE_KEY).ok().flatten());
+        let store = page.store();
+        let saved_text = store.get_str(SAVE_KEY);
         // Saves from before the game was played in stages are not carried over.
         let outdated = saved_text.as_ref().is_some_and(|t| !t.starts_with("VFS4"));
         let saved = saved_text.and_then(|text| Sim::load(&text, seed));
         let fresh = saved.is_none();
         let mut sim = saved.unwrap_or_else(|| Sim::new(seed));
-        let away = storage
-            .as_ref()
-            .and_then(|s| s.get_item(SAVED_AT_KEY).ok().flatten())
-            .and_then(|t| t.parse::<f64>().ok())
+        let away = store
+            .get::<f64>(SAVED_AT_KEY)
             .map(|at| ((now - at) / 1000.0).max(0.0))
             .unwrap_or(0.0);
         let report = (!fresh && away >= 60.0).then(|| sim.credit_offline(away));
@@ -656,46 +559,26 @@ impl AppState {
             stage_name: dom("vfs-stage-name"),
             stage_sub: dom("vfs-stage-sub"),
             crews_sub: dom("vfs-crews-sub"),
-            gate: KitRow {
-                root: dom("vfs-gate"),
-                name: dom("vfs-gate-name"),
-                sub: dom("vfs-gate-sub"),
-                cost: dom("vfs-gate-cost"),
-            },
-            legacy: KitRow {
-                root: dom("vfs-legacy"),
-                name: dom("vfs-legacy-name"),
-                sub: dom("vfs-legacy-sub"),
-                cost: dom("vfs-legacy-cost"),
-            },
+            gate: Row::new(page, "vfs-gate", ""),
+            legacy: Row::new(page, "vfs-legacy", ""),
             legacy_level: dom("vfs-legacy-n"),
             white: dom("vfs-white"),
             ups_head: dom("vfs-ups-head"),
             ups_more: dom("vfs-ups-more"),
-            ups: (0..upgrades().len()).map(|i| dom(&format!("vfs-up-{i}"))).collect(),
+            ups: (0..upgrades().len()).map(|i| numbered("vfs-up", i)).collect(),
             kits: (0..GEN_COUNT)
-                .map(|i| KitRow {
-                    root: dom(&format!("vfs-kit-{i}")),
-                    name: dom(&format!("vfs-kit-name-{i}")),
-                    sub: dom(&format!("vfs-kit-sub-{i}")),
-                    cost: dom(&format!("vfs-kit-cost-{i}")),
-                })
+                .map(|i| Row::new(page, "vfs-kit", &format!("-{i}")))
                 .collect(),
             gens: (0..GEN_COUNT)
                 .map(|i| GenRow {
-                    root: dom(&format!("vfs-gen-{i}")),
-                    rate: dom(&format!("vfs-gen-rate-{i}")),
-                    cost: dom(&format!("vfs-gen-cost-{i}")),
-                    count: dom(&format!("vfs-gen-n-{i}")),
+                    root: numbered("vfs-gen", i),
+                    rate: numbered("vfs-gen-rate", i),
+                    cost: numbered("vfs-gen-cost", i),
+                    count: numbered("vfs-gen-n", i),
                 })
                 .collect(),
             bosses: (0..GEN_COUNT)
-                .map(|i| BossRow {
-                    root: dom(&format!("vfs-boss-{i}")),
-                    name: dom(&format!("vfs-boss-name-{i}")),
-                    sub: dom(&format!("vfs-boss-sub-{i}")),
-                    cost: dom(&format!("vfs-boss-cost-{i}")),
-                })
+                .map(|i| Row::new(page, "vfs-boss", &format!("-{i}")))
                 .collect(),
             rival: dom("vfs-rival"),
             rival_bar: dom("vfs-rivalbar"),
@@ -707,7 +590,7 @@ impl AppState {
             lab_visitor: dom("vfs-lab-visitor"),
         };
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         let up = |mesh: &engine::mesh::MeshData| renderer.upload_mesh(mesh);
         let (stars, moon) = scene::build_sky();
         let rival_shown = sim.rivals_beaten.min(flavour::NEIGHBOUR_RIVALS - 1);
@@ -743,8 +626,8 @@ impl AppState {
             bloom_left: None,
             white: 0.0,
             zoom_t: ZOOM_SECS,
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -764,16 +647,14 @@ impl AppState {
             card_open: false,
             wipe_armed: 0.0,
             sparks: Vec::new(),
-            popups: Vec::new(),
+            popups: Popups::new(14),
             fx_rng: Rng::new(seed ^ 0x5EED),
             view_proj: Mat4::IDENTITY,
             frame: framing(1280.0, 720.0),
         };
         state.hud.reset_btn.text("Wipe save");
         state.hud.buy_btn.text("Buy ×1");
-        if let Some(el) = &state.hud.buy_btn.el {
-            let _ = el.set_attribute("title", "How many each press hires or buys (B)");
-        }
+        state.hud.buy_btn.attr("title", "How many each press hires or buys (B)");
         state.sim.take_events();
         state.hud.card.show(false);
         if fresh {
@@ -831,10 +712,8 @@ impl AppState {
         if !self.saving {
             return;
         }
-        if let Ok(Some(storage)) = self.window.local_storage() {
-            let _ = storage.set_item(SAVE_KEY, &self.sim.save());
-            let _ = storage.set_item(SAVED_AT_KEY, &js_sys::Date::now().to_string());
-        }
+        self.store.set(SAVE_KEY, self.sim.save());
+        self.store.set(SAVED_AT_KEY, js_sys::Date::now());
     }
 
     fn wipe(&mut self) {
@@ -986,16 +865,8 @@ impl AppState {
     // ---- Tapping the street --------------------------------------------------------------------------
 
     fn project(&self, p: Vec3) -> Option<(f32, f32)> {
-        let clip = self.view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
-        if clip.w <= 0.1 {
-            return None;
-        }
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
-        Some((
-            (clip.x / clip.w * 0.5 + 0.5) * vw,
-            (1.0 - (clip.y / clip.w * 0.5 + 0.5)) * vh,
-        ))
+        let size = self.page.css_size();
+        Projector::new(self.view_proj, size.x, size.y).screen(p).map(Into::into)
     }
 
     /// Where the passing visitor is: on the street it crosses whatever stretch of road the
@@ -1064,7 +935,7 @@ impl AppState {
             .visitor_pos()
             .and_then(|p| self.project(p + Vec3::Y * (self.visitor_lift() * 0.4)))
         {
-            let reach = 0.11 * (self.canvas.client_width().max(self.canvas.client_height()) as f32);
+            let reach = 0.11 * self.page.css_size().max_element();
             if (vx - x).hypot(vy - y) < reach.max(64.0) {
                 self.collect_visitor(x, y);
                 return;
@@ -1125,19 +996,10 @@ impl AppState {
         self.burst(pos + Vec3::Y * 1.2 * scale, 16, 4.0 * scale, [1.0, 0.85, 0.3]);
     }
 
+    /// A popup at a spot on the screen (not in the world): `pos` holds CSS pixels.
     fn popup(&mut self, x: f32, y: f32, text: String, class: &'static str) {
-        if self.popups.len() >= 14 {
-            self.popups.remove(0);
-        }
         let ttl = if class.contains("big") { 1.6 } else { 0.8 };
-        self.popups.push(Popup {
-            x,
-            y,
-            text,
-            class,
-            ttl,
-            max_ttl: ttl,
-        });
+        self.popups.push(Vec3::new(x, y, 0.0), text, class, ttl);
     }
 
     fn burst(&mut self, origin: Vec3, count: usize, speed: f32, color: [f32; 3]) {
@@ -1302,8 +1164,9 @@ impl AppState {
                     if index < flavour::NEIGHBOUR_RIVALS {
                         self.rival_dark = 5.0;
                     }
-                    let vw = self.canvas.client_width() as f32 - if self.frame.shift_x < 0.0 { PANEL_PX } else { 0.0 };
-                    let vh = self.canvas.client_height() as f32 * (1.0 - self.frame.shift_y);
+                    let vw =
+                        self.page.canvas.client_width() as f32 - if self.frame.shift_x < 0.0 { PANEL_PX } else { 0.0 };
+                    let vh = self.page.canvas.client_height() as f32 * (1.0 - self.frame.shift_y);
                     self.popup(
                         vw * 0.5,
                         vh * 0.55,
@@ -1457,10 +1320,7 @@ impl AppState {
             s.pos += s.vel * dt;
         }
         self.sparks.retain(|s| s.ttl > 0.0 && s.pos.y > 0.0);
-        for p in &mut self.popups {
-            p.ttl -= dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(dt);
 
         self.save_timer += dt;
         if self.save_timer >= 5.0 {
@@ -1822,7 +1682,7 @@ impl AppState {
 
     /// Labels and popups that sit over the 3D scene.
     fn sync_overlays(&mut self) {
-        let vw = self.canvas.client_width().max(1) as f32;
+        let vw = self.page.css_size().x;
         // Gary can only be seen from the street.
         let rival_pos = self
             .project(Vec3::new(scene::RIVAL_X, 7.6, 0.0))
@@ -1866,15 +1726,15 @@ impl AppState {
         }
 
         let mut html = String::new();
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
+        for p in &self.popups.items {
+            let age = p.age();
             let opacity = (p.ttl / 0.3).clamp(0.0, 1.0);
             html.push_str(&format!(
                 r#"<div class="{}" style="left:{:.0}px;top:{:.0}px;opacity:{opacity:.2}">{}</div>"#,
                 p.class,
-                p.x,
-                p.y - 26.0 - age * 70.0,
-                p.text
+                p.pos.x,
+                p.pos.y - 26.0 - age * 70.0,
+                p.html
             ));
         }
         hud.pops.html(&html);
@@ -1883,19 +1743,10 @@ impl AppState {
     // ---- Rendering ---------------------------------------------------------------------------------
 
     fn render(&mut self) {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
-
-        self.frame = framing(css_w as f32, css_h as f32);
+        let vp = self.page.fit_canvas();
+        self.frame = framing(vp.css.x, vp.css.y);
         if self.view_stage > 0 {
-            self.render_far(target_w as i32, target_h as i32);
+            self.render_far(vp.width as i32, vp.height as i32);
             return;
         }
         let t = self.t;
@@ -1969,7 +1820,7 @@ impl AppState {
             point_col,
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, cam_pos);
         let r = &self.renderer;
 
         let id = Mat4::IDENTITY;
@@ -2539,122 +2390,48 @@ impl AppState {
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            ev.prevent_default();
-            if ev.button() == 0 {
-                st.borrow_mut().tap(ev.client_x() as f32, ev.client_y() as f32);
-            }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key(&ev);
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    // Save whenever the page is put away, so time away is counted from the right moment.
-    {
-        let st = Rc::clone(&state);
-        let doc = document.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+    app.on_canvas("pointerdown", |s, ev: PointerEvent| {
+        ev.prevent_default();
+        if ev.button() == 0 {
+            s.tap(ev.client_x() as f32, ev.client_y() as f32);
+        }
+    })?;
+    app.no_context_menu()?;
+    app.on_window("keydown", |s, ev: KeyboardEvent| s.on_key(&ev))?;
+    // Save whenever the page is put away, so time away is counted from the right moment. (Not
+    // `app.on`: if the state is busy the save is skipped, as the next one is seconds away.)
+    let save_on = |target: &EventTarget, name: &str| {
+        let (state, doc) = (app.state(), page.document.clone());
+        on(target, name, move |ev: DomEvent| {
             // Only on the way out: on the way back in, the time away has not been credited yet.
             if (ev.type_() == "pagehide" || doc.hidden())
-                && let Ok(st) = st.try_borrow()
+                && let Ok(st) = state.try_borrow()
             {
                 st.save();
             }
-        });
-        for (target, name) in [
-            (document.as_ref() as &web_sys::EventTarget, "visibilitychange"),
-            (window.as_ref(), "pagehide"),
-        ] {
-            target
-                .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-        }
-        cb.forget();
-    }
-
-    let bind_button = |id: &str, action: Box<dyn Fn(&mut AppState)>| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
+        })
     };
-    bind_button("btn-alley", Box::new(AppState::cycle_amount))?;
-    bind_button("btn-reset", Box::new(AppState::wipe))?;
-    bind_button("btn-mute", Box::new(AppState::toggle_mute))?;
-    bind_button("vfs-buy-grid", Box::new(AppState::buy_grid))?;
-    bind_button("vfs-gate", Box::new(AppState::buy_gate))?;
-    bind_button("vfs-legacy", Box::new(AppState::buy_legacy))?;
-    bind_button("vfs-card", Box::new(AppState::close_card))?;
+    save_on(&page.document, "visibilitychange")?;
+    save_on(&page.window, "pagehide")?;
+
+    app.on_click("btn-alley", AppState::cycle_amount)?;
+    app.on_click("btn-reset", AppState::wipe)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
+    app.on_click("vfs-buy-grid", AppState::buy_grid)?;
+    app.on_click("vfs-gate", AppState::buy_gate)?;
+    app.on_click("vfs-legacy", AppState::buy_legacy)?;
+    app.on_click("vfs-card", AppState::close_card)?;
     for i in 0..GEN_COUNT {
-        bind_button(&format!("vfs-gen-{i}"), Box::new(move |st| st.buy_gen(i)))?;
-        bind_button(&format!("vfs-boss-{i}"), Box::new(move |st| st.buy_boss(i)))?;
-    }
-    for i in 0..GEN_COUNT {
-        bind_button(&format!("vfs-kit-{i}"), Box::new(move |st| st.buy_offer(Offer::Kit(i))))?;
+        app.on_click(&format!("vfs-gen-{i}"), move |s| s.buy_gen(i))?;
+        app.on_click(&format!("vfs-boss-{i}"), move |s| s.buy_boss(i))?;
+        app.on_click(&format!("vfs-kit-{i}"), move |s| s.buy_offer(Offer::Kit(i)))?;
     }
     for i in 0..upgrades().len() {
-        bind_button(
-            &format!("vfs-up-{i}"),
-            Box::new(move |st| st.buy_offer(Offer::Named(i))),
-        )?;
+        app.on_click(&format!("vfs-up-{i}"), move |s| s.buy_offer(Offer::Named(i)))?;
     }
 
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-    *raf_cell.borrow_mut() = Some(Closure::new(move |_t_ms: f64| {
-        st_loop.borrow_mut().frame();
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-    Ok(())
+    app.run(|s, _t_ms| s.frame())
 }
