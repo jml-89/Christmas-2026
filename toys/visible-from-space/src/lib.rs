@@ -8,6 +8,8 @@ mod balance_tests;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod scene;
+#[cfg(target_arch = "wasm32")]
+mod vista;
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;

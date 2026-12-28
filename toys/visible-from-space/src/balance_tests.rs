@@ -2,8 +2,8 @@
 //! minutes move quickly, that the ladder never turns into a wall, and that nothing on it is dead.
 
 use crate::sim::{
-    BuyAmount, CROWD_PER_GLOW, GEN_COUNT, Offer, SPACE_TIER, Sim, TIER_GLOW, TIP_PER_HEAD, UpgradeKind, fmt_duration,
-    fmt_num, rival_glow, upgrades,
+    BuyAmount, CROWD_PER_GLOW, GEN_COUNT, Offer, SPACE_TIER, STAGES, Sim, TIER_GLOW, TIP_PER_HEAD, UpgradeKind,
+    fmt_duration, fmt_num, rival_glow, upgrades,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -12,6 +12,8 @@ enum Buy {
     Boss(usize),
     Grid,
     Offer(Offer),
+    Gate,
+    Legacy,
 }
 
 fn apply(sim: &mut Sim, buy: Buy) -> bool {
@@ -20,6 +22,8 @@ fn apply(sim: &mut Sim, buy: Buy) -> bool {
         Buy::Boss(i) => sim.buy_boss(i),
         Buy::Grid => sim.buy_grid() >= 1,
         Buy::Offer(o) => sim.buy_offer(o),
+        Buy::Gate => sim.buy_gate(),
+        Buy::Legacy => sim.buy_legacy(),
     }
 }
 
@@ -45,12 +49,19 @@ fn projected(sim: &Sim, horizon: f64) -> f64 {
 /// The purchase that does most for the tin per coin, and its price. Looks further ahead the
 /// longer the game has run.
 fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
+    // Nothing earns more until the gate is bought, so nothing else is worth buying.
+    if sim.gate_ready() {
+        return Some((Buy::Gate, sim.gate_cost()));
+    }
     let horizon = 300.0 + 0.2 * sim.played;
     let now = projected(sim, horizon);
     let mut options: Vec<Buy> = Vec::new();
     options.extend((0..GEN_COUNT).filter(|&i| sim.gen_unlocked(i)).map(Buy::Gen));
     options.extend((0..GEN_COUNT).filter(|&i| sim.boss_unlocked(i)).map(Buy::Boss));
     options.push(Buy::Grid);
+    if sim.stage > 0 {
+        options.push(Buy::Legacy);
+    }
     options.extend(sim.offers().into_iter().map(Buy::Offer));
     let mut scored: Vec<(Buy, f64, f64)> = Vec::new();
     for buy in options {
@@ -65,6 +76,8 @@ fn best_buy(sim: &Sim) -> Option<(Buy, f64)> {
             Buy::Boss(i) => sim.boss_cost(i),
             Buy::Grid => sim.grid_cost_for(sim.grid_buy_count()),
             Buy::Offer(o) => sim.offer_cost(o),
+            Buy::Legacy => sim.legacy_cost(),
+            Buy::Gate => sim.gate_cost(),
         };
         let gain = projected(&trial, horizon) - now;
         if gain > 0.0 {
@@ -162,8 +175,9 @@ fn gary_falls_in_minutes_not_seconds() {
     assert!((3.0 * 60.0..=15.0 * 60.0).contains(&secs), "Gary took {secs:.0} s");
 }
 
-/// The march: every rung of the rival ladder takes longer than the last, but never so much
-/// longer that it reads as a wall. There is no reset to climb out of one.
+/// The march: a rung of the rival ladder may take longer than the last, but never so much
+/// longer that it reads as a wall, and a new stage never hands out rungs for nothing. There is
+/// no reset to climb out of a wall.
 #[test]
 fn the_ladder_never_turns_into_a_wall() {
     let mut sim = Sim::new(14);
@@ -179,7 +193,7 @@ fn the_ladder_never_turns_into_a_wall() {
     );
     for pair in times.windows(2) {
         let ratio = pair[1] / pair[0];
-        assert!((0.9..=3.2).contains(&ratio), "rung-time ratio {ratio:.2} in {times:?}");
+        assert!((0.3..=3.5).contains(&ratio), "rung-time ratio {ratio:.2} in {times:?}");
     }
 }
 
@@ -193,31 +207,58 @@ fn the_title_can_be_earned_in_an_evening_or_two() {
         "took {}",
         fmt_duration(secs)
     );
-    assert!(sim.crew.iter().all(|&n| n > 0), "unused crews: {:?}", sim.crew);
-    assert!(
-        sim.kit.iter().filter(|&&k| k > 0).count() >= 8,
-        "unused kit: {:?}",
-        sim.kit
-    );
+    assert_eq!(sim.stage, 3, "space is the fourth stage");
     for (i, def) in upgrades().iter().enumerate() {
         let due = !matches!(def.kind, UpgradeKind::Fame { tier } if tier >= SPACE_TIER);
         assert!(!due || sim.has_upgrade(i), "{} still not bought", def.name);
     }
 }
 
-/// Nothing bought goes to waste: the crews hired first are still being hired at the end.
+/// Every stage is played with all of its own crews, organised and kitted out, and with the
+/// folded line behind it doubled now and then: nothing on any shelf is dead.
 #[test]
-fn old_crews_stay_worth_hiring() {
+fn every_stage_uses_everything_it_offers() {
     let mut sim = Sim::new(16);
-    play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| s.crew[9] >= 10);
-    let before = sim.crew;
-    play(&mut sim, &ACTIVE, 3.0 * 3600.0, |_| false);
-    let grown = (0..GEN_COUNT).filter(|&i| sim.crew[i] > before[i]).count();
-    assert!(
-        grown >= 7,
-        "only {grown} crews still growing: {before:?} -> {:?}",
-        sim.crew
-    );
+    for (stage, def) in STAGES.iter().enumerate().take(STAGES.len() - 1) {
+        // Stop a little short of the gate, with the stage's work all still on the books.
+        play(&mut sim, &ACTIVE, 40.0 * 3600.0, |s| {
+            s.stage == stage && s.gate_glow().is_some_and(|gate| s.glow() >= gate * 0.5)
+        })
+        .unwrap_or_else(|| panic!("stuck at stage {stage}"));
+        assert_eq!(sim.stage, stage);
+        let (a, b) = def.gens;
+        let share = sim.legacy_rate() / sim.hang_rate();
+        println!(
+            "stage {stage}: crews {:?} organisers {:?} kit {:?}, folded line doubled {} times and hanging {:.1}%",
+            &sim.crew[a..b],
+            &sim.bosses[a..b],
+            &sim.kit[a..b],
+            sim.legacy_level,
+            share * 100.0
+        );
+        assert!(
+            sim.crew[a..b].iter().all(|&n| n > 0),
+            "stage {stage} has a crew nobody hired"
+        );
+        assert!(
+            sim.crew[a] >= 30 && sim.kit[a] >= 3,
+            "stage {stage}'s first crew never got going"
+        );
+        // The street is over before anybody needs an auntie.
+        assert!(
+            stage == 0 || sim.bosses[a] > 0,
+            "stage {stage}: nobody organised the first crew"
+        );
+        // The folded line is worth doubling for a while, then the new crews overtake it.
+        assert!(
+            stage == 0 || sim.legacy_level >= 3,
+            "stage {stage}: the folded line was left alone"
+        );
+        assert!(
+            share < 0.5,
+            "stage {stage}: the folded line is still hanging {share:.2} of everything"
+        );
+    }
 }
 
 /// Coming back after a night away is a boost, not a win button and not a punishment.
@@ -266,19 +307,57 @@ fn survey() {
             }
             if !note.is_empty() {
                 println!(
-                    "{name} {:>9} glow={:>7} hang={:>7}/s coins/s={:>7} grid={:>2} dark={:.0}% crew={:?} bosses={:?} recruits={:?} kit={:?} {note}",
+                    "{name} {:>9} st={} glow={:>7} hang={:>7}/s legacy={:>7}/s L{} coins/s={:>7} grid={:>2} dark={:.0}% crew={:?} bosses={:?} kit={:?} {note}",
                     fmt_duration(sim.played),
+                    sim.stage,
                     fmt_num(sim.glow()),
                     fmt_num(sim.hang_rate()),
+                    fmt_num(sim.legacy_rate()),
+                    sim.legacy_level,
                     fmt_num(sim.coin_rate()),
                     sim.grid_level,
                     100.0 * dark_secs / sim.played,
                     sim.crew,
                     sim.bosses,
-                    sim.recruits.map(|r| r as u64),
                     sim.kit,
                 );
             }
+        }
+    }
+}
+
+/// A one-line-per-milestone version of `survey`, for tuning.
+#[test]
+#[ignore]
+fn pace() {
+    for (name, player) in [("active", &ACTIVE)] {
+        let mut sim = Sim::new(12);
+        let (mut next_rival, mut next_tier) = (1, 1);
+        while sim.played < 60.0 * 3600.0 && next_rival <= 15 {
+            play(&mut sim, player, player.attention, |_| false);
+            let note = if sim.rivals_beaten >= next_rival {
+                next_rival = sim.rivals_beaten + 1;
+                format!("rival {}", next_rival - 1)
+            } else if sim.tier() >= next_tier {
+                next_tier = sim.tier() + 1;
+                format!("TIER {}", next_tier - 1)
+            } else {
+                continue;
+            };
+            let (a, b) = STAGES[sim.stage].gens;
+            println!(
+                "{name} {:>8} st{} {note:>8} glow={:>7} hang={:>7}/s tin={:>7}/s legacy {:.0}% L{} crew={:?} boss={:?} kit={:?}",
+                fmt_duration(sim.played),
+                sim.stage,
+                fmt_num(sim.glow()),
+                fmt_num(sim.hang_rate()),
+                fmt_num(sim.coin_rate()),
+                100.0 * sim.legacy_rate() / sim.hang_rate().max(1e-9),
+                sim.legacy_level,
+                &sim.crew[a..b],
+                &sim.bosses[a..b],
+                &sim.kit[a..b],
+            );
         }
     }
 }

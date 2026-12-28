@@ -6,6 +6,10 @@
 //! ask the supply for more than it has and every bulb dims. There is no reset: the rivals are
 //! one endless ladder, and each one outshone stays outshone.
 //!
+//! The game is played in stages, each seen from further away: the street, the suburb, the
+//! skyline, orbit, the solar system, the galaxy. Each has a few crews of its own. Leaving a
+//! stage folds everything built in it into one line that keeps hanging by itself.
+//!
 //! Nothing here has to be done by hand for long. You hang a bulb; then you hire a nephew to hang
 //! them; then you hire an auntie to hire the nephews; then Nan rings the aunties. The same goes
 //! for the coaches in the street: flag them down yourself, or hire a niece to, or hire someone
@@ -15,7 +19,7 @@ use std::sync::OnceLock;
 
 use engine::sim::Rng;
 
-pub const GEN_COUNT: usize = 10;
+pub const GEN_COUNT: usize = 16;
 /// Each hire costs this much more than the last of its kind.
 pub const COST_GROWTH: f64 = 1.13;
 /// Crowd multiplier of each fame upgrade.
@@ -135,8 +139,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         puts_up: "delivers",
         put_up: "deliver",
         blurb: "Ex-military. Tells the whole county where Christmas is.",
-        base_cost: 2.5e11,
-        glow: 140_000_000.0,
+        base_cost: 1.400000e+14,
+        glow: 1.200000e+11,
         secs: 60.0,
     },
     GenDef {
@@ -146,8 +150,8 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         puts_up: "launches",
         put_up: "launch",
         blurb: "Hundreds of drones holding a tree-shaped formation over the roof.",
-        base_cost: 1.0e13,
-        glow: 1.9e9,
+        base_cost: 2.000000e+15,
+        glow: 1.100000e+12,
         secs: 90.0,
     },
     GenDef {
@@ -157,9 +161,75 @@ pub const GENS: [GenDef; GEN_COUNT] = [
         puts_up: "launches",
         put_up: "launch",
         blurb: "Borrows sunlight from the other side of the planet.",
-        base_cost: 4.0e14,
-        glow: 2.3e10,
+        base_cost: 3.000000e+16,
+        glow: 8.600000e+12,
         secs: 120.0,
+    },
+    GenDef {
+        name: "Mirror Constellation",
+        maker: "orbital shipyard",
+        makers: "orbital shipyards",
+        puts_up: "assembles",
+        put_up: "assemble",
+        blurb: "A ring of mirrors, every one of them angled at your roof.",
+        base_cost: 1.000000e+18,
+        glow: 1.500000e+15,
+        secs: 150.0,
+    },
+    GenDef {
+        name: "Lunar Floodlight",
+        maker: "moon base",
+        makers: "moon bases",
+        puts_up: "switches on",
+        put_up: "switch on",
+        blurb: "The Moon, repurposed as a lamp. It was only reflecting before.",
+        base_cost: 4.000000e+19,
+        glow: 1.600000e+16,
+        secs: 180.0,
+    },
+    GenDef {
+        name: "Fusion Lantern",
+        maker: "lantern foundry",
+        makers: "lantern foundries",
+        puts_up: "ignites",
+        put_up: "ignite",
+        blurb: "Raw lumens, made on the spot from seawater and stubbornness.",
+        base_cost: 1.000000e+25,
+        glow: 1.500000e+21,
+        secs: 240.0,
+    },
+    GenDef {
+        name: "Tinsel Comet",
+        maker: "comet tug",
+        makers: "comet tugs",
+        puts_up: "tows in",
+        put_up: "tow in",
+        blurb: "Parked in a slow loop round the house, tail and all.",
+        base_cost: 2.500000e+26,
+        glow: 1.300000e+22,
+        secs: 300.0,
+    },
+    GenDef {
+        name: "Artificial Sun",
+        maker: "star forge",
+        makers: "star forges",
+        puts_up: "kindles",
+        put_up: "kindle",
+        blurb: "A small sun of your own. Then another. The plot is zoned for it now.",
+        base_cost: 2.000000e+29,
+        glow: 3.000000e+25,
+        secs: 420.0,
+    },
+    GenDef {
+        name: "Dyson Bauble",
+        maker: "megastructure consortium",
+        makers: "megastructure consortia",
+        puts_up: "closes",
+        put_up: "close",
+        blurb: "A shell round a star, mirrored on the inside, with a hook on top.",
+        base_cost: 8.000000e+30,
+        glow: 3.800000e+26,
+        secs: 600.0,
     },
 ];
 
@@ -220,6 +290,36 @@ pub const BOSSES: [BossDef; GEN_COUNT] = [
         name: "space agency",
         names: "space agencies",
         blurb: "A whole agency, building launch pads for one house.",
+    },
+    BossDef {
+        name: "orbital consortium",
+        names: "orbital consortia",
+        blurb: "Nine nations and a hotel chain. They agree on nothing but the house.",
+    },
+    BossDef {
+        name: "lunar governor",
+        names: "lunar governors",
+        blurb: "Elected unopposed. There was one voter.",
+    },
+    BossDef {
+        name: "plasma physicist",
+        names: "plasma physicists",
+        blurb: "Thirty years from fusion for thirty years. Then you rang.",
+    },
+    BossDef {
+        name: "comet wrangler",
+        names: "comet wranglers",
+        blurb: "Has a lasso. Declines to say what it is made of.",
+    },
+    BossDef {
+        name: "stellar engineer",
+        names: "stellar engineers",
+        blurb: "Lights suns for a living. Bills by the aeon.",
+    },
+    BossDef {
+        name: "galactic contractor",
+        names: "galactic contractors",
+        blurb: "Will be there between the Bronze Age and Thursday.",
     },
 ];
 
@@ -292,6 +392,42 @@ const KIT: [[(&str, &str); 3]; GEN_COUNT] = [
         ("Mirror Folding Jig", "Origami, in aluminium."),
         ("Second Launch Tower", "The council has stopped writing."),
     ],
+    [
+        (
+            "Zero-G Welding Rig",
+            "Sparks go in every direction. So does the welder.",
+        ),
+        (
+            "Mirror Polishing Drones",
+            "You can see your house in them. That is the point.",
+        ),
+        ("Second Shipyard Ring", "Round the first one."),
+    ],
+    [
+        ("Regolith Bulldozer", "Flat places for lamps, as far as the horizon."),
+        ("Crater Reflectors", "Every crater a dish."),
+        ("Far Side Annexe", "Mirrors bring it round the front."),
+    ],
+    [
+        ("Bigger Magnets", "The answer was always bigger magnets."),
+        ("Seawater Pipeline", "The tide is noticeably lower."),
+        ("Lantern Assembly Line", "A new sun every shift."),
+    ],
+    [
+        ("Longer Tow Rope", "Two comets a trip."),
+        ("Tail Combing Rig", "For that just-brushed sparkle."),
+        ("Oort Cloud Depot", "A trillion in stock. Free delivery."),
+    ],
+    [
+        ("Hydrogen Scoop", "Jupiter will not miss it."),
+        ("Ignition Checklist", "Step one: stand well back."),
+        ("Twin Forge", "Binary stars are just buy-one-get-one."),
+    ],
+    [
+        ("Mercury Quarry", "A whole planet of shell material."),
+        ("Self-Building Panels", "They build the things that build them."),
+        ("Really Big Hook", "For hanging it on the galaxy."),
+    ],
 ];
 
 /// Crew of a kind needed before its next piece of kit is offered: one piece per ten hired.
@@ -317,7 +453,7 @@ pub enum UpgradeKind {
     /// Better ways of hanging lights by hand. The first makes a tap hang a whole string; the
     /// later ones are a whistle, at which every crew hangs a little extra on the spot.
     Tap,
-    /// Publicity: a bigger crowd for the same glow. Unlocked by visibility tier.
+    /// Publicity: more in the tin for the same glow. Unlocked by visibility tier.
     Fame { tier: usize },
     /// The electricity board upgrades the supply by itself whenever lights hang dark.
     AutoPower,
@@ -450,14 +586,100 @@ pub enum Offer {
     Named(usize),
 }
 
+/// One stage of the game: a place to see the house from, and the crews that work there.
+pub struct StageDef {
+    pub name: &'static str,
+    /// The visibility tier at which the stage begins.
+    pub first_tier: usize,
+    /// The crews of this stage: `GENS[gens.0..gens.1]`.
+    pub gens: (usize, usize),
+    /// What everything built up to and including this stage is called once it is folded up.
+    pub legacy: &'static str,
+    /// The one purchase that ends the stage, and what it says for itself.
+    pub gate: &'static str,
+    pub gate_blurb: &'static str,
+}
+
+pub const STAGES: [StageDef; 6] = [
+    StageDef {
+        name: "Maple Close",
+        first_tier: 0,
+        gens: (0, 4),
+        legacy: "Maple Close",
+        gate: "Residents' Committee",
+        gate_blurb: "The street votes. Every crew on it now answers to one clipboard.",
+    },
+    StageDef {
+        name: "The suburb",
+        first_tier: 3,
+        gens: (4, 7),
+        legacy: "The Borough Illuminations",
+        gate: "Council Events Licence",
+        gate_blurb: "The borough adopts the display. It comes with a logo.",
+    },
+    StageDef {
+        name: "The skyline",
+        first_tier: 5,
+        gens: (7, 10),
+        legacy: "The National Display",
+        gate: "Space Agency Partnership",
+        gate_blurb: "The display is declared a navigational hazard and a national asset.",
+    },
+    StageDef {
+        name: "Low orbit",
+        first_tier: 6,
+        gens: (10, 12),
+        legacy: "Planet Earth (Festive)",
+        gate: "Planetary Switch-On",
+        gate_blurb: "One switch for the whole planet. It is by your front door.",
+    },
+    StageDef {
+        name: "The solar system",
+        first_tier: 8,
+        gens: (12, 14),
+        legacy: "The Solar System Display",
+        gate: "Stellar Reclassification",
+        gate_blurb: "Astronomers file the house under \"stars\". One form covers everything.",
+    },
+    StageDef {
+        name: "The galaxy",
+        first_tier: 9,
+        gens: (14, 16),
+        legacy: "The Solar System Display",
+        gate: "",
+        gate_blurb: "",
+    },
+];
+
+/// The stage a crew belongs to.
+pub fn stage_of_gen(index: usize) -> usize {
+    STAGES.iter().position(|s| index < s.gens.1).unwrap_or(STAGES.len() - 1)
+}
+
+/// Leaving a stage folds its crews into one line that hangs this many times what they did:
+/// one committee gets more done than a hundred foremen.
+pub const FOLD_BONUS: f64 = 2.0;
+/// The first doubling of the folded line costs this many seconds of the tin as it stood when
+/// the stage was left, and each doubling after it this many times the last.
+pub const LEGACY_COST_SECS: f64 = 400.0;
+pub const LEGACY_GROWTH: f64 = 3.0;
+pub const MAX_LEGACY_LEVEL: u32 = 300;
+
+/// How many people can see the display at each visibility tier, at the moment it is reached.
+/// From the Moon, that is everyone on Earth; after that, not all of them are from Earth.
+pub const AUDIENCE: [f64; 12] = [
+    2.0, 12.0, 150.0, 6.0e3, 9.0e4, 2.5e6, 4.0e8, 8.0e9, 8.01e9, 5.0e11, 1.0e15, 1.0e18,
+];
+pub const EVERYONE_ON_EARTH: f64 = 8.0e9;
+
 /// Glow needed to be visible from each distance (see `flavour::VISIBLE_FROM`).
 pub const TIER_GLOW: [f64; 12] = [
-    0.0, 30.0, 1.5e3, 6.0e5, 8.0e8, 1.5e12, 3.0e14, 6.0e16, 2.0e19, 1.5e21, 1.0e24, 1.0e27,
+    0.0, 30.0, 1.5e3, 6.0e5, 8.0e8, 1.5e12, 1.0e16, 1.0e19, 1.0e22, 1.0e26, 1.0e30, 1.0e34,
 ];
 /// The tier at which the game earns its title.
 pub const SPACE_TIER: usize = 6;
 
-const GRID_NAMES: [&str; 11] = [
+const GRID_NAMES: [&str; 18] = [
     "One Wall Socket",
     "Daisy-Chained Power Boards",
     "Upgraded Fuse Box",
@@ -468,6 +690,13 @@ const GRID_NAMES: [&str; 11] = [
     "Decommissioned Power Station",
     "Small Modular Reactor",
     "Fusion Tokamak in the Shed",
+    "Orbital Solar Farm",
+    "Space Elevator Cable",
+    "Lunar Helium Mine",
+    "Tap on the Van Allen Belt",
+    "Mercury Collector Swarm",
+    "Solar Wind Turbine",
+    "Star Lifting Rig",
     "Dyson Extension Lead",
 ];
 /// Each named supply is upgraded in this many steps, every step doubling the capacity.
@@ -501,9 +730,9 @@ pub fn grid_cost(level: u32) -> f64 {
 /// Glow of the first rivals on the ladder, spaced so that each takes about twice as long to
 /// outshine as the one before. After these, every rival is `RIVAL_STEP` times the last.
 const RIVAL_GLOW: [f64; 11] = [
-    3.0e3, 1.2e5, 6.0e6, 9.0e8, 2.5e11, 8.0e13, 1.0e16, 5.0e17, 2.5e19, 1.0e21, 5.0e22,
+    3.0e3, 1.2e5, 6.0e6, 9.0e8, 2.5e11, 5.0e13, 5.0e15, 2.0e18, 5.0e20, 2.0e23, 3.0e25,
 ];
-const RIVAL_STEP: f64 = 15.0;
+const RIVAL_STEP: f64 = 30.0;
 
 /// Glow of each rival on the ladder.
 pub fn rival_glow(index: u32) -> f64 {
@@ -589,6 +818,10 @@ pub enum Event {
         auto: bool,
     },
     TierUp(usize),
+    /// The gate was bought: the game is now played at this stage.
+    StageUp(usize),
+    /// The folded line was doubled, to this level.
+    LegacyDoubled(u32),
     /// The rival with this index on the ladder has been outshone.
     RivalBeaten(u32),
     /// More lights are hung than the supply can light.
@@ -637,6 +870,14 @@ pub struct Sim {
     pub visitors_caught: u32,
     /// Seconds played (not counting time away).
     pub played: f64,
+    /// Which of `STAGES` the game is at.
+    pub stage: usize,
+    /// The folded line: glow a second before doublings, doublings bought, the price of the
+    /// first doubling, and the glow it has hung so far.
+    pub legacy_base: f64,
+    pub legacy_level: u32,
+    pub legacy_cost_base: f64,
+    pub legacy_glow: f64,
     visitor_timer: f64,
     dark: bool,
     tier: usize,
@@ -680,6 +921,11 @@ impl Sim {
             taps: 0,
             visitors_caught: 0,
             played: 0.0,
+            stage: 0,
+            legacy_base: 0.0,
+            legacy_level: 0,
+            legacy_cost_base: 0.0,
+            legacy_glow: 0.0,
             visitor_timer: 50.0,
             dark: false,
             tier: 0,
@@ -708,7 +954,7 @@ impl Sim {
 
     /// Glow of everything hung, lit or not.
     pub fn glow_hung(&self) -> f64 {
-        (0..GEN_COUNT).map(|i| self.lights[i] * GENS[i].glow).sum()
+        (0..GEN_COUNT).map(|i| self.lights[i] * GENS[i].glow).sum::<f64>() + self.legacy_glow
     }
 
     /// Glow the supply can light.
@@ -781,9 +1027,14 @@ impl Sim {
             .sum()
     }
 
-    /// Glow being hung per second by all the crews.
-    pub fn hang_rate(&self) -> f64 {
+    /// Glow being hung per second by the crews of this stage.
+    pub fn crew_hang_rate(&self) -> f64 {
         (0..GEN_COUNT).map(|i| self.install_rate(i) * GENS[i].glow).sum()
+    }
+
+    /// Glow being hung per second by everybody: the crews, and everything folded up behind them.
+    pub fn hang_rate(&self) -> f64 {
+        self.crew_hang_rate() + self.legacy_rate()
     }
 
     /// Glow one more hire of a kind would hang per second.
@@ -808,9 +1059,37 @@ impl Sim {
         if self.buff_left > 0.0 { BUFF_MULT } else { 1.0 }
     }
 
-    /// Onlookers at the gate right now.
+    /// The glow that earns: no more than can be seen from where the game is being played.
+    /// Past the brightness that would be visible from the next stage, everyone who can see the
+    /// house from here is already looking.
+    pub fn earning_glow(&self) -> f64 {
+        match self.gate_glow() {
+            Some(cap) => self.glow().min(cap),
+            None => self.glow(),
+        }
+    }
+
+    /// True while more glow would bring no more into the tin until the gate is bought.
+    pub fn audience_full(&self) -> bool {
+        self.gate_glow().is_some_and(|cap| self.glow() >= cap)
+    }
+
+    /// What the tin runs on: the glow that earns, and how far word of it has spread.
     pub fn crowd(&self) -> f64 {
-        self.glow() * CROWD_PER_GLOW * self.reach() * self.buff_mult()
+        self.earning_glow() * CROWD_PER_GLOW * self.reach() * self.buff_mult()
+    }
+
+    /// People who can see the display right now: a head count, for show. It climbs from one
+    /// visibility tier's worth to the next as the glow does.
+    pub fn audience(&self) -> f64 {
+        let glow = self.earning_glow();
+        let tier = self.tier;
+        let Some(&next) = TIER_GLOW.get(tier + 1) else {
+            return AUDIENCE[tier] * (glow / TIER_GLOW[tier]).max(1.0).sqrt();
+        };
+        let from = TIER_GLOW[tier].max(10.0);
+        let t = ((glow.max(from) / from).ln() / (next / from).ln()).clamp(0.0, 1.0);
+        AUDIENCE[tier] * (AUDIENCE[tier + 1] / AUDIENCE[tier]).powf(t)
     }
 
     /// Coins a second going into the tin right now.
@@ -852,6 +1131,7 @@ impl Sim {
             for i in 0..GEN_COUNT {
                 self.lights[i] += self.install_rate(i) * whistle;
             }
+            self.legacy_glow += self.legacy_rate() * whistle;
         }
         self.taps += 1;
         self.after_change(false);
@@ -860,12 +1140,88 @@ impl Sim {
 
     // ---- Crews ---------------------------------------------------------------------------------
 
-    /// A crew is offered once the one before it is hired, or you could nearly afford it.
+    /// A crew is offered at its own stage: the first one straight away, the others once the
+    /// one before is hired, or you could nearly afford them.
     pub fn gen_unlocked(&self, index: usize) -> bool {
-        index == 0
-            || self.crew[index] > 0
-            || self.crew[index - 1] > 0
-            || self.lifetime_coins >= GENS[index].base_cost * 0.5
+        stage_of_gen(index) == self.stage
+            && (index == STAGES[self.stage].gens.0
+                || self.crew[index] > 0
+                || self.crew[index - 1] > 0
+                || self.lifetime_coins >= GENS[index].base_cost * 0.5)
+    }
+
+    // ---- Stages --------------------------------------------------------------------------------
+
+    /// The brightest visibility tier that can be reached without leaving this stage.
+    pub fn top_tier(&self) -> usize {
+        match STAGES.get(self.stage + 1) {
+            Some(next) => next.first_tier - 1,
+            None => TIER_GLOW.len() - 1,
+        }
+    }
+
+    /// Glow at which the next stage can be seen from, if there is a next stage.
+    pub fn gate_glow(&self) -> Option<f64> {
+        STAGES.get(self.stage + 1).map(|next| TIER_GLOW[next.first_tier])
+    }
+
+    /// The gate is on offer: the display is bright enough to be seen from the next stage.
+    pub fn gate_ready(&self) -> bool {
+        self.gate_glow().is_some_and(|glow| self.glow() >= glow)
+    }
+
+    /// Price of the gate out of this stage: a couple of minutes of the tin at the time.
+    pub fn gate_cost(&self) -> f64 {
+        match STAGES.get(self.stage + 1) {
+            Some(next) => TIER_GLOW[next.first_tier] * 3.0 * 2.25f64.powi(next.first_tier as i32 - 1),
+            None => f64::INFINITY,
+        }
+    }
+
+    /// Leave the stage. Everything built in it is folded into one line, which goes on hanging
+    /// what those crews were hanging (and then some) with nobody to manage.
+    pub fn buy_gate(&mut self) -> bool {
+        let cost = self.gate_cost();
+        if !self.gate_ready() || cost > self.coins {
+            return false;
+        }
+        self.coins -= cost;
+        let rate = self.legacy_rate() + FOLD_BONUS * self.crew_hang_rate();
+        let tin = self.coin_rate() / self.buff_mult();
+        for i in 0..GEN_COUNT {
+            self.crew[i] = 0;
+            self.bosses[i] = 0;
+            self.recruits[i] = 0.0;
+            self.kit[i] = 0;
+        }
+        self.legacy_base = rate;
+        self.legacy_level = 0;
+        self.legacy_cost_base = (tin * LEGACY_COST_SECS).max(1.0);
+        self.stage += 1;
+        self.events.push(Event::StageUp(self.stage));
+        self.after_change(false);
+        true
+    }
+
+    /// Glow a second hung by everything folded up behind this stage.
+    pub fn legacy_rate(&self) -> f64 {
+        self.legacy_base * 2f64.powi(self.legacy_level as i32)
+    }
+
+    /// Price of doubling the folded line.
+    pub fn legacy_cost(&self) -> f64 {
+        self.legacy_cost_base * LEGACY_GROWTH.powi(self.legacy_level as i32)
+    }
+
+    pub fn buy_legacy(&mut self) -> bool {
+        let cost = self.legacy_cost();
+        if self.stage == 0 || cost > self.coins || self.power_first() || self.legacy_level >= MAX_LEGACY_LEVEL {
+            return false;
+        }
+        self.coins -= cost;
+        self.legacy_level += 1;
+        self.events.push(Event::LegacyDoubled(self.legacy_level));
+        true
     }
 
     /// Price of the next `count` hires.
@@ -1124,7 +1480,7 @@ impl Sim {
             self.events.push(if dark { Event::DarkStart } else { Event::DarkEnd });
         }
         let glow = self.glow();
-        while self.tier + 1 < TIER_GLOW.len() && glow >= TIER_GLOW[self.tier + 1] {
+        while self.tier < self.top_tier() && glow >= TIER_GLOW[self.tier + 1] {
             self.tier += 1;
             self.events.push(Event::TierUp(self.tier));
         }
@@ -1143,6 +1499,7 @@ impl Sim {
             self.lights[i] += (self.crew_size(i) + 0.5 * joined) * self.member_rate(i) * dt;
             self.recruits[i] = (self.recruits[i] + joined).min(MAX_RECRUITS);
         }
+        self.legacy_glow += self.legacy_rate() * dt;
         let after = self.coin_rate();
         self.earn(0.5 * (before + after) * dt);
         if self.buff_left > 0.0 {
@@ -1275,7 +1632,7 @@ impl Sim {
             items.iter().map(T::to_string).collect::<Vec<_>>().join(",")
         }
         format!(
-            "VFS3|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{}|{}",
+            "VFS4|{}|{}|{}|{}|{}|{}|{}|{:x}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.coins,
             self.lifetime_coins,
             self.grid_level,
@@ -1290,19 +1647,20 @@ impl Sim {
             self.buff_left,
             join(&self.bosses),
             join(&self.recruits),
+            self.stage,
+            self.legacy_base,
+            self.legacy_level,
+            self.legacy_cost_base,
+            self.legacy_glow,
         )
     }
 
-    /// Rebuild a game from `save()` output. Anything malformed is refused rather than guessed.
+    /// Rebuild a game from `save()` output. Anything malformed is refused rather than guessed,
+    /// and so is anything from before the game was played in stages.
     pub fn load(text: &str, seed: u64) -> Option<Self> {
         let parts: Vec<&str> = text.trim().split('|').collect();
-        if parts.first() == Some(&"VFS1") {
-            return Self::load_v1(&parts, seed);
-        }
-        // VFS3 is VFS2 with the organisers and their recruits on the end.
-        match (parts[0], parts.len()) {
-            ("VFS2", 13) | ("VFS3", 15) => {}
-            _ => return None,
+        if parts[0] != "VFS4" || parts.len() != 20 {
+            return None;
         }
         let num = |s: &str| -> Option<f64> {
             let v: f64 = s.parse().ok()?;
@@ -1329,71 +1687,37 @@ impl Sim {
         sim.visitors_caught = parts[10].parse().ok()?;
         sim.played = num(parts[11])?;
         sim.buff_left = num(parts[12])?.min(BUFF_SECS);
-        if parts.len() == 15 {
-            sim.bosses = list(parts[13])?;
-            let recruits: [f64; GEN_COUNT] = list(parts[14])?;
-            if recruits.iter().any(|v| !(0.0..=MAX_RECRUITS).contains(v)) {
-                return None;
-            }
-            sim.recruits = recruits;
+        sim.bosses = list(parts[13])?;
+        let recruits: [f64; GEN_COUNT] = list(parts[14])?;
+        if recruits.iter().any(|v| !(0.0..=MAX_RECRUITS).contains(v)) {
+            return None;
         }
+        sim.recruits = recruits;
+        sim.stage = parts[15].parse().ok()?;
+        sim.legacy_base = num(parts[16])?;
+        sim.legacy_level = parts[17].parse().ok()?;
+        sim.legacy_cost_base = num(parts[18])?;
+        sim.legacy_glow = num(parts[19])?;
         // Out-of-range values would overflow the price curves.
         if sim.grid_level > MAX_GRID_LEVEL
             || sim.rivals_beaten > MAX_RIVALS
+            || sim.stage >= STAGES.len()
+            || sim.legacy_level > MAX_LEGACY_LEVEL
+            || sim.legacy_base > MAX_GLOW
+            || sim.legacy_cost_base > MAX_GLOW
             || sim.crew.iter().any(|&n| n > 100_000)
             || sim.bosses.iter().any(|&n| n > MAX_BOSSES)
             || (0..GEN_COUNT).any(|i| sim.kit[i] > sim.crew[i] / KIT_EVERY || sim.kit[i] > MAX_KIT)
+            // Only the crews of the stage being played are on the books.
+            || (0..GEN_COUNT)
+                .any(|i| stage_of_gen(i) != sim.stage && (sim.crew[i] > 0 || sim.bosses[i] > 0 || sim.recruits[i] > 0.0))
+            || (sim.stage == 0 && (sim.legacy_base > 0.0 || sim.legacy_glow > 0.0))
             || sim.glow_hung() > MAX_GLOW
         {
             return None;
         }
         sim.upgrade_bits &= (1u64 << upgrades().len()) - 1;
         sim.settle();
-        Some(sim)
-    }
-
-    /// A save from before the rewiring, when glow was money and streets were left behind. The
-    /// lights become the crews that hung them; what was banked becomes the tin.
-    fn load_v1(parts: &[&str], seed: u64) -> Option<Self> {
-        if parts.len() != 15 {
-            return None;
-        }
-        let num = |i: usize| -> Option<f64> {
-            let v: f64 = parts[i].parse().ok()?;
-            (v.is_finite() && v >= 0.0).then_some(v)
-        };
-        let mut sim = Self::new(seed);
-        let banked = num(1)?;
-        let street: u32 = parts[4].parse().ok()?;
-        let grid_tier: u32 = parts[6].parse().ok()?;
-        let owned: Vec<u32> = parts[9].split(',').map(|s| s.parse().ok()).collect::<Option<_>>()?;
-        let owned: [u32; GEN_COUNT] = owned.try_into().ok()?;
-        let old_bits = u64::from_str_radix(parts[10], 16).ok()?;
-        if street > 10_000 || grid_tier > 250 || owned.iter().any(|&n| n > 100_000) {
-            return None;
-        }
-        sim.taps = parts[11].parse().ok()?;
-        sim.visitors_caught = parts[12].parse().ok()?;
-        sim.played = num(13)?;
-        sim.crew = owned;
-        for i in 0..GEN_COUNT {
-            // The old table had three doublings per light, in bits 3i..3i+3.
-            let had = ((old_bits >> (3 * i)) & 7).count_ones();
-            sim.kit[i] = had.min(owned[i] / KIT_EVERY);
-            sim.lights[i] += sim.install_rate(i) * 120.0;
-        }
-        // Old tap and fame upgrades sat in bits 30..39, in the order they still have.
-        sim.upgrade_bits = (old_bits >> 30) & 0x1ff;
-        sim.grid_level = (grid_tier * 3).min(MAX_GRID_LEVEL);
-        // Enough supply for what the crews just hung, so nobody comes back to a dark house.
-        while sim.load_kw() > sim.capacity_kw() && sim.grid_level < MAX_GRID_LEVEL {
-            sim.grid_level += 1;
-        }
-        sim.settle();
-        // Banked glow was worth far less than coins are: carry over ten minutes of the tin at
-        // most, so an old save resumes rather than buying the whole shop.
-        sim.coins = banked.min(START_COINS + sim.coin_rate() * 600.0);
-        sim.lifetime_coins = num(2)?.max(sim.coins).min(sim.coins * 100.0 + 1e3);
         Some(sim)
     }
 
@@ -1553,6 +1877,7 @@ mod tests {
         check(&sim, "an organiser", false);
         for i in 0..upgrades().len() {
             sim.lifetime_coins = 1e30;
+            sim.coins = 1e60;
             sim.tier = TIER_GLOW.len() - 1;
             assert!(sim.buy_upgrade(i));
             check(&sim, upgrades()[i].name, false);
@@ -1590,9 +1915,9 @@ mod tests {
         let want = VANLOAD_SECS * (GENS[0].glow / GENS[0].secs + GENS[1].glow / GENS[1].secs);
         assert!((sim.glow() - before - want).abs() < 1e-6);
         // Slow crews still bring one whole light, never a quarter of a mirror.
-        sim.lifetime_coins = 1e30;
-        sim.buy_gen(9, BuyAmount::One);
-        assert_eq!(sim.lights[9], 1.0);
+        sim.buy_gen(2, BuyAmount::One);
+        sim.buy_gen(3, BuyAmount::One);
+        assert_eq!(sim.lights[3], 2.0);
     }
 
     #[test]
@@ -1739,18 +2064,6 @@ mod tests {
         };
         let ratio = count(&mut toured) / count(&mut plain);
         assert!((1.8..=2.2).contains(&ratio), "{ratio}");
-    }
-
-    #[test]
-    fn saves_from_before_the_organisers_still_load() {
-        let mut sim = busy();
-        sim.advance(20.0);
-        let new = sim.save();
-        let old = new.replace("VFS3", "VFS2");
-        let old = old.rsplitn(3, '|').last().unwrap();
-        let loaded = Sim::load(old, 1).expect("a VFS2 save loads");
-        assert_eq!(loaded.save(), new);
-        assert_eq!(loaded.bosses, [0; GEN_COUNT]);
     }
 
     #[test]
@@ -1995,46 +2308,184 @@ mod tests {
         for bad in [
             "",
             "VFS0|1|2",
-            &good.replace("VFS3", "VFS9"),
-            // The organisers' columns are not optional in a new save, nor welcome in an old one.
-            &good.replace("VFS3", "VFS2"),
-            good.rsplitn(3, '|').last().unwrap(),
-            &format!("{}|-1,0,0,0,0,0,0,0,0,0", good.rsplit_once('|').unwrap().0),
-            &format!("{}|1e16,0,0,0,0,0,0,0,0,0", good.rsplit_once('|').unwrap().0),
+            &good.replace("VFS4", "VFS9"),
+            // Saves from before the stages are not carried over.
+            &good.replace("VFS4", "VFS3"),
+            good.rsplitn(6, '|').last().unwrap(),
+            good.rsplit_once('|').unwrap().0,
+            &format!("{}|-1", good.rsplit_once('|').unwrap().0),
+            // A stage that does not exist, or a folded line before anything was folded.
+            &format!("{}|9|0|0|0|0", good.rsplitn(6, '|').last().unwrap()),
+            &format!("{}|0|5|0|0|0", good.rsplitn(6, '|').last().unwrap()),
+            // Crews of a stage that is not being played.
+            &good.replacen("|0,0,0,0,0,0,", "|0,0,0,0,0,3,", 1),
+            // More recruits than there are people.
+            &format!(
+                "{}|1e16,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0|0|0|0|0|0",
+                good.rsplitn(7, '|').last().unwrap()
+            ),
             &good.replacen("15", "NaN", 1),
             &good.replacen("15", "-3", 1),
             &good.replacen("15", "inf", 1),
             &good.replacen("0,0,0", "0,0", 1),
             &good.replacen("0,0,0,0", "0,0,4000000000,0", 1),
             // Kit without the crew to use it.
-            &good.replacen("|0,0,0,0,0,0,0,0,0,0|0,", "|0,0,0,0,0,0,0,0,0,0|3,", 1),
+            &good.replacen(
+                "|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0|0,",
+                "|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0|3,",
+                1,
+            ),
             &good.replacen("|10,0,", "|-10,0,", 1),
             &good.replacen("|10,0,", "|NaN,0,", 1),
             &good.replacen("|10,0,", "|1e300,0,", 1),
             // More kit than any crew could carry: the pace would be infinite.
-            &good.replacen("|0,0,0,0,0,0,0,0,0,0|0,", "|100000,0,0,0,0,0,0,0,0,0|9000,", 1),
+            &good.replacen(
+                "|0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0|0,",
+                "|10000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0|9000,",
+                1,
+            ),
             &format!("{good}|extra"),
         ] {
             assert!(Sim::load(bad, 1).is_none(), "accepted {bad:?}");
         }
     }
 
+    /// A game at the end of the street stage, with the gate on offer and the money for it.
+    fn at_the_gate() -> Sim {
+        let mut sim = busy();
+        sim.grid_level = 30;
+        sim.lights[3] = 200.0;
+        sim.coins = 1e12;
+        sim.after_change(false);
+        sim.take_events();
+        sim
+    }
+
     #[test]
-    fn saves_from_before_the_rewiring_become_crews() {
-        // 30 fairy lights with two doublings, 12 reindeer, grid tier 2, street 1, one tap upgrade.
-        let old = format!(
-            "VFS1|5000|9000|20000|1|4|2|300|1|30,12,0,0,0,0,0,0,0,0|{:x}|77|3|1234.5|0",
-            0b11 | (1u64 << 30)
+    fn a_stage_holds_the_tier_and_the_tin_until_its_gate_is_bought() {
+        let mut sim = at_the_gate();
+        let gate = sim.gate_glow().expect("the street has a gate");
+        assert!(sim.glow() > gate && sim.gate_ready() && sim.audience_full());
+        // Bright enough for the next suburb, but still being looked at from the street.
+        assert_eq!((sim.stage, sim.tier()), (0, 2));
+        assert_eq!(sim.earning_glow(), gate);
+        assert!((sim.audience() - AUDIENCE[3]).abs() < 1e-6);
+        let tin = sim.coin_rate();
+        sim.lights[3] *= 2.0;
+        assert_eq!(sim.coin_rate(), tin, "more glow, same audience");
+        // Nothing of the next stage is for sale yet.
+        sim.lifetime_coins = 1e30;
+        assert!(!sim.gen_unlocked(4) && sim.buy_gen(4, BuyAmount::One) == 0);
+
+        assert!(sim.buy_gate());
+        assert_eq!((sim.stage, sim.tier()), (1, 3));
+        assert!(sim.coin_rate() > tin);
+        assert!(sim.take_events().contains(&Event::StageUp(1)));
+        assert!(sim.gen_unlocked(4) && !sim.gen_unlocked(0));
+        assert_eq!(sim.buy_gen(0, BuyAmount::One), 0);
+    }
+
+    #[test]
+    fn the_gate_wants_the_glow_and_the_coins() {
+        let mut sim = busy();
+        sim.coins = 1e30;
+        assert!(!sim.gate_ready() && !sim.buy_gate());
+        let mut sim = at_the_gate();
+        sim.coins = sim.gate_cost() - 1.0;
+        assert!(!sim.buy_gate());
+        sim.coins += 1.0;
+        assert!(sim.buy_gate() && sim.coins < 1e-6);
+        // The last stage has no gate.
+        sim.stage = STAGES.len() - 1;
+        assert!(sim.gate_glow().is_none() && !sim.gate_ready() && !sim.audience_full());
+        assert_eq!(sim.top_tier(), TIER_GLOW.len() - 1);
+    }
+
+    #[test]
+    fn leaving_a_stage_folds_its_crews_into_one_line() {
+        let mut sim = at_the_gate();
+        assert!(sim.buy_boss(0));
+        let (hung, crews) = (sim.glow_hung(), sim.crew_hang_rate());
+        assert!(crews > 0.0 && sim.legacy_rate() == 0.0 && !sim.buy_legacy());
+        assert!(sim.buy_gate());
+        // Nothing hung is lost; nobody is left to manage; the line hangs more than they did.
+        assert_eq!(sim.glow_hung(), hung);
+        assert_eq!(
+            (sim.crew, sim.bosses, sim.kit),
+            ([0; GEN_COUNT], [0; GEN_COUNT], [0; GEN_COUNT])
         );
-        let sim = Sim::load(&old, 1).expect("old save loads");
-        assert!(sim.coins > START_COINS && sim.coins <= 5000.0);
-        assert_eq!((sim.crew[0], sim.crew[1]), (30, 12));
-        assert_eq!((sim.kit[0], sim.kit[1]), (2, 0));
-        assert!(sim.has_upgrade(0) && !sim.has_upgrade(1));
-        assert!(!sim.in_the_dark() && sim.glow() > 100.0);
-        assert_eq!(sim.taps, 77);
-        assert!(Sim::load(&sim.save(), 1).is_some());
-        assert!(Sim::load("VFS1|1|2", 1).is_none());
+        assert_eq!(sim.crew_hang_rate(), 0.0);
+        assert!((sim.legacy_rate() - FOLD_BONUS * crews).abs() < 1e-9);
+        assert_eq!(sim.hang_rate(), sim.legacy_rate());
+        sim.grid_level = 60;
+        sim.advance(10.0);
+        assert!((sim.glow_hung() - hung - 10.0 * FOLD_BONUS * crews).abs() < 1e-6 * hung);
+
+        // Doubling it is the only thing left to do with it.
+        let (rate, cost) = (sim.legacy_rate(), sim.legacy_cost());
+        sim.coins = cost;
+        assert!(sim.buy_legacy() && sim.coins < 1e-6);
+        assert_eq!(sim.legacy_rate(), 2.0 * rate);
+        assert!((sim.legacy_cost() - cost * LEGACY_GROWTH).abs() < 1e-6 * cost);
+        assert!(!sim.buy_legacy());
+        // A whistle reaches the committee too.
+        sim.upgrade_bits = 0b111;
+        let before = sim.legacy_glow;
+        sim.tap();
+        assert!((sim.legacy_glow - before - sim.legacy_rate() * sim.whistle_secs()).abs() < 1e-9 * before);
+    }
+
+    #[test]
+    fn the_next_fold_takes_the_old_line_with_it() {
+        let mut sim = at_the_gate();
+        assert!(sim.buy_gate());
+        sim.coins = 1e40;
+        sim.lifetime_coins = 1e40;
+        sim.grid_level = 80;
+        assert!(sim.buy_legacy() && sim.buy_legacy());
+        assert_eq!(sim.buy_gen(4, BuyAmount::Ten), 10);
+        sim.lights[6] = 1e6;
+        sim.after_change(false);
+        assert!(sim.gate_ready());
+        let want = sim.legacy_rate() + FOLD_BONUS * sim.crew_hang_rate();
+        assert!(sim.buy_gate());
+        assert_eq!((sim.stage, sim.legacy_level), (2, 0));
+        assert!((sim.legacy_rate() - want).abs() < 1e-9 * want);
+        assert!(sim.gen_unlocked(7) && !sim.gen_unlocked(4));
+        let loaded = Sim::load(&sim.save(), 1).expect("a staged save loads");
+        assert_eq!(loaded.save(), sim.save());
+        assert_eq!((loaded.stage, loaded.tier()), (sim.stage, sim.tier()));
+    }
+
+    #[test]
+    fn every_crew_has_a_stage_and_every_stage_a_gate() {
+        let mut next = 0;
+        for (i, stage) in STAGES.iter().enumerate() {
+            assert_eq!(stage.gens.0, next, "{} leaves a gap", stage.name);
+            assert!(stage.gens.1 > stage.gens.0);
+            next = stage.gens.1;
+            assert!((stage.gens.0..stage.gens.1).all(|g| stage_of_gen(g) == i));
+            assert!(i == 0 || stage.first_tier > STAGES[i - 1].first_tier);
+            assert_eq!(stage.gate.is_empty(), i + 1 == STAGES.len());
+        }
+        assert_eq!(next, GEN_COUNT);
+        assert!(STAGES[3].first_tier == SPACE_TIER);
+        assert!(AUDIENCE.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn the_head_count_climbs_with_the_glow() {
+        let mut sim = Sim::new(1);
+        assert!((sim.audience() - AUDIENCE[0]).abs() < 1e-9);
+        let mut last = sim.audience();
+        for lights in [40.0, 400.0, 4_000.0, 40_000.0] {
+            sim.lights[0] = lights;
+            sim.grid_level = 20;
+            sim.after_change(false);
+            assert!(sim.audience() > last);
+            last = sim.audience();
+        }
+        assert!(last < AUDIENCE[3]);
     }
 
     #[test]

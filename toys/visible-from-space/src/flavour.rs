@@ -152,3 +152,14 @@ pub const DARK_HEADLINES: [&str; 3] = [
     "Crews \"still hanging them\" in the dark, by torchlight",
     "Fuse box making \"a noise\"",
 ];
+
+/// Who stops for a look at each stage, and who comes to film it: as written in the news, and
+/// (for the film crew) as shouted on the label that says to tap them.
+pub const VISITORS: [(&str, &str, &str); 6] = [
+    ("a coach party", "the news van", "NEWS VAN"),
+    ("a coach party", "the news van", "NEWS VAN"),
+    ("a charter flight", "the news helicopter", "NEWS HELICOPTER"),
+    ("a capsule of space tourists", "a news satellite", "NEWS SATELLITE"),
+    ("a passing survey probe", "a documentary probe", "DOCUMENTARY PROBE"),
+    ("a tour saucer", "an alien news crew", "ALIEN NEWS CREW"),
+];

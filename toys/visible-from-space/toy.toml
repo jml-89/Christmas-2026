@@ -1,8 +1,8 @@
 slug = "visible-from-space"
 crate = "visible-from-space"
 title = "Visible From Space"
-tagline = "Gary next door put up a bigger display than yours. An idle game of suburban escalation: hire nephews to hang lights for ever, then aunties to hire the nephews, pass the tin round the crowd, overload the grid, and keep going until the astronauts complain."
-badge = "WebGL2 • Idle Game • No Resets • Crews Work While You're Away"
+tagline = "Gary next door put up a bigger display than yours. An idle game of suburban escalation: hire nephews to hang lights for ever, then aunties to hire the nephews, pass the tin round the crowd, overload the grid, and watch the view pull back from the street to the suburb, to orbit, to the galaxy, as the house outshines each in turn."
+badge = "WebGL2 • Idle Game • Six Stages • Crews Work While You're Away"
 accent = "#ffd166"
-controls_hint = "Tap the house: hang a bulb • Tap passing cars • 1-0 Hire crews • P Power • U Kit • B Buy ×1/×10/Max • M Mute"
+controls_hint = "Tap the house: hang a bulb • Tap passing cars • 1-4 Hire crews • G Next stage • L Double the old crews • P Power • U Kit • B Buy ×1/×10/Max • M Mute"
 order = 14

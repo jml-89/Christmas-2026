@@ -6615,6 +6615,26 @@ body {
   background: rgba(30, 62, 60, 0.86);
 }
 
+/* The way out of a stage: it stands out from the first moment it can be seen coming. */
+.vfs-gate {
+  background: rgba(86, 64, 22, 0.9);
+  border-color: rgba(255, 214, 120, 0.55);
+}
+
+.vfs-gate.is-wanted b {
+  color: #ffe9a8;
+}
+
+/* The display blooming to fill the screen, as the view pulls back to the next stage. */
+.vfs-white {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  background: radial-gradient(circle at 50% 42%, #ffffff 0%, #fff4cf 55%, #ffe2a0 100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* Whoever hires a crew for you, tucked under that crew. */
 .vfs-boss {
   align-self: flex-end;
