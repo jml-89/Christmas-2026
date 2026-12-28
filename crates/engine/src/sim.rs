@@ -45,9 +45,17 @@ pub struct Rng {
 }
 
 impl Rng {
+    /// Seeds are scrambled (one SplitMix64 round) before use. XorShift moves a small state only
+    /// a little per step, so taking the seed as the state would start every stream seeded
+    /// below about a million at almost exactly `0.0`, with neighbouring seeds in step.
     pub fn new(seed: u64) -> Self {
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
         Self {
-            state: if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed },
+            // XorShift never leaves zero; only one seed in 2^64 scrambles to it.
+            state: if z == 0 { 0x9E37_79B9_7F4A_7C15 } else { z },
         }
     }
 
@@ -209,6 +217,49 @@ impl DragFlickTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Small seeds (`1..=1000`, the range every test sweep uses) must give as varied a stream
+    /// as large ones: each of the first few draws should cover `[0, 1)` evenly across seeds.
+    #[test]
+    fn small_seeds_give_well_spread_early_draws() {
+        const SEEDS: u64 = 1000;
+        const BUCKETS: usize = 10;
+        for draw in 0..4 {
+            let mut hist = [0u32; BUCKETS];
+            for seed in 1..=SEEDS {
+                let mut rng = Rng::new(seed);
+                let mut v = 0.0;
+                for _ in 0..=draw {
+                    v = rng.next_f32();
+                }
+                assert!((0.0..1.0).contains(&v));
+                hist[(v * BUCKETS as f32) as usize] += 1;
+            }
+            // 100 expected per bucket; a fair generator stays well inside 60..=140.
+            assert!(
+                hist.iter().all(|&n| (60..=140).contains(&n)),
+                "draw {draw} is unevenly spread over seeds 1..={SEEDS}: {hist:?}"
+            );
+        }
+    }
+
+    /// Neighbouring seeds must not give neighbouring streams.
+    #[test]
+    fn neighbouring_seeds_are_uncorrelated() {
+        let first = |seed| Rng::new(seed).next_f32();
+        let n = 2000u64;
+        let mean_gap = (1..=n).map(|s| (first(s) - first(s + 1)).abs()).sum::<f32>() / n as f32;
+        // Independent uniform draws differ by 1/3 on average.
+        assert!((0.28..0.39).contains(&mean_gap), "mean gap {mean_gap}");
+    }
+
+    #[test]
+    fn zero_seed_still_produces_a_stream() {
+        let mut rng = Rng::new(0);
+        let a = rng.next_u64();
+        let b = rng.next_u64();
+        assert!(a != 0 && b != 0 && a != b);
+    }
 
     #[test]
     fn straight_upward_flick_has_zero_aim_and_spin() {
