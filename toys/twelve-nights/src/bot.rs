@@ -7,8 +7,8 @@
 use glam::Vec2;
 
 use crate::sim::{
-    BAUBLE_CAP, BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Goal, Item, Kind, LIGHT_CHAIN_RADIUS, ORE_CAP, Phase, Sim,
-    WALK_SPEED, WOOD_CAP, WORKSHOP_ORE_CAP, WORKSHOP_WOOD_CAP,
+    BUILD_REACH, BuildError, CAMPFIRE_RADIUS, Gift, Goal, Item, Kind, LIGHT_CHAIN_RADIUS, Phase, Sim, WALK_SPEED,
+    WORKSHOP_ORE_CAP, WORKSHOP_WOOD_CAP,
 };
 use crate::world::{HARVEST_REACH, NodeKind, Tile};
 
@@ -45,6 +45,8 @@ pub struct Bot {
     trampolines: Vec<Tile>,
     /// Build steps that could not be carried out.
     pub skipped: u32,
+    /// Leave the North Wind's gifts unopened (for measuring what they are worth).
+    pub refuse_gifts: bool,
 }
 
 impl Bot {
@@ -64,6 +66,7 @@ impl Bot {
             taken: Vec::new(),
             trampolines: Vec::new(),
             skipped: 0,
+            refuse_gifts: false,
         }
     }
 
@@ -75,6 +78,15 @@ impl Bot {
         if sim.phase != Phase::Playing {
             return;
         }
+        // Take the North Wind's gift the moment it is offered.
+        if let Some(offer) = sim.gift_offer()
+            && !self.refuse_gifts
+        {
+            let wish = self.gift_wishes();
+            let rank = |g: Gift| wish.iter().position(|w| *w == g).unwrap_or(wish.len());
+            sim.choose_gift(usize::from(rank(offer[1]) < rank(offer[0])));
+        }
+
         // Plan incrementally as each spatial zone unlocks!
         let cur_zone = sim.unlocked_zone() as i8;
         if cur_zone > self.planned_zone {
@@ -159,7 +171,7 @@ impl Bot {
                 None
             };
             let owed = gate.map_or(0, |g| g.demand().saturating_sub(g.offered));
-            if owed > 0 && sim.delivered >= owed.min(BAUBLE_CAP) {
+            if owed > 0 && sim.delivered >= owed.min(sim.player.cap(Item::Bauble)) {
                 sim.set_goal(Goal::Use(sim.sleigh_tile));
                 return;
             }
@@ -196,11 +208,11 @@ impl Bot {
                 self.hauling = true;
             }
             if self.hauling {
-                if sim.player.ore < ORE_CAP && ore_left {
+                if sim.player.room(Item::Ore) && ore_left {
                     self.mine(sim);
                     return;
                 }
-                if hand_only && sim.player.wood < ORE_CAP {
+                if hand_only && sim.player.wood < sim.player.cap(Item::Ore) {
                     self.chop(sim);
                     return;
                 }
@@ -261,6 +273,35 @@ impl Bot {
         sim.set_goal(Goal::Walk(rest));
     }
 
+    /// Gifts in the order this strategy wants them: a toyshop speeds its toys up first, an elf
+    /// working by hand looks after its own legs and pockets.
+    fn gift_wishes(&self) -> [Gift; 9] {
+        match self.strategy {
+            Strategy::Toyshop => [
+                Gift::OiledSprings,
+                Gift::SilverThimble,
+                Gift::Snowshoes,
+                Gift::DeepPockets,
+                Gift::ShootingStar,
+                Gift::TinselRoads,
+                Gift::SeasonedLogs,
+                Gift::FurCoat,
+                Gift::YuleLog,
+            ],
+            Strategy::HandOnly => [
+                Gift::DeepPockets,
+                Gift::Snowshoes,
+                Gift::SilverThimble,
+                Gift::ShootingStar,
+                Gift::FurCoat,
+                Gift::TinselRoads,
+                Gift::YuleLog,
+                Gift::SeasonedLogs,
+                Gift::OiledSprings,
+            ],
+        }
+    }
+
     fn build_next(&mut self, sim: &mut Sim) -> bool {
         loop {
             let Some(mut step) = self.plan.get(self.step).copied() else {
@@ -270,11 +311,17 @@ impl Bot {
                 self.step += 1;
                 continue;
             }
-            // If a live Starfall boulder landed on a planned Trampoline tile, sidestep 1 tile over!
-            if step.kind == Kind::Trampoline && sim.occupied(step.tile) {
+            // If a live Starfall boulder landed on a planned tile, sidestep 1 tile over!
+            if sim.occupied(step.tile) {
                 let alt = (-1..=1)
                     .flat_map(|dz| (-1..=1).map(move |dx| step.tile.offset(dx, dz)))
-                    .find(|t| sim.trampoline_free(*t));
+                    .find(|t| {
+                        if step.kind == Kind::Trampoline {
+                            sim.trampoline_free(*t)
+                        } else {
+                            sim.site_free(*t) && !self.taken.contains(t)
+                        }
+                    });
                 if let Some(t) = alt {
                     step.tile = t;
                     self.plan[self.step].tile = t;
@@ -286,7 +333,7 @@ impl Bot {
                 .take_while(|s| s.kind == Kind::Trampoline)
                 .count() as u32;
             let want_wood = if step.kind == Kind::Trampoline {
-                (run * wood).min(WOOD_CAP)
+                (run * wood).min(sim.player.cap(Item::Wood))
             } else {
                 wood
             };

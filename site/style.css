@@ -5898,6 +5898,112 @@ body {
 .tn-c-ore i { background: #ffd36b; box-shadow: 0 0 6px rgba(255, 211, 107, 0.9); border-radius: 50%; }
 .tn-c-part i { background: linear-gradient(135deg, #ffd36b 55%, #d6202a 55%); }
 
+.tn-gifts {
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #ffe6b8;
+}
+
+.tn-gifts:empty { display: none; }
+
+.tn-night.is-last { animation: tn-blink 1.1s ease-in-out infinite; }
+
+/* The North Wind's gift: two choices, stacked just above the status line */
+.tn-gift {
+  order: -1;
+  display: none;
+  flex-direction: column;
+  gap: 0.3rem;
+  width: 100%;
+  padding: 0.45rem 0.5rem 0.5rem;
+  border-radius: 14px;
+  background: #0a111f;
+  border: 1.5px solid var(--toy-accent, #ffb347);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 18px rgba(255, 179, 71, 0.28);
+  color: #f4f8ff;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tn-gift.is-on {
+  display: flex;
+  animation: tn-gift-in 260ms ease-out;
+}
+
+.tn-gift.is-fresh .tn-gift-btn { opacity: 0.6; }
+
+@keyframes tn-gift-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.tn-gift-head {
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #ffe6b8;
+}
+
+.tn-gift-row {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.tn-gift-btn {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 2.9rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.1rem;
+  padding: 0.36rem 0.6rem 0.4rem;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #1a2233;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, opacity 200ms ease;
+}
+
+.tn-gift-btn:hover {
+  background: #3a3022;
+  border-color: var(--toy-accent, #ffb347);
+}
+
+.tn-gift-btn b {
+  font-size: 0.88rem;
+  font-weight: 900;
+  color: #ffd36b;
+}
+
+.tn-gift-btn small {
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: rgba(228, 238, 255, 0.9);
+}
+
+.tn-gift-btn kbd {
+  position: absolute;
+  top: 0.22rem;
+  right: 0.3rem;
+  padding: 0 0.28rem;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 0.6rem;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(228, 238, 255, 0.85);
+}
+
 /* Build bar */
 .tn-build {
   position: fixed;
@@ -6276,6 +6382,9 @@ body {
   .tn-tool b { font-size: 0.68rem; }
   .tn-tool small { grid-column: 1; font-size: 0.58rem; }
   .tn-tool kbd { display: none; }
+  .tn-gift-btn kbd { display: none; }
+  .tn-gift-btn b { font-size: 0.8rem; }
+  .tn-gift-btn small { font-size: 0.66rem; }
   .tn-sw { display: none; }
   .tn-util { min-width: 0; }
   .toy-twelve .hud-banner.tn-banner { font-size: 0.72rem; }

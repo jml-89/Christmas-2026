@@ -1,8 +1,8 @@
 slug = "twelve-nights"
 crate = "twelve-nights"
 title = "Twelve Nights: Sleigh Down"
-tagline = "Twelve nights, each colder than the last, and a crashed Sleigh that needs 40 Baubles. Wake wind-up Nutcrackers, Tin-Bots and Teddies, bounce their work home on Trampolines, string Christmas lights into the dark as warm fast paths, and pay off the Gremlin and the Yeti to reach the rich star ore. Lift off by Night 6 for Gold."
+tagline = "Twelve nights until dawn, each colder than the last, and a crashed Sleigh that needs 40 Baubles. Wake wind-up Nutcrackers, Tin-Bots and Teddies, bounce their work home on Trampolines, string Christmas lights into the dark, pay off the Gremlin and the Yeti to reach the rich star ore, and choose one of two gifts the North Wind leaves at every nightfall. Lift off by Night 6 for Gold."
 badge = "WebGL2 • Spatial Toyshop • Twelve Nights"
 accent = "#ffb347"
-controls_hint = "Tap/click to walk & use (or WASD + Space) • 1-5 Toys & Braziers • X Pack up • Wheel Zoom"
+controls_hint = "Tap/click to walk & use (or WASD + Space) • 1-5 Toys & Braziers • G / H Take a gift • X Pack up • Wheel Zoom"
 order = 13

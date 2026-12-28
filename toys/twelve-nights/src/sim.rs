@@ -5,10 +5,14 @@
 //! paths between outposts; Teddy Toyboxes craft luminous glass Baubles from wood and fallen-star
 //! ore; Gremlin and Yeti gatekeepers guard the deeper rings until their demands are met, then
 //! become friendly helpers while live Starfalls rain fresh star ore into the dark.
+//!
+//! The run is twelve nights long. Every nightfall is colder and brings a choice of two gifts from
+//! the North Wind; when the twelfth night ends, dawn ends the run whether or not the Sleigh flew.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
+use engine::sim::Rng;
 use glam::{Vec2, Vec3};
 
 use crate::world::{
@@ -37,6 +41,8 @@ pub const BLACKOUT_THAW_SECS: f32 = 8.0;
 pub const LIGHT_ROAD_BOOST: f32 = 1.3;
 /// Seconds a toybox, brazier or trampoline takes to set up again after being moved.
 pub const MOVE_SETUP_SECS: f32 = 2.5;
+/// Seconds until dawn breaks on the thirteenth morning and the run is over.
+pub const DAWN_SECS: f32 = NIGHT_SECS * NIGHTS as f32;
 /// Lifting off on or before this night earns Gold.
 pub const GOLD_NIGHT: u32 = 6;
 /// Lifting off on or before this night earns Silver. Any later night up to the twelfth is Bronze.
@@ -138,6 +144,79 @@ impl Medal {
         }
     }
 }
+
+/// What the North Wind leaves at nightfall. Every night from the second on brings a choice of two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gift {
+    Snowshoes,
+    DeepPockets,
+    FurCoat,
+    SeasonedLogs,
+    OiledSprings,
+    SilverThimble,
+    TinselRoads,
+    /// Instant: a Starfall in the deepest ring that is open.
+    ShootingStar,
+    /// Instant: every fire stoked to the brim and pockets full of wood.
+    YuleLog,
+}
+
+impl Gift {
+    /// Gifts that last the rest of the run; each can be taken once.
+    pub const LASTING: [Gift; 7] = [
+        Gift::Snowshoes,
+        Gift::DeepPockets,
+        Gift::FurCoat,
+        Gift::SeasonedLogs,
+        Gift::OiledSprings,
+        Gift::SilverThimble,
+        Gift::TinselRoads,
+    ];
+    /// Gifts that happen once, on the spot, and can turn up again.
+    pub const INSTANT: [Gift; 2] = [Gift::ShootingStar, Gift::YuleLog];
+
+    pub fn is_lasting(self) -> bool {
+        !matches!(self, Gift::ShootingStar | Gift::YuleLog)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Gift::Snowshoes => "Snowshoes",
+            Gift::DeepPockets => "Deep Pockets",
+            Gift::FurCoat => "Fur Coat",
+            Gift::SeasonedLogs => "Seasoned Logs",
+            Gift::OiledSprings => "Oiled Springs",
+            Gift::SilverThimble => "Silver Thimble",
+            Gift::TinselRoads => "Tinsel Roads",
+            Gift::ShootingStar => "Shooting Star",
+            Gift::YuleLog => "Yule Log",
+        }
+    }
+
+    /// One line on what it does, for the gift card.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Gift::Snowshoes => "Walk 25% faster",
+            Gift::DeepPockets => "Carry twice as much",
+            Gift::FurCoat => "Cold bites half as hard; freezing spares your pockets",
+            Gift::SeasonedLogs => "Fires burn twice as long and glow 2 tiles wider",
+            Gift::OiledSprings => "Nutcrackers & Tin-Bots work 40% faster",
+            Gift::SilverThimble => "Teddies craft 50% faster",
+            Gift::TinselRoads => "Lit garlands: 60% faster, not 30%",
+            Gift::ShootingStar => "A Starfall lands in your deepest ring, now",
+            Gift::YuleLog => "Every fire stoked full, pockets full of wood",
+        }
+    }
+}
+
+pub const SNOWSHOES_SPEED: f32 = 1.25;
+pub const FUR_COAT_CHILL: f32 = 0.5;
+pub const SEASONED_BURN: f32 = 2.0;
+/// Extra tiles of glow a burning fire throws with Seasoned Logs.
+pub const SEASONED_GLOW: f32 = 2.0;
+pub const OILED_SPRINGS_SPEED: f32 = 1.4;
+pub const SILVER_THIMBLE_SPEED: f32 = 1.5;
+pub const TINSEL_ROAD_BOOST: f32 = 1.6;
 
 /// The night a run is in after `secs` seconds (1-based; it keeps counting past the twelfth).
 pub fn night_at(secs: f32) -> u32 {
@@ -555,6 +634,8 @@ impl Toy {
 pub enum Phase {
     Playing,
     Won,
+    /// Dawn broke after the twelfth night with the Sleigh still in the snow.
+    Dawn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -687,7 +768,14 @@ pub enum Event {
     Nightfall {
         night: u32,
     },
+    /// The North Wind left two gifts to choose between.
+    GiftOffered,
+    GiftTaken {
+        gift: Gift,
+    },
     Won,
+    /// The twelfth night ended before the Sleigh could fly.
+    Dawn,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -725,6 +813,8 @@ pub struct Player {
     pub on_lights: bool,
     /// Seconds left thawing by the campfire after freezing; the elf can do nothing until it runs out.
     pub thaw: f32,
+    /// Pocket-size multiplier (Deep Pockets doubles it).
+    pub pockets: u32,
 }
 
 impl Player {
@@ -744,16 +834,17 @@ impl Player {
         }
     }
 
-    pub fn cap(item: Item) -> u32 {
-        match item {
-            Item::Wood => WOOD_CAP,
-            Item::Ore => ORE_CAP,
-            Item::Bauble => BAUBLE_CAP,
-        }
+    pub fn cap(&self, item: Item) -> u32 {
+        self.pockets
+            * match item {
+                Item::Wood => WOOD_CAP,
+                Item::Ore => ORE_CAP,
+                Item::Bauble => BAUBLE_CAP,
+            }
     }
 
     pub fn room(&self, item: Item) -> bool {
-        self.count(item) < Self::cap(item)
+        self.count(item) < self.cap(item)
     }
 }
 
@@ -791,6 +882,15 @@ pub struct Sim {
     rescue_starfall_cd: f32,
     gate_warn_cd: f32,
     night: u32,
+    /// Lasting gifts taken so far, in the order they were chosen.
+    gifts: Vec<Gift>,
+    /// The two gifts on offer right now, if the North Wind has called.
+    gift_offer: Option<[Gift; 2]>,
+    /// Nightfalls whose gift has not been chosen yet (they queue; none is ever lost).
+    gifts_waiting: u32,
+    gift_rolls: u64,
+    /// True while the campfire is down to embers: warm enough for an elf, not for clockwork.
+    embers: bool,
     move_input: Vec2,
     use_held: bool,
     /// What the hands are busy with, and for how long.
@@ -838,6 +938,7 @@ impl Sim {
                 in_warmth: true,
                 on_lights: false,
                 thaw: 0.0,
+                pockets: 1,
             },
             world,
             phase: Phase::Playing,
@@ -866,6 +967,11 @@ impl Sim {
             rescue_starfall_cd: 0.0,
             gate_warn_cd: 0.0,
             night: 1,
+            gifts: Vec::new(),
+            gift_offer: None,
+            gifts_waiting: 0,
+            gift_rolls: 0,
+            embers: false,
             move_input: Vec2::ZERO,
             use_held: false,
             use_target: None,
@@ -954,7 +1060,107 @@ impl Sim {
 
     /// Warmth lost per second out in the open at `pos`. Deeper rings and later nights bite harder.
     pub fn chill_at(&self, pos: Vec2) -> f32 {
-        ZONE_CHILL[self.world.zone_of(pos).min(2) as usize] * self.night_chill()
+        let coat = if self.has_gift(Gift::FurCoat) {
+            FUR_COAT_CHILL
+        } else {
+            1.0
+        };
+        ZONE_CHILL[self.world.zone_of(pos).min(2) as usize] * self.night_chill() * coat
+    }
+
+    /// Seconds left until dawn ends the run.
+    pub fn secs_to_dawn(&self) -> f32 {
+        (DAWN_SECS - self.time).max(0.0)
+    }
+
+    /// Lasting gifts taken so far, in the order they were chosen.
+    pub fn gifts(&self) -> &[Gift] {
+        &self.gifts
+    }
+
+    pub fn has_gift(&self, gift: Gift) -> bool {
+        self.gifts.contains(&gift)
+    }
+
+    /// The two gifts waiting to be chosen between, if any.
+    pub fn gift_offer(&self) -> Option<[Gift; 2]> {
+        self.gift_offer
+    }
+
+    /// How many nightfall gifts are waiting to be chosen (the one on offer included).
+    pub fn gifts_waiting(&self) -> u32 {
+        self.gifts_waiting
+    }
+
+    /// How fast the elf walks on open snow.
+    pub fn walk_speed(&self) -> f32 {
+        WALK_SPEED
+            * if self.has_gift(Gift::Snowshoes) {
+                SNOWSHOES_SPEED
+            } else {
+                1.0
+            }
+    }
+
+    /// Walking-speed multiplier under a lit garland.
+    pub fn road_boost(&self) -> f32 {
+        if self.has_gift(Gift::TinselRoads) {
+            TINSEL_ROAD_BOOST
+        } else {
+            LIGHT_ROAD_BOOST
+        }
+    }
+
+    /// Seconds one log lasts in a fire of `kind`.
+    pub fn burn_secs(&self, kind: Kind) -> f32 {
+        let base = if kind == Kind::Brazier {
+            BRAZIER_BURN_SECS
+        } else {
+            BURN_SECS
+        };
+        base * if self.has_gift(Gift::SeasonedLogs) {
+            SEASONED_BURN
+        } else {
+            1.0
+        }
+    }
+
+    /// How far `s` throws its warmth right now (0 if it gives none).
+    pub fn glow_radius(&self, s: &Structure) -> f32 {
+        let r = s.heat_radius();
+        if s.kind.is_fire() && s.fuel > 0.0 && r > 0.0 && self.has_gift(Gift::SeasonedLogs) {
+            r + SEASONED_GLOW
+        } else {
+            r
+        }
+    }
+
+    /// Seconds a Teddy Toybox takes over one Bauble (before the Gremlin's boost).
+    pub fn workshop_secs(&self) -> f32 {
+        WORKSHOP_SECS
+            / if self.has_gift(Gift::SilverThimble) {
+                SILVER_THIMBLE_SPEED
+            } else {
+                1.0
+            }
+    }
+
+    /// Is the campfire down to embers? They keep an elf warm, but no toybox runs on them.
+    pub fn embers(&self) -> bool {
+        self.embers
+    }
+
+    /// Is `pos` warm enough to keep clockwork wound? Like [`Self::is_warm`], but the campfire's
+    /// embers do not count: a toyshop needs a fire that is actually burning.
+    pub fn winds_toys(&self, pos: Vec2) -> bool {
+        if !self.embers {
+            return self.is_warm(pos);
+        }
+        let camp = self.campfire_tile.center();
+        self.heat
+            .iter()
+            .any(|(c, r)| *c != camp && c.distance_squared(pos) <= r * r)
+            || self.on_lit_path(pos)
     }
 
     /// Is `pos` on the trodden snow under a lit Christmas-light garland?
@@ -1443,6 +1649,68 @@ impl Sim {
         }
     }
 
+    /// Take one of the two gifts on offer (`0` or `1`). Returns what was taken.
+    pub fn choose_gift(&mut self, which: usize) -> Option<Gift> {
+        if self.phase != Phase::Playing {
+            return None;
+        }
+        let gift = *self.gift_offer?.get(which)?;
+        self.gift_offer = None;
+        self.gifts_waiting = self.gifts_waiting.saturating_sub(1);
+        self.grant_gift(gift);
+        self.events.push(Event::GiftTaken { gift });
+        self.roll_gift_offer();
+        Some(gift)
+    }
+
+    /// Hand the elf a gift outright, offer or no offer.
+    pub fn grant_gift(&mut self, gift: Gift) {
+        match gift {
+            Gift::ShootingStar => {
+                let amount = [4, 5, 8][self.unlocked_zone() as usize];
+                for zone in (0..=self.unlocked_zone()).rev() {
+                    if self.trigger_starfall(zone, 3, amount).is_some() {
+                        break;
+                    }
+                }
+            }
+            Gift::YuleLog => {
+                self.player.wood = self.player.wood.max(self.player.cap(Item::Wood));
+                for s in self.structures.iter_mut().flatten() {
+                    if s.kind.is_fire() {
+                        s.fuel = FUEL_CAP;
+                    }
+                }
+                self.rebuild_heat();
+            }
+            lasting if self.has_gift(lasting) => {}
+            lasting => {
+                self.gifts.push(lasting);
+                if lasting == Gift::DeepPockets {
+                    self.player.pockets = 2;
+                }
+            }
+        }
+    }
+
+    /// Put the next waiting gift on offer: two different gifts, never a lasting one already taken.
+    fn roll_gift_offer(&mut self) {
+        if self.gift_offer.is_some() || self.gifts_waiting == 0 {
+            return;
+        }
+        let mut pool: Vec<Gift> = Gift::LASTING
+            .into_iter()
+            .filter(|g| !self.has_gift(*g))
+            .chain(Gift::INSTANT)
+            .collect();
+        let mut rng = Rng::new(self.world.seed ^ 0x61F7_5EED ^ self.gift_rolls.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        self.gift_rolls += 1;
+        let a = pool.swap_remove((rng.next_u64() % pool.len() as u64) as usize);
+        let b = pool.swap_remove((rng.next_u64() % pool.len() as u64) as usize);
+        self.gift_offer = Some([a, b]);
+        self.events.push(Event::GiftOffered);
+    }
+
     pub fn build(&mut self, kind: Kind, tile: Tile) -> Result<(), BuildError> {
         self.can_build(kind, tile)?;
         let (wood, ore) = kind.cost();
@@ -1525,7 +1793,7 @@ impl Sim {
     }
 
     /// Pack a toybox, brazier, or trampoline within reach back up: full refund, including anything
-    /// inside, carried by its toys, or flying toward it.
+    /// inside, carried by its toys, or flying toward it. Logs already on a fire are not coming back.
     pub fn remove(&mut self, tile: Tile) -> bool {
         if self.can_remove(tile).is_err() {
             return false;
@@ -1540,7 +1808,7 @@ impl Sim {
             return false;
         }
         let (wood, ore) = s.kind.cost();
-        let mut wood = wood + s.wood as u32 + s.fuel.floor() as u32;
+        let mut wood = wood + s.wood as u32;
         let mut ore = ore + s.ore as u32;
         let mut baubles = 0;
 
@@ -1824,10 +2092,19 @@ impl Sim {
             return;
         }
         self.time += dt;
+        if self.time >= DAWN_SECS {
+            self.phase = Phase::Dawn;
+            self.stats.clear_secs = self.time;
+            self.gift_offer = None;
+            self.events.push(Event::Dawn);
+            return;
+        }
         let night = night_at(self.time);
         if night != self.night {
             self.night = night;
             self.events.push(Event::Nightfall { night });
+            self.gifts_waiting += 1;
+            self.roll_gift_offer();
         }
         self.gate_warn_cd = (self.gate_warn_cd - dt).max(0.0);
         self.rebuild_heat();
@@ -2002,11 +2279,12 @@ impl Sim {
         self.heat.clear();
         self.light_links.clear();
         self.warm_segments.clear();
+        self.embers = self.campfire().fuel <= 0.0;
 
         // Collect all light-anchor structures (Campfire, Braziers, Gremlin, Yeti).
         let mut anchors: Vec<(Tile, Vec2, Kind, bool)> = Vec::new();
         for s in self.structures.iter().flatten() {
-            let r = s.heat_radius();
+            let r = self.glow_radius(s);
             if r > 0.0 {
                 self.heat.push((s.centre(), r));
             }
@@ -2463,9 +2741,15 @@ impl Sim {
             };
             let home_tile = home.tile;
             let home_out = home.out;
-            let warm = !home.setting_up() && self.is_warm(home_tile.center());
-            let boost = self.gremlin_speed_at(home_tile.center());
-            let walk_boost = if boost > 1.0 { 1.25 } else { 1.0 };
+            let warm = !home.setting_up() && self.winds_toys(home_tile.center());
+            let oiled = if self.has_gift(Gift::OiledSprings) {
+                OILED_SPRINGS_SPEED
+            } else {
+                1.0
+            };
+            let gremlin = self.gremlin_speed_at(home_tile.center());
+            let boost = gremlin * oiled;
+            let walk_boost = if gremlin > 1.0 { 1.25 } else { 1.0 } * oiled;
             let kind = self.toys[idx].kind;
             let slot = self.toys[idx].slot;
             let (want, item) = match kind {
@@ -2642,11 +2926,7 @@ impl Sim {
             }
             match kind {
                 Kind::Campfire | Kind::Brazier => {
-                    let burn = if kind == Kind::Brazier {
-                        BRAZIER_BURN_SECS
-                    } else {
-                        BURN_SECS
-                    };
+                    let burn = self.burn_secs(kind);
                     let s = self.structures[id].as_mut().unwrap();
                     if s.fuel > 0.0 {
                         let before = s.fuel;
@@ -2659,7 +2939,7 @@ impl Sim {
                     }
                 }
                 Kind::NutcrackerBox | Kind::MinerBox => {
-                    let warm = !setting_up && self.is_warm(tile.center());
+                    let warm = !setting_up && self.winds_toys(tile.center());
                     let (want, item) = if kind == Kind::NutcrackerBox {
                         (NodeKind::Pine, Item::Wood)
                     } else {
@@ -2688,8 +2968,9 @@ impl Sim {
                     s.lid_open += (target_lid - s.lid_open) * (dt * 7.0).min(1.0);
                 }
                 Kind::Workshop => {
-                    let warm = !setting_up && self.is_warm(tile.center());
+                    let warm = !setting_up && self.winds_toys(tile.center());
                     let boost = self.gremlin_speed_at(tile.center());
+                    let craft_secs = self.workshop_secs();
                     let s = self.structures[id].as_mut().unwrap();
                     let mut crafted = false;
                     s.status = if !warm {
@@ -2698,7 +2979,7 @@ impl Sim {
                         Status::Blocked
                     } else if s.wood >= 1 && s.ore >= 1 {
                         s.timer += dt * boost;
-                        if s.timer >= WORKSHOP_SECS {
+                        if s.timer >= craft_secs {
                             s.timer = 0.0;
                             s.wood -= 1;
                             s.ore -= 1;
@@ -2899,8 +3180,8 @@ impl Sim {
 
         let shiver = if self.player.warmth < 25.0 { 0.72 } else { 1.0 };
         self.player.on_lights = self.on_lit_path(self.player.pos);
-        let road = if self.player.on_lights { LIGHT_ROAD_BOOST } else { 1.0 };
-        let target_vel = wish * WALK_SPEED * shiver * road;
+        let road = if self.player.on_lights { self.road_boost() } else { 1.0 };
+        let target_vel = wish * self.walk_speed() * shiver * road;
         let k = (dt * 14.0).min(1.0);
         self.player.vel += (target_vel - self.player.vel) * k;
         if use_tile.is_some() && !manual {
@@ -3369,9 +3650,11 @@ impl Sim {
     fn blackout(&mut self) {
         self.stats.blackouts += 1;
         self.player.warmth = 60.0;
-        self.player.wood = 0;
-        self.player.ore = 0;
-        self.player.baubles = 0;
+        if !self.has_gift(Gift::FurCoat) {
+            self.player.wood = 0;
+            self.player.ore = 0;
+            self.player.baubles = 0;
+        }
         self.player.vel = Vec2::ZERO;
         self.player.pos = self.campfire_tile.center() + Vec2::new(1.1, 0.6);
         self.player.thaw = BLACKOUT_THAW_SECS;
