@@ -50,6 +50,9 @@ struct FlyingCrown {
 /// How long the `?demo` autopilot waits on the power tap for the aim guide to show a hit.
 const DEMO_PATIENCE_SECS: f32 = 7.0;
 
+/// How long the Pro Shop is on screen before it takes a pick.
+const SHOP_INPUT_GUARD_SECS: f32 = 0.6;
+
 /// Seconds from the lane breaking to the end screen: long enough to watch it all go.
 const LANE_BREAK_SHOW_SECS: f32 = 4.2;
 
@@ -166,6 +169,8 @@ struct AppState {
     fx_rng: Rng,
     last_time_ms: Option<f64>,
     shop_visible: bool,
+    /// Seconds the Pro Shop has been on screen.
+    shop_open_secs: f32,
     end_visible: bool,
 }
 
@@ -321,6 +326,7 @@ impl AppState {
             fx_rng: Rng::new(777_888),
             last_time_ms: None,
             shop_visible: false,
+            shop_open_secs: 0.0,
             end_visible: false,
         };
 
@@ -423,7 +429,9 @@ impl AppState {
     }
 
     fn pick_shop_perk(&mut self, idx: usize) {
-        if self.run.phase != RunPhase::ProShop {
+        // The shop opens the moment the rack settles, often under a thumb still mashing for the
+        // 5th-tap power: give the cards a beat on screen before any tap or key can take one.
+        if self.run.phase != RunPhase::ProShop || self.shop_open_secs < SHOP_INPUT_GUARD_SECS {
             return;
         }
         self.audio.unlock();
@@ -506,7 +514,16 @@ impl AppState {
             RunPhase::Playing => {
                 let full_rack = self.run.needs_full_rack();
                 if full_rack {
+                    // A boss who survived the round keeps the cracks in his armor for the rematch.
+                    let boss_armor = self
+                        .last_report
+                        .as_ref()
+                        .filter(|rep| rep.retrying_boss)
+                        .and_then(|_| self.sim.boss_armor());
                     self.load_current_stage();
+                    if let Some(armor) = boss_armor {
+                        self.sim.carry_boss_armor(armor);
+                    }
                     self.flying_crown = None;
                 } else {
                     self.sim.prepare_next_roll(false);
@@ -687,6 +704,7 @@ impl AppState {
         self.last_time_ms = Some(t_ms);
         let dt = raw_dt.clamp(0.0, 0.05);
 
+        self.shop_open_secs += dt;
         self.step_demo_autopilot(dt, t_ms);
 
         // Hitstop freeze-frame for punchy bomb/Kingpin impact crunch
@@ -1598,6 +1616,9 @@ impl AppState {
                     key = i + 1,
                 ));
             }
+        }
+        if show_shop && !self.shop_visible {
+            self.shop_open_secs = 0.0;
         }
         self.shop_visible = show_shop;
 

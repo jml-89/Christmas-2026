@@ -101,11 +101,18 @@ impl StageId {
     /// Minimum fraction of the rack that must be cleared in Championship to keep all hearts.
     pub fn clear_quota_ratio(self) -> f32 {
         match self {
-            StageId::WorkshopKickoff | StageId::GingerbreadPinball => 0.65,
-            StageId::FrostyTwinSplit | StageId::CandyLaunchCarnival => 0.70,
-            StageId::AvalancheAlpine | StageId::KingpinCitadel => 0.75,
-            StageId::JumboJamboree | StageId::TinselTwister => 0.65,
-            StageId::ElfpocalypseArena | StageId::ColossusColiseum => 0.60,
+            // The small racks stand firm and have to be earned elf by elf; the stadium racks go
+            // over in waves, so they ask for more of the wave.
+            StageId::WorkshopKickoff => 0.60,
+            StageId::GingerbreadPinball | StageId::FrostyTwinSplit => 0.65,
+            StageId::CandyLaunchCarnival => 0.60,
+            StageId::AvalancheAlpine => 0.70,
+            // The Kingpin has to fall as well.
+            StageId::KingpinCitadel => 0.65,
+            StageId::JumboJamboree | StageId::TinselTwister => 0.75,
+            StageId::ElfpocalypseArena => 0.70,
+            // And so does the Colossus.
+            StageId::ColossusColiseum => 0.60,
             // Half the rack at level 1, nine elves in ten by the lane-breaker.
             StageId::Overkill(level) => 0.50 + 0.05 * (level.clamp(1, OVERKILL_MAX_LEVEL) as f32 - 1.0),
         }

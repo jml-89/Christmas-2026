@@ -111,6 +111,17 @@ impl PerkId {
             _ => 3,
         }
     }
+
+    /// Overkill's "no caps": the stack where another copy would stop doing anything at all, so the
+    /// Pro Shop never deals a dead card.
+    pub fn uncapped_max_stacks(self) -> u8 {
+        match self {
+            // See `max_rolls_per_round`, `power_charges` and `popcorn_every`.
+            PerkId::BonusRoll | PerkId::SecondWind => 4,
+            PerkId::PopcornRack => 5,
+            _ => 40,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -139,11 +150,11 @@ impl PerkLoadout {
         self.acquired_order.clear();
     }
 
-    /// How many more times this perk can be taken.
+    /// Whether this perk can be taken again.
     pub fn can_stack(&self, perk: PerkId) -> bool {
         let count = self.count(perk);
         if self.uncapped {
-            count < 40
+            count < perk.uncapped_max_stacks()
         } else {
             count < perk.max_stacks()
         }
@@ -303,5 +314,23 @@ mod tests {
         assert_eq!(wild.popcorn_every(), None);
         wild.add(PerkId::PopcornRack);
         assert_eq!(wild.popcorn_every(), Some(6));
+    }
+
+    /// Even uncapped, a perk stops being offered once another copy would change nothing.
+    #[test]
+    fn overkill_never_deals_a_dead_card() {
+        for perk in [PerkId::BonusRoll, PerkId::SecondWind, PerkId::PopcornRack] {
+            let mut wild = PerkLoadout::uncapped();
+            let effect = |l: &PerkLoadout| (l.max_rolls_per_round(), l.power_charges(), l.popcorn_every());
+            while wild.can_stack(perk) {
+                let before = effect(&wild);
+                wild.add(perk);
+                assert_ne!(before, effect(&wild), "{perk:?} x{} did nothing", wild.count(perk));
+            }
+            let mut rng = Rng::new(9);
+            for _ in 0..40 {
+                assert!(!wild.roll_shop_choices(&mut rng).contains(&perk));
+            }
+        }
     }
 }
