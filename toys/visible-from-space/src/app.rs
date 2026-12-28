@@ -13,10 +13,12 @@ use web_sys::{Document, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEv
 use crate::flavour;
 use crate::scene::{self, BULB_GROUPS};
 use crate::sim::{
-    AwayReport, BOSSES, BUFF_MULT, BuyAmount, Event, FAME_MULT, FLAG_SECS, GEN_COUNT, GENS, OFFLINE_CAP_SECS, Offer,
-    RECRUIT_MULT, RIVAL_CROWD, Reward, SPACE_TIER, Sim, TAP_MULT, TIER_GLOW, TOURS_MULT, UpgradeKind, VisitorKind,
-    WHISTLE_SECS, fmt_duration, fmt_num, fmt_power, grid_capacity, grid_name, kit_name, rival_glow, upgrades,
+    AwayReport, BOSSES, BUFF_MULT, BuyAmount, EVERYONE_ON_EARTH, Event, FAME_MULT, FLAG_SECS, GEN_COUNT, GENS,
+    OFFLINE_CAP_SECS, Offer, RECRUIT_MULT, RIVAL_CROWD, Reward, SPACE_TIER, STAGES, Sim, TAP_MULT, TIER_GLOW,
+    TOURS_MULT, UpgradeKind, VisitorKind, WHISTLE_SECS, fmt_duration, fmt_num, fmt_power, grid_capacity, grid_name,
+    kit_name, rival_glow, stage_of_gen, upgrades,
 };
+use crate::vista;
 
 const SAVE_KEY: &str = "visible-from-space.save";
 const SAVED_AT_KEY: &str = "visible-from-space.saved-at";
@@ -26,8 +28,31 @@ const PANEL_PX: f32 = 356.0;
 const SHEET_FRAC: f32 = 0.44;
 const WIDE_PX: f32 = 820.0;
 const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
-const GEN_ICONS: [&str; GEN_COUNT] = ["💡", "🦌", "⛄", "🎅", "🎵", "🚨", "🎄", "🔦", "🛸", "🛰️"];
-const BOSS_ICONS: [&str; GEN_COUNT] = ["👩", "🧑‍🏫", "📋", "🍺", "🎤", "💼", "🚐", "🎖️", "💸", "🚀"];
+const GEN_ICONS: [&str; GEN_COUNT] = [
+    "💡", "🦌", "⛄", "🎅", "🎵", "🚨", "🎄", "🔦", "🛸", "🛰️", "🪞", "🌕", "🏮", "☄️", "☀️", "🔮",
+];
+const BOSS_ICONS: [&str; GEN_COUNT] = [
+    "👩",
+    "🧑‍🏫",
+    "📋",
+    "🍺",
+    "🎤",
+    "💼",
+    "🚐",
+    "🎖️",
+    "💸",
+    "🚀",
+    "🏢",
+    "🧑‍🚀",
+    "🧑‍🔬",
+    "🤠",
+    "👷",
+    "🧾",
+];
+const STAGE_ICONS: [&str; 6] = ["🏠", "🏘️", "🌆", "🌍", "🪐", "🌌"];
+/// Seconds the display blooms to white before the view pulls back, and seconds the pull-back takes.
+const BLOOM_SECS: f32 = 0.9;
+const ZOOM_SECS: f32 = 7.0;
 
 /// A DOM node with a cache of what was last written to it, so the HUD only touches the page
 /// when something actually changed.
@@ -142,6 +167,13 @@ struct Hud {
     grid_name: Dom,
     grid_sub: Dom,
     grid_cost: Dom,
+    stage_name: Dom,
+    stage_sub: Dom,
+    crews_sub: Dom,
+    gate: KitRow,
+    legacy: KitRow,
+    legacy_level: Dom,
+    white: Dom,
     ups_head: Dom,
     ups_more: Dom,
     ups: Vec<Dom>,
@@ -261,6 +293,14 @@ struct AppState {
     heli: GpuMesh,
     snow: [GpuMesh; 2],
     spark: GpuMesh,
+    far: Far,
+    /// The stage whose view is on screen: it trails `sim.stage` by one bloom of white.
+    view_stage: usize,
+    /// Seconds until the view catches up with the stage, while the display blooms.
+    bloom_left: Option<f32>,
+    white: f32,
+    /// Seconds since this view was arrived at: the camera spends the first few pulling back.
+    zoom_t: f32,
 
     last_wall_ms: f64,
     t: f32,
@@ -295,7 +335,10 @@ fn panel_html() -> String {
     h.push_str(
         r#"<section class="vfs-sec"><div class="vfs-line"><b>⚡ Power</b><span id="vfs-load"></span></div>
 <div class="vfs-bar"><i id="vfs-loadbar"></i></div>
-<button id="vfs-buy-grid" class="vfs-row" type="button"><i class="vfs-ico">🔌</i><span class="vfs-main"><b id="vfs-grid-name"></b><small id="vfs-grid-sub"></small></span><span class="vfs-side"><em id="vfs-grid-cost"></em><kbd>P</kbd></span></button></section>"#,
+<button id="vfs-buy-grid" class="vfs-row" type="button"><i class="vfs-ico">🔌</i><span class="vfs-main"><b id="vfs-grid-name"></b><small id="vfs-grid-sub"></small></span><span class="vfs-side"><em id="vfs-grid-cost"></em><kbd>P</kbd></span></button></section>
+<section class="vfs-sec"><div class="vfs-line"><b id="vfs-stage-name"></b><span id="vfs-stage-sub"></span></div>
+<button id="vfs-gate" class="vfs-row vfs-gate" type="button" hidden><i class="vfs-ico">🔭</i><span class="vfs-main"><b id="vfs-gate-name"></b><small id="vfs-gate-sub"></small></span><span class="vfs-side"><em id="vfs-gate-cost"></em><kbd>G</kbd></span></button>
+<button id="vfs-legacy" class="vfs-row" type="button" hidden><i class="vfs-ico">🗂️</i><span class="vfs-main"><b id="vfs-legacy-name"></b><small id="vfs-legacy-sub"></small></span><span class="vfs-side"><em id="vfs-legacy-cost"></em><strong id="vfs-legacy-n"></strong></span><kbd>L</kbd></button></section>"#,
     );
     let mut crews = String::new();
     std::mem::swap(&mut h, &mut crews);
@@ -316,7 +359,7 @@ fn panel_html() -> String {
                 ),
                 _ => format!("Each tap hangs a whole string: {TAP_MULT} bulbs"),
             },
-            UpgradeKind::Fame { .. } => format!("Crowd ×{FAME_MULT}"),
+            UpgradeKind::Fame { .. } => format!("Tin ×{FAME_MULT}"),
             UpgradeKind::AutoPower => "Power is upgraded for you whenever lights hang dark".to_string(),
             UpgradeKind::Recruit => format!("Every organiser hires ×{RECRUIT_MULT} as fast"),
             UpgradeKind::Steward => {
@@ -345,7 +388,7 @@ fn panel_html() -> String {
     std::mem::swap(&mut h, &mut crews);
     let offers = crews;
     h.push_str(
-        r#"<section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span>they keep going for ever</span></div>"#,
+        r#"<section class="vfs-sec"><div class="vfs-line"><b>👷 Crews</b><span id="vfs-crews-sub"></span></div>"#,
     );
     for (i, def) in GENS.iter().enumerate() {
         h.push_str(&format!(
@@ -354,7 +397,7 @@ fn panel_html() -> String {
             fmt_num(def.glow),
             GEN_ICONS[i],
             def.name,
-            (i + 1) % 10,
+            i + 1 - STAGES[stage_of_gen(i)].gens.0,
         ));
         h.push_str(&format!(
             r#"<button id="vfs-boss-{i}" class="vfs-row vfs-boss" type="button" title="{}" hidden><i class="vfs-ico">{}</i><span class="vfs-main"><b id="vfs-boss-name-{i}"></b><small id="vfs-boss-sub-{i}"></small></span><span class="vfs-side"><em id="vfs-boss-cost-{i}"></em></span></button>"#,
@@ -398,6 +441,7 @@ fn build_dom(document: &Document) {
             let _ = body.append_child(&el);
         }
     };
+    add("vfs-white", "vfs-white", "");
     add("vfs-top", "vfs-top", HUD_HTML);
     add("vfs-pops", "vfs-pops", "");
     add("vfs-lab-rival", "vfs-label", "");
@@ -467,6 +511,98 @@ fn beam_model(from: Vec3, dir: Vec3, length: f32, radius: f32) -> Mat4 {
     )
 }
 
+/// Meshes for the views from further away than the street.
+struct Far {
+    ball: GpuMesh,
+    ring: GpuMesh,
+    suburb: GpuMesh,
+    suburb_lit: GpuMesh,
+    home: GpuMesh,
+    home_lit: GpuMesh,
+    region: GpuMesh,
+    region_lit: GpuMesh,
+    cloud: GpuMesh,
+    plane: GpuMesh,
+    earth: GpuMesh,
+    earth_lit: GpuMesh,
+    stars: GpuMesh,
+    sat: GpuMesh,
+    saucer: GpuMesh,
+    galaxy: GpuMesh,
+}
+
+impl Far {
+    fn new(renderer: &Renderer) -> Result<Self, String> {
+        let up = |mesh: &engine::mesh::MeshData| renderer.upload_mesh(mesh);
+        let (suburb, suburb_lit) = vista::build_suburb();
+        let (home, home_lit) = vista::build_home();
+        let (region, region_lit) = vista::build_region();
+        let (earth, earth_lit) = vista::build_earth();
+        Ok(Self {
+            ball: up(&vista::build_ball())?,
+            ring: up(&vista::build_ring())?,
+            suburb: up(&suburb)?,
+            suburb_lit: up(&suburb_lit)?,
+            home: up(&home)?,
+            home_lit: up(&home_lit)?,
+            region: up(&region)?,
+            region_lit: up(&region_lit)?,
+            cloud: up(&vista::build_cloud())?,
+            plane: up(&vista::build_plane())?,
+            earth: up(&earth)?,
+            earth_lit: up(&earth_lit)?,
+            stars: up(&vista::build_starfield())?,
+            sat: up(&vista::build_sat())?,
+            saucer: up(&vista::build_saucer())?,
+            galaxy: up(&vista::build_galaxy())?,
+        })
+    }
+}
+
+/// The house's plot in the suburb, and its spot on the night side of the Earth.
+const SUBURB_HOME: Vec3 = Vec3::new(-1.1, 0.0, 0.9);
+const ORBIT_HOME: Vec3 = Vec3::new(1.97, 3.76, 7.94);
+/// The Sun in the model of the solar system, and how far out the Earth goes round it.
+const SUN: Vec3 = Vec3::new(-2.0, 0.0, 0.0);
+const EARTH_ORBIT: f32 = 7.0;
+const MOON: Vec3 = Vec3::new(-11.5, 5.5, -3.0);
+const SKY_MIRROR: Vec3 = Vec3::new(5.0, 11.0, -5.0);
+
+fn earth_pos(t: f32) -> Vec3 {
+    let a = 0.9 + t * 0.012;
+    SUN + Vec3::new(a.cos(), 0.0, a.sin()) * EARTH_ORBIT
+}
+
+fn galaxy_turn(t: f32) -> Mat4 {
+    Mat4::from_rotation_y(t * 0.008)
+}
+
+/// "1st", "2nd", "3rd", "11th", "22nd".
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+fn ease_out(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+/// How a far view is framed: what to look at, how much of it to fit in, and from what angle.
+struct View {
+    target: Vec3,
+    radius: f32,
+    elevation: f32,
+    yaw: f32,
+    sky: [f32; 3],
+}
+
 impl AppState {
     fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
         let document = window.document().ok_or_else(|| "window has no document".to_string())?;
@@ -483,7 +619,8 @@ impl AppState {
 
         let storage = window.local_storage().ok().flatten();
         let saved_text = storage.as_ref().and_then(|s| s.get_item(SAVE_KEY).ok().flatten());
-        let rewired = saved_text.as_ref().is_some_and(|t| t.starts_with("VFS1"));
+        // Saves from before the game was played in stages are not carried over.
+        let outdated = saved_text.as_ref().is_some_and(|t| !t.starts_with("VFS4"));
         let saved = saved_text.and_then(|text| Sim::load(&text, seed));
         let fresh = saved.is_none();
         let mut sim = saved.unwrap_or_else(|| Sim::new(seed));
@@ -516,6 +653,23 @@ impl AppState {
             grid_name: dom("vfs-grid-name"),
             grid_sub: dom("vfs-grid-sub"),
             grid_cost: dom("vfs-grid-cost"),
+            stage_name: dom("vfs-stage-name"),
+            stage_sub: dom("vfs-stage-sub"),
+            crews_sub: dom("vfs-crews-sub"),
+            gate: KitRow {
+                root: dom("vfs-gate"),
+                name: dom("vfs-gate-name"),
+                sub: dom("vfs-gate-sub"),
+                cost: dom("vfs-gate-cost"),
+            },
+            legacy: KitRow {
+                root: dom("vfs-legacy"),
+                name: dom("vfs-legacy-name"),
+                sub: dom("vfs-legacy-sub"),
+                cost: dom("vfs-legacy-cost"),
+            },
+            legacy_level: dom("vfs-legacy-n"),
+            white: dom("vfs-white"),
             ups_head: dom("vfs-ups-head"),
             ups_more: dom("vfs-ups-more"),
             ups: (0..upgrades().len()).map(|i| dom(&format!("vfs-up-{i}"))).collect(),
@@ -584,6 +738,11 @@ impl AppState {
             heli: up(&scene::build_heli())?,
             snow: [up(&scene::build_snow(2026_1))?, up(&scene::build_snow(2026_2))?],
             spark: up(&scene::build_spark())?,
+            far: Far::new(&renderer)?,
+            view_stage: sim.stage,
+            bloom_left: None,
+            white: 0.0,
+            zoom_t: ZOOM_SECS,
             window,
             canvas,
             hud,
@@ -618,22 +777,22 @@ impl AppState {
         state.sim.take_events();
         state.hud.card.show(false);
         if fresh {
+            let restart = if outdated {
+                "<p class=\"vfs-dim\">The game is now played in stages, each seen from further away, \
+                 so everybody starts again from the porch. Gary is still next door.</p>"
+            } else {
+                ""
+            };
             state.open_card(&format!(
                 "<h3>Visible From Space</h3><p>{} next door has put up a bigger display than yours. This cannot stand.</p>\
                  <p><b>Tap the house</b> to hang a bulb. <b>Hire crews</b> and they hang lights for ever; \
                  before long you can hire someone to do the hiring. \
                  The glow draws a <b>crowd</b>; the crowd fills the <b>tin</b>; the tin pays for everything.</p>\
                  <p>Lights need <b>power</b>: any more than the supply can run hang dark until you upgrade it.</p>\
-                 <p class=\"vfs-dim\">Your crews keep working while you are away.</p><small>tap to begin</small>",
+                 <p>Get bright enough and you will be <b>seen from further away</b>.</p>\
+                 <p class=\"vfs-dim\">Your crews keep working while you are away.</p>{restart}<small>tap to begin</small>",
                 flavour::rival_name(0)
             ));
-        } else if rewired {
-            state.open_card(
-                "<h3>The house has been rewired</h3><p>Glow is no longer something you bank: it is simply how bright \
-                 the house is. Your old lights have become the <b>crews</b> that hang them, and they have made a \
-                 start. The crowd's <b>tin</b> pays for everything now.</p><p>Nobody moves street any more. Gary \
-                 is still next door.</p><small>tap to carry on</small>",
-            );
         } else if let Some(report) = report.filter(|r| r.glow_hung > 0.0 || r.coins > 0.0) {
             let capped = if away > OFFLINE_CAP_SECS {
                 format!(" (the crews clocked off after {})", fmt_duration(OFFLINE_CAP_SECS))
@@ -687,6 +846,9 @@ impl AppState {
         self.wipe_armed = 0.0;
         self.hud.reset_btn.text("Wipe save");
         self.sim = Sim::new(js_sys::Date::now() as u64 | 1);
+        self.view_stage = 0;
+        self.bloom_left = None;
+        self.zoom_t = ZOOM_SECS;
         self.rival_dark = 0.0;
         self.sparks.clear();
         self.popups.clear();
@@ -784,6 +946,30 @@ impl AppState {
         self.panel_timer = 1.0;
     }
 
+    fn buy_gate(&mut self) {
+        self.audio.unlock();
+        if !self.sim.buy_gate() {
+            self.deny();
+            if let Some(glow) = self.sim.gate_glow().filter(|_| !self.sim.gate_ready()) {
+                self.announce(format!(
+                    "Not bright enough yet: {} glow and they will see you from {}.",
+                    fmt_num(glow),
+                    flavour::VISIBLE_FROM[self.sim.top_tier() + 1]
+                ));
+            }
+        }
+        self.panel_timer = 1.0;
+    }
+
+    fn buy_legacy(&mut self) {
+        self.audio.unlock();
+        if !self.sim.buy_legacy() {
+            self.deny();
+            self.power_first_notice();
+        }
+        self.panel_timer = 1.0;
+    }
+
     fn power_first_notice(&mut self) {
         if self.sim.power_first() {
             self.announce("Power first: the tin is being kept for the electricity board until every light is lit.");
@@ -812,12 +998,60 @@ impl AppState {
         ))
     }
 
-    /// Where the passing visitor is: it crosses whatever stretch of road the camera shows.
+    /// Where the passing visitor is: on the street it crosses whatever stretch of road the
+    /// camera shows; further out it crosses the view on its own business.
     fn visitor_pos(&self) -> Option<Vec3> {
         let v = self.sim.visitor?;
-        let reach = self.frame.half_w + 4.0;
-        let x = self.frame.cx + reach - 2.0 * reach * v.progress() as f32;
-        Some(Vec3::new(x, 0.0, scene::ROAD_Z - 1.2))
+        let k = v.progress() as f32;
+        Some(match self.view_stage {
+            0 => {
+                let reach = self.frame.half_w + 4.0;
+                Vec3::new(self.frame.cx + reach - 2.0 * reach * k, 0.0, scene::ROAD_Z - 1.2)
+            }
+            1 => Vec3::new(12.0 - 24.0 * k, 0.0, 0.5 * vista::BLOCK),
+            2 => Vec3::new(12.0 - 24.0 * k, 6.4, 3.5),
+            3 => Vec3::new(11.0 - 22.0 * k, 3.5 + 1.5 * k, 10.4),
+            4 => SUN + Vec3::new(10.0 - 20.0 * k, 1.4, 7.5),
+            _ => Vec3::new(10.0 - 20.0 * k, 2.4 + 0.3 * (self.t * 2.0).sin(), 8.0),
+        })
+    }
+
+    /// How far above the visitor its label floats, and how far above it a tap is aimed.
+    fn visitor_lift(&self) -> f32 {
+        if self.view_stage == 0 { 2.6 } else { 1.1 }
+    }
+
+    /// Where the house is in the view on screen.
+    fn home(&self) -> Vec3 {
+        match self.view_stage {
+            0 => Vec3::new(0.0, 4.5, 3.0),
+            1 => SUBURB_HOME,
+            2 => Vec3::ZERO,
+            3 => ORBIT_HOME,
+            4 => earth_pos(self.t),
+            _ => galaxy_turn(self.t).transform_point3(vista::GALAXY_HOME),
+        }
+    }
+
+    /// Where on screen a celebration that belongs to a spot on the street goes off: there, on
+    /// the street; at the house, from anywhere further away. With how big to make it.
+    fn fx_at(&self, street: Vec3) -> (Vec3, f32) {
+        if self.view_stage == 0 {
+            (street, 1.0)
+        } else {
+            (self.home() + Vec3::Y * 0.4, 0.4)
+        }
+    }
+
+    /// How far through the stage on screen the display is, by the doublings left to its gate.
+    fn stage_progress(&self) -> f32 {
+        let stage = self.view_stage;
+        let from = TIER_GLOW[STAGES[stage].first_tier].max(10.0);
+        let to = match STAGES.get(stage + 1) {
+            Some(next) => TIER_GLOW[next.first_tier],
+            None => TIER_GLOW[TIER_GLOW.len() - 1],
+        };
+        ((self.sim.glow().max(from) / from).ln() / (to / from).ln()).clamp(0.0, 1.0) as f32
     }
 
     fn tap(&mut self, x: f32, y: f32) {
@@ -826,7 +1060,10 @@ impl AppState {
             self.close_card();
             return;
         }
-        if let Some((vx, vy)) = self.visitor_pos().and_then(|p| self.project(p + Vec3::Y)) {
+        if let Some((vx, vy)) = self
+            .visitor_pos()
+            .and_then(|p| self.project(p + Vec3::Y * (self.visitor_lift() * 0.4)))
+        {
             let reach = 0.11 * (self.canvas.client_width().max(self.canvas.client_height()) as f32);
             if (vx - x).hypot(vy - y) < reach.max(64.0) {
                 self.collect_visitor(x, y);
@@ -856,23 +1093,27 @@ impl AppState {
         match reward {
             Reward::Coins(c) => {
                 self.popup(x, y, format!("HONK! +🪙 {}", fmt_num(c)), "vfs-pop vfs-pop-big");
+                let who = flavour::VISITORS[self.view_stage].0;
                 self.announce(if flagged {
-                    "Your niece flags down a coach. The party empties its pockets into the tin."
+                    format!("Your niece flags down {who}. Pockets are emptied into the tin.")
                 } else {
-                    "A coach party empties its pockets into the tin."
+                    format!(
+                        "{} stops for a look. Pockets are emptied into the tin.",
+                        capitalise(who)
+                    )
                 });
                 for (i, f) in [392.0_f32, 523.0, 659.0].into_iter().enumerate() {
                     self.audio.play_note(1, f, f, i as f64 * 0.07, 0.16, 0.09);
                 }
             }
             Reward::Buff => {
-                self.popup(x, y, format!("LIVE AT SIX! crowd ×{BUFF_MULT}"), "vfs-pop vfs-pop-big");
+                self.popup(x, y, format!("LIVE AT SIX! tin ×{BUFF_MULT}"), "vfs-pop vfs-pop-big");
                 self.announce(format!(
-                    "{} The crowd is ×{BUFF_MULT} while the cameras roll.",
+                    "{} The tin takes ×{BUFF_MULT} while the cameras roll.",
                     if flagged {
-                        "Your niece waves in the news van."
+                        format!("Your niece waves in {}.", flavour::VISITORS[self.view_stage].1)
                     } else {
-                        "You are on the evening news."
+                        format!("{} is filming.", capitalise(flavour::VISITORS[self.view_stage].1))
                     }
                 ));
                 for (i, f) in [523.0_f32, 659.0, 784.0, 1047.0].into_iter().enumerate() {
@@ -880,7 +1121,8 @@ impl AppState {
                 }
             }
         }
-        self.burst(pos + Vec3::Y * 1.2, 16, 4.0, [1.0, 0.85, 0.3]);
+        let scale = if self.view_stage == 0 { 1.0 } else { 0.4 };
+        self.burst(pos + Vec3::Y * 1.2 * scale, 16, 4.0 * scale, [1.0, 0.85, 0.3]);
     }
 
     fn popup(&mut self, x: f32, y: f32, text: String, class: &'static str) {
@@ -929,16 +1171,21 @@ impl AppState {
         match key.as_str() {
             " " | "Enter" => {
                 ev.prevent_default();
-                let (x, y) = self.project(Vec3::new(0.0, 4.5, 3.0)).unwrap_or((200.0, 200.0));
+                let (x, y) = self.project(self.home()).unwrap_or((200.0, 200.0));
                 self.tap(x, y);
             }
+            "g" | "G" => self.buy_gate(),
+            "l" | "L" => self.buy_legacy(),
             "b" | "B" => self.cycle_amount(),
             "p" | "P" => self.buy_grid(),
             "u" | "U" => self.buy_cheapest_offer(),
             "m" | "M" => self.toggle_mute(),
             k if k.len() == 1 && k.as_bytes()[0].is_ascii_digit() => {
                 let digit = (k.as_bytes()[0] - b'0') as usize;
-                self.buy_gen((digit + 9) % 10);
+                let (first, end) = STAGES[self.sim.stage].gens;
+                if digit >= 1 && first + digit - 1 < end {
+                    self.buy_gen(first + digit - 1);
+                }
             }
             _ => {}
         }
@@ -952,12 +1199,9 @@ impl AppState {
                 Event::Hired { index, count } => {
                     let f = 440.0 * 2f32.powf(index as f32 / 6.0);
                     self.audio.play_note(1, f, f * 1.5, 0.0, 0.1, 0.08);
-                    let origin = match index {
-                        6 => scene::MEGA_TREE + Vec3::Y * 9.0,
-                        8 => scene::DRONES_CENTRE,
-                        _ => Vec3::new(self.fx_rng.range_f32(-4.0, 4.0), 3.0, 4.0),
-                    };
-                    self.burst(origin, 6, 2.5, [1.0, 0.9, 0.5]);
+                    let street = Vec3::new(self.fx_rng.range_f32(-4.0, 4.0), 3.0, 4.0);
+                    let (origin, size) = self.fx_at(street);
+                    self.burst(origin, 6, 2.5 * size, [1.0, 0.9, 0.5]);
                     let def = &GENS[index];
                     let load = count as f64 * self.sim.vanload(index);
                     self.announce(format!(
@@ -993,8 +1237,12 @@ impl AppState {
                 }
                 Event::Flagged(reward) => {
                     // The visitor has already pulled over, about where the niece stands.
-                    let pos = Vec3::new(self.frame.cx, 0.0, scene::ROAD_Z - 1.2);
-                    if let Some((x, y)) = self.project(pos + Vec3::Y * 2.0) {
+                    let pos = if self.view_stage == 0 {
+                        Vec3::new(self.frame.cx, 0.0, scene::ROAD_Z - 1.2)
+                    } else {
+                        self.home()
+                    };
+                    if let Some((x, y)) = self.project(pos + Vec3::Y * self.visitor_lift() * 0.8) {
                         self.visitor_reward(reward, x, y, pos, true);
                     }
                 }
@@ -1016,12 +1264,13 @@ impl AppState {
                         grid_name(level),
                         fmt_power(grid_capacity(level))
                     ));
-                    self.burst(scene::POLE + Vec3::Y * scene::POLE_TOP, 10, 3.0, [0.6, 0.85, 1.0]);
+                    let (origin, size) = self.fx_at(scene::POLE + Vec3::Y * scene::POLE_TOP);
+                    self.burst(origin, 10, 3.0 * size, [0.6, 0.85, 1.0]);
                     // Everything that was hanging dark comes on at once.
                     self.flick_pulse = 1.0;
                     self.flash = 0.5;
                     self.shake = 0.12;
-                    if let Some((x, y)) = self.project(Vec3::new(0.0, 6.0, 3.0)).filter(|_| !self.card_open) {
+                    if let Some((x, y)) = self.project(self.home() + Vec3::Y).filter(|_| !self.card_open) {
                         let text = if self.sim.in_the_dark() {
                             format!("⚡ {:.0}% LIT", (self.sim.lit_fraction() * 100.0).floor())
                         } else {
@@ -1042,7 +1291,7 @@ impl AppState {
                 }
                 Event::RivalBeaten(index) => {
                     self.announce(format!(
-                        "Outshone: {}. {} Crowd ×{RIVAL_CROWD}.",
+                        "Outshone: {}. {} Tin ×{RIVAL_CROWD}.",
                         flavour::rival_name(index),
                         flavour::rival_defeat(index)
                     ));
@@ -1061,7 +1310,30 @@ impl AppState {
                         format!("OUTSHONE: {}", flavour::rival_name(index)),
                         "vfs-pop vfs-pop-big",
                     );
-                    self.burst(Vec3::new(0.0, 7.5, 2.0), 40, 7.0, [1.0, 0.85, 0.3]);
+                    let (origin, size) = self.fx_at(Vec3::new(0.0, 7.5, 2.0));
+                    self.burst(origin, 40, 7.0 * size, [1.0, 0.85, 0.3]);
+                }
+                Event::StageUp(stage) => {
+                    let left = &STAGES[stage - 1];
+                    self.announce(format!(
+                        "{}. {} Everything so far is now one line: {}.",
+                        left.gate, left.gate_blurb, left.legacy
+                    ));
+                    for (i, f) in [262.0_f32, 392.0, 523.0, 784.0, 1047.0, 1568.0].into_iter().enumerate() {
+                        self.audio.play_note(0, f, f * 1.01, i as f64 * 0.12, 0.6, 0.09);
+                    }
+                    self.audio.play_note(2, 60.0, 240.0, 0.0, 1.2, 0.08);
+                    self.shake = 0.2;
+                }
+                Event::LegacyDoubled(level) => {
+                    self.audio.play_note(0, 440.0, 440.0, 0.0, 0.12, 0.09);
+                    self.audio.play_note(0, 880.0, 880.0, 0.1, 0.2, 0.09);
+                    self.announce(format!(
+                        "{} doubled, for the {} time: {} glow a second now, and still nobody to manage.",
+                        STAGES[self.sim.stage.max(1) - 1].legacy,
+                        ordinal(level),
+                        fmt_num(self.sim.legacy_rate())
+                    ));
                 }
                 Event::DarkStart => {
                     self.audio.play_note(2, 140.0, 60.0, 0.0, 0.45, 0.09);
@@ -1147,6 +1419,28 @@ impl AppState {
             web_sys::console::error_1(&e.into());
         }
 
+        // A new stage: the display blooms until it fills the screen, and when the white clears
+        // the camera is somewhere further off, still backing away.
+        self.zoom_t += dt;
+        if self.view_stage != self.sim.stage && self.bloom_left.is_none() {
+            self.bloom_left = Some(BLOOM_SECS);
+        }
+        match self.bloom_left {
+            Some(left) if left <= dt => {
+                self.bloom_left = None;
+                self.view_stage = self.sim.stage;
+                self.zoom_t = 0.0;
+                self.white = 1.0;
+                self.sparks.clear();
+            }
+            Some(left) => {
+                self.bloom_left = Some(left - dt);
+                self.white = self.white.max(1.0 - (left - dt) / BLOOM_SECS);
+            }
+            None => self.white = (self.white - dt / 1.8).max(0.0),
+        }
+        self.hud.white.style(&format!("opacity:{:.3}", self.white * self.white));
+
         self.flick_pulse = (self.flick_pulse - dt * 5.0).max(0.0);
         self.flash = (self.flash - dt * 4.0).max(0.0);
         self.shake *= (1.0 - dt * 3.0).max(0.0);
@@ -1187,17 +1481,19 @@ impl AppState {
         let tier = sim.tier();
         let dark = sim.in_the_dark();
 
-        // The crowd comes first: it is what fills the tin. The glow is only how you get one.
-        // There are only so many people. Past that, they come round again.
-        const EVERYONE: f64 = 8.0e9;
-        let crowd = sim.crowd();
-        if crowd <= EVERYONE {
-            hud.crowd.text(&fmt_num(crowd.floor()));
-            hud.crowd_label.text("onlookers");
+        // The head count comes first: it is who the display is for. There are only so many
+        // people on Earth; past that, somebody else is looking.
+        let audience = sim.audience();
+        hud.crowd.text(&fmt_num(audience.floor()));
+        hud.crowd_label.text(if sim.audience_full() {
+            "onlookers: everyone who can see it from here"
+        } else if (audience / EVERYONE_ON_EARTH - 1.0).abs() < 0.002 {
+            "onlookers: everyone on Earth"
+        } else if audience > EVERYONE_ON_EARTH {
+            "onlookers, not all of them from Earth"
         } else {
-            hud.crowd.text(&format!("{}×", fmt_num(crowd / EVERYONE)));
-            hud.crowd_label.text("everyone on Earth");
-        }
+            "onlookers"
+        });
         let glow = fmt_num(sim.glow().floor());
         let hanging = sim.hang_rate();
         let rate = if dark {
@@ -1227,11 +1523,23 @@ impl AppState {
         } else {
             "vfs-tin"
         });
-        let next = if tier + 1 < TIER_GLOW.len() {
+        let next = if tier < sim.top_tier() {
             format!(
                 " <small>next: {} at {} glow</small>",
                 flavour::VISIBLE_FROM[tier + 1],
                 fmt_num(TIER_GLOW[tier + 1])
+            )
+        } else if sim.gate_ready() {
+            format!(
+                " <small>bright enough for {}: buy the {}</small>",
+                flavour::VISIBLE_FROM[tier + 1],
+                STAGES[sim.stage].gate
+            )
+        } else if let Some(glow) = sim.gate_glow() {
+            format!(
+                " <small>next: {} at {} glow</small>",
+                flavour::VISIBLE_FROM[tier + 1],
+                fmt_num(glow)
             )
         } else {
             String::new()
@@ -1258,7 +1566,7 @@ impl AppState {
         }
         let lights: f64 = sim.lights.iter().map(|n| n.floor()).sum();
         hud.sub
-            .text(&format!("{} • {} lights hung", flavour::STREET, fmt_num(lights)));
+            .text(&format!("{} • {} lights hung", STAGES[sim.stage].name, fmt_num(lights)));
 
         // The shop only needs refreshing a few times a second.
         self.panel_timer += dt;
@@ -1318,11 +1626,68 @@ impl AppState {
             }
         ));
 
+        let power_first = sim.power_first();
+        let stage = &STAGES[sim.stage];
+        hud.stage_name
+            .text(&format!("{} {}", STAGE_ICONS[sim.stage], stage.name));
+        hud.stage_sub
+            .text(&format!("stage {} of {}", sim.stage + 1, STAGES.len()));
+        hud.crews_sub.text(match sim.stage {
+            0 => "they keep going for ever",
+            _ => "new crews for a bigger view",
+        });
+        // The gate is shown from the last tier of the stage, so that it is seen coming.
+        let gate = sim.gate_glow().filter(|_| tier == sim.top_tier());
+        hud.gate.root.show(gate.is_some());
+        if let Some(glow) = gate {
+            let next = &STAGES[sim.stage + 1];
+            let cost = sim.gate_cost();
+            hud.gate.name.text(stage.gate);
+            hud.gate.cost.text(&format!("🪙 {}", fmt_num(cost)));
+            if sim.gate_ready() {
+                hud.gate.sub.html(&format!(
+                    "<u>Folds every crew here into one line, and pulls back to {}.</u> {}",
+                    next.name.to_lowercase(),
+                    stage.gate_blurb
+                ));
+                hud.gate
+                    .root
+                    .class(&format!("vfs-row vfs-gate is-wanted is-urgent{}", afford(cost)));
+            } else {
+                hud.gate.sub.text(&format!(
+                    "Needs {} glow ({} yours), to be seen from {}",
+                    fmt_num(glow),
+                    fmt_times(glow / sim.glow().max(1e-9)),
+                    flavour::VISIBLE_FROM[next.first_tier]
+                ));
+                hud.gate.root.class("vfs-row vfs-gate is-off");
+            }
+        }
+        hud.legacy.root.show(sim.stage > 0);
+        if sim.stage > 0 {
+            let cost = sim.legacy_cost();
+            hud.legacy.name.text(STAGES[sim.stage - 1].legacy);
+            hud.legacy.sub.text(&format!(
+                "Everything so far, hanging {} glow a second by itself",
+                fmt_num(sim.legacy_rate())
+            ));
+            hud.legacy.cost.text(&if power_first {
+                "Power first".to_string()
+            } else {
+                format!("Double: 🪙 {}", fmt_num(cost))
+            });
+            hud.legacy_level
+                .text(&format!("×{}", fmt_num(2f64.powi(sim.legacy_level as i32))));
+            hud.legacy.root.class(&format!(
+                "vfs-row{}",
+                if power_first { " is-off" } else { afford(cost) }
+            ));
+        }
+
         // Only the three cheapest things on offer are listed, so the crews stay in reach.
         let mut offered = sim.offers();
         let more = offered.len().saturating_sub(3);
         offered.truncate(3);
-        let power_first = sim.power_first();
         let place = |offer: Offer| offered.iter().position(|&o| o == offer);
         for (i, row) in hud.ups.iter_mut().enumerate() {
             let at = place(Offer::Named(i));
@@ -1442,7 +1807,7 @@ impl AppState {
         let share = ((sim.glow().max(from) / from).ln() / (target / from).ln()).clamp(0.0, 1.0);
         hud.rival_bar.style(&format!("width:{:.1}%", share * 100.0));
         hud.rival_sub.html(&format!(
-            "Next: <b>{rival}</b>, at {} glow ({} yours). Outshine them and their audience is yours: crowd ×{RIVAL_CROWD}.",
+            "Next: <b>{rival}</b>, at {} glow ({} yours). Outshine them and their audience is yours: tin ×{RIVAL_CROWD}.",
             fmt_num(target),
             fmt_times(target / sim.glow().max(1e-9)),
         ));
@@ -1458,8 +1823,13 @@ impl AppState {
     /// Labels and popups that sit over the 3D scene.
     fn sync_overlays(&mut self) {
         let vw = self.canvas.client_width().max(1) as f32;
-        let rival_pos = self.project(Vec3::new(scene::RIVAL_X, 7.6, 0.0));
-        let visitor_pos = self.visitor_pos().and_then(|p| self.project(p + Vec3::Y * 2.6));
+        // Gary can only be seen from the street.
+        let rival_pos = self
+            .project(Vec3::new(scene::RIVAL_X, 7.6, 0.0))
+            .filter(|_| self.view_stage == 0);
+        let visitor_pos = self
+            .visitor_pos()
+            .and_then(|p| self.project(p + Vec3::Y * self.visitor_lift()));
         let sim = &self.sim;
         let hud = &mut self.hud;
 
@@ -1486,10 +1856,10 @@ impl AppState {
             (Some((x, y)), Some(v)) if !self.card_open => {
                 hud.lab_visitor.show(true);
                 hud.lab_visitor.style(&format!("left:{x:.0}px;top:{y:.0}px"));
-                hud.lab_visitor.text(if v.kind == VisitorKind::NewsVan {
-                    "📺 NEWS VAN — TAP!"
+                hud.lab_visitor.text(&if v.kind == VisitorKind::NewsVan {
+                    format!("📺 {} — TAP!", flavour::VISITORS[self.view_stage].2)
                 } else {
-                    "👀 TAP!"
+                    "👀 TAP!".to_string()
                 });
             }
             _ => hud.lab_visitor.show(false),
@@ -1523,15 +1893,21 @@ impl AppState {
             self.canvas.set_height(target_h);
         }
 
+        self.frame = framing(css_w as f32, css_h as f32);
+        if self.view_stage > 0 {
+            self.render_far(target_w as i32, target_h as i32);
+            return;
+        }
         let t = self.t;
         let sim = &self.sim;
         let owned = &self.display_shown;
-        self.frame = framing(css_w as f32, css_h as f32);
         let f = &self.frame;
+        // Arriving (a wiped save lands back here), the camera starts at the porch.
+        let pull = ease_out(self.zoom_t / ZOOM_SECS);
 
         let shake = Vec3::new((t * 61.0).sin(), (t * 53.0).cos(), 0.0) * self.shake;
         let sway = (t * 0.11).sin() * 0.8;
-        let cam_pos = Vec3::new(f.cx + sway, 7.0, f.dist) + shake;
+        let cam_pos = Vec3::new(f.cx + sway, 7.0, f.dist * (0.55 + 0.45 * pull)) + shake;
         let cam_target = Vec3::new(f.cx, 4.6, 0.0) + shake * 0.5;
         let proj = glam::camera::rh::proj::opengl::perspective(f.fov, f.aspect, 0.5, 260.0);
         let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
@@ -1539,7 +1915,7 @@ impl AppState {
         self.view_proj = view_proj;
 
         // How lit-up everything is.
-        let level = ((1.0 + sim.glow()).log10() as f32 / 15.0).clamp(0.0, 1.0);
+        let level = 0.75 * self.stage_progress();
         let lit = sim.lit_fraction() as f32;
         let beat = if owned[4] > 0 {
             (t * PI * 2.1).sin().max(0.0).powi(3)
@@ -1745,6 +2121,421 @@ impl AppState {
             r.draw_translucent(&self.cone, m, [1.0, 1.0, 0.9], 1.0, 0.1);
         }
     }
+    /// One glow: a hot core now, and a dozen soft shells to be drawn once everything solid is
+    /// down, white near the middle and `color` at the edge.
+    fn glow_ball(&self, shells: &mut Vec<(Mat4, [f32; 3], f32)>, pos: Vec3, radius: f32, color: [f32; 3], k: f32) {
+        let m = |r: f32| Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(r));
+        self.renderer
+            .draw_mesh(&self.far.ball, m(radius * 0.22), mix(color, WHITE, 0.7), 0.0, 1.0);
+        const SHELLS: usize = 12;
+        for i in 0..SHELLS {
+            let x = i as f32 / (SHELLS - 1) as f32;
+            let alpha = (0.2 * (1.0 - x).powf(1.6) + 0.012) * k;
+            shells.push((
+                m(radius * (0.3 + 1.9 * x.powf(1.4))),
+                mix(WHITE, color, 0.35 + 0.65 * x),
+                alpha,
+            ));
+        }
+    }
+
+    /// Any view from further away than the street: the house is a glow at `home()`, as big as
+    /// the stage is far gone, with the stage's own hardware round it and everybody else's
+    /// lights going out.
+    fn render_far(&mut self, width: i32, height: i32) {
+        let t = self.t;
+        let stage = self.view_stage;
+        let home = self.home();
+        let p = self.stage_progress();
+        let owned = self.display_shown;
+        let lit = self.sim.lit_fraction() as f32;
+        let tier = self.sim.tier();
+        let f = &self.frame;
+
+        let view = match stage {
+            1 => View {
+                target: SUBURB_HOME + Vec3::Y * 0.6,
+                radius: 9.5 + 3.0 * p,
+                elevation: 0.62,
+                yaw: 0.45 + 0.1 * (t * 0.09).sin(),
+                sky: mix([0.02, 0.03, 0.09], [0.22, 0.15, 0.2], p * p),
+            },
+            2 => View {
+                target: Vec3::new(0.0, 3.2, 0.0),
+                radius: 10.5,
+                elevation: 0.4,
+                yaw: 0.3 + 0.1 * (t * 0.07).sin(),
+                sky: mix([0.012, 0.018, 0.06], [0.14, 0.1, 0.14], p * p),
+            },
+            3 => View {
+                target: Vec3::new(-0.5, 1.2, 0.0),
+                radius: 12.0,
+                elevation: 0.2,
+                yaw: 0.1 * (t * 0.06).sin(),
+                sky: [0.004, 0.006, 0.02],
+            },
+            4 => View {
+                target: SUN + Vec3::new(0.0, 0.0, 0.6),
+                radius: 10.6,
+                elevation: 0.95,
+                yaw: 0.0,
+                sky: [0.004, 0.005, 0.016],
+            },
+            _ => View {
+                target: Vec3::new(0.0, 0.0, 0.5),
+                radius: 12.5,
+                elevation: 0.7,
+                yaw: 0.0,
+                sky: mix([0.006, 0.004, 0.02], [0.05, 0.035, 0.06], p),
+            },
+        };
+        // Fit the model into whatever the shop leaves of the screen, then start close in on
+        // the house and back away.
+        let (free_x, free_y) = (1.0 + f.shift_x, 1.0 - f.shift_y);
+        let fov = 44.0_f32.to_radians();
+        let tan = (fov * 0.5).tan();
+        let fit = (view.radius / (tan * (f.aspect * free_x).min(free_y * 0.9))).clamp(8.0, 46.0);
+        let pull = ease_out(self.zoom_t / ZOOM_SECS);
+        let dist = fit * (0.22 + 0.78 * pull);
+        let target = home.lerp(view.target, pull);
+        let shake = Vec3::new((t * 61.0).sin(), (t * 53.0).cos(), 0.0) * self.shake;
+        let (se, ce) = view.elevation.sin_cos();
+        let (sy, cy) = view.yaw.sin_cos();
+        let cam_pos = target + Vec3::new(ce * sy, se, ce * cy) * dist + shake;
+        let proj = glam::camera::rh::proj::opengl::perspective(fov, f.aspect, 0.3, 300.0);
+        let look = glam::camera::rh::view::look_at_mat4(cam_pos, target, Vec3::Y);
+        // On a narrow screen the head count sits over the top of the view: aim below it.
+        let drop = if f.shift_y > 0.0 { 0.2 } else { 0.06 };
+        let view_proj = Mat4::from_translation(Vec3::new(f.shift_x, f.shift_y - drop, 0.0)) * proj * look;
+        self.view_proj = view_proj;
+
+        let bright = (1.0 + 0.5 * self.flick_pulse) * (0.3 + 0.7 * lit);
+        let beat = if stage == 1 && owned[4] > 0 {
+            (t * PI * 2.1).sin().max(0.0).powi(3)
+        } else {
+            0.0
+        };
+        let hue = t * 0.5;
+        let fairy = [
+            0.6 + 0.4 * hue.sin(),
+            0.6 + 0.4 * (hue + 2.1).sin(),
+            0.6 + 0.4 * (hue + 4.2).sin(),
+        ];
+        let warm = mix([1.0, 0.74, 0.34], fairy, 0.25);
+        // How big the house's glow is in this model, at the start of the stage and at its end.
+        let (small, big) = match stage {
+            1 => (1.3, 6.5),
+            2 => (1.1, 5.6),
+            3 => (0.4, 3.4),
+            4 => (0.5, 4.4),
+            _ => (0.45, 6.5),
+        };
+        let size = (small + (big - small) * p * p.sqrt()) * (1.0 + 0.06 * beat + 0.03 * (t * 1.7).sin());
+
+        let mut point_pos = [Vec3::new(0.0, -200.0, 0.0); 4];
+        let mut point_col = [[0.0_f32; 3]; 4];
+        point_pos[0] = home + (cam_pos - home).normalize_or(Vec3::Y) * (0.6 + size * 0.25) + Vec3::Y * 0.8;
+        point_col[0] = mul(warm, (1.5 + 9.0 * p) * bright);
+        point_pos[1] = home + Vec3::new((t * 0.4).sin() * 2.0, 1.2, (t * 0.4).cos() * 2.0);
+        point_col[1] = mul(fairy, (0.6 + 3.0 * p) * bright);
+        if stage == 4 {
+            point_pos[2] = SUN + (cam_pos - SUN).normalize_or(Vec3::Y) * 2.6;
+            point_col[2] = [9.0, 7.5, 4.0];
+        }
+        if self.flash > 0.0 {
+            point_pos[3] = home + Vec3::Y * 1.5;
+            point_col[3] = mul([1.0, 0.95, 0.8], 14.0 * self.flash);
+        }
+        let sky = mix(view.sky, WHITE, self.flash * 0.5);
+        let ground = stage <= 2;
+        let env = LightingEnv {
+            clear_color: sky,
+            fog_color: sky,
+            light_dir: if ground {
+                Vec3::new(-0.42, 0.8, 0.45).normalize()
+            } else {
+                Vec3::new(-0.8, 0.3, 0.35).normalize()
+            },
+            key_color: if ground { [0.30, 0.36, 0.52] } else { [0.5, 0.56, 0.7] },
+            sky_color: if ground { [0.16, 0.22, 0.4] } else { [0.05, 0.06, 0.1] },
+            ground_color: if ground { [0.08, 0.1, 0.2] } else { [0.02, 0.02, 0.04] },
+            point_pos,
+            point_col,
+        };
+        self.renderer.begin_frame_env(width, height, &env, view_proj, cam_pos);
+        let r = &self.renderer;
+        let far = &self.far;
+        let id = Mat4::IDENTITY;
+        let place = |pos: Vec3, scale: f32| Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(scale));
+        // Everybody else's lights: outshone a little more with every doubling.
+        let others = mul(WHITE, 1.0 - 0.72 * p);
+        let mut shells: Vec<(Mat4, [f32; 3], f32)> = Vec::new();
+        let mut beams: Vec<(Mat4, [f32; 3], f32, bool)> = Vec::new();
+
+        match stage {
+            1 => {
+                r.draw_mesh(&far.suburb, id, WHITE, 0.1, 0.0);
+                r.draw_mesh(&far.suburb_lit, id, others, 0.0, 1.0);
+                let at_home = Mat4::from_translation(home);
+                r.draw_mesh(&far.home, at_home, WHITE, 0.1, 0.25 * bright.min(1.0));
+                let twinkle = 0.85 + 0.15 * (t * 3.1).sin() + 0.4 * beat;
+                r.draw_mesh(&far.home_lit, at_home, mul(WHITE, twinkle * bright), 0.0, 1.0);
+                // The mega tree: the one thing on the plot taller than the house.
+                if owned[6] > 0 {
+                    let h = 1.2 + 0.03 * owned[6].min(60) as f32;
+                    let base = home + Vec3::new(1.5, 0.0, -1.0);
+                    let m = Mat4::from_translation(base + Vec3::Y * h * 0.5)
+                        * Mat4::from_scale(Vec3::new(0.32, h * 0.5, 0.32));
+                    r.draw_mesh(&self.spark, m, mul([0.3, 1.0, 0.45], 0.7 + 0.3 * twinkle), 0.0, 1.0);
+                    r.draw_mesh(
+                        &self.spark,
+                        place(base + Vec3::Y * (h + 0.1), 0.14),
+                        [1.0, 0.85, 0.3],
+                        0.0,
+                        1.0,
+                    );
+                }
+                let lasers = [[0.3, 1.0, 0.4], [1.0, 0.25, 0.25], [1.0, 0.3, 1.0]];
+                for k in 0..owned[5].min(6) {
+                    let kf = k as f32;
+                    let dir = Vec3::new(
+                        (t * 0.7 + kf * 1.3).sin(),
+                        0.5 + 0.3 * (t * 0.5 + kf * 2.1).sin(),
+                        (t * 0.9 + kf).cos(),
+                    );
+                    beams.push((
+                        beam_model(home + Vec3::Y * 0.9, dir, 15.0, 0.02),
+                        lasers[k as usize % 3],
+                        0.6 * lit,
+                        false,
+                    ));
+                }
+                // Everybody is driving over for a look.
+                let cars = 6 + (16.0 * p) as usize;
+                for k in 0..cars {
+                    let kf = k as f32;
+                    let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    let along = 21.0 - (t * (0.9 + 0.13 * (kf % 5.0)) + kf * 3.7) % 19.0;
+                    let lane = 0.5 * vista::BLOCK + 0.18 * side;
+                    let pos = if k % 3 == 0 {
+                        Vec3::new(-0.5 * vista::BLOCK + 0.18 * side, 0.08, side * along)
+                    } else {
+                        Vec3::new(side * along, 0.08, lane)
+                    };
+                    r.draw_mesh(&self.spark, place(pos, 0.08), [1.0, 0.96, 0.8], 0.0, 1.0);
+                }
+                // And slowing down on the motorway.
+                if tier >= 4 {
+                    for k in 0..22 {
+                        let kf = k as f32;
+                        let x = -22.0 + (t * (1.6 + 0.2 * (kf % 3.0)) + kf * 2.0) % 44.0;
+                        let (z, color) = if k % 2 == 0 {
+                            (vista::MOTORWAY_Z + 0.5, [1.0, 0.96, 0.8])
+                        } else {
+                            (vista::MOTORWAY_Z - 0.5, [1.0, 0.2, 0.15])
+                        };
+                        let x = if k % 2 == 0 { x } else { -x };
+                        r.draw_mesh(&self.spark, place(Vec3::new(x, 0.08, z), 0.09), color, 0.0, 1.0);
+                    }
+                }
+            }
+            2 => {
+                r.draw_mesh(&far.region, id, WHITE, 0.05, 0.0);
+                r.draw_mesh(&far.region_lit, id, others, 0.0, 1.0);
+                for k in 0..11 {
+                    let kf = k as f32;
+                    let x = -20.0 + (kf * 7.3 + t * (0.12 + 0.02 * (kf % 3.0))) % 40.0;
+                    let pos = Vec3::new(x, 4.6 + (kf * 1.7).sin() * 0.9, -14.0 + (kf * 5.9) % 26.0);
+                    if pos.distance(Vec3::new(0.0, pos.y, 0.0)) < 3.0 {
+                        continue;
+                    }
+                    let m = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(1.5, 0.3, 1.1));
+                    r.draw_mesh(&far.cloud, m, [0.3, 0.34, 0.44], 0.0, 0.0);
+                }
+                for k in 0..owned[7].min(6) {
+                    let kf = k as f32;
+                    let dir = Vec3::new(
+                        (t * 0.25 + kf * 1.7).sin() * 0.55,
+                        1.0,
+                        (t * 0.21 + kf * 1.1).cos() * 0.55,
+                    );
+                    let from = home + Vec3::new((kf * 2.1).cos(), 0.1, (kf * 2.1).sin()) * 0.5;
+                    beams.push((beam_model(from, dir, 15.0, 0.1), [0.85, 0.92, 1.0], 0.1 * lit, true));
+                }
+                if owned[8] > 0 {
+                    let m = Mat4::from_translation(Vec3::new(-2.4, 4.0 + 0.15 * (t * 0.7).sin(), 0.6))
+                        * Mat4::from_rotation_y(0.4 * (t * 0.3).sin())
+                        * Mat4::from_scale(Vec3::splat(0.42));
+                    let b = (0.85 + 0.15 * (t * 3.0).sin()) * (0.15 + 0.85 * lit);
+                    r.draw_mesh(&self.drones, m, mul(WHITE, 0.1 + b), 0.0, b.clamp(0.0, 1.0));
+                }
+                if owned[9] > 0 {
+                    r.draw_mesh(&self.mirror, place(SKY_MIRROR, 0.45), mul(WHITE, 1.2), 0.0, 1.0);
+                    let down = home - SKY_MIRROR;
+                    let a = (0.08 + 0.02 * (owned[9] as f32).ln_1p()).min(0.2);
+                    beams.push((
+                        beam_model(SKY_MIRROR, down, down.length(), 0.45),
+                        [1.0, 0.95, 0.75],
+                        a,
+                        true,
+                    ));
+                }
+            }
+            3 => {
+                r.draw_mesh(&far.stars, id, mul(WHITE, 0.9), 0.0, 1.0);
+                r.draw_mesh(&far.earth, id, WHITE, 0.25, 0.3);
+                r.draw_mesh(&far.earth_lit, id, others, 0.0, 1.0);
+                shells.push((place(Vec3::ZERO, vista::EARTH_R * 1.02), [0.3, 0.5, 1.0], 0.1));
+                let flood = owned[11] > 0;
+                r.draw_mesh(
+                    &far.ball,
+                    place(MOON, 1.25),
+                    if flood { [1.0, 0.98, 0.9] } else { [0.62, 0.62, 0.6] },
+                    0.0,
+                    if flood { 0.75 * lit } else { 0.0 },
+                );
+                if flood {
+                    let to = home - MOON;
+                    let a = (0.06 + 0.02 * (owned[11] as f32).ln_1p()).min(0.2) * lit;
+                    beams.push((beam_model(MOON, to, to.length(), 0.3), [1.0, 0.97, 0.85], a, true));
+                }
+                let mirrors = owned[10].min(20);
+                for k in 0..mirrors {
+                    let a = t * 0.12 + k as f32 / mirrors as f32 * TAU;
+                    let pos =
+                        Vec3::new(a.cos(), 0.35 * (a + 0.8).sin() + 0.2, a.sin()).normalize() * (vista::EARTH_R + 2.3);
+                    let m =
+                        Mat4::from_translation(pos) * Mat4::from_rotation_y(-a) * Mat4::from_scale(Vec3::splat(0.2));
+                    r.draw_mesh(&far.sat, m, mul(WHITE, 1.1), 0.4, 0.5);
+                    let to = home - pos;
+                    if pos.dot(home) > 0.0 && to.length() < 9.0 {
+                        beams.push((
+                            beam_model(pos, to, to.length(), 0.018),
+                            [1.0, 0.95, 0.7],
+                            0.45 * lit,
+                            false,
+                        ));
+                    }
+                }
+            }
+            4 => {
+                r.draw_mesh(&far.stars, id, mul(WHITE, 0.8), 0.0, 1.0);
+                self.glow_ball(&mut shells, SUN, 3.4, [1.0, 0.82, 0.4], 1.0 - 0.5 * p);
+                let planets = [
+                    (2.6, 0.16, [0.6, 0.58, 0.55], 0.05, 2.0),
+                    (4.4, 0.27, [0.9, 0.82, 0.6], 0.03, 4.4),
+                    (9.4, 0.22, [0.85, 0.4, 0.25], 0.008, 5.6),
+                ];
+                for (orbit, size, color, speed, phase) in planets {
+                    r.draw_mesh(&far.ring, place(SUN, orbit), [0.2, 0.24, 0.36], 0.0, 1.0);
+                    let a = phase + t * speed;
+                    let pos = SUN + Vec3::new(a.cos(), 0.0, a.sin()) * orbit;
+                    r.draw_mesh(&far.ball, place(pos, size), color, 0.2, 0.2);
+                }
+                r.draw_mesh(&far.ring, place(SUN, EARTH_ORBIT), [0.24, 0.3, 0.46], 0.0, 1.0);
+                for k in 0..owned[12].min(16) {
+                    let kf = k as f32;
+                    let a = t * (0.5 + 0.03 * kf) + kf * 2.4;
+                    let tilt = (kf * 1.3).sin() * 0.5;
+                    let pos = home + Vec3::new(a.cos(), tilt * a.sin(), a.sin()) * (0.7 + 0.06 * kf);
+                    r.draw_mesh(&self.spark, place(pos, 0.07), mul([1.0, 0.6, 0.25], bright), 0.0, 1.0);
+                }
+                for k in 0..owned[13].min(6) {
+                    let kf = k as f32;
+                    let a = t * (0.16 + 0.02 * kf) + kf * 1.9;
+                    let pos = home
+                        + Vec3::new(
+                            a.cos() * (2.0 + 0.3 * kf),
+                            0.25 * (a * 1.3).sin(),
+                            a.sin() * (1.3 + 0.2 * kf),
+                        );
+                    r.draw_mesh(&self.spark, place(pos, 0.09), [0.85, 0.95, 1.0], 0.0, 1.0);
+                    beams.push((beam_model(pos, pos - SUN, 1.3, 0.035), [0.7, 0.9, 1.0], 0.55, false));
+                }
+            }
+            _ => {
+                r.draw_mesh(&far.stars, id, mul(WHITE, 0.5), 0.0, 1.0);
+                r.draw_mesh(&far.galaxy, galaxy_turn(t), mul(WHITE, 1.1 - 0.6 * p), 0.0, 1.0);
+                shells.push((place(Vec3::ZERO, 2.2), [1.0, 0.85, 0.6], 0.1 * (1.0 - 0.6 * p)));
+                for k in 0..owned[14].min(14) {
+                    let kf = k as f32;
+                    let a = t * (0.3 + 0.02 * kf) + kf * 2.4;
+                    let tilt = (kf * 1.7).sin() * 0.6;
+                    let pos = home + Vec3::new(a.cos(), tilt * a.sin(), a.sin()) * (0.8 + 0.07 * kf);
+                    r.draw_mesh(&self.spark, place(pos, 0.1), mul([1.0, 0.9, 0.5], bright), 0.0, 1.0);
+                    shells.push((place(pos, 0.24), [1.0, 0.85, 0.5], 0.2));
+                }
+                if owned[15] > 0 {
+                    let radius = 1.3 + 0.02 * owned[15].min(40) as f32;
+                    for k in 0..3 {
+                        let m = Mat4::from_translation(home)
+                            * Mat4::from_rotation_y(t * 0.2 + k as f32 * TAU / 3.0)
+                            * Mat4::from_rotation_x(PI * 0.5 * (k as f32 / 2.0))
+                            * Mat4::from_scale(Vec3::splat(radius));
+                        r.draw_mesh(&far.ring, m, [1.0, 0.8, 0.3], 0.0, 1.0);
+                    }
+                    r.draw_mesh(
+                        &self.spark,
+                        Mat4::from_translation(home + Vec3::Y * (radius + 0.12))
+                            * Mat4::from_scale(Vec3::new(0.06, 0.14, 0.06)),
+                        [1.0, 0.8, 0.3],
+                        0.0,
+                        1.0,
+                    );
+                }
+            }
+        }
+
+        // Whoever is passing.
+        if let (Some(pos), Some(v)) = (self.visitor_pos(), self.sim.visitor) {
+            let news = v.kind == VisitorKind::NewsVan;
+            let bob = Vec3::Y * (0.04 * (t * 6.0).sin());
+            match stage {
+                1 => {
+                    let mesh = if news { &self.van } else { &self.car };
+                    r.draw_mesh(mesh, place(pos, 0.42), WHITE, 0.5, 0.4);
+                }
+                2 => {
+                    let mesh = if news { &self.heli } else { &far.plane };
+                    r.draw_mesh(mesh, place(pos + bob, if news { 0.5 } else { 0.8 }), WHITE, 0.4, 0.45);
+                }
+                3 | 4 => {
+                    let m = Mat4::from_translation(pos + bob)
+                        * Mat4::from_rotation_y(t * 0.5)
+                        * Mat4::from_scale(Vec3::splat(0.55));
+                    let tint = if news { [1.0, 0.6, 0.6] } else { WHITE };
+                    r.draw_mesh(&far.sat, m, tint, 0.5, 0.5);
+                }
+                _ => {
+                    let m = Mat4::from_translation(pos)
+                        * Mat4::from_rotation_z(0.15 * (t * 1.3).sin())
+                        * Mat4::from_scale(Vec3::splat(0.6));
+                    r.draw_mesh(&far.saucer, m, if news { [1.0, 0.8, 0.8] } else { WHITE }, 0.6, 0.5);
+                }
+            }
+            r.draw_mesh(
+                &self.spark,
+                place(pos + Vec3::Y * 0.45, 0.07),
+                [1.0, 0.3, 0.2],
+                0.0,
+                (t * 8.0).sin().max(0.0),
+            );
+        }
+
+        for s in &self.sparks {
+            let k = (s.ttl / s.max_ttl).clamp(0.0, 1.0);
+            r.draw_mesh(&self.spark, place(s.pos, 0.03 + 0.05 * k), s.color, 0.0, 1.0);
+        }
+
+        // The house itself, and then everything see-through.
+        self.glow_ball(&mut shells, home, size, warm, bright.min(1.4));
+        for (m, color, alpha, wide) in beams {
+            r.draw_translucent(if wide { &self.cone } else { &self.beam }, m, color, 1.0, alpha);
+        }
+        for (m, color, alpha) in shells {
+            r.draw_translucent(&far.ball, m, color, 1.0, alpha);
+        }
+    }
 }
 
 pub fn run() -> Result<(), String> {
@@ -1833,6 +2624,8 @@ pub fn run() -> Result<(), String> {
     bind_button("btn-reset", Box::new(AppState::wipe))?;
     bind_button("btn-mute", Box::new(AppState::toggle_mute))?;
     bind_button("vfs-buy-grid", Box::new(AppState::buy_grid))?;
+    bind_button("vfs-gate", Box::new(AppState::buy_gate))?;
+    bind_button("vfs-legacy", Box::new(AppState::buy_legacy))?;
     bind_button("vfs-card", Box::new(AppState::close_card))?;
     for i in 0..GEN_COUNT {
         bind_button(&format!("vfs-gen-{i}"), Box::new(move |st| st.buy_gen(i)))?;
