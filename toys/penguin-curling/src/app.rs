@@ -1,14 +1,11 @@
-use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{Element, Event, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, PopupLook, Popups, Projector, Store};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use web_sys::{Event, KeyboardEvent, PointerEvent};
 
 use crate::ai::Planner;
 use crate::controls::{DeliveryCeremony, MeterStage, ThrowMeter, hack_ready_pose};
@@ -38,14 +35,6 @@ struct Spark {
     spin_phase: f32,
 }
 
-struct Popup {
-    pos: Vec3,
-    html: String,
-    class: &'static str,
-    ttl: f32,
-    max_ttl: f32,
-}
-
 /// A penguin or snowman that has just left play, tumbling off into the snowbank.
 struct Ghost {
     kind: BodyKind,
@@ -57,21 +46,21 @@ struct Ghost {
     max_ttl: f32,
 }
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    popups: Option<HtmlElement>,
-    mode_btn: Option<HtmlElement>,
-    cam_btn: Option<HtmlElement>,
-    curl_pads: Option<HtmlElement>,
-    curl_left: Option<HtmlElement>,
-    curl_right: Option<HtmlElement>,
-    board: Option<HtmlElement>,
-    mute_btn: Option<HtmlElement>,
-    reset_btn: Option<HtmlElement>,
-    rim: Option<HtmlElement>,
-    menu: Option<HtmlElement>,
-    handoff: Option<HtmlElement>,
+struct Hud {
+    pins: Node,
+    status: Node,
+    popups: Node,
+    mode_btn: Node,
+    cam_btn: Node,
+    curl_pads: Node,
+    curl_left: Node,
+    curl_right: Node,
+    board: Node,
+    mute_btn: Node,
+    reset_btn: Node,
+    rim: Node,
+    menu: Node,
+    handoff: Node,
 }
 
 struct Meshes {
@@ -104,9 +93,9 @@ const ICE_CHIPS: [[f32; 3]; 2] = [[0.95, 0.98, 1.0], [0.70, 0.90, 1.0]];
 const TEAM_CSS: [&str; 2] = ["#ff8a92", "#8cc6ff"];
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
     meshes: Meshes,
@@ -137,24 +126,10 @@ struct AppState {
     scrub_clock: f32,
     snow: Vec<SnowParticle>,
     sparks: Vec<Spark>,
-    popups: Vec<Popup>,
+    popups: Popups,
     ghosts: Vec<Ghost>,
     fx_rng: Rng,
 
-    last_hud_pins: String,
-    last_hud_status: String,
-    last_status_class: String,
-    last_board_html: String,
-    last_board_interactive: bool,
-    last_popups_html: String,
-    last_aiming_ui: Option<bool>,
-    last_cam_btn_state: Option<(bool, bool)>,
-    last_curl: f32,
-    last_rim_class: String,
-    last_menu_html: String,
-    last_menu_open: bool,
-    last_handoff_html: String,
-    last_handoff_open: bool,
     /// Narrow (phone) layout: shorter top-bar labels so nothing is pushed off-screen.
     compact: bool,
 }
@@ -164,126 +139,96 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn create_overlay_div(document: &web_sys::Document, id: &str, class: &str, hidden: bool) -> Option<HtmlElement> {
-    if let Some(existing) = document
-        .get_element_by_id(id)
-        .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-    {
-        return Some(existing);
-    }
-    let body = document.body()?;
-    let el = document.create_element("div").ok()?;
-    let _ = el.set_attribute("id", id);
-    let _ = el.set_attribute("class", class);
-    let html_el = el.dyn_into::<HtmlElement>().ok()?;
-    html_el.set_hidden(hidden);
-    let _ = body.append_child(&html_el);
-    Some(html_el)
-}
-
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        };
-
-        if let Some(body) = document.body() {
-            body.set_class_name("toy-page toy-curling-hud");
-        }
-        if let Some(board) = get_el("hud-scoreboard") {
-            let _ = board.set_attribute("aria-label", "Curling scoreboard");
-        }
+    fn new(page: &Page) -> Result<Self, String> {
+        page.set_body_class("toy-page toy-curling-hud");
+        let mut board = page.node("hud-scoreboard");
+        board.attr("aria-label", "Curling scoreboard");
         // Penguin Curling uses in-world 3D path & curler body language instead of the floating meter.
-        if let Some(meter) = get_el("hud-meter") {
-            meter.set_hidden(true);
-        }
+        page.node("hud-meter").show(false);
 
         // Compact top-bar camera view button (toggles Hack View <-> House View during aiming).
-        let mut cam_btn = get_el("btn-cam-view");
-        if cam_btn.is_none()
-            && let Some(fs_btn) = get_el("btn-fullscreen")
+        let mut cam_btn = page.node("btn-cam-view");
+        if !cam_btn.exists()
+            && let Some(fs_btn) = page.el("btn-fullscreen")
             && let Some(parent) = fs_btn.parent_element()
-            && let Ok(btn) = document.create_element("button")
         {
-            let _ = btn.set_attribute("id", "btn-cam-view");
-            let _ = btn.set_attribute("class", "pill-btn pill-icon");
-            let _ = btn.set_attribute("type", "button");
-            let _ = btn.set_attribute("aria-label", "Toggle House View");
-            let _ = btn.set_attribute("aria-pressed", "false");
-            let _ = btn.set_attribute("title", "Peek at House / Back to Hack (V or right-click)");
-            btn.set_inner_html(
+            cam_btn = page.add_in(
+                &parent,
+                "button",
+                "btn-cam-view",
+                "pill-btn pill-icon",
                 "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" \
-                             stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
-                             aria-hidden=\"true\">\
-                             <path d=\"M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5Z\"/>\
-                             <circle cx=\"10\" cy=\"10\" r=\"2.4\"/></svg>",
+                 stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
+                 aria-hidden=\"true\">\
+                 <path d=\"M2 10s3.2-5 8-5 8 5 8 5-3.2 5-8 5-8-5-8-5Z\"/>\
+                 <circle cx=\"10\" cy=\"10\" r=\"2.4\"/></svg>",
             );
-            if let Ok(html_btn) = btn.dyn_into::<HtmlElement>() {
-                html_btn.set_hidden(true);
-                let _ = parent.insert_before(&html_btn, Some(&fs_btn));
-                cam_btn = Some(html_btn);
+            cam_btn.attr("aria-label", "Toggle House View");
+            cam_btn.attr("aria-pressed", "false");
+            cam_btn.attr("title", "Peek at House / Back to Hack (V or right-click)");
+            cam_btn.show(false);
+            if let Some(btn) = cam_btn.el() {
+                let _ = parent.insert_before(btn, Some(&fs_btn));
             }
         }
 
         // Compact curl direction pills sat cleanly above the slim bottom banner.
-        let mut curl_pads = get_el("curl-pads");
-        if curl_pads.is_none()
-            && let Some(parent) = get_el("hud-status").and_then(|s| s.parent_element())
-            && let Ok(row) = document.create_element("div")
+        let mut curl_pads = page.node("curl-pads");
+        if !curl_pads.exists()
+            && let Some(parent) = page.el("hud-status").and_then(|s| s.parent_element())
         {
-            let _ = row.set_attribute("id", "curl-pads");
-            let _ = row.set_attribute("class", "curl-pads");
-            let _ = row.set_attribute("role", "group");
-            let _ = row.set_attribute("aria-label", "Curl direction");
-            row.set_inner_html(&format!(
-                "<button id=\"curl-left\" class=\"curl-pad\" type=\"button\" \
-                         title=\"Curl left (Left arrow)\">{}<span>CURL LEFT</span></button>\
-                         <button id=\"curl-right\" class=\"curl-pad\" type=\"button\" \
-                         title=\"Curl right (Right arrow)\"><span>CURL RIGHT</span>{}</button>",
-                curl_icon(true),
-                curl_icon(false),
-            ));
-            let _ = parent.insert_before(&row, parent.first_child().as_ref());
-            curl_pads = row.dyn_into::<HtmlElement>().ok();
+            let first = parent.first_child();
+            curl_pads = page.add_in(
+                &parent,
+                "div",
+                "curl-pads",
+                "curl-pads",
+                &format!(
+                    "<button id=\"curl-left\" class=\"curl-pad\" type=\"button\" \
+                     title=\"Curl left (Left arrow)\">{}<span>CURL LEFT</span></button>\
+                     <button id=\"curl-right\" class=\"curl-pad\" type=\"button\" \
+                     title=\"Curl right (Right arrow)\"><span>CURL RIGHT</span>{}</button>",
+                    curl_icon(true),
+                    curl_icon(false),
+                ),
+            );
+            curl_pads.attr("role", "group");
+            curl_pads.attr("aria-label", "Curl direction");
+            if let Some(row) = curl_pads.el() {
+                let _ = parent.insert_before(row, first.as_ref());
+            }
         }
 
-        let rim = create_overlay_div(&document, "curling-rim", "curling-rim", false);
-        if let Some(el) = &rim {
-            let _ = el.set_attribute("aria-hidden", "true");
-        }
-        let menu = create_overlay_div(&document, "curling-menu", "curling-menu-backdrop", false);
-        if let Some(el) = &menu {
-            let _ = el.set_attribute("role", "dialog");
-            let _ = el.set_attribute("aria-modal", "true");
-            let _ = el.set_attribute("aria-label", "Choose Curling Mode");
-        }
-        let handoff = create_overlay_div(&document, "curling-handoff", "curling-handoff-wrap", true);
-        if let Some(el) = &handoff {
-            let _ = el.set_attribute("role", "dialog");
-            let _ = el.set_attribute("aria-label", "Pass the screen");
-        }
+        let mut rim = page.add("curling-rim", "curling-rim", "");
+        rim.attr("aria-hidden", "true");
+        let mut menu = page.add("curling-menu", "curling-menu-backdrop", "");
+        menu.attr("role", "dialog");
+        menu.attr("aria-modal", "true");
+        menu.attr("aria-label", "Choose Curling Mode");
+        let mut handoff = page.add("curling-handoff", "curling-handoff-wrap", "");
+        handoff.show(false);
+        handoff.attr("role", "dialog");
+        handoff.attr("aria-label", "Pass the screen");
 
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            popups: get_el("hud-bubbles"),
-            mode_btn: get_el("btn-alley"),
+        let hud = Hud {
+            pins: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            popups: page.node("hud-bubbles"),
+            mode_btn: page.node("btn-alley"),
             cam_btn,
             curl_pads,
-            curl_left: get_el("curl-left"),
-            curl_right: get_el("curl-right"),
-            board: get_el("hud-scoreboard"),
-            mute_btn: get_el("btn-mute"),
-            reset_btn: get_el("btn-reset"),
+            curl_left: page.node("curl-left"),
+            curl_right: page.node("curl-right"),
+            board,
+            mute_btn: page.node("btn-mute"),
+            reset_btn: page.node("btn-reset"),
             rim,
             menu,
             handoff,
         };
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         let up = |m: engine::mesh::MeshData| renderer.upload_mesh(&m);
         let meshes = Meshes {
             ice: up(scene::build_ice())?,
@@ -327,18 +272,16 @@ impl AppState {
             });
         }
 
-        let mode = window
-            .local_storage()
-            .ok()
-            .flatten()
-            .and_then(|s| s.get_item(MODE_KEY).ok().flatten())
+        let store = page.store();
+        let mode = store
+            .get_str(MODE_KEY)
             .and_then(|tag| Mode::from_tag(&tag))
             .unwrap_or(Mode::CpuRookie);
-        let record = load_record(&window, mode);
+        let record = load_record(&store, mode);
 
         let mut state = Self {
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -367,32 +310,14 @@ impl AppState {
             scrub_clock: 0.0,
             snow,
             sparks: Vec::with_capacity(220),
-            popups: Vec::new(),
+            popups: Popups::new(8),
             ghosts: Vec::new(),
             fx_rng: Rng::new(2026_778),
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
-            last_status_class: String::new(),
-            last_board_html: String::new(),
-            last_board_interactive: false,
-            last_popups_html: String::new(),
-            last_aiming_ui: None,
-            last_cam_btn_state: None,
-            last_curl: 0.0,
-            last_rim_class: String::new(),
-            last_menu_html: String::new(),
-            last_menu_open: false,
-            last_handoff_html: String::new(),
-            last_handoff_open: false,
             compact: false,
         };
         state.sim.drain_events();
         state.sync_mode_button();
         Ok(state)
-    }
-
-    fn now_ms(&self) -> f64 {
-        self.window.performance().map(|p| p.now()).unwrap_or(0.0)
     }
 
     fn is_cpu(&self, team: Team) -> bool {
@@ -427,13 +352,11 @@ impl AppState {
     }
 
     fn start_new_match(&mut self, mode: Mode) {
-        let now_ms = self.now_ms();
+        let now_ms = self.page.now_ms();
         self.audio.unlock();
         self.mode = mode;
-        if let Ok(Some(storage)) = self.window.local_storage() {
-            let _ = storage.set_item(MODE_KEY, mode.storage_tag());
-        }
-        self.record = load_record(&self.window, mode);
+        self.store.set(MODE_KEY, mode.storage_tag());
+        self.record = load_record(&self.store, mode);
         let hammer = self.flow.take_starting_hammer(mode);
         self.sim = CurlingSim::new_with_hammer(hammer);
         self.sim.drain_events();
@@ -474,32 +397,28 @@ impl AppState {
 
     fn resume_from_menu(&mut self) {
         if self.flow.resume_match() {
-            self.last_tap_ms = self.now_ms();
+            self.last_tap_ms = self.page.now_ms();
             self.audio.play_meter_lock(0);
         }
     }
 
-    fn sync_mode_button(&self) {
-        if let Some(btn) = &self.hud.reset_btn {
-            btn.set_text_content(Some(if self.compact { "New" } else { "New Game" }));
-        }
-        if let Some(btn) = &self.hud.mode_btn {
-            let label = if self.compact {
-                self.mode.short_label()
-            } else {
-                self.mode.label()
-            };
-            btn.set_text_content(Some(&format!("{label} ▾")));
-            let _ = btn.set_attribute("title", "Choose 1-Player or 2-Player Hot-Seat (P)");
-            let _ = btn.set_attribute("style", "white-space:nowrap;");
-        }
+    fn sync_mode_button(&mut self) {
+        self.hud.reset_btn.text(if self.compact { "New" } else { "New Game" });
+        let label = if self.compact {
+            self.mode.short_label()
+        } else {
+            self.mode.label()
+        };
+        self.hud.mode_btn.text(&format!("{label} ▾"));
+        self.hud
+            .mode_btn
+            .attr("title", "Choose 1-Player or 2-Player Hot-Seat (P)");
+        self.hud.mode_btn.style("white-space:nowrap;");
     }
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     fn human_aiming(&self) -> bool {
@@ -641,10 +560,6 @@ impl AppState {
             "resume" => self.resume_from_menu(),
             "rematch" => self.new_game(),
             "open-menu" => self.open_mode_menu(),
-            "ready" => {
-                let now_ms = self.now_ms();
-                self.dismiss_handoff(now_ms);
-            }
             _ => {}
         }
     }
@@ -711,19 +626,6 @@ impl AppState {
                 spin_phase: self.fx_rng.range_f32(0.0, TAU),
             });
         }
-    }
-
-    fn push_popup(&mut self, pos: Vec3, html: String, class: &'static str, ttl: f32) {
-        if self.popups.len() >= 8 {
-            self.popups.remove(0);
-        }
-        self.popups.push(Popup {
-            pos,
-            html,
-            class,
-            ttl,
-            max_ttl: ttl,
-        });
     }
 
     fn update_cpu(&mut self, dt: f32) {
@@ -798,7 +700,7 @@ impl AppState {
                         (_, OutReason::SideBoard) => ("Into the boards!", "score-pop tone-miss"),
                         (_, OutReason::BackLine) => ("Through the house!", "score-pop tone-miss"),
                     };
-                    self.push_popup(w + Vec3::Y * 0.7, text.to_string(), class, 1.3);
+                    self.popups.push(w + Vec3::Y * 0.7, text.to_string(), class, 1.3);
                     self.spawn_sparks(w + Vec3::Y * 0.1, 12, &[[0.95, 0.98, 1.0]], 2.2, 1.2, 7.0);
                     if reason == OutReason::Hogged {
                         self.audio.play_snow_plop();
@@ -833,7 +735,8 @@ impl AppState {
                         } else {
                             ("In the house", "score-pop tone-miss")
                         };
-                        self.push_popup(to_world(pos) + Vec3::Y * 0.7, text.to_string(), class, 1.4);
+                        self.popups
+                            .push(to_world(pos) + Vec3::Y * 0.7, text.to_string(), class, 1.4);
                         let streak = (3.0 - tee_distance * 2.0).clamp(0.0, 4.0) as u32;
                         self.audio.play_chimney_chime(streak, tee_distance < 0.3);
                         if tee_distance < 0.3 {
@@ -888,7 +791,7 @@ impl AppState {
                 } else {
                     FanfareKind::Spare
                 });
-                self.push_popup(
+                self.popups.push(
                     tee + Vec3::Y * 1.2,
                     format!(
                         "<span style=\"color:{}\">{} +{}</span><small>End {}</small>",
@@ -903,7 +806,7 @@ impl AppState {
             }
             None => {
                 self.audio.play_snow_plop();
-                self.push_popup(
+                self.popups.push(
                     tee + Vec3::Y * 1.2,
                     format!("Blank end<small>End {}</small>", end + 1),
                     "score-pop",
@@ -920,7 +823,7 @@ impl AppState {
             None => 2,
         };
         self.record[slot] += 1;
-        save_record(&self.window, self.mode, self.record);
+        save_record(&self.store, self.mode, self.record);
 
         let human_won = winner.is_some_and(|t| !self.is_cpu(t));
         if human_won {
@@ -1023,20 +926,17 @@ impl AppState {
             g.yaw += g.spin * raw_dt;
         }
         self.ghosts.retain(|g| g.ttl > 0.0);
-        for p in &mut self.popups {
-            p.ttl -= raw_dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(raw_dt);
 
         self.sync_hud(now_ms);
-        let view_proj = self.render(raw_dt);
-        self.sync_popups(view_proj);
+        let cam = self.render(raw_dt);
+        self.sync_popups(&cam);
     }
 
     fn menu_html(&self) -> String {
-        let rookie_rec = load_record(&self.window, Mode::CpuRookie);
-        let champ_rec = load_record(&self.window, Mode::CpuChampion);
-        let two_p_rec = load_record(&self.window, Mode::TwoPlayer);
+        let rookie_rec = load_record(&self.store, Mode::CpuRookie);
+        let champ_rec = load_record(&self.store, Mode::CpuChampion);
+        let two_p_rec = load_record(&self.store, Mode::TwoPlayer);
 
         let cpu_tag = |rec: [u32; 3], fallback: &str| -> String {
             if rec[0] + rec[1] + rec[2] > 0 {
@@ -1340,7 +1240,7 @@ impl AppState {
     }
 
     fn sync_hud(&mut self, now_ms: f64) {
-        let compact = self.canvas.client_width() < 600;
+        let compact = self.page.canvas.client_width() < 600;
         if compact != self.compact {
             self.compact = compact;
             self.sync_mode_button();
@@ -1348,44 +1248,19 @@ impl AppState {
 
         // Sync Start / Mode Picker modal.
         let menu_open = self.flow.menu_open;
-        if menu_open != self.last_menu_open {
-            if let Some(el) = &self.hud.menu {
-                el.set_hidden(!menu_open);
-            }
-            self.last_menu_open = menu_open;
-        }
+        self.hud.menu.show(menu_open);
         if menu_open {
             let html = self.menu_html();
-            if html != self.last_menu_html {
-                if let Some(el) = &self.hud.menu {
-                    el.set_inner_html(&html);
-                }
-                self.last_menu_html = html;
-            }
+            self.hud.menu.html(&html);
         }
 
         // Sync 2P Hot-Seat Handoff overlay.
         let handoff_open = !menu_open && self.flow.is_handoff_active();
-        if handoff_open != self.last_handoff_open {
-            if let Some(el) = &self.hud.handoff {
-                el.set_hidden(!handoff_open);
-            }
-            self.last_handoff_open = handoff_open;
-        }
-        if handoff_open {
-            if let Some(html) = self.handoff_html(now_ms)
-                && html != self.last_handoff_html
-            {
-                if let Some(el) = &self.hud.handoff {
-                    el.set_inner_html(&html);
-                }
-                self.last_handoff_html = html;
-            }
-        } else if !self.last_handoff_html.is_empty() {
-            if let Some(el) = &self.hud.handoff {
-                el.set_inner_html("");
-            }
-            self.last_handoff_html.clear();
+        self.hud.handoff.show(handoff_open);
+        if !handoff_open {
+            self.hud.handoff.html("");
+        } else if let Some(html) = self.handoff_html(now_ms) {
+            self.hud.handoff.html(&html);
         }
 
         // Sync viewport team rim glow (2-player hot-seat).
@@ -1398,12 +1273,7 @@ impl AppState {
             (Some(Team::Blue), false) => "curling-rim is-blue",
             (None, _) => "curling-rim",
         };
-        if rim_class != self.last_rim_class {
-            if let Some(el) = &self.hud.rim {
-                el.set_class_name(rim_class);
-            }
-            self.last_rim_class = rim_class.to_string();
-        }
+        self.hud.rim.class(rim_class);
 
         let sim = &self.sim;
         let end_name = if sim.is_extra_end() {
@@ -1416,92 +1286,54 @@ impl AppState {
         } else {
             format!("{end_name} • Hammer: {}", self.team_label(sim.hammer))
         };
-        if pins_text != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins_text));
-            }
-            self.last_hud_pins = pins_text;
-        }
+        self.hud.pins.text(&pins_text);
 
         let board_interactive = !menu_open && self.sim.phase == Phase::GameOver;
-        if board_interactive != self.last_board_interactive {
-            if let Some(el) = &self.hud.board {
-                el.set_class_name(if board_interactive {
-                    "scoreboard-wrap is-interactive"
-                } else {
-                    "scoreboard-wrap"
-                });
-            }
-            self.last_board_interactive = board_interactive;
-        }
-
+        self.hud.board.class(if board_interactive {
+            "scoreboard-wrap is-interactive"
+        } else {
+            "scoreboard-wrap"
+        });
         let board = self.scoreboard_html();
-        if board != self.last_board_html {
-            if let Some(el) = &self.hud.board {
-                el.set_inner_html(&board);
-            }
-            self.last_board_html = board;
-        }
+        self.hud.board.html(&board);
 
-        if self.meter.handle != self.last_curl {
-            let right = self.meter.handle > 0.0;
-            for (pad, on) in [(&self.hud.curl_left, !right), (&self.hud.curl_right, right)] {
-                if let Some(pad) = pad {
-                    pad.set_class_name(if on { "curl-pad is-active" } else { "curl-pad" });
-                    let _ = pad.set_attribute("aria-pressed", if on { "true" } else { "false" });
-                }
-            }
-            self.last_curl = self.meter.handle;
+        let right = self.meter.handle > 0.0;
+        for (pad, on) in [(&mut self.hud.curl_left, !right), (&mut self.hud.curl_right, right)] {
+            pad.class(if on { "curl-pad is-active" } else { "curl-pad" });
+            pad.attr("aria-pressed", if on { "true" } else { "false" });
         }
 
         // Compact curl direction pads (only while a human is lining up a throw).
         let aiming_ui = self.human_aiming();
-        if self.last_aiming_ui != Some(aiming_ui) {
-            if let Some(el) = &self.hud.curl_pads {
-                el.set_hidden(!aiming_ui);
-            }
-            self.last_aiming_ui = Some(aiming_ui);
-        }
+        self.hud.curl_pads.show(aiming_ui);
 
         // Top-bar House View toggle button (shown while human is aiming).
-        let cam_btn_state = (aiming_ui, self.house_peek_active());
-        if self.last_cam_btn_state != Some(cam_btn_state) {
-            if let Some(btn) = &self.hud.cam_btn {
-                btn.set_hidden(!cam_btn_state.0);
-                btn.set_class_name(if cam_btn_state.1 {
-                    "pill-btn pill-icon is-active"
-                } else {
-                    "pill-btn pill-icon"
-                });
-                let _ = btn.set_attribute("aria-pressed", if cam_btn_state.1 { "true" } else { "false" });
-                let _ = btn.set_attribute(
-                    "aria-label",
-                    if cam_btn_state.1 {
-                        "Back to Hack View"
-                    } else {
-                        "Peek at House View"
-                    },
-                );
-            }
-            self.last_cam_btn_state = Some(cam_btn_state);
-        }
+        let peeking = self.house_peek_active();
+        let cam_btn = &mut self.hud.cam_btn;
+        cam_btn.show(aiming_ui);
+        cam_btn.class(if peeking {
+            "pill-btn pill-icon is-active"
+        } else {
+            "pill-btn pill-icon"
+        });
+        cam_btn.attr("aria-pressed", if peeking { "true" } else { "false" });
+        cam_btn.attr(
+            "aria-label",
+            if peeking {
+                "Back to Hack View"
+            } else {
+                "Peek at House View"
+            },
+        );
 
         // Bottom status banner (hidden cleanly while modal overlays are open).
         let hide_status = menu_open || handoff_open;
-        if let Some(el) = &self.hud.status {
-            el.set_hidden(hide_status);
-        }
-        let status_class = match active_2p {
+        self.hud.status.show(!hide_status);
+        self.hud.status.class(match active_2p {
             Some(Team::Red) => "hud-banner is-team-red",
             Some(Team::Blue) => "hud-banner is-team-blue",
             None => "hud-banner",
-        };
-        if status_class != self.last_status_class {
-            if let Some(el) = &self.hud.status {
-                el.set_class_name(status_class);
-            }
-            self.last_status_class = status_class.to_string();
-        }
+        });
 
         let sim = &self.sim;
         let who = self.team_label(sim.current);
@@ -1582,49 +1414,14 @@ impl AppState {
                 }
             }
         };
-        if status_text != self.last_hud_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status_text));
-            }
-            self.last_hud_status = status_text;
-        }
+        self.hud.status.text(&status_text);
     }
 
-    fn sync_popups(&mut self, view_proj: Mat4) {
-        let Some(layer) = &self.hud.popups else {
-            return;
-        };
-        if self.popups.is_empty() {
-            if !self.last_popups_html.is_empty() {
-                layer.set_inner_html("");
-                self.last_popups_html.clear();
-            }
-            return;
-        }
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
+    fn sync_popups(&mut self, cam: &Projector) {
         let mut html = String::new();
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 0.6);
-            let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-            if clip.w <= 0.1 {
-                continue;
-            }
-            let ndc = clip.truncate() / clip.w;
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(70.0, (vw - 70.0).max(70.0));
-            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(130.0, (vh - 120.0).max(130.0));
-            let opacity = (p.ttl / 0.35).clamp(0.0, 1.0);
-            let pop = 1.0 + 0.5 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
-            html.push_str(&format!(
-                r#"<div class="{}" style="left:{px:.1}px;top:{py:.1}px;opacity:{opacity:.2};transform:translate(-50%,-100%) scale({pop:.2});">{}</div>"#,
-                p.class, p.html
-            ));
-        }
-        if html != self.last_popups_html {
-            layer.set_inner_html(&html);
-            self.last_popups_html = html;
-        }
+        self.popups
+            .write_within(&mut html, cam, PopupLook::rise(0.6), 70.0, 130.0, 120.0);
+        self.hud.popups.html(&html);
     }
 
     fn desired_camera(&self, aspect: f32) -> (Vec3, Vec3) {
@@ -1717,17 +1514,9 @@ impl AppState {
         Mat4::from_translation(to_world(pos)) * Mat4::from_rotation_y(-angle)
     }
 
-    fn render(&mut self, raw_dt: f32) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
+    fn render(&mut self, raw_dt: f32) -> Projector {
+        let vp = self.page.fit_canvas();
+        let aspect = vp.aspect();
         let t = self.clock;
 
         let (want_pos, want_tgt) = self.desired_camera(aspect);
@@ -1806,7 +1595,7 @@ impl AppState {
             ],
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, cam_pos);
 
         let white = [1.0, 1.0, 1.0];
         let r = &self.renderer;
@@ -2190,7 +1979,7 @@ impl AppState {
             r.draw_mesh(&m.snow, Mat4::from_translation(flake.pos), [0.96, 0.98, 1.0], 0.0, 0.8);
         }
 
-        view_proj
+        vp.projector(view_proj)
     }
 }
 
@@ -2212,14 +2001,9 @@ fn record_key(mode: Mode) -> String {
     format!("penguin-curling.record.{}", mode.storage_tag())
 }
 
-fn load_record(window: &Window, mode: Mode) -> [u32; 3] {
+fn load_record(store: &Store, mode: Mode) -> [u32; 3] {
     let mut out = [0; 3];
-    let stored = window
-        .local_storage()
-        .ok()
-        .flatten()
-        .and_then(|s| s.get_item(&record_key(mode)).ok().flatten());
-    if let Some(text) = stored {
+    if let Some(text) = store.get_str(&record_key(mode)) {
         for (slot, part) in out.iter_mut().zip(text.split(',')) {
             *slot = part.parse().unwrap_or(0);
         }
@@ -2227,194 +2011,69 @@ fn load_record(window: &Window, mode: Mode) -> [u32; 3] {
     out
 }
 
-fn save_record(window: &Window, mode: Mode, record: [u32; 3]) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(&record_key(mode), &format!("{},{},{}", record[0], record[1], record[2]));
-    }
-}
-
-fn extract_data_action(ev: &Event) -> Option<String> {
-    let target = ev.target()?;
-    let el = target.dyn_into::<Element>().ok()?;
-    let action_el = el.closest("[data-action]").ok()??;
-    action_el.get_attribute("data-action")
+fn save_record(store: &Store, mode: Mode, record: [u32; 3]) {
+    store.set(&record_key(mode), format!("{},{},{}", record[0], record[1], record[2]));
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
-
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+    app.on_canvas("pointerdown", {
+        let page = page.clone();
+        move |s, ev: PointerEvent| {
             ev.prevent_default();
             if ev.button() == 0 {
-                st.borrow_mut().handle_primary_tap(now_ms());
-            } else if ev.button() == 2 {
-                let mut s = st.borrow_mut();
-                if s.human_aiming() {
-                    s.house_peek_hold = true;
-                }
+                s.handle_primary_tap(page.now_ms());
+            } else if ev.button() == 2 && s.human_aiming() {
+                s.house_peek_hold = true;
             }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
+        }
+    })?;
+    app.on_window("pointerup", |s, ev: PointerEvent| {
+        if ev.button() == 2 {
+            s.house_peek_hold = false;
+        }
+    })?;
+    app.on_window("blur", |s, _ev: Event| s.house_peek_hold = false)?;
+    app.no_context_menu()?;
+    app.on_window("keydown", {
+        let page = page.clone();
+        move |s, ev: KeyboardEvent| s.on_key_down(&ev, page.now_ms())
+    })?;
 
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if ev.button() == 2 {
-                st.borrow_mut().house_peek_hold = false;
+    // Delegated clicks for the Start / Mode Picker modal and the Game Over result card
+    // (Rematch / Switch Mode). The handoff card's `ready` is answered on pointerdown instead.
+    app.on_action("click", "data-action", |s, action, _hit, ev| {
+        ev.stop_propagation();
+        s.handle_overlay_action(action);
+    })?;
+    // Clicking the backdrop outside the menu card resumes if a match is already underway.
+    if let Some(menu) = page.el("curling-menu") {
+        let backdrop = menu.clone();
+        app.on(&menu, "click", move |s, ev: Event| {
+            if ev.target().is_some_and(|t| t == *backdrop.as_ref()) {
+                s.resume_from_menu();
             }
-        });
-        window
-            .add_event_listener_with_callback("pointerup", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerup bind failed: {e:?}"))?;
-        cb.forget();
+        })?;
     }
-
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(Event)>::new(move |_ev: Event| {
-            st.borrow_mut().house_peek_hold = false;
-        });
-        window
-            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("blur bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    // Delegated clicks for the Start / Mode Picker modal.
-    if let Some(menu) = document.get_element_by_id("curling-menu") {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
-            ev.stop_propagation();
-            if let Some(action) = extract_data_action(&ev) {
-                st.borrow_mut().handle_overlay_action(&action);
-            } else if ev
-                .target()
-                .and_then(|t| t.dyn_into::<Element>().ok())
-                .is_some_and(|e| e.id() == "curling-menu")
-            {
-                // Clicking backdrop outside the card resumes if a match is already underway.
-                st.borrow_mut().resume_from_menu();
-            }
-        });
-        menu.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("curling-menu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
     // Click/tap anywhere on the 2P Hot-Seat Handoff overlay to confirm Ready.
-    if let Some(handoff) = document.get_element_by_id("curling-handoff") {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+    if let Some(handoff) = page.el("curling-handoff") {
+        app.on(&handoff, "pointerdown", move |s, ev: PointerEvent| {
             ev.prevent_default();
             ev.stop_propagation();
             if ev.button() == 0 {
-                st.borrow_mut().dismiss_handoff(now_ms());
+                s.dismiss_handoff(page.now_ms());
             }
-        });
-        handoff
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("curling-handoff bind failed: {e:?}"))?;
-        cb.forget();
+        })?;
     }
 
-    // Delegated clicks for Game Over result card actions (Rematch / Switch Mode).
-    if let Some(board) = document.get_element_by_id("hud-scoreboard") {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(Event)>::new(move |ev: Event| {
-            if let Some(action) = extract_data_action(&ev) {
-                ev.stop_propagation();
-                st.borrow_mut().handle_overlay_action(&action);
-            }
-        });
-        board
-            .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("hud-scoreboard bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_click("btn-alley", AppState::open_mode_menu)?;
+    app.on_click("btn-cam-view", AppState::toggle_camera_view)?;
+    app.on_click("curl-left", |s| s.set_curl(-1.0))?;
+    app.on_click("curl-right", |s| s.set_curl(1.0))?;
+    app.on_click("btn-reset", AppState::new_game)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    let bind_button = |id: &str, action: fn(&mut AppState)| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
-    };
-    bind_button("btn-alley", AppState::open_mode_menu)?;
-    bind_button("btn-cam-view", AppState::toggle_camera_view)?;
-    bind_button("curl-left", |s: &mut AppState| s.set_curl(-1.0))?;
-    bind_button("curl-right", |s: &mut AppState| s.set_curl(1.0))?;
-    bind_button("btn-reset", AppState::new_game)?;
-    bind_button("btn-mute", AppState::toggle_mute)?;
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }

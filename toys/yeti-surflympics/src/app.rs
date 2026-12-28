@@ -1,14 +1,11 @@
-use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
-use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, Placed, PopupLook, Popups, Projector, Store, clamp_span, fmt_num};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use web_sys::{Event, KeyboardEvent, PointerEvent};
 
 use crate::controls::DemoBot;
 use crate::scene::{self, Lcg};
@@ -155,39 +152,37 @@ enum PopupKind {
     Krampus,
 }
 
-struct Popup {
-    pos: Vec3,
-    html: String,
-    class: &'static str,
-    kind: PopupKind,
-    ttl: f32,
-    max_ttl: f32,
-}
+/// Popups rise 1.4 m/s, pop in a touch softer and fade a touch quicker than the kit's default.
+const POPUP_LOOK: PopupLook = PopupLook {
+    rise: 1.4,
+    pop: 0.45,
+    fade: 0.3,
+};
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    popups: Option<HtmlElement>,
-    results: Option<HtmlElement>,
-    mute_btn: Option<HtmlElement>,
-    score: Option<HtmlElement>,
-    time: Option<HtmlElement>,
-    combo: Option<HtmlElement>,
-    alt_fill: Option<HtmlElement>,
-    alt_label: Option<HtmlElement>,
-    jump: Option<HtmlElement>,
-    cue: Option<HtmlElement>,
-    pad: Option<HtmlElement>,
-    krampus: Option<HtmlElement>,
-    krampus_fill: Option<HtmlElement>,
-    krampus_sea: Option<HtmlElement>,
-    krampus_label: Option<HtmlElement>,
+struct Hud {
+    pins: Node,
+    status: Node,
+    popups: Node,
+    results: Node,
+    mute_btn: Node,
+    score: Node,
+    time: Node,
+    combo: Node,
+    alt_fill: Node,
+    alt_label: Node,
+    jump: Node,
+    cue: Node,
+    pad: Node,
+    krampus: Node,
+    krampus_fill: Node,
+    krampus_sea: Node,
+    krampus_label: Node,
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
 
@@ -256,28 +251,8 @@ struct AppState {
     sparks: Vec<Spark>,
     motes: Vec<Mote>,
     ripples: Vec<Ripple>,
-    popups: Vec<Popup>,
+    popups: Popups<PopupKind>,
     fx_rng: Rng,
-
-    // Cached HUD values to avoid unnecessary DOM writes.
-    last_pins: String,
-    last_status: String,
-    last_popups_html: String,
-    last_score: u32,
-    last_time: u32,
-    last_time_low: bool,
-    last_combo_html: String,
-    last_combo_class: String,
-    last_alt_pct_half: i32,
-    last_alt_label: String,
-    last_jump: String,
-    last_cue: String,
-    last_cue_class: String,
-    last_pad_class: String,
-    last_krampus_label: String,
-    last_krampus_class: String,
-    last_krampus_fill: i32,
-    last_krampus_sea: i32,
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
@@ -292,18 +267,6 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-fn fmt_n(n: u32) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn medal_label(m: Medal) -> (&'static str, &'static str) {
@@ -322,66 +285,38 @@ fn combo_color(mult: f32) -> [f32; 3] {
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
-        };
-
-        if let Some(body) = document.body() {
-            body.set_class_name("toy-page toy-surf");
-            for (id, class, html) in [
-                ("surf-hud", "surf-hud", HUD_HTML),
-                ("surf-jump", "surf-jump", ""),
-                ("surf-bars", "surf-bars", BARS_HTML),
-            ] {
-                if document.get_element_by_id(id).is_none()
-                    && let Ok(el) = document.create_element("div")
-                {
-                    el.set_id(id);
-                    el.set_class_name(class);
-                    el.set_inner_html(html);
-                    let _ = body.append_child(&el);
-                }
-            }
-        }
-        if let Some(reset_btn) = get_el("btn-reset") {
-            reset_btn.set_text_content(Some("Restart"));
-        }
-        if let Some(meter) = get_el("hud-meter") {
-            meter.set_hidden(true);
-        }
+    fn new(page: &Page) -> Result<Self, String> {
+        page.set_body_class("toy-page toy-surf");
+        page.add("surf-hud", "surf-hud", HUD_HTML);
+        page.add("surf-jump", "surf-jump", "");
+        page.add("surf-bars", "surf-bars", BARS_HTML);
+        page.node("btn-reset").text("Restart");
+        page.node("hud-meter").show(false);
         // V2 removes the control-scheme switcher completely.
-        if let Some(alley_btn) = get_el("btn-alley") {
-            alley_btn.set_hidden(true);
-        }
+        page.node("btn-alley").show(false);
 
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            popups: get_el("hud-bubbles"),
-            results: get_el("hud-scoreboard"),
-            mute_btn: get_el("btn-mute"),
-            score: get_el("surf-score"),
-            time: get_el("surf-time"),
-            combo: get_el("surf-combo"),
-            alt_fill: get_el("surf-alt-fill"),
-            alt_label: get_el("surf-alt-label"),
-            jump: get_el("surf-jump"),
-            cue: get_el("surf-cue"),
-            pad: get_el("surf-pad"),
-            krampus: get_el("surf-krampus"),
-            krampus_fill: get_el("surf-krampus-fill"),
-            krampus_sea: get_el("surf-krampus-sea"),
-            krampus_label: get_el("surf-krampus-label"),
+        let mut hud = Hud {
+            pins: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            popups: page.node("hud-bubbles"),
+            results: page.node("hud-scoreboard"),
+            mute_btn: page.node("btn-mute"),
+            score: page.node("surf-score"),
+            time: page.node("surf-time"),
+            combo: page.node("surf-combo"),
+            alt_fill: page.node("surf-alt-fill"),
+            alt_label: page.node("surf-alt-label"),
+            jump: page.node("surf-jump"),
+            cue: page.node("surf-cue"),
+            pad: page.node("surf-pad"),
+            krampus: page.node("surf-krampus"),
+            krampus_fill: page.node("surf-krampus-fill"),
+            krampus_sea: page.node("surf-krampus-sea"),
+            krampus_label: page.node("surf-krampus-label"),
         };
-        if let Some(results) = &hud.results {
-            let _ = results.set_attribute("aria-label", "Heat results");
-        }
+        hud.results.attr("aria-label", "Heat results");
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
 
         let mut rng = Rng::new(2026_1225);
         let mut motes = Vec::with_capacity(120);
@@ -397,7 +332,8 @@ impl AppState {
             });
         }
 
-        let url = document.url().unwrap_or_default();
+        let url = page.url();
+        let store = page.store();
         let demo = url.contains("?demo") || url.contains("&demo");
 
         let wave_back = scene::build_wave_strip([0.72, 0.90, 0.98], [0.09, 0.44, 0.62], 0.7);
@@ -430,10 +366,10 @@ impl AppState {
             reticle_mesh: renderer.upload_mesh(&scene::build_reticle())?,
             ring_mesh: renderer.upload_mesh(&scene::build_ring())?,
             krampus_mesh: renderer.upload_mesh(&scene::build_krampus())?,
-            best: load_u32(&window, BEST_KEY),
-            heats: load_u32(&window, RUNS_KEY).unwrap_or(0),
-            window,
-            canvas,
+            best: store.get(BEST_KEY),
+            heats: store.get(RUNS_KEY).unwrap_or(0),
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -470,26 +406,8 @@ impl AppState {
             sparks: Vec::with_capacity(420),
             motes,
             ripples: Vec::new(),
-            popups: Vec::new(),
+            popups: Popups::new(6),
             fx_rng: Rng::new(2026_777),
-            last_pins: String::new(),
-            last_status: "\u{0}".to_string(),
-            last_popups_html: String::new(),
-            last_score: u32::MAX,
-            last_time: u32::MAX,
-            last_time_low: false,
-            last_combo_html: String::new(),
-            last_combo_class: String::new(),
-            last_alt_pct_half: -1,
-            last_alt_label: String::new(),
-            last_jump: "\u{0}".to_string(),
-            last_cue: String::new(),
-            last_cue_class: String::new(),
-            last_pad_class: String::new(),
-            last_krampus_label: String::new(),
-            last_krampus_class: String::new(),
-            last_krampus_fill: -1,
-            last_krampus_sea: -1,
         })
     }
 
@@ -516,24 +434,17 @@ impl AppState {
         self.trail_timer = 0.0;
         self.krampus_exit = None;
         self.krampus_tick = 0;
-        self.last_score = u32::MAX;
-        self.last_time = u32::MAX;
-        self.last_time_low = false;
         self.sparks.clear();
         self.ripples.clear();
         self.popups.clear();
         self.timestep.reset();
         self.audio.set_roll_rumble(0.0, false);
-        if let Some(el) = &self.hud.results {
-            el.set_inner_html("");
-        }
+        self.hud.results.html("");
     }
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     fn start_or_restart(&mut self, now_ms: f64) {
@@ -706,25 +617,14 @@ impl AppState {
     fn push_popup(&mut self, pos: Vec2, html: String, class: &'static str, kind: PopupKind, ttl: f32) {
         // Supersede immediately-replaced transition popups so rapid transitions stay legible.
         match kind {
-            PopupKind::Skim => self.popups.retain(|p| p.kind != PopupKind::Skim),
-            PopupKind::Rail => self.popups.retain(|p| p.kind != PopupKind::Rail),
-            PopupKind::Flip => self.popups.retain(|p| p.kind != PopupKind::Flip),
-            PopupKind::AffixErr => self.popups.retain(|p| p.kind != PopupKind::AffixErr),
-            PopupKind::Bank => self.popups.retain(|p| p.kind == PopupKind::Milestone),
-            PopupKind::Krampus => self.popups.retain(|p| p.kind != PopupKind::Krampus),
+            PopupKind::Skim | PopupKind::Rail | PopupKind::Flip | PopupKind::AffixErr | PopupKind::Krampus => {
+                self.popups.items.retain(|p| p.kind != kind);
+            }
+            PopupKind::Bank => self.popups.items.retain(|p| p.kind == PopupKind::Milestone),
             PopupKind::Milestone => {}
         }
-        if self.popups.len() >= 6 {
-            self.popups.remove(0);
-        }
-        self.popups.push(Popup {
-            pos: Vec3::new(pos.x, pos.y, 0.0),
-            html,
-            class,
-            kind,
-            ttl,
-            max_ttl: ttl,
-        });
+        self.popups
+            .push_kind(Vec3::new(pos.x, pos.y, 0.0), html, class, kind, ttl);
     }
 
     /// Flash a banner the moment the yeti crosses into the Jet Stream, Low Orbit or the Comet
@@ -764,7 +664,7 @@ impl AppState {
                 SurfEvent::Started => {
                     self.audio.play_boost_whoosh();
                     self.heats += 1;
-                    save_u32(&self.window, RUNS_KEY, self.heats);
+                    self.store.set(RUNS_KEY, self.heats);
                     self.push_popup(
                         Vec2::new(2.0, 3.5),
                         "PADDLE OUT!<small>Ride Star Rails. Get greedy. Dive before Krampus comes.</small>".to_string(),
@@ -1142,7 +1042,7 @@ impl AppState {
                     let html = if zapped > 0 {
                         format!(
                             "ZAPPED!<small>fell off a Thunder Rail • -{} burned</small>",
-                            fmt_n(zapped)
+                            fmt_num(zapped)
                         )
                     } else {
                         format!(
@@ -1199,7 +1099,7 @@ impl AppState {
                     );
                     self.push_popup(
                         pos + Vec2::Y * 5.0,
-                        format!("⚡ THUNDERCLAP! ⚡<small>POT DOUBLED • +{}</small>", fmt_n(bonus)),
+                        format!("⚡ THUNDERCLAP! ⚡<small>POT DOUBLED • +{}</small>", fmt_num(bonus)),
                         "score-pop tone-big tone-mega",
                         PopupKind::Milestone,
                         2.0,
@@ -1245,7 +1145,10 @@ impl AppState {
                     );
                     self.push_popup(
                         pos + Vec2::Y * 4.0,
-                        format!("SNATCHED!<small>Krampus took the lot • -{}</small>", fmt_n(lost_points)),
+                        format!(
+                            "SNATCHED!<small>Krampus took the lot • -{}</small>",
+                            fmt_num(lost_points)
+                        ),
                         "score-pop tone-miss tone-bad",
                         PopupKind::Krampus,
                         2.6,
@@ -1393,7 +1296,7 @@ impl AppState {
                     self.squash_v -= 7.0;
                     self.splash_fx(pos, 22.0, self.sim.vel);
                     let lost = if lost_points > 0 {
-                        format!(" • -{} lost", fmt_n(lost_points))
+                        format!(" • -{} lost", fmt_num(lost_points))
                     } else {
                         String::new()
                     };
@@ -1461,7 +1364,7 @@ impl AppState {
                     self.zone_quiet = 6.0;
                     self.push_popup(
                         p + Vec2::Y * 4.0,
-                        format!("{}!<small>{what} • +{}</small>", name.to_uppercase(), fmt_n(bonus)),
+                        format!("{}!<small>{what} • +{}</small>", name.to_uppercase(), fmt_num(bonus)),
                         "score-pop tone-big",
                         PopupKind::Milestone,
                         2.2,
@@ -1479,7 +1382,7 @@ impl AppState {
                     self.new_best = score > 0 && self.best.map(|b| score > b).unwrap_or(true);
                     if self.new_best {
                         self.best = Some(score);
-                        save_u32(&self.window, BEST_KEY, score);
+                        self.store.set(BEST_KEY, score);
                     }
                     self.audio.set_roll_rumble(0.0, false);
                     self.audio.play_fanfare(match medal_for(score) {
@@ -1533,11 +1436,11 @@ impl AppState {
                 let title = if r.close_shave > 0.0 {
                     self.audio.play_fanfare(FanfareKind::Spare);
                     self.cheer = 2.5;
-                    format!("CLOSE SHAVE! +{}", fmt_n(r.points))
+                    format!("CLOSE SHAVE! +{}", fmt_num(r.points))
                 } else if r.escaped {
-                    format!("ESCAPED! +{}", fmt_n(r.points))
+                    format!("ESCAPED! +{}", fmt_num(r.points))
                 } else {
-                    format!("BANKED +{}!", fmt_n(r.points))
+                    format!("BANKED +{}!", fmt_num(r.points))
                 };
                 let shave_tag = if r.close_shave > 0.0 {
                     format!(" • +{:.0}% under his nose", r.close_shave * 100.0)
@@ -1564,7 +1467,7 @@ impl AppState {
                     r.pos + Vec2::Y * 3.0,
                     format!(
                         "SLOPPY +{}<small>40% banked • nose off the line</small>",
-                        fmt_n(r.points)
+                        fmt_num(r.points)
                     ),
                     "score-pop tone-miss",
                     PopupKind::Bank,
@@ -1584,7 +1487,7 @@ impl AppState {
                     "landed flat"
                 };
                 let lost = if r.lost_points > 0 {
-                    format!(" • -{} lost", fmt_n(r.lost_points))
+                    format!(" • -{} lost", fmt_num(r.lost_points))
                 } else {
                     String::new()
                 };
@@ -1599,8 +1502,7 @@ impl AppState {
         }
     }
 
-    fn show_results(&self) {
-        let Some(el) = &self.hud.results else { return };
+    fn show_results(&mut self) {
         let sim = &self.sim;
         let medal = medal_for(sim.score);
         let (label, class) = medal_label(medal);
@@ -1609,14 +1511,14 @@ impl AppState {
             .find(|&&s| s > sim.score)
             .map(|&s| {
                 let (name, _) = medal_label(medal_for(s));
-                format!("<div>{} more for {name}</div>", fmt_n(s - sim.score))
+                format!("<div>{} more for {name}</div>", fmt_num(s - sim.score))
             })
             .unwrap_or_default();
         let best_line = if self.new_best {
             "<div class=\"result-new\">New personal best!</div>".to_string()
         } else {
             match self.best {
-                Some(b) => format!("<div>Best: {}</div>", fmt_n(b)),
+                Some(b) => format!("<div>Best: {}</div>", fmt_num(b)),
                 None => String::new(),
             }
         };
@@ -1640,7 +1542,7 @@ impl AppState {
             ""
         };
         let landmarks = sim.landmarks.iter().filter(|h| **h).count();
-        el.set_inner_html(&format!(
+        self.hud.results.html(&format!(
             "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
              <div class=\"result-score\">{}</div>{best_line}{next}\
              <div>highest {:.0} m • top speed {:.0} m/s • {} rails • {} loops</div>\
@@ -1648,7 +1550,7 @@ impl AppState {
              <div>Krampus: escaped {} • robbed {} • {} thunderclaps</div>\
              <div>best bank {} • {landmarks}/{} sky landmarks • {} skims</div>\
              {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
-            fmt_n(sim.score),
+            fmt_num(sim.score),
             sim.max_apex,
             sim.top_speed,
             sim.total_rails,
@@ -1659,7 +1561,7 @@ impl AppState {
             sim.krampus_escapes,
             sim.krampus_snatches,
             sim.thunderclaps,
-            fmt_n(sim.best_bank),
+            fmt_num(sim.best_bank),
             LANDMARKS.len(),
             sim.total_skims,
         ));
@@ -1847,23 +1749,11 @@ impl AppState {
             r.ttl -= raw_dt;
         }
         self.ripples.retain(|r| r.ttl > 0.0);
-        for p in &mut self.popups {
-            p.ttl -= raw_dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(raw_dt);
 
         self.sync_hud(now_ms);
-        let view_proj = self.render(raw_dt);
-        self.sync_popups(view_proj);
-    }
-
-    fn set_html(el: &Option<HtmlElement>, cache: &mut String, html: String) {
-        if *cache != html {
-            if let Some(el) = el {
-                el.set_inner_html(&html);
-            }
-            *cache = html;
-        }
+        let cam = self.render(raw_dt);
+        self.sync_popups(&cam);
     }
 
     /// What the single button does right now: the cue banner's text and mood.
@@ -1997,32 +1887,21 @@ impl AppState {
         let sim = &self.sim;
 
         let pins = match self.best {
-            Some(b) => format!("Best: {} • {}", fmt_n(b), medal_label(medal_for(b)).0),
+            Some(b) => format!("Best: {} • {}", fmt_num(b), medal_label(medal_for(b)).0),
             None => "Best: — • Chain rails, dive before Krampus".to_string(),
         };
-        Self::set_html(&self.hud.pins, &mut self.last_pins, pins);
+        self.hud.pins.html(&pins);
 
-        if sim.score != self.last_score {
-            if let Some(el) = &self.hud.score {
-                el.set_text_content(Some(&fmt_n(sim.score)));
-            }
-            self.last_score = sim.score;
-        }
+        self.hud.score.text(&fmt_num(sim.score));
         let secs = sim.time_left.ceil() as u32;
         let time_low = secs <= 10 && sim.running();
-        if secs != self.last_time || time_low != self.last_time_low {
-            if let Some(el) = &self.hud.time {
-                el.set_text_content(Some(&format!("{}:{:02}", secs / 60, secs % 60)));
-                el.set_class_name(if time_low { "is-low" } else { "" });
-            }
-            self.last_time = secs;
-            self.last_time_low = time_low;
-        }
+        self.hud.time.text(&format!("{}:{:02}", secs / 60, secs % 60));
+        self.hud.time.class(if time_low { "is-low" } else { "" });
 
         // Live Combo Bank Pill: warm gold when unbanked pot > 0, flashes green on bank, red on wipeout.
         let pot = sim.unbanked_value();
         let combo_html = if pot > 0 {
-            format!("<small>Unbanked ×{:.1}</small><b>+{}</b>", sim.combo_mult, fmt_n(pot))
+            format!("<small>Unbanked ×{:.1}</small><b>+{}</b>", sim.combo_mult, fmt_num(pot))
         } else if self.bank_flash > 0.0 {
             "<small>Safe Dive</small><b>BANKED!</b>".to_string()
         } else if self.wipe_flash > 0.0 {
@@ -2041,13 +1920,8 @@ impl AppState {
         } else {
             "surf-combo"
         };
-        Self::set_html(&self.hud.combo, &mut self.last_combo_html, combo_html);
-        if combo_class != self.last_combo_class {
-            if let Some(el) = &self.hud.combo {
-                el.set_class_name(combo_class);
-            }
-            self.last_combo_class = combo_class.to_string();
-        }
+        self.hud.combo.html(&combo_html);
+        self.hud.combo.class(combo_class);
 
         // Cached Landmark progress bar (quantized to 0.5% steps to eliminate per-frame style thrash).
         let next = LANDMARKS.iter().enumerate().find(|(i, _)| !sim.landmarks[*i]);
@@ -2071,14 +1945,8 @@ impl AppState {
             ),
         };
         let pct_half = (pct * 2.0).round() as i32;
-        if pct_half != self.last_alt_pct_half {
-            if let Some(el) = &self.hud.alt_fill {
-                let w = pct_half as f32 * 0.5;
-                let _ = el.set_attribute("style", &format!("width:{w:.1}%"));
-            }
-            self.last_alt_pct_half = pct_half;
-        }
-        Self::set_html(&self.hud.alt_label, &mut self.last_alt_label, label);
+        self.hud.alt_fill.style(&format!("width:{:.1}%", pct_half as f32 * 0.5));
+        self.hud.alt_label.html(&label);
 
         // Krampus bar: how long until he arrives, with a tick where the sea is from here.
         let hunting = sim.krampus.hunting && sim.running();
@@ -2108,31 +1976,15 @@ impl AppState {
         } else {
             ("surf-krampus", String::new(), -1, -1)
         };
-        if k_class != self.last_krampus_class || hunting == self.last_krampus_label.is_empty() {
-            if let Some(el) = &self.hud.krampus {
-                el.set_class_name(k_class);
-                el.set_hidden(!hunting);
-            }
-            self.last_krampus_class = k_class.to_string();
-        }
-        if k_label != self.last_krampus_label {
-            if let Some(el) = &self.hud.krampus_label {
-                el.set_text_content(Some(&k_label));
-            }
-            self.last_krampus_label = k_label;
-        }
-        if k_fill != self.last_krampus_fill {
-            if let Some(el) = &self.hud.krampus_fill {
-                let _ = el.set_attribute("style", &format!("width:{:.1}%", k_fill.max(0) as f32 * 0.5));
-            }
-            self.last_krampus_fill = k_fill;
-        }
-        if k_sea != self.last_krampus_sea {
-            if let Some(el) = &self.hud.krampus_sea {
-                let _ = el.set_attribute("style", &format!("left:{:.1}%", k_sea.max(0) as f32 * 0.5));
-            }
-            self.last_krampus_sea = k_sea;
-        }
+        self.hud.krampus.class(k_class);
+        self.hud.krampus.show(hunting);
+        self.hud.krampus_label.text(&k_label);
+        self.hud
+            .krampus_fill
+            .style(&format!("width:{:.1}%", k_fill.max(0) as f32 * 0.5));
+        self.hud
+            .krampus_sea
+            .style(&format!("left:{:.1}%", k_sea.max(0) as f32 * 0.5));
 
         // Judge card after diving cleanly/sloppily/flopping, or gentle first-run coaching (no splash countdown!).
         let jump = if self.judge_timer > 0.0 && sim.phase != Phase::Done && sim.in_water() {
@@ -2157,26 +2009,16 @@ impl AppState {
         } else {
             String::new()
         };
-        Self::set_html(&self.hud.jump, &mut self.last_jump, jump);
+        self.hud.jump.html(&jump);
 
         // The cue banner says what a tap does; the thumb pad underneath only glows to match.
         let (label, mood) = self.cue_state();
-        Self::set_html(&self.hud.cue, &mut self.last_cue, label);
-        let cue_class = format!("surf-cue {mood}");
-        if cue_class != self.last_cue_class {
-            if let Some(el) = &self.hud.cue {
-                el.set_class_name(&cue_class);
-            }
-            self.last_cue_class = cue_class;
-        }
+        self.hud.cue.html(&label);
+        self.hud.cue.class(&format!("surf-cue {mood}"));
         let lit = self.pad_flash > 0.0 || !self.holders.is_empty();
-        let pad_class = format!("surf-bar {mood}{}", if lit { " is-hit" } else { "" });
-        if pad_class != self.last_pad_class {
-            if let Some(el) = &self.hud.pad {
-                el.set_class_name(&pad_class);
-            }
-            self.last_pad_class = pad_class;
-        }
+        self.hud
+            .pad
+            .class(&format!("surf-bar {mood}{}", if lit { " is-hit" } else { "" }));
 
         let status = match sim.phase {
             Phase::Ready => "One button: hold to grind Star Rails, let go late off the lip, and dive to bank before \
@@ -2192,28 +2034,12 @@ impl AppState {
                 }
             }
         };
-        if status != self.last_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status));
-                el.set_hidden(status.is_empty());
-            }
-            self.last_status = status;
-        }
+        self.hud.status.text(&status);
+        self.hud.status.show(!status.is_empty());
     }
 
-    fn sync_popups(&mut self, view_proj: Mat4) {
-        let Some(layer) = &self.hud.popups else {
-            return;
-        };
-        if self.popups.is_empty() {
-            if !self.last_popups_html.is_empty() {
-                layer.set_inner_html("");
-                self.last_popups_html.clear();
-            }
-            return;
-        }
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
+    fn sync_popups(&mut self, cam: &Projector) {
+        let (vw, vh) = (cam.size.x, cam.size.y);
         let short_landscape = vh <= 480.0;
         // Popups use `translate(-50%, -100%)`, so `top` is the popup's bottom edge;
         // keep enough headroom for a ~56px popup to clear `.surf-hud` + altitude bar.
@@ -2225,25 +2051,15 @@ impl AppState {
         let bottom_pad = if short_landscape { 88.0 } else { 190.0 };
         let bottom = (vh - bottom_pad).max(top);
 
-        let mut placed: Vec<(f32, f32, f32, f32, &'static str, &str)> = Vec::with_capacity(self.popups.len());
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
-            let world = p.pos + Vec3::Y * (age * 1.4) - self.origin;
-            let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-            if clip.w <= 0.1 {
-                continue;
-            }
-            let ndc = clip.truncate() / clip.w;
-            let margin_x = if p.html.len() > 40 || vw < 520.0 {
+        let mut placed: Vec<Placed<'_, PopupKind>> = self.popups.placed(cam, POPUP_LOOK, self.origin);
+        for p in &mut placed {
+            let margin_x = if p.popup.html.len() > 40 || vw < 520.0 {
                 (vw * 0.45).min(220.0)
             } else {
                 (vw * 0.2).min(110.0)
             };
-            let px = ((ndc.x * 0.5 + 0.5) * vw).clamp(margin_x, (vw - margin_x).max(margin_x));
-            let py = ((1.0 - (ndc.y * 0.5 + 0.5)) * vh).clamp(top, bottom);
-            let opacity = (p.ttl / 0.3).clamp(0.0, 1.0);
-            let pop = 1.0 + 0.45 * (1.0 - (age / 0.16).clamp(0.0, 1.0));
-            placed.push((px, py, opacity, pop, p.class, p.html.as_str()));
+            p.x = clamp_span(p.x, margin_x, vw - margin_x);
+            p.y = p.y.clamp(top, bottom);
         }
 
         // Stagger vertical Y of concurrent active popups (newest keeps primary anchor,
@@ -2252,36 +2068,23 @@ impl AppState {
         let stagger_floor = top;
         for i in (0..placed.len()).rev() {
             for j in ((i + 1)..placed.len()).rev() {
-                let dx = (placed[i].0 - placed[j].0).abs();
-                let dy = (placed[i].1 - placed[j].1).abs();
+                let dx = (placed[i].x - placed[j].x).abs();
+                let dy = (placed[i].y - placed[j].y).abs();
                 if dx < 190.0 && dy < min_sep_y {
-                    placed[i].1 = (placed[j].1 - min_sep_y).max(stagger_floor);
+                    placed[i].y = (placed[j].y - min_sep_y).max(stagger_floor);
                 }
             }
         }
 
         let mut html = String::new();
-        for (px, py, opacity, pop, class, body) in placed {
-            html.push_str(&format!(
-                r#"<div class="{class}" style="left:{px:.1}px;top:{py:.1}px;opacity:{opacity:.2};transform:translate(-50%,-100%) scale({pop:.2});">{body}</div>"#,
-            ));
+        for p in &placed {
+            p.write(&mut html);
         }
-        if html != self.last_popups_html {
-            layer.set_inner_html(&html);
-            self.last_popups_html = html;
-        }
+        self.hud.popups.html(&html);
     }
 
-    fn render(&mut self, raw_dt: f32) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
+    fn render(&mut self, raw_dt: f32) -> Projector {
+        let vp = self.page.fit_canvas();
 
         let t = self.time;
         let white = [1.0, 1.0, 1.0];
@@ -2290,7 +2093,7 @@ impl AppState {
         let motion = self.sim.motion;
         let speed = self.sim.speed();
         let vel = self.sim.vel;
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
+        let aspect = vp.aspect();
 
         let bob = (t * 1.7).sin() * 0.12;
         let (yeti, heading) = match phase {
@@ -2381,7 +2184,7 @@ impl AppState {
             point_col,
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, lit_cam);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, lit_cam);
 
         // Painted sea and sky backdrop.
         self.renderer.draw_mesh(
@@ -3194,155 +2997,44 @@ impl AppState {
             }
         }
 
-        view_proj
+        vp.projector(view_proj)
     }
 }
 
 const YETI_SCALE: f32 = 1.4;
 const GRAVITY_FX: f32 = 16.0;
 
-fn load_u32(window: &Window, key: &str) -> Option<u32> {
-    let storage = window.local_storage().ok()??;
-    storage.get_item(key).ok()??.parse::<u32>().ok()
-}
-
-fn save_u32(window: &Window, key: &str, val: u32) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(key, &val.to_string());
-    }
-}
-
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
-
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
-    let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
-    };
+    let app = App::build(AppState::new)?;
+    let page = app.page.clone();
 
     // One button: a finger or the mouse held anywhere on the canvas or on the thumb pad...
-    let tap_targets: [(&str, web_sys::EventTarget); 2] = [
-        ("canvas", canvas.clone().into()),
-        (
-            "surf-pad",
-            document.get_element_by_id("surf-pad").ok_or("surf-pad missing")?.into(),
-        ),
-    ];
-    for (name, target) in tap_targets {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+    let pad = page.el("surf-pad").ok_or("surf-pad missing")?;
+    for target in [&*page.canvas, &*pad] {
+        let page = page.clone();
+        app.on(target, "pointerdown", move |s, ev: PointerEvent| {
             ev.prevent_default();
             ev.stop_propagation();
             if ev.button() == 0 {
-                st.borrow_mut()
-                    .button_down(format!("pointer:{}", ev.pointer_id()), now_ms());
+                s.button_down(format!("pointer:{}", ev.pointer_id()), page.now_ms());
             }
-        });
-        target
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("{name} pointerdown bind failed: {e:?}"))?;
-        cb.forget();
+        })?;
     }
     // ...until it comes up again, wherever on the page that happens.
     for kind in ["pointerup", "pointercancel"] {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            st.borrow_mut().button_up(&format!("pointer:{}", ev.pointer_id()));
-        });
-        window
-            .add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("{kind} bind failed: {e:?}"))?;
-        cb.forget();
+        app.on_window(kind, |s, ev: PointerEvent| {
+            s.button_up(&format!("pointer:{}", ev.pointer_id()));
+        })?;
     }
-    {
-        // A key or finger that comes up while the window is elsewhere is never heard from.
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
-            st.borrow_mut().all_buttons_up();
-        });
-        window
-            .add_event_listener_with_callback("blur", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("blur bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    // A key or finger that comes up while the window is elsewhere is never heard from.
+    app.on_window("blur", |s, _: Event| s.all_buttons_up())?;
+    app.no_context_menu()?;
 
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_window("keydown", move |s, ev: KeyboardEvent| s.on_key_down(&ev, page.now_ms()))?;
+    app.on_window("keyup", |s, ev: KeyboardEvent| s.on_key_up(&ev))?;
 
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_up(&ev);
-        });
-        window
-            .add_event_listener_with_callback("keyup", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keyup bind failed: {e:?}"))?;
-        cb.forget();
-    }
+    app.on_click("btn-reset", AppState::restart)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    let bind_button = |id: &str, action: fn(&mut AppState)| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
-    };
-    bind_button("btn-reset", AppState::restart)?;
-    bind_button("btn-mute", AppState::toggle_mute)?;
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }

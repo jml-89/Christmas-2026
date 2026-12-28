@@ -4,40 +4,13 @@
 //! generically from `FORTS` / `FortDef` / `Loadout` / `LevelResult`, so new forts, loadouts and
 //! materials show up without touching this file. No browser types: tested natively.
 
+use engine::ui::{esc, fmt_num};
 use glam::Vec2;
 
 use crate::ammo::{AmmoKind, Loadout};
 use crate::campaign::{Campaign, RecordOutcome};
 use crate::forts::{ElfKind, FORTS, FortDef, FortId};
 use crate::scoring::{Challenge, LevelResult, UNUSED_SHOT_BONUS};
-
-/// `12345` -> `12,345`.
-pub fn fmt_num(n: u32) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Minimal HTML escaping for names and briefing lines.
-pub fn esc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
 
 // ---- Wind ---------------------------------------------------------------------------------
 
@@ -1047,16 +1020,6 @@ mod tests {
         assert_eq!(wind_change_label(1.0, 0.5), Some("WIND EASED"));
         assert_eq!(wind_change_label(-0.3, 0.3), Some("WIND TURNED"));
         assert_eq!(wind_change_label(f32::NAN, 0.3), None);
-    }
-
-    #[test]
-    fn numbers_and_escaping() {
-        assert_eq!(fmt_num(0), "0");
-        assert_eq!(fmt_num(999), "999");
-        assert_eq!(fmt_num(1000), "1,000");
-        assert_eq!(fmt_num(11878), "11,878");
-        assert_eq!(fmt_num(1234567), "1,234,567");
-        assert_eq!(esc("a<b> & \"c\""), "a&lt;b&gt; &amp; &quot;c&quot;");
     }
 
     #[test]

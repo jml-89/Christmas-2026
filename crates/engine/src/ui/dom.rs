@@ -72,6 +72,11 @@ impl Page {
         Node::new(self.document.get_element_by_id(id))
     }
 
+    /// A change-cached handle on the first element matching a CSS selector.
+    pub fn query(&self, selector: &str) -> Node {
+        Node::new(self.document.query_selector(selector).ok().flatten())
+    }
+
     /// Append `<div id class>html</div>` to the body, unless `#id` already exists.
     pub fn add(&self, id: &str, class: &str, html: &str) -> Node {
         self.add_tag("div", id, class, html)

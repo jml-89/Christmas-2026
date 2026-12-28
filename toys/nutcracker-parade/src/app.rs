@@ -1,14 +1,11 @@
-use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
-use std::rc::Rc;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec3, Vec4};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::closure::Closure;
-use web_sys::{HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, Window};
+use engine::ui::{App, Node, Page, Popups, Projector, Store, clamp_span, is_primary_press};
+use glam::{Mat4, Quat, Vec3};
+use web_sys::{KeyboardEvent, PointerEvent};
 
 use crate::ai;
 use crate::battle::{Battle, BattleEvent, Side, Style, UnitKind};
@@ -93,14 +90,6 @@ struct Mote {
     ember: bool,
 }
 
-struct Popup {
-    pos: Vec3,
-    html: String,
-    class: &'static str,
-    ttl: f32,
-    max_ttl: f32,
-}
-
 /// The on-screen stand-in for one battle unit: where it is drawn and what it is in the middle of.
 struct Viz {
     id: u32,
@@ -176,13 +165,14 @@ struct Meshes {
     heart: GpuMesh,
 }
 
-struct HudRefs {
-    pins: Option<HtmlElement>,
-    status: Option<HtmlElement>,
-    overlay: Option<HtmlElement>,
-    card: Option<HtmlElement>,
-    mute_btn: Option<HtmlElement>,
-    go_btn: Option<HtmlElement>,
+struct Hud {
+    canvas: Node,
+    pins: Node,
+    status: Node,
+    overlay: Node,
+    card: Node,
+    mute_btn: Node,
+    go_btn: Node,
 }
 
 #[derive(Clone, Copy)]
@@ -240,9 +230,9 @@ impl Pose {
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
-    hud: HudRefs,
+    page: Page,
+    store: Store,
+    hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
     meshes: Meshes,
@@ -270,7 +260,6 @@ struct AppState {
     inspect: Option<usize>,
     /// Whatever figure the pointer is currently hovering over.
     hovered: Option<Target>,
-    cursor_pointer: bool,
     /// What phase the big button last saw, and when it changed: a double tap must not skip one.
     seen_phase: std::mem::Discriminant<Phase>,
     phase_since_ms: f64,
@@ -294,7 +283,7 @@ struct AppState {
     slashes: Vec<SlashFx>,
     beams: Vec<BeamFx>,
     motes: Vec<Mote>,
-    popups: Vec<Popup>,
+    popups: Popups,
     hotspots: Vec<Hotspot>,
     fx_rng: Rng,
     /// Source unit of the most recent battle trick (so buff beams arc from trickster to target).
@@ -304,12 +293,6 @@ struct AppState {
     /// A little bounce for each line slot when something lands on it.
     slot_pop: [f32; LINE_CAP],
     ease: f32,
-
-    last_hud_pins: String,
-    last_hud_status: String,
-    last_overlay_html: String,
-    last_card_html: String,
-    last_go: String,
 }
 
 fn smooth(u: f32) -> f32 {
@@ -472,28 +455,10 @@ fn mini_scale(mini: u8) -> f32 {
     [1.0, 0.74, 0.56, 0.44][mini.min(3) as usize]
 }
 
-fn load_u32(window: &Window, key: &str) -> u32 {
-    window
-        .local_storage()
-        .ok()
-        .flatten()
-        .and_then(|s| s.get_item(key).ok().flatten())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-}
-
-fn save_u32(window: &Window, key: &str, value: u32) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(key, &value.to_string());
-    }
-}
-
-fn url_number(url: &str, key: &str) -> Option<u64> {
-    let query = url.split('?').nth(1)?;
-    let tail = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix(&format!("{key}=")))?;
-    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+/// The leading digits of `?key=` in the page URL.
+fn url_number(page: &Page, key: &str) -> Option<u64> {
+    let value = page.url_param(key)?;
+    let digits: String = value.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
 }
 
@@ -550,53 +515,29 @@ fn init_motes(rng: &mut Rng) -> Vec<Mote> {
 }
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let get_el = |id: &str| {
-            document
-                .get_element_by_id(id)
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok())
+    fn new(page: &Page) -> Result<Self, String> {
+        let mut hud = Hud {
+            canvas: page.node("game-canvas"),
+            pins: page.node("hud-pins"),
+            status: page.node("hud-status"),
+            overlay: page.node("hud-bubbles"),
+            card: page.node("hud-scoreboard"),
+            mute_btn: page.node("btn-mute"),
+            // The one big button: next phase, hurry the battle, carry on.
+            go_btn: page.add_tag("button", "parade-go", "parade-go", ""),
         };
+        page.node("btn-reset").text("New Parade");
+        page.node("btn-alley").style("display:none");
+        hud.card.attr("aria-label", "Parade orders");
+        hud.card.attr("aria-live", "polite");
+        page.set_body_class("toy-page toy-minimal-hud toy-parade");
 
-        // The one big button: next phase, hurry the battle, carry on.
-        let go_btn = document
-            .create_element("button")
-            .ok()
-            .and_then(|e| e.dyn_into::<HtmlElement>().ok());
-        if let (Some(btn), Some(body)) = (&go_btn, document.body()) {
-            btn.set_id("parade-go");
-            btn.set_class_name("parade-go");
-            let _ = btn.set_attribute("type", "button");
-            let _ = body.append_child(btn);
-        }
-        let hud = HudRefs {
-            pins: get_el("hud-pins"),
-            status: get_el("hud-status"),
-            overlay: get_el("hud-bubbles"),
-            card: get_el("hud-scoreboard"),
-            mute_btn: get_el("btn-mute"),
-            go_btn,
-        };
-        if let Some(reset_btn) = get_el("btn-reset") {
-            reset_btn.set_text_content(Some("New Parade"));
-        }
-        if let Some(btn) = get_el("btn-alley") {
-            let _ = btn.set_attribute("style", "display:none");
-        }
-        if let Some(card) = &hud.card {
-            let _ = card.set_attribute("aria-label", "Parade orders");
-            let _ = card.set_attribute("aria-live", "polite");
-        }
-        if let Some(body) = document.body() {
-            body.set_class_name("toy-page toy-minimal-hud toy-parade");
-        }
-
-        let url = document.url().unwrap_or_default();
+        let url = page.url();
         let demo = url.contains("?demo") || url.contains("&demo");
-        let seed = url_number(&url, "seed").unwrap_or_else(|| js_sys::Date::now() as u64);
-        let start_wave = url_number(&url, "wave").unwrap_or(1).clamp(1, 20) as u32;
+        let seed = url_number(page, "seed").unwrap_or_else(|| js_sys::Date::now() as u64);
+        let start_wave = url_number(page, "wave").unwrap_or(1).clamp(1, 20) as u32;
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         let up = |data| renderer.upload_mesh(&data);
         let mut toys = Vec::new();
         for kind in ToyKind::MODELS {
@@ -649,11 +590,12 @@ impl AppState {
 
         let mut fx_rng = Rng::new(2026_1225);
         let motes = init_motes(&mut fx_rng);
-        let best_score = load_u32(&window, BEST_SCORE_KEY);
-        let best_wave = load_u32(&window, BEST_WAVE_KEY);
+        let store = page.store();
+        let best_score = store.get(BEST_SCORE_KEY).unwrap_or(0);
+        let best_wave = store.get(BEST_WAVE_KEY).unwrap_or(0);
         Ok(Self {
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             hud,
             renderer,
             audio: SynthAudio::new(),
@@ -676,7 +618,6 @@ impl AppState {
             demo_rng,
             inspect: None,
             hovered: None,
-            cursor_pointer: false,
             seen_phase: std::mem::discriminant(&Phase::Title),
             phase_since_ms: -1000.0,
             skip_armed: false,
@@ -701,18 +642,13 @@ impl AppState {
             slashes: Vec::new(),
             beams: Vec::new(),
             motes,
-            popups: Vec::new(),
+            popups: Popups::new(18),
             hotspots: Vec::new(),
             fx_rng,
             last_trick_unit: None,
             callout: None,
             slot_pop: [0.0; LINE_CAP],
             ease: 1.0,
-            last_hud_pins: String::new(),
-            last_hud_status: String::new(),
-            last_overlay_html: String::new(),
-            last_card_html: String::new(),
-            last_go: String::new(),
         })
     }
 
@@ -748,9 +684,7 @@ impl AppState {
 
     fn toggle_mute(&mut self) {
         let muted = self.audio.toggle_mute();
-        if let Some(btn) = &self.hud.mute_btn {
-            btn.set_text_content(Some(if muted { "SFX: OFF" } else { "SFX: ON" }));
-        }
+        self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
     // --- Sound ------------------------------------------------------------------------------
@@ -956,17 +890,8 @@ impl AppState {
     }
 
     fn push_popup(&mut self, pos: Vec3, html: String, class: &'static str, ttl: f32) {
-        if self.popups.len() >= 18 {
-            self.popups.remove(0);
-        }
         let ttl = if self.run.fast { ttl * 0.6 } else { ttl };
-        self.popups.push(Popup {
-            pos,
-            html,
-            class,
-            ttl,
-            max_ttl: ttl,
-        });
+        self.popups.push(pos, html, class, ttl);
     }
 
     fn viz_pos(&self, id: u32) -> Option<(Vec3, UnitKind)> {
@@ -1006,18 +931,12 @@ impl AppState {
                 self.run.phase,
                 Phase::Title | Phase::Aftermath { .. } | Phase::GameOver { .. }
             );
-        if want_pointer != self.cursor_pointer {
-            self.cursor_pointer = want_pointer;
-            self.canvas.set_class_name(if want_pointer { "is-hover" } else { "" });
-        }
+        self.hud.canvas.class(if want_pointer { "is-hover" } else { "" });
     }
 
     fn on_pointer_leave(&mut self) {
         self.hovered = None;
-        if self.cursor_pointer {
-            self.cursor_pointer = false;
-            self.canvas.set_class_name("");
-        }
+        self.hud.canvas.class("");
     }
 
     /// The big button (also Space / Enter).
@@ -1284,11 +1203,11 @@ impl AppState {
         if self.run.score > self.best_score {
             self.best_score = self.run.score;
             self.new_best = true;
-            save_u32(&self.window, BEST_SCORE_KEY, self.best_score);
+            self.store.set(BEST_SCORE_KEY, self.best_score);
         }
         if self.run.cleared > self.best_wave {
             self.best_wave = self.run.cleared;
-            save_u32(&self.window, BEST_WAVE_KEY, self.best_wave);
+            self.store.set(BEST_WAVE_KEY, self.best_wave);
         }
     }
 
@@ -1717,10 +1636,7 @@ impl AppState {
             b.age += raw_dt;
         }
         self.beams.retain(|b| b.age < b.dur);
-        for p in &mut self.popups {
-            p.ttl -= raw_dt;
-        }
-        self.popups.retain(|p| p.ttl > 0.0);
+        self.popups.tick(raw_dt);
         for s in &mut self.shots {
             s.age += raw_dt;
         }
@@ -1743,8 +1659,8 @@ impl AppState {
         }
 
         self.sync_hud();
-        let view_proj = self.render(raw_dt);
-        self.sync_overlay(view_proj);
+        let cam = self.render(raw_dt);
+        self.sync_overlay(&cam);
     }
 
     fn update_motes(&mut self, dt: f32) {
@@ -1847,14 +1763,9 @@ impl AppState {
             "—".into()
         };
         let pins = format!("Wave {} • {hearts} • Score {} • Best {best}", run.wave, run.score);
-        if pins != self.last_hud_pins {
-            if let Some(el) = &self.hud.pins {
-                el.set_text_content(Some(&pins));
-            }
-            self.last_hud_pins = pins;
-        }
+        self.hud.pins.text(&pins);
 
-        let compact = self.canvas.client_width() < 620;
+        let compact = self.page.canvas.client_width() < 620;
         let prefix = if compact {
             format!("{hearts} W{} • ", run.wave)
         } else {
@@ -1909,32 +1820,21 @@ impl AppState {
         } else {
             status
         };
-        if status != self.last_hud_status {
-            if let Some(el) = &self.hud.status {
-                el.set_text_content(Some(&status));
-            }
-            self.last_hud_status = status;
-        }
+        self.hud.status.text(&status);
 
         let card = self.card_html();
-        if card != self.last_card_html {
-            if let Some(el) = &self.hud.card {
-                el.set_inner_html(&card);
-            }
-            self.last_card_html = card;
-        }
+        self.hud.card.html(&card);
 
+        // The button's look only follows its label: it is restyled when the wording changes.
         let go = self.go_label();
-        if go != self.last_go {
-            if let Some(btn) = &self.hud.go_btn {
-                btn.set_text_content(Some(&go));
-                let quiet = matches!(self.run.phase, Phase::Battle)
-                    || (self.run.phase == Phase::Recruit && self.run.picks_left > 0 && go.starts_with("Skip"))
-                    || (self.run.phase == Phase::Equip && self.run.gift_picks_left > 0);
-                btn.set_class_name(if quiet { "parade-go is-quiet" } else { "parade-go" });
-                btn.set_hidden(go.is_empty());
-            }
-            self.last_go = go;
+        if self.hud.go_btn.text(&go) {
+            let quiet = matches!(self.run.phase, Phase::Battle)
+                || (self.run.phase == Phase::Recruit && self.run.picks_left > 0 && go.starts_with("Skip"))
+                || (self.run.phase == Phase::Equip && self.run.gift_picks_left > 0);
+            self.hud
+                .go_btn
+                .class(if quiet { "parade-go is-quiet" } else { "parade-go" });
+            self.hud.go_btn.show(!go.is_empty());
         }
     }
 
@@ -2221,25 +2121,17 @@ impl AppState {
         }
     }
 
-    fn sync_overlay(&mut self, view_proj: Mat4) {
-        let vw = self.canvas.client_width().max(1) as f32;
-        let vh = self.canvas.client_height().max(1) as f32;
-        let project = |world: Vec3| -> Option<(f32, f32)> {
-            let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-            if clip.w <= 0.1 {
-                return None;
-            }
-            let ndc = clip.truncate() / clip.w;
-            Some(((ndc.x * 0.5 + 0.5) * vw, (1.0 - (ndc.y * 0.5 + 0.5)) * vh))
-        };
+    fn sync_overlay(&mut self, cam: &Projector) {
+        let (vw, vh) = (cam.size.x, cam.size.y);
+        let project = |world: Vec3| cam.screen(world).map(|p| (p.x, p.y));
         let mut html = String::new();
         let mut hotspots: Vec<Hotspot> = Vec::new();
         let run = &self.run;
 
         let tag_raw = |html: &mut String, pos: Vec3, inner: &str, class: &str| {
             let Some((x, y)) = project(pos) else { return };
-            let px = x.clamp(30.0, (vw - 30.0).max(30.0));
-            let py = y.clamp(54.0, (vh - 60.0).max(54.0));
+            let px = clamp_span(x, 30.0, vw - 30.0);
+            let py = clamp_span(y, 54.0, vh - 60.0);
             html.push_str(&format!(
                 r#"<div class="parade-tag {class}" style="left:{:.0}px;top:{:.0}px">{inner}</div>"#,
                 px.round(),
@@ -2482,11 +2374,11 @@ impl AppState {
         }
         self.hotspots = hotspots;
 
-        for p in &self.popups {
-            let age = p.max_ttl - p.ttl;
+        for p in &self.popups.items {
+            let age = p.age();
             let world = p.pos + Vec3::Y * (age * 0.85).min(0.50);
             let Some((x, y)) = project(world) else { continue };
-            let py = y.clamp(78.0, (vh - 90.0).max(78.0));
+            let py = clamp_span(y, 78.0, vh - 90.0);
             let opacity = (p.ttl / 0.28).clamp(0.0, 1.0);
             let pop = 1.0 + 0.45 * (1.0 - (age / 0.14).clamp(0.0, 1.0));
             let longest = p
@@ -2497,18 +2389,13 @@ impl AppState {
                 .unwrap_or(4) as f32;
             let per_char = if p.class.contains("tone-big") { 8.5 } else { 5.5 };
             let half = (longest * per_char * pop).min(vw * 0.5 - 4.0).max(24.0) + 6.0;
-            let px = x.clamp(half, (vw - half).max(half));
+            let px = clamp_span(x, half, vw - half);
             html.push_str(&format!(
                 r#"<div class="{}" style="left:{px:.0}px;top:{py:.0}px;opacity:{opacity:.2};transform:translate(-50%,-100%) scale({pop:.2});">{}</div>"#,
                 p.class, p.html
             ));
         }
-        if html != self.last_overlay_html {
-            if let Some(layer) = &self.hud.overlay {
-                layer.set_inner_html(&html);
-            }
-            self.last_overlay_html = html;
-        }
+        self.hud.overlay.html(&html);
     }
 
     // --- Camera -----------------------------------------------------------------------------
@@ -2771,22 +2658,14 @@ impl AppState {
         }
     }
 
-    fn render(&mut self, raw_dt: f32) -> Mat4 {
-        let dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0);
-        let css_w = self.canvas.client_width().max(1) as f64;
-        let css_h = self.canvas.client_height().max(1) as f64;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
+    fn render(&mut self, raw_dt: f32) -> Projector {
+        let vp = self.page.fit_canvas();
+        let aspect = vp.aspect();
         let t = self.time;
 
         // --- Camera: side-on for wide screens, down the parade from behind for tall ones ---
         self.tall = smooth((1.05 - aspect) / 0.3);
-        let want = self.fit_camera(aspect, css_h as f32);
+        let want = self.fit_camera(aspect, vp.css.y);
         if self.cam_ready {
             let k = 1.0 - (-4.2 * raw_dt).exp();
             self.cam.yaw += (want.yaw - self.cam.yaw) * k;
@@ -2843,7 +2722,7 @@ impl AppState {
             ],
         };
         self.renderer
-            .begin_frame_env(target_w as i32, target_h as i32, &env, view_proj, cam_pos);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, cam_pos);
 
         let r = &self.renderer;
         let m = &self.meshes;
@@ -3009,7 +2888,7 @@ impl AppState {
         }
 
         self.draw_markers(phase);
-        view_proj
+        vp.projector(view_proj)
     }
 
     /// The line, the heirloom display gallery, and the waiting mice while the player plans.
@@ -3281,137 +3160,36 @@ impl AppState {
 }
 
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
-
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-    let perf = window.performance();
+    let app = App::build(AppState::new)?;
     let now_ms = {
-        let perf = perf.clone();
-        move || perf.as_ref().map(|p| p.now()).unwrap_or(0.0)
+        let page = app.page.clone();
+        move || page.now_ms()
     };
 
-    {
-        let st = Rc::clone(&state);
+    app.on_canvas("pointerdown", {
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
+        move |s, ev: PointerEvent| {
             ev.prevent_default();
-            if ev.button() == 0 && ev.is_primary() {
-                st.borrow_mut()
-                    .press_at(ev.offset_x() as f32, ev.offset_y() as f32, now_ms());
+            if is_primary_press(&ev) {
+                s.press_at(ev.offset_x() as f32, ev.offset_y() as f32, now_ms());
             }
-        });
-        canvas
-            .add_event_listener_with_callback("pointerdown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerdown bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |ev: PointerEvent| {
-            if ev.is_primary() {
-                st.borrow_mut()
-                    .on_pointer_move(ev.offset_x() as f32, ev.offset_y() as f32);
-            }
-        });
-        canvas
-            .add_event_listener_with_callback("pointermove", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointermove bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
-        let cb = Closure::<dyn FnMut(PointerEvent)>::new(move |_ev: PointerEvent| {
-            st.borrow_mut().on_pointer_leave();
-        });
-        canvas
-            .add_event_listener_with_callback("pointerleave", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("pointerleave bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            ev.prevent_default();
-        });
-        canvas
-            .add_event_listener_with_callback("contextmenu", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("contextmenu bind failed: {e:?}"))?;
-        cb.forget();
-    }
-
-    {
-        let st = Rc::clone(&state);
+        }
+    })?;
+    app.on_canvas("pointermove", |s, ev: PointerEvent| {
+        if ev.is_primary() {
+            s.on_pointer_move(ev.offset_x() as f32, ev.offset_y() as f32);
+        }
+    })?;
+    app.on_canvas("pointerleave", |s, _ev: PointerEvent| s.on_pointer_leave())?;
+    app.no_context_menu()?;
+    app.on_window("keydown", {
         let now_ms = now_ms.clone();
-        let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_down(&ev, now_ms());
-        });
-        window
-            .add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("keydown bind failed: {e:?}"))?;
-        cb.forget();
-    }
+        move |s, ev: KeyboardEvent| s.on_key_down(&ev, now_ms())
+    })?;
 
-    {
-        let st = Rc::clone(&state);
-        let now_ms = now_ms.clone();
-        if let Some(btn) = document.get_element_by_id("parade-go") {
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                st.borrow_mut().press_go(now_ms());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("parade-go bind failed: {e:?}"))?;
-            cb.forget();
-        }
-    }
+    app.on_click("parade-go", move |s| s.press_go(now_ms()))?;
+    app.on_click("btn-reset", AppState::restart)?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    let bind_button = |id: &str, action: fn(&mut AppState)| -> Result<(), String> {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                action(&mut st.borrow_mut());
-            });
-            btn.add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-                .map_err(|e| format!("{id} bind failed: {e:?}"))?;
-            cb.forget();
-        }
-        Ok(())
-    };
-    bind_button("btn-reset", AppState::restart)?;
-    bind_button("btn-mute", AppState::toggle_mute)?;
-
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }

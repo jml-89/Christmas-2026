@@ -1,14 +1,10 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use engine::ui::{App, Node, Page, Store, Viewport, client_pos, esc, fmt_num, is_primary_press};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use wasm_bindgen::JsCast;
-use wasm_bindgen::JsValue;
-use wasm_bindgen::closure::Closure;
-use web_sys::{Element, HtmlCanvasElement, HtmlElement, KeyboardEvent, PointerEvent, WebGl2RenderingContext, Window};
+use web_sys::{HtmlElement, KeyboardEvent, PointerEvent, WebGl2RenderingContext};
 
 use crate::ammo::DIVE_SHATTER;
 use crate::camera::{self, CameraBeat, CameraPose, DirectorInput, TrackedShot, ViewMargins};
@@ -251,91 +247,45 @@ const SKIES: [SkyPreset; 6] = [
     },
 ];
 
-/// A DOM node that is only touched when its content really changes.
-struct Dom {
-    el: Element,
-    html: String,
-    class: String,
-    style: String,
-}
-
-impl Dom {
-    fn new(el: Element) -> Self {
-        Self {
-            el,
-            html: String::from("\u{0}"),
-            class: String::from("\u{0}"),
-            style: String::from("\u{0}"),
-        }
-    }
-
-    fn set_html(&mut self, html: &str) -> bool {
-        if self.html == html {
-            return false;
-        }
-        self.el.set_inner_html(html);
-        self.html.clear();
-        self.html.push_str(html);
-        true
-    }
-
-    fn set_class(&mut self, class: &str) {
-        if self.class != class {
-            // Attribute, not `className`: that property is read-only on SVG elements.
-            let _ = self.el.set_attribute("class", class);
-            self.class.clear();
-            self.class.push_str(class);
-        }
-    }
-
-    fn set_style(&mut self, style: &str) {
-        if self.style != style {
-            let _ = self.el.set_attribute("style", style);
-            self.style.clear();
-            self.style.push_str(style);
-        }
-    }
-}
-
 struct Ui {
-    fort_btn: Dom,
-    elves: Dom,
-    score: Dom,
-    best: Dom,
-    wind: Dom,
-    goal: Dom,
-    aim: Dom,
-    aim_angle: Dom,
-    aim_power: Dom,
-    aim_fill: Dom,
-    aim_note: Dom,
-    sling: Dom,
-    sling_band: Element,
-    sling_anchor: Element,
-    sling_knob: Element,
-    sling_arrow: Element,
-    callout: Dom,
+    fort_btn: Node,
+    elves: Node,
+    score: Node,
+    best: Node,
+    wind: Node,
+    goal: Node,
+    aim: Node,
+    aim_angle: Node,
+    aim_power: Node,
+    aim_fill: Node,
+    aim_note: Node,
+    sling: Node,
+    sling_band: Node,
+    sling_anchor: Node,
+    sling_knob: Node,
+    sling_arrow: Node,
+    callout: Node,
     pop_nodes: Vec<PopNode>,
-    bubble: Dom,
-    bubble_name: Dom,
-    bubble_text: Dom,
-    scout: Dom,
-    root: Dom,
-    hint: Dom,
-    gesture: Dom,
-    rack: Dom,
-    caption: Dom,
-    action: Dom,
-    keys: Dom,
-    cards: Dom,
-    mute_btn: Option<HtmlElement>,
+    bubble: Node,
+    bubble_name: Node,
+    bubble_text: Node,
+    scout: Node,
+    root: Node,
+    hint: Node,
+    gesture: Node,
+    rack: Node,
+    caption: Node,
+    action: Node,
+    keys: Node,
+    cards: Node,
+    mute_btn: Node,
 }
 
 /// One persistent score-popup node: moved with a transform, text only touched when it changes.
 struct PopNode {
-    root: Dom,
-    pts: Dom,
-    tag: Dom,
+    root: Node,
+    pts: Node,
+    tag: Node,
 }
 
 const UI_SKELETON: &str = r#"
@@ -384,8 +334,8 @@ struct PendingResult {
 }
 
 struct AppState {
-    window: Window,
-    canvas: HtmlCanvasElement,
+    page: Page,
+    store: Store,
     ui: Ui,
     renderer: Renderer,
     audio: SynthAudio,
@@ -457,8 +407,7 @@ struct AppState {
     rope_blocks: Vec<bool>,
 
     // Per-frame caches (layout is read once per frame, the flight is predicted once per frame)
-    vp: (f32, f32),
-    dpr: f32,
+    view: Viewport,
     gl2: Option<WebGl2RenderingContext>,
     aim_path: Vec<Vec2>,
     aim_marker: Option<AimMarker>,
@@ -517,143 +466,90 @@ struct AppState {
     fx_rng: Rng,
 }
 
-fn js_get(obj: &JsValue, key: &str) -> JsValue {
-    js_sys::Reflect::get(obj, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
-}
-
-/// Whether this looks like a touch-first device (decides hint wording; CSS handles layout).
-fn detect_touch(window: &Window) -> bool {
-    let nav = js_get(window.as_ref(), "navigator");
-    js_get(&nav, "maxTouchPoints").as_f64().unwrap_or(0.0) > 0.0
-}
-
-fn storage_get(window: &Window, key: &str) -> Option<String> {
-    window.local_storage().ok().flatten()?.get_item(key).ok().flatten()
-}
-
-fn storage_set(window: &Window, key: &str, value: &str) {
-    if let Ok(Some(storage)) = window.local_storage() {
-        let _ = storage.set_item(key, value);
-    }
-}
-
 const SPEAKER_ON: &str = "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 8v4h3l4 3V5L6 8H3z\" fill=\"currentColor\"/><path d=\"M13 7.5a3.5 3.5 0 0 1 0 5M15.2 5.2a6.6 6.6 0 0 1 0 9.6\"/></svg>";
 const SPEAKER_OFF: &str = "<svg viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 8v4h3l4 3V5L6 8H3z\" fill=\"currentColor\"/><path d=\"M13.5 7.5l4 5M17.5 7.5l-4 5\"/></svg>";
 
 impl AppState {
-    fn new(window: Window, canvas: HtmlCanvasElement) -> Result<Self, String> {
-        let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-        let body = document.body().ok_or_else(|| "document has no body".to_string())?;
-        let touch = detect_touch(&window);
+    fn new(page: &Page) -> Result<Self, String> {
+        let touch = page.is_touch();
         // Siege-specific HUD skin: hides the shared template's generic widgets (see style.css).
         // Added, not assigned: the page's own classes stay.
-        let _ = body.class_list().add_1("toy-siege");
-        if touch {
-            let _ = body.class_list().add_1("siege-touch");
-        }
-
-        let root = document
-            .create_element("div")
-            .map_err(|e| format!("create siege-ui failed: {e:?}"))?;
-        root.set_id("siege-ui");
-        root.set_inner_html(UI_SKELETON);
-        body.append_child(&root)
-            .map_err(|e| format!("append siege-ui failed: {e:?}"))?;
-
-        let by_id = |id: &str| -> Result<Element, String> {
-            document.get_element_by_id(id).ok_or_else(|| format!("missing #{id}"))
-        };
+        page.add_body_class(if touch { "toy-siege siege-touch" } else { "toy-siege" });
+        let root = page.add("siege-ui", "", UI_SKELETON);
 
         // Fort button lives in the shared top bar, next to the Arcade link.
-        let fort_btn = document
-            .create_element("button")
-            .map_err(|e| format!("create fort button failed: {e:?}"))?;
-        fort_btn.set_id("siege-fort-btn");
-        let _ = fort_btn.set_attribute("type", "button");
-        let _ = fort_btn.set_attribute("class", "pill-btn siege-fort-btn");
-        let _ = fort_btn.set_attribute("data-act", "forts");
-        let _ = fort_btn.set_attribute("title", "Choose a fort");
-        if let Ok(Some(left)) = document.query_selector(".toy-topbar-left") {
-            let _ = left.append_child(&fort_btn);
-            if let Ok(Some(back)) = left.query_selector("a.pill-btn") {
-                back.set_inner_html("&larr;<span class=\"siege-wide\">&nbsp;Arcade</span>");
-                let _ = back.set_attribute("aria-label", "Back to the arcade");
-            }
-        }
-        if let Some(reset) = document.get_element_by_id("btn-reset") {
-            reset.set_inner_html("&#8635;<span class=\"siege-wide\">&nbsp;Retry</span>");
-            let _ = reset.set_attribute("aria-label", "Retry this fort");
-            let _ = reset.set_attribute("title", "Retry this fort (R)");
-        }
+        let left = page.query(".toy-topbar-left");
+        let mut fort_btn = match left.el() {
+            Some(left) => page.add_in(left, "button", "siege-fort-btn", "pill-btn siege-fort-btn", ""),
+            None => Node::default(),
+        };
+        fort_btn.attr("data-act", "forts");
+        fort_btn.attr("title", "Choose a fort");
+        let mut back = left.find("a.pill-btn");
+        back.html("&larr;<span class=\"siege-wide\">&nbsp;Arcade</span>");
+        back.attr("aria-label", "Back to the arcade");
+        let mut reset = page.node("btn-reset");
+        reset.html("&#8635;<span class=\"siege-wide\">&nbsp;Retry</span>");
+        reset.attr("aria-label", "Retry this fort");
+        reset.attr("title", "Retry this fort (R)");
         // The shared speech-bubble layer is reused for elf chatter: one persistent bubble node.
-        let bubbles = by_id("hud-bubbles")?;
-        let _ = bubbles.remove_attribute("hidden");
-        bubbles.set_inner_html(
+        let mut bubbles = page.node("hud-bubbles");
+        bubbles.show(true);
+        bubbles.html(
             "<div class=\"elf-bubble is-off\" id=\"siege-bubble\"><span class=\"elf-bubble-name\" id=\"siege-bubble-name\"></span><span id=\"siege-bubble-text\"></span></div>",
         );
         // Persistent score-popup nodes.
-        let pops_layer = by_id("siege-pops")?;
         let mut pop_nodes = Vec::with_capacity(hud::POPUP_SLOTS);
-        for _ in 0..hud::POPUP_SLOTS {
-            let mk = |tag: &str, cls: &str| -> Result<Element, String> {
-                let el = document
-                    .create_element(tag)
-                    .map_err(|e| format!("create popup node failed: {e:?}"))?;
-                if !cls.is_empty() {
-                    let _ = el.set_attribute("class", cls);
-                }
-                Ok(el)
-            };
-            let (root, pts, tag) = (mk("div", "siege-pop is-off")?, mk("b", "")?, mk("small", "")?);
-            let _ = root.append_child(&pts);
-            let _ = root.append_child(&tag);
-            let _ = pops_layer.append_child(&root);
-            pop_nodes.push(PopNode {
-                root: Dom::new(root),
-                pts: Dom::new(pts),
-                tag: Dom::new(tag),
-            });
+        if let Some(layer) = page.node("siege-pops").el() {
+            for _ in 0..hud::POPUP_SLOTS {
+                let root = page.add_in(layer, "div", "", "siege-pop is-off", "");
+                let child = |tag: &str| match root.el() {
+                    Some(el) => page.add_in(el, tag, "", "", ""),
+                    None => Node::default(),
+                };
+                let (pts, tag) = (child("b"), child("small"));
+                pop_nodes.push(PopNode { root, pts, tag });
+            }
         }
 
         let ui = Ui {
-            fort_btn: Dom::new(fort_btn),
-            elves: Dom::new(by_id("siege-elves")?),
-            score: Dom::new(by_id("siege-score-val")?),
-            best: Dom::new(by_id("siege-score-best")?),
-            wind: Dom::new(by_id("siege-wind")?),
-            goal: Dom::new(by_id("siege-goal")?),
-            aim: Dom::new(by_id("siege-aim")?),
-            aim_angle: Dom::new(by_id("siege-aim-angle")?),
-            aim_power: Dom::new(by_id("siege-aim-power")?),
-            aim_fill: Dom::new(by_id("siege-aim-fill")?),
-            aim_note: Dom::new(by_id("siege-aim-note")?),
-            sling: Dom::new(by_id("siege-sling")?),
-            sling_band: by_id("siege-sling-band")?,
-            sling_anchor: by_id("siege-sling-anchor")?,
-            sling_knob: by_id("siege-sling-knob")?,
-            sling_arrow: by_id("siege-sling-arrow")?,
-            callout: Dom::new(by_id("siege-callout")?),
+            fort_btn,
+            elves: page.node("siege-elves"),
+            score: page.node("siege-score-val"),
+            best: page.node("siege-score-best"),
+            wind: page.node("siege-wind"),
+            goal: page.node("siege-goal"),
+            aim: page.node("siege-aim"),
+            aim_angle: page.node("siege-aim-angle"),
+            aim_power: page.node("siege-aim-power"),
+            aim_fill: page.node("siege-aim-fill"),
+            aim_note: page.node("siege-aim-note"),
+            sling: page.node("siege-sling"),
+            sling_band: page.node("siege-sling-band"),
+            sling_anchor: page.node("siege-sling-anchor"),
+            sling_knob: page.node("siege-sling-knob"),
+            sling_arrow: page.node("siege-sling-arrow"),
+            callout: page.node("siege-callout"),
             pop_nodes,
-            bubble: Dom::new(by_id("siege-bubble")?),
-            bubble_name: Dom::new(by_id("siege-bubble-name")?),
-            bubble_text: Dom::new(by_id("siege-bubble-text")?),
-            scout: Dom::new(by_id("siege-scout")?),
-            root: Dom::new(root.clone()),
-            hint: Dom::new(by_id("siege-hint")?),
-            gesture: Dom::new(by_id("siege-gesture")?),
-            rack: Dom::new(by_id("siege-rack")?),
-            caption: Dom::new(by_id("siege-caption")?),
-            action: Dom::new(by_id("siege-action")?),
-            keys: Dom::new(by_id("siege-keys")?),
-            cards: Dom::new(by_id("siege-cards")?),
-            mute_btn: document
-                .get_element_by_id("btn-mute")
-                .and_then(|e| e.dyn_into::<HtmlElement>().ok()),
+            bubble: page.node("siege-bubble"),
+            bubble_name: page.node("siege-bubble-name"),
+            bubble_text: page.node("siege-bubble-text"),
+            scout: page.node("siege-scout"),
+            root,
+            hint: page.node("siege-hint"),
+            gesture: page.node("siege-gesture"),
+            rack: page.node("siege-rack"),
+            caption: page.node("siege-caption"),
+            action: page.node("siege-action"),
+            keys: page.node("siege-keys"),
+            cards: page.node("siege-cards"),
+            mute_btn: page.node("btn-mute"),
         };
 
-        let renderer = Renderer::from_canvas(&canvas)?;
+        let renderer = Renderer::from_canvas(&page.canvas)?;
         // The same context the renderer draws with, for the scissored fort inset.
-        let gl2 = canvas
+        let gl2 = page
+            .canvas
             .get_context("webgl2")
             .ok()
             .flatten()
@@ -724,8 +620,9 @@ impl AppState {
             });
         }
 
-        let campaign = Campaign::decode_or_new(storage_get(&window, Campaign::STORAGE_KEY).as_deref());
-        let prefs = Prefs::decode_or_default(storage_get(&window, Prefs::STORAGE_KEY).as_deref());
+        let store = page.store();
+        let campaign = Campaign::decode_or_new(store.get_str(Campaign::STORAGE_KEY).as_deref());
+        let prefs = Prefs::decode_or_default(store.get_str(Prefs::STORAGE_KEY).as_deref());
         let mut audio = SynthAudio::new();
         if prefs.muted && !audio.is_muted() {
             audio.toggle_mute();
@@ -738,8 +635,8 @@ impl AppState {
         };
 
         let mut state = Self {
-            window,
-            canvas,
+            page: page.clone(),
+            store,
             ui,
             renderer,
             audio,
@@ -801,8 +698,7 @@ impl AppState {
             fort_materials: Vec::new(),
             rock_caps: Vec::new(),
             rope_blocks: Vec::new(),
-            vp: (1.0, 1.0),
-            dpr: 1.0,
+            view: page.fit_canvas(),
             gl2,
             aim_path: Vec::new(),
             aim_marker: None,
@@ -847,7 +743,6 @@ impl AppState {
             fx_rng: Rng::new(2026_999),
         };
         state.sync_mute_button();
-        state.read_viewport();
         // Resume on the fort last played (if it is still unlocked).
         let start = FortId::from_index(state.prefs.last_fort)
             .filter(|f| state.campaign.is_unlocked(*f))
@@ -860,29 +755,21 @@ impl AppState {
 
     // ---- Small helpers ----------------------------------------------------------------------
 
-    /// Read the canvas size from layout. Called ONCE per frame (before any DOM write) so the
-    /// frame never forces a synchronous reflow; everything else uses the cached [`Self::viewport`].
-    fn read_viewport(&mut self) {
-        self.vp = (
-            self.canvas.client_width().max(1) as f32,
-            self.canvas.client_height().max(1) as f32,
-        );
-        self.dpr = self.window.device_pixel_ratio().clamp(1.0, 2.0) as f32;
-    }
-
+    /// The canvas size in CSS px, as read from layout ONCE per frame (before any DOM write) so
+    /// the frame never forces a synchronous reflow.
     fn viewport(&self) -> (f32, f32) {
-        self.vp
+        self.view.css.into()
     }
 
     /// Tall (portrait) screens: the fort gets its own close-up inset and the aim read-out docks
     /// above the ammo rack.
     fn is_tall(&self) -> bool {
-        self.vp.1 > self.vp.0 * TALL_RATIO
+        self.view.css.y > self.view.css.x * TALL_RATIO
     }
 
     /// Where the fort inset goes on a tall screen (directly under the HUD).
     fn scout_slot(&self) -> Rect {
-        let (vw, vh) = self.vp;
+        let (vw, vh) = self.viewport();
         let top = self.hud_top_px() + 6.0;
         let h = (vh * 0.27).clamp(150.0, 340.0);
         Rect::new(8.0, top, (vw - 16.0).max(40.0), h)
@@ -905,7 +792,7 @@ impl AppState {
     /// layout can keep clear of it without measuring the DOM). `None` while no hint is up.
     fn hint_slot(&self) -> Option<Rect> {
         let id = self.hints.active().filter(|_| self.card == Card::None)?;
-        let (vw, vh) = self.vp;
+        let (vw, vh) = self.viewport();
         let w = (vw - 22.0).min(432.0);
         let (title, body) = hint_text(id, self.touch, &self.sim.fort.def().loadout);
         // 0.76rem text wrapping in `w`: about 6.6 px a character.
@@ -944,7 +831,7 @@ impl AppState {
         self.prefs.hints_seen = self.hints.seen_mask();
         self.prefs.muted = self.audio.is_muted();
         self.prefs.last_fort = self.sim.fort.index();
-        storage_set(&self.window, Prefs::STORAGE_KEY, &self.prefs.encode());
+        self.store.set(Prefs::STORAGE_KEY, self.prefs.encode());
     }
 
     fn elf_chatter_snapshot(&self) -> Vec<ElfChatterInfo> {
@@ -1162,7 +1049,7 @@ impl AppState {
                 None => String::new(),
             },
         };
-        self.ui.cards.set_html(&html);
+        self.ui.cards.html(&html);
         if card == Card::Results {
             self.result_count.snap(0);
             if let Some(p) = &self.shown_result {
@@ -1374,18 +1261,17 @@ impl AppState {
         self.save_prefs();
     }
 
-    fn sync_mute_button(&self) {
-        if let Some(btn) = &self.ui.mute_btn {
-            let muted = self.audio.is_muted();
-            btn.set_inner_html(if muted { SPEAKER_OFF } else { SPEAKER_ON });
-            btn.set_class_name(if muted {
-                "pill-btn pill-icon siege-muted"
-            } else {
-                "pill-btn pill-icon"
-            });
-            let _ = btn.set_attribute("aria-label", if muted { "Sound off" } else { "Sound on" });
-            let _ = btn.set_attribute("title", if muted { "Sound off (M)" } else { "Sound on (M)" });
-        }
+    fn sync_mute_button(&mut self) {
+        let muted = self.audio.is_muted();
+        let btn = &mut self.ui.mute_btn;
+        btn.html(if muted { SPEAKER_OFF } else { SPEAKER_ON });
+        btn.class(if muted {
+            "pill-btn pill-icon siege-muted"
+        } else {
+            "pill-btn pill-icon"
+        });
+        btn.attr("aria-label", if muted { "Sound off" } else { "Sound on" });
+        btn.attr("title", if muted { "Sound off (M)" } else { "Sound on (M)" });
     }
 
     // ---- Input ------------------------------------------------------------------------------
@@ -1423,13 +1309,13 @@ impl AppState {
         }
         match self.sim.phase {
             SiegePhase::Aiming => {
-                let pos = Vec2::new(ev.client_x() as f32, ev.client_y() as f32);
+                let pos = client_pos(ev);
                 let full = self.full_pull_px();
                 self.aim.begin_drag(pos, full);
                 self.post_shot_hold = 0.0;
                 // Nothing may cover the target while the player lines up the shot.
                 self.chatter.hush();
-                let _ = self.canvas.set_pointer_capture(ev.pointer_id());
+                let _ = self.page.canvas.set_pointer_capture(ev.pointer_id());
             }
             SiegePhase::InFlight => self.use_ability(),
             SiegePhase::Settling => self.ff_hold = true,
@@ -1444,7 +1330,7 @@ impl AppState {
                 self.aim.cancel_drag();
                 return;
             }
-            self.aim.drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+            self.aim.drag_to(client_pos(ev));
         }
     }
 
@@ -1456,7 +1342,7 @@ impl AppState {
         if !self.aim.is_dragging() {
             return;
         }
-        self.aim.drag_to(Vec2::new(ev.client_x() as f32, ev.client_y() as f32));
+        self.aim.drag_to(client_pos(ev));
         if self.sim.phase != SiegePhase::Aiming || self.card != Card::None {
             self.aim.cancel_drag();
             return;
@@ -1929,7 +1815,7 @@ impl AppState {
         self.last_time_ms = Some(now_ms);
         self.now_ms = now_ms;
         // The only layout read of the frame, before anything is written to the DOM.
-        self.read_viewport();
+        self.view = self.page.fit_canvas();
 
         if self.slowmo_cooldown > 0.0 {
             self.slowmo_cooldown = (self.slowmo_cooldown - raw_dt).max(0.0);
@@ -2470,7 +2356,7 @@ impl AppState {
                     self.audio.play_fanfare(VICTORY_STING);
                     let previous_best = self.campaign.best_score(self.sim.fort);
                     let outcome = self.campaign.record(self.sim.fort, result.score, result.stars);
-                    storage_set(&self.window, Campaign::STORAGE_KEY, &self.campaign.encode());
+                    self.store.set(Campaign::STORAGE_KEY, self.campaign.encode());
                     // A late KO can turn a loss already on screen into a win.
                     if self.card == Card::Results {
                         self.set_card(Card::None);
@@ -2718,7 +2604,7 @@ impl AppState {
         let playing = self.card == Card::None;
         let aiming = phase == SiegePhase::Aiming;
 
-        self.ui.fort_btn.set_html(&hud::fort_button_html(def, &self.campaign));
+        self.ui.fort_btn.html(&hud::fort_button_html(def, &self.campaign));
 
         let heads: Vec<ElfHead> = self
             .sim
@@ -2737,36 +2623,36 @@ impl AppState {
                 }
             })
             .collect();
-        self.ui.elves.set_html(&hud::elf_heads_html(&heads));
+        self.ui.elves.html(&hud::elf_heads_html(&heads));
 
-        self.ui.score.set_html(&hud::fmt_num(self.score_count.shown()));
-        self.ui.score.set_class(if self.score_count.is_counting() {
+        self.ui.score.html(&fmt_num(self.score_count.shown()));
+        self.ui.score.class(if self.score_count.is_counting() {
             "is-counting"
         } else {
             ""
         });
         let best = match self.campaign.best_score(self.sim.fort) {
-            Some(b) => format!("BEST {}", hud::fmt_num(b)),
+            Some(b) => format!("BEST {}", fmt_num(b)),
             None => "SCORE".to_string(),
         };
-        self.ui.best.set_html(&best);
+        self.ui.best.html(&best);
 
         let mut wind = hud::wind_view(self.sim.current_wind_x());
         let wind_note = self.wind_note.map(|(label, _)| label).filter(|_| aiming);
         if let Some(label) = wind_note {
             wind.label = label;
         }
-        self.ui.wind.set_html(&hud::wind_html(wind));
-        self.ui.wind.set_class(&format!(
+        self.ui.wind.html(&hud::wind_html(wind));
+        self.ui.wind.class(&format!(
             "siege-wind bars-{}{}",
             wind.bars,
             if wind_note.is_some() { " is-changed" } else { "" }
         ));
-        self.ui.goal.set_html(&hud::goal_line_html(def));
+        self.ui.goal.html(&hud::goal_line_html(def));
 
         // Ammo rack + caption for the selected kind.
         let selected = self.aim.ammo();
-        self.ui.rack.set_html(&hud::ammo_rack_html(
+        self.ui.rack.html(&hud::ammo_rack_html(
             &def.loadout,
             &self.sim.ammo_left,
             selected,
@@ -2774,9 +2660,9 @@ impl AppState {
         ));
         self.ui
             .rack
-            .set_class(if aiming { "siege-rack" } else { "siege-rack is-idle" });
-        self.ui.caption.set_html(&hud::ammo_caption_html(selected, self.touch));
-        self.ui.caption.set_class(if aiming && playing {
+            .class(if aiming { "siege-rack" } else { "siege-rack is-idle" });
+        self.ui.caption.html(&hud::ammo_caption_html(selected, self.touch));
+        self.ui.caption.class(if aiming && playing {
             "siege-caption"
         } else {
             "siege-caption is-hidden"
@@ -2786,12 +2672,12 @@ impl AppState {
         let dragging = self.aim.is_dragging();
         let armed = self.aim.drag_armed();
         let power = self.aim.power();
-        self.ui.aim_angle.set_html(&format!("{:.0}&deg;", self.aim.angle_deg()));
-        self.ui.aim_power.set_html(&format!("{:.0}%", power * 100.0));
+        self.ui.aim_angle.html(&format!("{:.0}&deg;", self.aim.angle_deg()));
+        self.ui.aim_power.html(&format!("{:.0}%", power * 100.0));
         let hue = 190.0 - 170.0 * power;
         self.ui
             .aim_fill
-            .set_style(&format!("width:{:.1}%;background:hsl({hue:.0} 92% 58%)", power * 100.0));
+            .style(&format!("width:{:.1}%;background:hsl({hue:.0} 92% 58%)", power * 100.0));
         let note = if dragging && armed {
             "release to fire"
         } else if dragging {
@@ -2799,7 +2685,7 @@ impl AppState {
         } else {
             ""
         };
-        self.ui.aim_note.set_html(note);
+        self.ui.aim_note.html(note);
         let aim_cls = if !(aiming && playing) || (self.post_shot_hold > 0.0 && !dragging) {
             "siege-aim is-hidden"
         } else if dragging && armed {
@@ -2809,7 +2695,7 @@ impl AppState {
         } else {
             "siege-aim"
         };
-        self.ui.aim.set_class(aim_cls);
+        self.ui.aim.class(aim_cls);
 
         // Contextual big button: the in-flight ability, then fast-forward while rubble settles.
         let ability = if self.sim.ability_ready() {
@@ -2831,7 +2717,7 @@ impl AppState {
             (SiegePhase::InFlight, Some(name)) if playing => (
                 format!(
                     "<b>{}</b><small>{}</small>",
-                    hud::esc(&name.to_uppercase()),
+                    esc(&name.to_uppercase()),
                     if self.touch { "TAP" } else { "TAP / SPACE" }
                 ),
                 "siege-action is-ability",
@@ -2851,15 +2737,15 @@ impl AppState {
             }
             _ => (String::new(), "siege-action is-hidden"),
         };
-        self.ui.action.set_html(&action_html);
-        self.ui.action.set_class(action_cls);
+        self.ui.action.html(&action_html);
+        self.ui.action.class(action_cls);
 
-        self.ui.keys.set_class(if aiming && playing && !dragging {
+        self.ui.keys.class(if aiming && playing && !dragging {
             "siege-keys"
         } else {
             "siege-keys is-hidden"
         });
-        self.ui.root.set_class(if self.is_tall() { "is-tall" } else { "" });
+        self.ui.root.class(if self.is_tall() { "is-tall" } else { "" });
 
         // Coaching hint chip.
         match self.hints.active().filter(|_| playing) {
@@ -2868,21 +2754,21 @@ impl AppState {
                 if let Some(r) = self.hint_rect {
                     self.ui
                         .hint
-                        .set_style(&format!("left:{:.0}px;top:{:.0}px;width:{:.0}px", r.x, r.y, r.w));
+                        .style(&format!("left:{:.0}px;top:{:.0}px;width:{:.0}px", r.x, r.y, r.w));
                 }
                 self.ui
                     .hint
-                    .set_html(&format!("<b>{}</b><span>{}</span>", hud::esc(&title), hud::esc(&body)));
-                self.ui.hint.set_class("siege-hint is-on");
-                self.ui.gesture.set_class(if id == HintId::DragToAim {
+                    .html(&format!("<b>{}</b><span>{}</span>", esc(&title), esc(&body)));
+                self.ui.hint.class("siege-hint is-on");
+                self.ui.gesture.class(if id == HintId::DragToAim {
                     "siege-gesture is-on"
                 } else {
                     "siege-gesture"
                 });
             }
             None => {
-                self.ui.hint.set_class("siege-hint");
-                self.ui.gesture.set_class("siege-gesture");
+                self.ui.hint.class("siege-hint");
+                self.ui.gesture.class("siege-gesture");
             }
         }
 
@@ -2893,14 +2779,11 @@ impl AppState {
             (_, true) => "siege-cards is-open is-modal is-locked",
             (_, false) => "siege-cards is-open is-modal",
         };
-        self.ui.cards.set_class(cards_cls);
+        self.ui.cards.class(cards_cls);
         if self.card == Card::Results
-            && let Some(el) = self
-                .window
-                .document()
-                .and_then(|d| d.get_element_by_id("siege-result-score"))
+            && let Some(el) = self.page.document.get_element_by_id("siege-result-score")
         {
-            let text = hud::fmt_num(self.result_count.shown());
+            let text = fmt_num(self.result_count.shown());
             if el.text_content().as_deref() != Some(text.as_str()) {
                 el.set_text_content(Some(&text));
             }
@@ -2908,13 +2791,7 @@ impl AppState {
     }
 
     fn project(&self, m: &Mat4, p: Vec3) -> Option<(f32, f32)> {
-        let (vw, vh) = self.viewport();
-        let clip = *m * Vec4::new(p.x, p.y, p.z, 1.0);
-        if clip.w <= 0.1 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        Some(((ndc.x * 0.5 + 0.5) * vw, (1.0 - (ndc.y * 0.5 + 0.5)) * vh))
+        self.view.projector(*m).screen(p).map(Into::into)
     }
 
     fn to_screen(&self, p: Vec3) -> Option<(f32, f32)> {
@@ -2941,13 +2818,13 @@ impl AppState {
 
         match scout {
             Some(r) => {
-                self.ui.scout.set_style(&format!(
+                self.ui.scout.style(&format!(
                     "left:{:.0}px;top:{:.0}px;width:{:.0}px;height:{:.0}px",
                     r.x, r.y, r.w, r.h
                 ));
-                self.ui.scout.set_class("siege-scout is-on");
+                self.ui.scout.class("siege-scout is-on");
             }
-            None => self.ui.scout.set_class("siege-scout"),
+            None => self.ui.scout.class("siege-scout"),
         }
 
         // Everything placed so far this frame; later elements keep clear of earlier ones.
@@ -2959,11 +2836,11 @@ impl AppState {
         // Aim read-out: floats above the catapult on wide screens (clear of the arc's first
         // dashes); on tall screens CSS docks it above the ammo rack instead.
         if tall {
-            self.ui.aim.set_style("");
+            self.ui.aim.style("");
         } else if let Some((x, y)) = self.to_screen(Vec3::new(CATAPULT_PIVOT.x - 1.9, 4.9, 0.0)) {
             let px = x.clamp(76.0, (vw - 76.0).max(76.0));
             let py = y.clamp(safe_top + 74.0, (safe_bottom - 30.0).max(safe_top + 74.0));
-            self.ui.aim.set_style(&format!("left:{px:.0}px;top:{py:.0}px"));
+            self.ui.aim.style(&format!("left:{px:.0}px;top:{py:.0}px"));
             taken.push(Rect::above(px, py, 140.0, 78.0));
         }
 
@@ -2977,30 +2854,28 @@ impl AppState {
                 let dir = if len > 1.0 { -pull / len } else { Vec2::ZERO };
                 let reach = 36.0 + 110.0 * self.aim.power();
                 let tip = start + dir * if armed { reach } else { 0.0 };
-                let set = |el: &Element, k: &str, v: f32| {
-                    let _ = el.set_attribute(k, &format!("{v:.1}"));
-                };
-                set(&self.ui.sling_band, "x1", start.x);
-                set(&self.ui.sling_band, "y1", start.y);
-                set(&self.ui.sling_band, "x2", cur.x);
-                set(&self.ui.sling_band, "y2", cur.y);
-                set(&self.ui.sling_arrow, "x1", start.x);
-                set(&self.ui.sling_arrow, "y1", start.y);
-                set(&self.ui.sling_arrow, "x2", tip.x);
-                set(&self.ui.sling_arrow, "y2", tip.y);
-                set(&self.ui.sling_anchor, "cx", start.x);
-                set(&self.ui.sling_anchor, "cy", start.y);
+                let set = |el: &mut Node, k: &'static str, v: f32| el.attr(k, &format!("{v:.1}"));
+                set(&mut self.ui.sling_band, "x1", start.x);
+                set(&mut self.ui.sling_band, "y1", start.y);
+                set(&mut self.ui.sling_band, "x2", cur.x);
+                set(&mut self.ui.sling_band, "y2", cur.y);
+                set(&mut self.ui.sling_arrow, "x1", start.x);
+                set(&mut self.ui.sling_arrow, "y1", start.y);
+                set(&mut self.ui.sling_arrow, "x2", tip.x);
+                set(&mut self.ui.sling_arrow, "y2", tip.y);
+                set(&mut self.ui.sling_anchor, "cx", start.x);
+                set(&mut self.ui.sling_anchor, "cy", start.y);
                 let dead = (self.full_pull_px() * DirectAim::DEAD_ZONE_FRACTION).max(DirectAim::DEAD_ZONE_MIN_PX);
-                set(&self.ui.sling_anchor, "r", dead);
-                set(&self.ui.sling_knob, "cx", cur.x);
-                set(&self.ui.sling_knob, "cy", cur.y);
-                self.ui.sling.set_class(if armed {
+                set(&mut self.ui.sling_anchor, "r", dead);
+                set(&mut self.ui.sling_knob, "cx", cur.x);
+                set(&mut self.ui.sling_knob, "cy", cur.y);
+                self.ui.sling.class(if armed {
                     "siege-sling is-on is-armed"
                 } else {
                     "siege-sling is-on"
                 });
             }
-            None => self.ui.sling.set_class("siege-sling"),
+            None => self.ui.sling.class("siege-sling"),
         }
 
         // Score popups: one accumulating popup per burst, each on its own persistent node, placed
@@ -3035,14 +2910,14 @@ impl AppState {
             } else {
                 "siege-pop tone-ko"
             };
-            node.root.set_class(tone);
-            node.pts.set_html(&if p.pts > 0 {
-                format!("+{}", hud::fmt_num(p.pts))
+            node.root.class(tone);
+            node.pts.html(&if p.pts > 0 {
+                format!("+{}", fmt_num(p.pts))
             } else {
                 String::new()
             });
-            node.tag.set_html(&hud::esc(&p.label()));
-            node.root.set_style(&format!(
+            node.tag.html(&esc(&p.label()));
+            node.root.style(&format!(
                 "opacity:{:.2};transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%) scale({:.2})",
                 p.alpha(),
                 p.scale()
@@ -3050,7 +2925,7 @@ impl AppState {
         }
         for (slot, node) in self.ui.pop_nodes.iter_mut().enumerate() {
             if !used[slot] {
-                node.root.set_class("siege-pop is-off");
+                node.root.class("siege-pop is-off");
             }
         }
 
@@ -3070,16 +2945,16 @@ impl AppState {
             Some((landing, r)) => {
                 taken.push(r);
                 let (cx, bottom) = r.bottom_centre();
-                self.ui.callout.set_html(&hud::esc(&landing.label()));
-                self.ui.callout.set_class(match landing {
+                self.ui.callout.html(&esc(&landing.label()));
+                self.ui.callout.class(match landing {
                     Landing::Short(_) => "siege-callout is-on is-short",
                     _ => "siege-callout is-on is-long",
                 });
-                self.ui.callout.set_style(&format!(
+                self.ui.callout.style(&format!(
                     "transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%)"
                 ));
             }
-            None => self.ui.callout.set_class("siege-callout"),
+            None => self.ui.callout.class("siege-callout"),
         }
 
         // Elf chatter: at most one bubble, never while the player is pulling back, never on top
@@ -3108,14 +2983,14 @@ impl AppState {
                     BubbleTone::Captain => "elf-bubble tone-captain",
                 };
                 let (cx, bottom) = r.bottom_centre();
-                self.ui.bubble_name.set_html(&format!("{}:", hud::esc(speaker)));
-                self.ui.bubble_text.set_html(&hud::esc(text));
-                self.ui.bubble.set_class(tone_cls);
-                self.ui.bubble.set_style(&format!(
+                self.ui.bubble_name.html(&format!("{}:", esc(speaker)));
+                self.ui.bubble_text.html(&esc(text));
+                self.ui.bubble.class(tone_cls);
+                self.ui.bubble.style(&format!(
                     "max-width:{max_w:.0}px;transform:translate3d({cx:.0}px,{bottom:.0}px,0) translate(-50%,-100%)"
                 ));
             }
-            None => self.ui.bubble.set_class("elf-bubble is-off"),
+            None => self.ui.bubble.class("elf-bubble is-off"),
         }
     }
 
@@ -3150,14 +3025,8 @@ impl AppState {
     }
 
     fn render(&mut self) -> Mat4 {
-        let (css_w, css_h) = self.vp;
-        let dpr = self.dpr;
-        let target_w = (css_w * dpr).round() as u32;
-        let target_h = (css_h * dpr).round() as u32;
-        if self.canvas.width() != target_w || self.canvas.height() != target_h {
-            self.canvas.set_width(target_w);
-            self.canvas.set_height(target_h);
-        }
+        let (css_w, css_h) = self.viewport();
+        let (target_w, target_h, dpr) = (self.view.width, self.view.height, self.view.dpr);
 
         let t = self.sim.elapsed;
         let dist = self.cam.distance().max(1.0);
@@ -3170,7 +3039,7 @@ impl AppState {
         let cam_pos = self.cam.pos + shake;
         let cam_target = self.cam.target + shake * 0.4;
 
-        let aspect = (target_w as f32) / (target_h.max(1) as f32);
+        let aspect = self.view.aspect();
         let proj = glam::camera::rh::proj::opengl::perspective(
             self.cam.fov_y_deg.to_radians(),
             aspect,
@@ -3741,7 +3610,7 @@ impl AppState {
             let pulse = 0.85 + 0.15 * (t * 9.0).sin();
             // The whole cue is a handful of pixels on a short (landscape phone) or far-away
             // (portrait) view unless it grows with the camera distance and shrinking canvas.
-            let big = ((dist / 26.0).max(520.0 / self.vp.1.max(1.0))).clamp(1.0, 1.9);
+            let big = ((dist / 26.0).max(520.0 / self.view.css.y.max(1.0))).clamp(1.0, 1.9);
             let d = to - from;
             let n = ((d.length() / (0.9 * big)).ceil() as usize).clamp(2, 14);
             for i in 1..n {
@@ -4001,163 +3870,57 @@ impl AppState {
     }
 }
 
-fn bind<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
-    target: &web_sys::EventTarget,
-    name: &str,
-    f: impl FnMut(E) + 'static,
-) -> Result<(), String> {
-    let cb = Closure::<dyn FnMut(E)>::new(f);
-    target
-        .add_event_listener_with_callback(name, cb.as_ref().unchecked_ref())
-        .map_err(|e| format!("{name} bind failed: {e:?}"))?;
-    cb.forget();
-    Ok(())
-}
-
 pub fn run() -> Result<(), String> {
-    let window = web_sys::window().ok_or_else(|| "no global window".to_string())?;
-    let document = window.document().ok_or_else(|| "window has no document".to_string())?;
-    let canvas = document
-        .get_element_by_id("game-canvas")
-        .ok_or_else(|| "missing #game-canvas element".to_string())?
-        .dyn_into::<HtmlCanvasElement>()
-        .map_err(|_| "#game-canvas is not an HTMLCanvasElement".to_string())?;
+    let app = App::build(AppState::new)?;
 
-    let state = Rc::new(RefCell::new(AppState::new(window.clone(), canvas.clone())?));
-
-    {
-        let st = Rc::clone(&state);
-        bind(&canvas, "pointerdown", move |ev: PointerEvent| {
-            ev.prevent_default();
-            st.borrow_mut().on_pointer_down(&ev);
-        })?;
-    }
-    {
-        let st = Rc::clone(&state);
-        bind(&canvas, "pointermove", move |ev: PointerEvent| {
-            st.borrow_mut().on_pointer_move(&ev);
-        })?;
-    }
-    {
-        let st = Rc::clone(&state);
-        bind(&canvas, "pointerup", move |ev: PointerEvent| {
-            st.borrow_mut().on_pointer_up(&ev);
-        })?;
-    }
-    {
-        let st = Rc::clone(&state);
-        bind(&canvas, "pointercancel", move |_ev: PointerEvent| {
-            st.borrow_mut().on_pointer_cancel();
-        })?;
-    }
-    bind(&canvas, "contextmenu", move |ev: web_sys::Event| {
+    app.on_canvas("pointerdown", |s, ev: PointerEvent| {
         ev.prevent_default();
+        s.on_pointer_down(&ev);
     })?;
+    app.on_canvas("pointermove", |s, ev: PointerEvent| s.on_pointer_move(&ev))?;
+    app.on_canvas("pointerup", |s, ev: PointerEvent| s.on_pointer_up(&ev))?;
+    app.on_canvas("pointercancel", |s, _ev: PointerEvent| s.on_pointer_cancel())?;
+    app.no_context_menu()?;
 
-    {
-        let st = Rc::clone(&state);
-        let doc = document.clone();
-        bind(&window, "keydown", move |ev: KeyboardEvent| {
-            // Space / Enter on a focused button or link belongs to that control.
-            let focus_on_control = doc
-                .active_element()
-                .map(|el| matches!(el.tag_name().as_str(), "BUTTON" | "A" | "INPUT" | "SELECT" | "TEXTAREA"))
-                .unwrap_or(false);
-            st.borrow_mut().on_key_down(&ev, focus_on_control);
-        })?;
-    }
-    {
-        let st = Rc::clone(&state);
-        bind(&window, "keyup", move |ev: KeyboardEvent| {
-            st.borrow_mut().on_key_up(&ev);
-        })?;
-    }
+    app.on_window("keydown", |s, ev: KeyboardEvent| {
+        // Space / Enter on a focused button or link belongs to that control.
+        let focus_on_control = s.page.focus_on_control();
+        s.on_key_down(&ev, focus_on_control);
+    })?;
+    app.on_window("keyup", |s, ev: KeyboardEvent| s.on_key_up(&ev))?;
 
     // A second finger anywhere on the page (HUD and hint card included, which the canvas never
     // hears about) calls off the pull in progress, so a pinch can never fire a shot.
-    {
-        let st = Rc::clone(&state);
-        bind(&window, "pointerdown", move |ev: PointerEvent| {
-            if !ev.is_primary() {
-                st.borrow_mut().on_pointer_cancel();
-            }
-        })?;
-    }
+    app.on_window("pointerdown", |s, ev: PointerEvent| {
+        if !ev.is_primary() {
+            s.on_pointer_cancel();
+        }
+    })?;
 
     // One delegated listener pair for every HUD control: elements carry `data-act`, and
     // `data-on="down"` marks the ones that react on press (rack, ability) rather than on click.
-    if let Some(body) = document.body() {
-        for (event_name, wants_down) in [("pointerdown", true), ("click", false)] {
-            let st = Rc::clone(&state);
-            bind(&body, event_name, move |ev: web_sys::Event| {
-                let Some(target) = ev.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
-                    return;
-                };
-                let Ok(Some(hit)) = target.closest("[data-act]") else {
-                    return;
-                };
-                let on_down = hit.get_attribute("data-on").as_deref() == Some("down");
-                if on_down != wants_down {
-                    return;
-                }
-                if wants_down {
-                    // Only the primary button / first finger presses HUD controls.
-                    if let Some(pe) = ev.dyn_ref::<PointerEvent>()
-                        && (!pe.is_primary() || pe.button() != 0)
-                    {
-                        return;
-                    }
-                }
-                let Some(act) = hit.get_attribute("data-act") else {
-                    return;
-                };
-                if let Ok(el) = hit.dyn_into::<HtmlElement>() {
-                    let _ = el.blur();
-                }
-                st.borrow_mut().on_ui_action(&act);
-            })?;
-        }
+    for (event_name, wants_down) in [("pointerdown", true), ("click", false)] {
+        app.on_action(event_name, "data-act", move |s, act, hit, ev| {
+            let on_down = hit.get_attribute("data-on").as_deref() == Some("down");
+            // Only the primary button / first finger presses HUD controls.
+            let stray = wants_down && ev.dyn_ref::<PointerEvent>().is_some_and(|pe| !is_primary_press(pe));
+            if on_down != wants_down || stray {
+                return;
+            }
+            if let Some(el) = hit.dyn_ref::<HtmlElement>() {
+                let _ = el.blur();
+            }
+            s.on_ui_action(act);
+        })?;
     }
 
-    for (id, action) in [("btn-reset", 0u8), ("btn-mute", 1u8)] {
-        if let Some(btn) = document.get_element_by_id(id) {
-            let st = Rc::clone(&state);
-            let btn_el = btn.clone().dyn_into::<HtmlElement>().ok();
-            bind(&btn, "click", move |_ev: web_sys::Event| {
-                if let Some(el) = &btn_el {
-                    let _ = el.blur();
-                }
-                let mut s = st.borrow_mut();
-                match action {
-                    0 => {
-                        s.audio.unlock();
-                        if !s.card_locked() {
-                            s.reset_fort();
-                        }
-                    }
-                    _ => s.toggle_mute(),
-                }
-            })?;
+    app.on_click("btn-reset", |s| {
+        s.audio.unlock();
+        if !s.card_locked() {
+            s.reset_fort();
         }
-    }
+    })?;
+    app.on_click("btn-mute", AppState::toggle_mute)?;
 
-    let raf_cell: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
-    let raf_clone = Rc::clone(&raf_cell);
-    let win_loop = window.clone();
-    let st_loop = Rc::clone(&state);
-
-    *raf_cell.borrow_mut() = Some(Closure::new(move |t_ms: f64| {
-        st_loop.borrow_mut().frame(t_ms);
-        if let Some(cb) = raf_clone.borrow().as_ref() {
-            let _ = win_loop.request_animation_frame(cb.as_ref().unchecked_ref());
-        }
-    }));
-
-    if let Some(cb) = raf_cell.borrow().as_ref() {
-        window
-            .request_animation_frame(cb.as_ref().unchecked_ref())
-            .map_err(|e| format!("requestAnimationFrame failed: {e:?}"))?;
-    }
-
-    Ok(())
+    app.run(AppState::frame)
 }
