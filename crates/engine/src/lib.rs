@@ -1,5 +1,6 @@
 pub mod mesh;
 pub mod sim;
+pub mod ui;
 
 #[cfg(target_arch = "wasm32")]
 pub mod audio;
