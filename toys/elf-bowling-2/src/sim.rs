@@ -26,8 +26,13 @@ pub const ELF_BASE_MASS: f32 = 1.62;
 const GRAVITY: f32 = 9.81 * 1.18;
 /// Fastest an elf can be thrown, however many blasts stack up on it.
 const MAX_ELF_SPEED: f32 = 42.0;
-/// Racks bigger than this are a crowd: their elves stand firmer (see the righting torque).
+/// Racks bigger than this are a crowd: a wave has two hundred elves to spend itself on. Smaller
+/// racks have to make every elf count, so theirs stand firmer and their crackers pop softer.
 const CROWD_RACK: usize = 16;
+/// How much harder a rank-and-file elf in a small rack rights itself than one in a crowd.
+const SMALL_RACK_FOOTING: f32 = 1.6;
+/// Cracker blast strength in a small rack, where one full-strength pop reaches most of the deck.
+const SMALL_RACK_CRACKER: f32 = 0.75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -869,8 +874,13 @@ impl Bowling2Sim {
                 let slam_radius = 1.60 * blast_scale;
                 self.balls[0].vel.y = self.balls[0].vel.y.max(0.0) + 1.1;
                 self.balls[0].vel.z -= 1.6;
-                self.balls[0].radius = (self.balls[0].radius * 1.10).min(self.balls[0].base_radius * 1.55);
-                self.balls[0].mass *= 1.18;
+                // Never a shrink: Snowball Effect may already have it past the slam's own ceiling.
+                let ball = &mut self.balls[0];
+                let slam_radius_cap = (ball.base_radius * 1.55).max(ball.radius);
+                let grown = (ball.radius * 1.10).min(slam_radius_cap);
+                ball.pos.y += grown - ball.radius;
+                ball.radius = grown;
+                ball.mass *= 1.18;
                 let center = self.balls[0].pos;
                 self.apply_radial_blast(center, slam_radius, 10.2 * blast_scale, true);
                 self.events.push(SimEvent::ShockwaveSlam {
@@ -1136,6 +1146,20 @@ impl Bowling2Sim {
         self.stage
             .boss_kind()
             .is_some_and(|boss| self.elves.iter().any(|e| e.kind == boss && !e.knocked && !e.removed))
+    }
+
+    /// Armor layers left on the boss this stage is named for, standing or not (`None` without one).
+    pub fn boss_armor(&self) -> Option<u8> {
+        let boss = self.stage.boss_kind()?;
+        self.elves.iter().find(|e| e.kind == boss).map(|e| e.armor)
+    }
+
+    /// A replayed boss round: the boss walks back out with the armor he had left, not a new suit.
+    pub fn carry_boss_armor(&mut self, armor: u8) {
+        let Some(boss) = self.stage.boss_kind() else { return };
+        for elf in self.elves.iter_mut().filter(|e| e.kind == boss) {
+            elf.armor = elf.armor.min(armor);
+        }
     }
 
     pub fn compute_roll_style_stats(&self) -> RollStyleStats {
@@ -1644,10 +1668,15 @@ impl Bowling2Sim {
         }
 
         let blast_scale = self.perks.blast_scale();
+        let rack_scale = if self.elves.len() > CROWD_RACK {
+            1.0
+        } else {
+            SMALL_RACK_CRACKER
+        };
         for pos in detonations {
             self.cracker_chains_this_roll += 1;
             let radius = 1.32 * blast_scale;
-            self.apply_radial_blast(pos, radius, 9.0 * blast_scale, false);
+            self.apply_radial_blast(pos, radius, 9.0 * blast_scale * rack_scale, false);
             if emit_events {
                 self.events.push(SimEvent::CrackerExploded { pos, radius });
             }
@@ -1828,12 +1857,15 @@ impl Bowling2Sim {
                     ElfKind::Colossus if elf.armor == 0 => 9.0,
                     ElfKind::Kingpin | ElfKind::Colossus => 20.0,
                     ElfKind::Heavy => 17.0,
-                    _ => 12.5,
+                    _ if crowd => 12.5,
+                    _ => 12.5 * SMALL_RACK_FOOTING,
                 };
-                // In a crowd the elves plant their feet: the righting torque holds its full strength
-                // at any lean instead of fading with it, so a shove that does not tip an elf past its
-                // threshold dies there rather than dominoing through two hundred of them.
-                let axis = if crowd { axis / axis.length().max(0.05) } else { axis };
+                // Elves plant their feet: the righting torque holds its full strength at any lean
+                // instead of fading with it, as a flat pair of boots does. (Fading with the lean it
+                // is weaker than gravity at every angle, and an elf that is so much as brushed
+                // always ends up on its back.) A shove that does not tip an elf past its threshold
+                // dies there rather than dominoing through the rack.
+                let axis = axis / axis.length().max(0.05);
                 elf.ang_vel += axis * (strength * dt);
                 elf.ang_vel *= (1.0 - 2.8 * dt).max(0.0);
                 elf.vel.x *= (1.0 - 3.2 * dt).max(0.0);
@@ -2256,7 +2288,8 @@ fn step_ball_physics(
                     let dr = target_r - ball.radius;
                     ball.radius = target_r;
                     ball.pos.y += dr;
-                    ball.mass = ball.base_mass * (1.0 + 1.25 * grow_t);
+                    // `max`: a Mega Slam or Snowball Effect may already have made it heavier.
+                    ball.mass = ball.mass.max(ball.base_mass * (1.0 + 1.25 * grow_t));
                 }
             }
 
@@ -2994,19 +3027,92 @@ mod tests {
         }
     }
 
+    /// A brushed elf rights itself, on a ten-elf rack as much as in a crowd. (The small racks used
+    /// to fall over at any touch: their righting torque was weaker than gravity at every lean.)
     #[test]
-    fn a_crowd_stands_firm_against_a_nudge_that_would_domino_a_small_rack() {
-        let mut sim = Bowling2Sim::new(9);
-        sim.load_stage(StageId::Overkill(4), PerkLoadout::uncapped());
-        sim.elves[0].hit = true;
-        sim.elves[0].vel = Vec3::new(0.0, 0.0, -0.3);
-        for _ in 0..1200 {
-            sim.step_elves(1.0 / 240.0);
-            sim.resolve_elf_elf_collisions(false);
-            sim.resolve_elf_floor_and_walls(1.0 / 240.0);
-            sim.update_knocked_flags();
+    fn a_nudge_topples_nobody_on_any_size_of_rack() {
+        // The small racks shrug off a shove with some lean in it too; a crowd is packed tighter.
+        for (stage, lean) in [
+            (StageId::WorkshopKickoff, -0.6),
+            (StageId::AvalancheAlpine, -0.6),
+            (StageId::Overkill(4), 0.0),
+        ] {
+            let mut sim = Bowling2Sim::new(9);
+            sim.load_stage(stage, PerkLoadout::uncapped());
+            sim.elves[0].hit = true;
+            sim.elves[0].vel = Vec3::new(0.0, 0.0, -0.3);
+            sim.elves[0].ang_vel = Vec3::new(lean, 0.0, 0.0);
+            for _ in 0..1200 {
+                sim.step_elves(1.0 / 240.0);
+                sim.resolve_elf_elf_collisions(false);
+                sim.resolve_elf_floor_and_walls(1.0 / 240.0);
+                sim.update_knocked_flags();
+            }
+            assert_eq!(sim.knocked_count(), 0, "{stage:?}");
+            assert!((sim.elves[0].rot * Vec3::Y).y > 0.99, "{stage:?}: back on its feet");
         }
-        assert_eq!(sim.knocked_count(), 0);
+    }
+
+    #[test]
+    fn a_replayed_boss_keeps_the_cracks_in_his_armor() {
+        let mut sim = Bowling2Sim::new(5);
+        sim.load_stage(StageId::WorkshopKickoff, PerkLoadout::new());
+        assert_eq!(sim.boss_armor(), None);
+
+        sim.load_stage(StageId::ColossusColiseum, PerkLoadout::new());
+        assert_eq!(sim.boss_armor(), Some(5));
+        let idx = sim.elves.iter().position(|e| e.kind == ElfKind::Colossus).unwrap();
+        let at = sim.elves[idx].com + Vec3::new(0.5, 0.2, 0.3);
+        sim.apply_radial_blast(at, 2.0, 11.0, false);
+        sim.apply_radial_blast(at, 2.0, 11.0, false);
+        let left = sim.boss_armor();
+        assert_eq!(left, Some(3));
+
+        // The rematch: a fresh rack, the same dented boss, and his Kingpin lieutenants untouched.
+        sim.load_stage(StageId::ColossusColiseum, PerkLoadout::new());
+        sim.carry_boss_armor(left.unwrap());
+        assert_eq!(sim.boss_armor(), Some(3));
+        assert!(
+            sim.elves
+                .iter()
+                .filter(|e| e.kind == ElfKind::Kingpin)
+                .all(|e| e.armor == 2)
+        );
+        // Armor is never handed back.
+        sim.carry_boss_armor(5);
+        assert_eq!(sim.boss_armor(), Some(3));
+    }
+
+    /// Snowball Effect can have an Avalanche past the Mega Slam's own size ceiling: the slam used
+    /// to shrink it back down to that.
+    #[test]
+    fn mega_slam_never_shrinks_a_snowballed_avalanche() {
+        let mut perks = PerkLoadout::uncapped();
+        for _ in 0..6 {
+            perks.add(PerkId::SnowballEffect);
+        }
+        let mut sim = Bowling2Sim::new(3);
+        sim.load_stage(StageId::Overkill(3), perks);
+        sim.set_selected_ball(BallKind::Avalanche);
+        sim.launch(ThrowCommand {
+            start_x: 0.0,
+            power: 0.9,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+        for _ in 0..1200 {
+            sim.step(1.0 / 120.0);
+            if sim.balls[0].hit_elf_count >= 6 {
+                break;
+            }
+        }
+        let (radius, mass) = (sim.balls[0].radius, sim.balls[0].mass);
+        assert!(
+            radius > sim.balls[0].base_radius * 1.55,
+            "the snowball has outgrown the slam cap"
+        );
+        assert!(sim.trigger_power());
+        assert!(sim.balls[0].radius >= radius && sim.balls[0].mass > mass);
     }
 
     #[test]

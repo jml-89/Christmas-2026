@@ -102,6 +102,8 @@ pub struct RollReport {
     pub round_finished: bool,
     pub quota_met: bool,
     pub retrying_boss: bool,
+    /// Points taken back because the round is being replayed (see `retrying_boss`).
+    pub points_forfeited: u32,
     /// Overkill's last rack is cleared: the lane gives way.
     pub lane_broken: bool,
     pub points_earned: u32,
@@ -314,6 +316,7 @@ impl RunState {
         let mut lost_heart = false;
         let mut quota_met = true;
         let mut retrying_boss = false;
+        let mut points_forfeited = 0;
         let mut lane_broken = false;
 
         if round_finished {
@@ -350,7 +353,12 @@ impl RunState {
                         self.phase = RunPhase::GameOver;
                     } else if boss_requirement_missed || (self.is_final_round() && !quota_met) {
                         // Still alive: a boss has to fall, and the last round has to be won, before moving on.
+                        // The replay starts from the score the round started with: otherwise failing
+                        // the richest rack in the game on purpose, twice, is the best-paying line.
                         retrying_boss = true;
+                        points_forfeited = self.round_score_accum;
+                        self.score -= points_forfeited;
+                        callouts.push("↩️ ROUND REPLAYED: ITS POINTS ARE BACK ON THE TABLE");
                         self.roll_in_round = 1;
                         self.phase = RunPhase::Playing;
                     } else if self.is_final_round() {
@@ -398,6 +406,7 @@ impl RunState {
             round_finished,
             quota_met,
             retrying_boss,
+            points_forfeited,
             lane_broken,
             points_earned,
             callouts,
@@ -516,6 +525,9 @@ mod tests {
             });
             assert!(rep2.lost_heart);
             assert!(rep2.retrying_boss);
+            // The failed attempt pays nothing: there is no farming a boss rack with spare hearts.
+            assert!(rep2.points_forfeited > 0);
+            assert_eq!(run.score, 0);
             assert_eq!(run.hearts, 2);
             assert_eq!(run.round, boss_round);
             assert_eq!(run.phase, RunPhase::Playing);
@@ -572,9 +584,11 @@ mod tests {
             );
 
             if level == OVERKILL_MAX_LEVEL {
-                // Falling short on the last rack costs a heart and replays it.
+                // Falling short on the last rack costs a heart and replays it, for no points.
+                let score_before_last_rack = run.score;
                 for _ in 0..run.max_rolls() {
                     let rep = run.record_roll(&RollStyleStats {
+                        elf_points: 30,
                         knocked: 3,
                         remaining: size - 3,
                         ..Default::default()
@@ -585,6 +599,7 @@ mod tests {
                     (run.hearts, run.round, run.phase),
                     (2, level as usize, RunPhase::Playing)
                 );
+                assert_eq!(run.score, score_before_last_rack);
                 run.begin_round_with_elf_count(size);
             }
 
