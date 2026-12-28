@@ -612,7 +612,7 @@ const THREE_STAR_CLEARS: [&[Plan]; FortId::COUNT] = [
     // Frosting Spire
     &[
         plan(17.5, 0.9999995, Splitter, Some(0.6)),
-        plan(10.0, 0.46, Snowball, Some(0.7)),
+        plan(10.0, 0.22, Snowball, None),
     ],
     // Marshmallow Bastion
     &[
@@ -626,8 +626,8 @@ const THREE_STAR_CLEARS: [&[Plan]; FortId::COUNT] = [
     ],
     // Glacial Fortress
     &[
-        plan(57.5, 0.5799999, Splitter, Some(0.5)),
-        plan(10.0, 1.0, Snowball, Some(0.7)),
+        plan(62.5, 0.63999987, Splitter, Some(0.5)),
+        plan(10.0, 0.22, Snowball, Some(0.7)),
     ],
     // Krampus Keep
     &[

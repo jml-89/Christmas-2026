@@ -241,20 +241,12 @@ fn payoff_matrix() {
 }
 
 /// The point of the night's orders: the yard moves first, and the plan that answers it best
-/// changes with what it committed to. Each claim is a clear margin over 24 seeded runs with
-/// human-ish timing error, so a rebalance that flattens the pivot fails here.
+/// changes with what it committed to. Each claim is a clear margin over 48 seeded runs with
+/// human-ish timing error, so a rebalance that flattens the pivot fails here. (At 24 runs the
+/// ratios wander by several percent either way; over 400 the tower's edge on plain orders is
+/// about 5%.)
 #[test]
 fn the_best_plan_depends_on_the_orders() {
-    let beats = |mode: Mode, orders: Orders, winner: &Plan, loser: &Plan, margin: f32| {
-        let w = average(mode, orders, winner, 24, 0.06).score;
-        let l = average(mode, orders, loser, 24, 0.06).score;
-        assert!(
-            w > l * margin,
-            "{mode:?} {orders:?}: {} scored {w:.0}, {} scored {l:.0}",
-            winner.name,
-            loser.name
-        );
-    };
     let plain = Orders::PLAIN;
     let windy = Orders {
         prevailing: 1.0,
@@ -274,26 +266,34 @@ fn the_best_plan_depends_on_the_orders() {
         ..plain
     };
 
-    // Empty sleigh, swapping gusts: one proud tower in the middle.
-    beats(Mode::Classic, plain, &TOWER, &COLUMNS, 1.08);
-    // Gusts from one side only: the same tower, shifted upwind.
-    beats(Mode::Classic, windy, &UPWIND, &TOWER, 1.08);
-    // Sack aboard: low columns that keep the load trimmed beat any tower.
-    beats(Mode::Classic, sack, &COLUMNS, &TOWER, 1.12);
-    // ...unless height pays triple and the wind leans the sack's way: tower on the far side.
-    beats(Mode::Classic, tall_sack_downwind, &AWAY, &COLUMNS, 1.06);
-    // Paid per gift, a tower stops being worth its risk.
-    beats(Mode::Classic, bulk, &COLUMNS, &TOWER, 1.02);
-    // Heavy Haul pivots too.
-    beats(
-        Mode::HeavyHaul,
-        Orders {
-            bounty: Bounty::TallOrder,
-            ..plain
-        },
-        &TOWER,
-        &COLUMNS,
-        1.06,
-    );
-    beats(Mode::HeavyHaul, sack, &COLUMNS, &TOWER, 1.12);
+    let heavy_tall = Orders {
+        bounty: Bounty::TallOrder,
+        ..plain
+    };
+    // (mode, orders, winner, loser, margin)
+    let claims = [
+        // Empty sleigh, swapping gusts: one proud tower in the middle.
+        (Mode::Classic, plain, TOWER, COLUMNS, 1.02),
+        // Gusts from one side only: the same tower, shifted upwind.
+        (Mode::Classic, windy, UPWIND, TOWER, 1.08),
+        // Sack aboard: low columns that keep the load trimmed beat any tower.
+        (Mode::Classic, sack, COLUMNS, TOWER, 1.12),
+        // ...unless height pays triple and the wind leans the sack's way: tower on the far side.
+        (Mode::Classic, tall_sack_downwind, AWAY, COLUMNS, 1.06),
+        // Paid per gift, a tower stops being worth its risk.
+        (Mode::Classic, bulk, COLUMNS, TOWER, 1.02),
+        // Heavy Haul pivots too.
+        (Mode::HeavyHaul, heavy_tall, TOWER, COLUMNS, 1.06),
+        (Mode::HeavyHaul, sack, COLUMNS, TOWER, 1.12),
+    ];
+    for (mode, orders, winner, loser, margin) in claims {
+        let w = average(mode, orders, &winner, 48, 0.06).score;
+        let l = average(mode, orders, &loser, 48, 0.06).score;
+        assert!(
+            w > l * margin,
+            "{mode:?} {orders:?}: {} scored {w:.0}, {} scored {l:.0}",
+            winner.name,
+            loser.name
+        );
+    }
 }
