@@ -862,11 +862,31 @@ impl World {
 
     /// Where a ray first meets the snow.
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<Vec3> {
+        self.raycast_within(origin, dir, f32::INFINITY)
+    }
+
+    /// Where a pointer ray lands for picking. The camera hangs south of the elf, so near the
+    /// southern rim the boundary mountains stand between it and the snow being pointed at:
+    /// look through them to the walkable valley first, and only then at the slopes themselves.
+    pub fn raycast_pick(&self, origin: Vec3, dir: Vec3) -> Option<Vec3> {
+        self.raycast_within(origin, dir, WALK_RADIUS + 0.5)
+            .or_else(|| self.raycast(origin, dir))
+    }
+
+    /// Ray march against the terrain no further than `radius` from the valley centre.
+    fn raycast_within(&self, origin: Vec3, dir: Vec3, radius: f32) -> Option<Vec3> {
         let dir = dir.normalize_or_zero();
         if dir == Vec3::ZERO {
             return None;
         }
-        let inside = |p: Vec3| p.x >= 0.0 && p.z >= 0.0 && p.x < MAP as f32 && p.z < MAP as f32;
+        let centre = self.centre();
+        let inside = |p: Vec3| {
+            p.x >= 0.0
+                && p.z >= 0.0
+                && p.x < MAP as f32
+                && p.z < MAP as f32
+                && Vec2::new(p.x, p.z).distance(centre) <= radius
+        };
         let below = |p: Vec3| inside(p) && p.y <= self.height_at(Vec2::new(p.x, p.z));
         let step = 0.25;
         let mut t = 0.0;

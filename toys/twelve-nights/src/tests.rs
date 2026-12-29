@@ -164,6 +164,32 @@ fn height_is_continuous_and_raycast_lands_on_the_snow() {
 // -------------------------------------------------------------------- sim
 
 #[test]
+fn picking_sees_through_the_boundary_mountains_at_the_southern_rim() {
+    for seed in [3u64, 9, 21, 77] {
+        let w = World::generate(seed);
+        // The elf at the southern rim of the outer basin, the camera where the app puts it.
+        let elf = w.point(w.centre() + Vec2::new(0.0, WALK_RADIUS - 1.0));
+        let look = elf + Vec3::new(0.0, 0.4, -1.2);
+        for reach in [1.0f32, 1.15, 1.6] {
+            let eye = look + Vec3::new(0.0, 13.5, 10.0) * reach;
+            for (dx, dz) in [(0.0f32, 0.0f32), (-4.0, 0.5), (5.0, -1.0), (2.0, 0.9), (0.0, -6.0)] {
+                let aim = w.point(Vec2::new(elf.x + dx, elf.z + dz));
+                let hit = w.raycast_pick(eye, aim - eye).expect("pick should land");
+                assert!(
+                    hit.distance(aim) < 0.8,
+                    "seed {seed} reach {reach}: aimed {aim:?}, picked {hit:?}"
+                );
+            }
+        }
+        // Pointing at a far slope still lands on it rather than nowhere.
+        let eye = w.point(w.centre()) + Vec3::new(0.0, 13.5, 10.0);
+        let slope = w.point(w.centre() + Vec2::new(0.0, -(WALK_RADIUS + 5.0)));
+        let hit = w.raycast_pick(eye, slope - eye).expect("slope should be pickable");
+        assert!(Vec2::new(hit.x, hit.z).distance(w.centre()) > WALK_RADIUS);
+    }
+}
+
+#[test]
 fn cold_bites_harder_in_deeper_rings_and_blackout_returns_you_to_camp() {
     let mut sim = Sim::new(5);
     let c = sim.world.centre();
