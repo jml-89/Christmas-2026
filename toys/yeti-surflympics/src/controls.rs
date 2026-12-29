@@ -1,527 +1,480 @@
-//! Player input helpers and the adversarial bot suite for Yeti Surflympics.
+//! Bots for Yeti Surflympics: the attract-mode surfer and the cast that keeps the scoring honest.
 //!
-//! The game is played with one button that is held: hold to grab the next Star Rail and grind
-//! it, let go on the golden lip to launch; hold just above the waves to Water Skim, let go on
-//! the crest to pop off it. Every bot here answers one question each step, "is the button
-//! down?", which is all a human player can say too. [`DemoBot`] drives the live `?demo`
-//! attract mode.
+//! Every bot answers one question each step, "is the button down?", which is all a player can
+//! say too. [`Surfer`] reads the wave the way a player is meant to: it looks at which section it
+//! is in and how much room the curl is leaving, and picks a line for it.
 
 use engine::sim::Rng;
-use glam::Vec2;
 
-use crate::sim::{MotionState, Phase, RAIL_GRACE, SKIM_CREST_START, StarRail, SurfSim, climb_limit, fall_time};
+use crate::sim::{Card, MAX_SPINS, Phase, SPIN_TIME, SectionKind, Stats, SurfSim, TUBE_LENGTH, WAVES_PER_HEAT};
 
-/// Human-paced skilled surfer that drives `?demo` mode and verifies the high-skill ceiling.
+/// What a [`Surfer`] is willing to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Reads the sections: tube in the barrels, airs off the bowls, turns on the walls.
+    Complete,
+    /// Turns only: never leaves the lip and never slows down for a tube.
+    TurnsOnly,
+    /// Airs wherever there is room, and nothing else.
+    AirsOnly,
+    /// Holds a safe high line to the end of the wave.
+    Cruise,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    /// Let go until the bottom of the face.
+    Drop,
+    /// Hold until the turn will top out at this share of the face.
+    Climb { top: f32 },
+    /// Hold through the lip.
+    Launch,
+}
+
+/// A surfer that plans its line from the section it is in and the room the curl leaves.
 #[derive(Clone, Debug)]
-pub struct DemoBot {
-    cooldown: f32,
-    held: bool,
+pub struct Surfer {
+    style: Style,
+    /// 0 for a surfer that cuts everything as fine as the wave allows, 1 for one that leaves
+    /// the margins a person needs.
+    caution: f32,
+    line: Line,
+    /// Spins wanted from this air.
+    spins_wanted: u32,
+    air_planned: bool,
+    was_down: bool,
 }
 
-impl Default for DemoBot {
+impl Default for Surfer {
     fn default() -> Self {
-        Self::new()
+        Self::new(Style::Complete)
     }
 }
 
-impl DemoBot {
-    /// Minimum time between letting go and pressing again, seconds.
-    pub const TAP_GAP: f32 = 0.16;
-
-    pub fn new() -> Self {
+impl Surfer {
+    pub fn new(style: Style) -> Self {
         Self {
-            cooldown: 0.0,
-            held: false,
+            style,
+            caution: 0.0,
+            line: Line::Drop,
+            spins_wanted: 0,
+            air_planned: false,
+            was_down: false,
         }
     }
 
-    /// Inspect the live simulation and say whether the button should be down this step.
-    pub fn decide(&mut self, dt: f32, sim: &SurfSim) -> bool {
-        self.cooldown = (self.cooldown - dt).max(0.0);
-        if !sim.running() {
-            self.held = false;
-            return false;
+    /// A surfer that leaves room for slow hands: turns a little short of the lip, spins only
+    /// with time to spare, and runs from the curl sooner.
+    pub fn careful(style: Style) -> Self {
+        Self {
+            caution: 1.0,
+            ..Self::new(style)
         }
-        let want = wants_hold(sim);
-        if want && !self.held && self.cooldown > 0.0 {
-            return false;
+    }
+
+    /// Whether the button should be down this step.
+    pub fn decide(&mut self, sim: &SurfSim) -> bool {
+        let down = match sim.phase {
+            // A fresh press drops in on the next wave.
+            Phase::Ready | Phase::Lineup => !sim.hold,
+            Phase::Riding if sim.in_air() => self.decide_air(sim),
+            Phase::Riding => {
+                self.air_planned = false;
+                self.decide_face(sim)
+            }
+            _ => false,
+        };
+        self.was_down = down;
+        down
+    }
+
+    fn decide_air(&mut self, sim: &SurfSim) -> bool {
+        let Some(air) = sim.ride.air else { return false };
+        if !self.air_planned {
+            self.air_planned = true;
+            self.line = Line::Drop;
+            let spare = 0.1 + 0.22 * self.caution;
+            let fits = ((air.time_left() - spare) / SPIN_TIME).floor().max(0.0) as u32;
+            self.spins_wanted = if self.style == Style::TurnsOnly {
+                0
+            } else {
+                fits.min(MAX_SPINS)
+            };
         }
-        if self.held && !want {
-            self.cooldown = Self::TAP_GAP;
+        // Each spin is a fresh press: if there are more to ask for, do the opposite of
+        // whatever the button is doing now.
+        air.queued < self.spins_wanted && !sim.hold
+    }
+
+    fn decide_face(&mut self, sim: &SurfSim) -> bool {
+        let r = &sim.ride;
+        let wave = sim.current_wave();
+        let gap = r.gap();
+        let face = sim.face_at(r.x).max(0.1);
+        // Hold a line at `want` of the face (below zero is out on the flats, which is a brake).
+        let trim = |want: f32| r.heading < ((want - r.u / face) * 3.0).clamp(-0.6, 0.6);
+
+        if self.style == Style::Cruise {
+            return trim(0.8);
         }
-        self.held = want;
-        want
+        // Too close for anything but running: take the high line until there is room again.
+        if gap < 4.5 + 2.5 * self.caution && !sim.covered(r.x) {
+            self.line = Line::Drop;
+            return trim(0.85);
+        }
+        let barrel_near =
+            wave.amount(SectionKind::Barrel, r.x) > 0.3 || wave.amount(SectionKind::Barrel, r.x + 20.0) > 0.3;
+        // No tube riding: a barrel peels faster than a carve covers ground, so run through it.
+        if self.style != Style::Complete && barrel_near && gap < 13.0 {
+            self.line = Line::Drop;
+            return trim(0.85);
+        }
+        if self.style == Style::Complete {
+            // The barrel: sit under the lip, climbing to speed up and sinking to slow down.
+            let barrel_here = wave.amount(SectionKind::Barrel, r.x) > 0.5;
+            if barrel_here && gap < TUBE_LENGTH + 1.0 {
+                self.line = Line::Drop;
+                let want = if gap < 2.5 + 1.5 * self.caution {
+                    0.8
+                } else if gap > 5.0 + 1.0 * self.caution {
+                    0.3
+                } else {
+                    0.55
+                };
+                return trim(want);
+            }
+            // Nearly there: stop turning and settle on a low line so the curl closes the last
+            // of the gap before the barrel runs out.
+            if barrel_here && wave.amount(SectionKind::Barrel, r.x + 12.0) > 0.5 {
+                self.line = Line::Drop;
+                return trim(if gap < TUBE_LENGTH + 5.0 { 0.35 } else { 0.1 });
+            }
+        }
+
+        match self.line {
+            Line::Drop => {
+                // Start the bottom turn early enough that it rounds out near the trough.
+                if r.heading > 0.0 || lowest_if_held(sim) > 0.06 + 0.08 * self.caution {
+                    return false;
+                }
+                let launch = match self.style {
+                    Style::TurnsOnly | Style::Cruise => false,
+                    Style::AirsOnly => true,
+                    // Airs belong on the bowls.
+                    Style::Complete => wave.amount(SectionKind::Bowl, r.x + 12.0) > 0.4,
+                };
+                self.line = if launch && gap > 9.0 + 3.0 * self.caution {
+                    Line::Launch
+                } else {
+                    Line::Climb {
+                        top: 0.93 - 0.07 * self.caution,
+                    }
+                };
+                true
+            }
+            Line::Climb { top } => {
+                if r.heading > 0.0 && top_if_released(sim).is_none_or(|t| t >= top) {
+                    self.line = Line::Drop;
+                    return false;
+                }
+                true
+            }
+            Line::Launch => {
+                // Call it off if the landing would be in the foam or there is no lift in it.
+                if r.heading > 0.5 && !landing_is_clear(sim, self.caution) {
+                    self.line = Line::Drop;
+                    return false;
+                }
+                true
+            }
+        }
     }
 }
 
-/// Checks if the current ballistic arc passes near any un-ridden Star Rail within `horizon` s.
-fn rail_along_arc(sim: &SurfSim, horizon: f32) -> bool {
-    if sim.motion != MotionState::Air {
-        return false;
-    }
-    let tol = sim.rail_capture_tol() + 1.2;
-    let steps = (horizon / 0.04).ceil() as i32;
-    for i in 1..=steps {
-        let t = i as f32 * 0.04;
-        let p = sim.arc_point(t);
-        if p.y <= 1.0 {
+const LOOK_DT: f32 = 1.0 / 60.0;
+
+/// Roll a copy of the ride forward with the button fixed until `done`, for at most two seconds.
+fn look_ahead(sim: &SurfSim, hold: bool, mut done: impl FnMut(&SurfSim) -> bool) -> SurfSim {
+    let mut ahead = sim.clone();
+    ahead.hold = hold;
+    for _ in 0..120 {
+        if !ahead.riding() || done(&ahead) {
             break;
         }
-        if sim.rails.iter().any(|r| !r.ridden && r.capture_at(p, tol).is_some()) {
-            return true;
-        }
+        ahead.step(LOOK_DT);
     }
-    false
+    ahead
 }
 
-/// Seconds the skilled bot wants in hand when it hits the water with Krampus behind it.
-const BANK_SLACK: f32 = 1.2;
-
-/// With Krampus hunting: the best place to let go of `rail` from arc length `s` on at
-/// `speed`, as `(seconds to spare over him at the sea, arc length)`, given that it cannot
-/// let go for the first `grace` seconds. Short of the lip, letting go flies off wherever the
-/// rail points, so a dive is a way down; on the lip it is a launch off the end, so a kicker
-/// near the end of the fuse is a pot handed over.
-fn best_exit(sim: &SurfSim, rail: &StarRail, s: f32, speed: f32, grace: f32) -> (f32, f32) {
-    const SAMPLES: usize = 32;
-    let speed = speed.max(20.0);
-    let from = (s + grace * speed).min(rail.len());
-    let mut best = (f32::NEG_INFINITY, from);
-    for i in 0..=SAMPLES {
-        let at = from + (rail.len() - from) * i as f32 / SAMPLES as f32;
-        let fall = if at >= rail.lip_s() {
-            SurfSim::lip_fall_time(rail, speed + 24.0)
-        } else {
-            let p = rail.point_at(at);
-            fall_time(p.y, (rail.angle_at(at).sin() * speed).min(climb_limit(p.y)))
-        };
-        let margin = sim.krampus.fuse - (at - s) / speed - fall;
-        if margin > best.0 {
-            best = (margin, at);
-        }
-    }
-    best
+/// How low on the face (as a share) the board gets if the button goes down now.
+fn lowest_if_held(sim: &SurfSim) -> f32 {
+    let ahead = look_ahead(sim, true, |s| s.ride.heading >= 0.0);
+    ahead.ride.u / ahead.face_at(ahead.ride.x).max(0.1)
 }
 
-/// With Krampus hunting, does the rail in reach still leave time to get down afterwards? The
-/// skilled bot reads each rail before grabbing it.
-fn rail_is_affordable(sim: &SurfSim) -> bool {
-    if !sim.krampus.hunting {
-        return true;
-    }
-    let Some((rail, s)) = sim.rail_catch() else {
-        return true;
-    };
-    best_exit(sim, rail, s, sim.speed(), RAIL_GRACE).0 > BANK_SLACK
+/// How high the turn tops out if the button comes up now; `None` if it leaves the lip anyway.
+fn top_if_released(sim: &SurfSim) -> Option<f32> {
+    let ahead = look_ahead(sim, false, |s| s.in_air() || s.ride.heading <= 0.0);
+    (ahead.riding() && !ahead.in_air()).then(|| ahead.face_share())
 }
 
-/// Whether the skilled surfer wants the button down right now.
-fn wants_hold(sim: &SurfSim) -> bool {
-    match sim.motion {
-        MotionState::Water => false,
-        MotionState::Air => {
-            // Still holding a press that has done its grabbing (a derail): let go.
-            if sim.grip && !sim.grip_live {
-                return false;
-            }
-            // Krampus sets the deadline. With him hunting, only grab a rail that still leaves
-            // time to get down afterwards; otherwise keep hands off and fall for the bank.
-            // Pressing only once the rail is in reach makes every grab a Star Lock.
-            if sim.can_snap_rail_now().is_some() && rail_is_affordable(sim) {
-                return true;
-            }
-
-            // If a Star Rail sits right along our upcoming arc, wait for it.
-            if !sim.krampus.hunting && rail_along_arc(sim, 0.70) {
-                return false;
-            }
-
-            // Descending to the sea: push our luck with a high-speed Water Skim -> Crest Launch
-            // while building speed/multiplier, otherwise dive cleanly to bank. Never with
-            // Krampus on the clock: a crest launch is a long way back up.
-            sim.can_snap_skim_now() && sim.time_left > 14.0 && sim.consecutive_skims < 2 && !sim.krampus.hunting
-        }
-        MotionState::Rail { .. } => {
-            // Ride every loop, then hang on for the white-hot tip and a Mega Lip. If the tip is
-            // too short to hit at this speed, settle for the gold.
-            let Some(rail) = sim.current_rail() else {
-                return false;
-            };
-            let left = (rail.len() - sim.rail_s) / sim.rail_speed.max(1.0);
-            // Krampus is too close to ride the lip out (he may have woken mid-ride, or the lip
-            // throws us higher than he gives us time to fall back from): let go at whichever
-            // spot along the rail gets us to the sea soonest.
-            if sim.krampus.hunting && sim.krampus.fuse - sim.ride_out_time() < BANK_SLACK {
-                let grace = (RAIL_GRACE - sim.rail_time).max(0.0);
-                let (_, at) = best_exit(sim, rail, sim.rail_s, sim.rail_speed, grace);
-                if at < rail.lip_s() {
-                    return at - sim.rail_s > sim.rail_speed * 0.02;
-                }
-            }
-            let tip_time = (rail.len() - rail.tip_s_at(sim.rail_speed)) / sim.rail_speed.max(1.0);
-            let go = if tip_time >= 0.07 {
-                sim.in_rail_tip_zone() && left <= tip_time * 0.75
-            } else {
-                sim.in_rail_lip_zone() && left <= 0.12
-            };
-            !go
-        }
-        // Hold into the golden Crest Sweet Spot, then launch cleanly into Star Rails!
-        MotionState::Skim => sim.skim_time < SKIM_CREST_START + 0.06,
-    }
+/// Whether holding on leads to an air with time for a spin that comes down ahead of the curl.
+fn landing_is_clear(sim: &SurfSim, caution: f32) -> bool {
+    let ahead = look_ahead(sim, true, |s| s.in_air());
+    let Some(air) = ahead.ride.air else { return false };
+    let time = air.time_left();
+    let landing_gap = ahead.ride.gap() + (air.vx - ahead.current_wave().peel_at(ahead.ride.curl_x)) * time;
+    time > SPIN_TIME + 0.15 + 0.2 * caution && landing_gap > 2.5 + 4.0 * caution
 }
 
-/// Strategy identifier for the adversarial verification suite.
+/// Strategies for the scoring tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BotKind {
-    HandsOff,
-    /// Presses once and never lets go.
-    Clinger,
-    Spammer,
-    /// Blind rhythm: half a second down, a third of a second up, looking at nothing.
+    /// Never touches the button after dropping in.
+    Idle,
+    /// Never lets go.
+    Holder,
+    /// Presses and releases at random.
+    Masher,
+    /// A steady rhythm of holds, blind to the wave.
     Metronome,
-    MicroSkimLooper,
-    NoisyHuman,
-    Skilled,
+    Surfer(Style),
+    /// A careful [`Style::Complete`] surfer played through a person's hands ([`Hands`]).
+    Human,
 }
 
+/// A person's thumb: it acts a moment after the decision is made, and once it has moved it
+/// cannot move again straight away.
 #[derive(Clone, Debug)]
-pub struct BotTelemetry {
-    pub kind: BotKind,
-    pub score: u32,
-    pub jumps: u32,
-    pub clean: u32,
-    pub flops: u32,
-    pub rails: u32,
-    pub loops: u32,
-    pub megas: u32,
-    pub derails: u32,
-    pub thunderclaps: u32,
-    pub escapes: u32,
-    pub snatches: u32,
-    pub best_bank: u32,
-    pub skims: u32,
-    pub super_lips: u32,
-    pub crest_launches: u32,
-    pub max_apex: f32,
-    pub top_speed: f32,
-    pub landmarks: usize,
-    pub taps: u32,
-    pub taps_per_sec: f32,
-}
-
-/// Realistic imperfect human player model: reacts strictly to instantaneous on-screen visual cues
-/// (no ballistic `rail_along_arc` oracle!) with 150 ms visual reaction latency + ±60 ms jitter
-/// on every press and every release.
-struct NoisyHumanBot {
+pub struct Hands {
     rng: Rng,
-    held: bool,
-    /// Seconds until the thumb moves, and whether it goes down or comes up.
-    pending: Option<(f32, bool)>,
-    cooldown: f32,
-    /// Seconds the button has been down with nothing grabbed.
-    reaching: f32,
+    down: bool,
+    /// Seconds since the button last changed.
+    since: f32,
+    /// Seconds the thumb must rest before its next move.
+    dwell: f32,
+    /// A change on its way: the new state and the seconds until it lands.
+    pending: Option<(bool, f32)>,
 }
 
-impl NoisyHumanBot {
-    fn new(seed: u64) -> Self {
+impl Hands {
+    /// Seconds from decision to action, and from one action to the next.
+    pub const REACTION: (f32, f32) = (0.05, 0.13);
+    pub const DWELL: (f32, f32) = (0.11, 0.2);
+
+    pub fn new(seed: u64) -> Self {
         Self {
-            rng: Rng::new(seed ^ 0xA5A5_5A5A),
-            held: false,
+            rng: Rng::new(seed),
+            down: false,
+            since: 1.0,
+            dwell: 0.0,
             pending: None,
-            cooldown: 0.0,
-            reaching: 0.0,
         }
     }
 
-    fn schedule(&mut self, held: bool) {
-        if self.pending.is_none() && self.cooldown <= 0.0 && self.held != held {
-            self.pending = Some(((0.15 + self.rng.range_f32(-0.06, 0.06)).max(0.08), held));
+    /// Pass what the surfer `wants` through the thumb; returns what the button does.
+    pub fn play(&mut self, wants: bool, dt: f32) -> bool {
+        self.since += dt;
+        match &mut self.pending {
+            Some((state, left)) => {
+                *left -= dt;
+                if *left <= 0.0 {
+                    self.down = *state;
+                    self.pending = None;
+                    self.since = 0.0;
+                    self.dwell = self.rng.range_f32(Self::DWELL.0, Self::DWELL.1);
+                }
+            }
+            None if wants != self.down && self.since >= self.dwell => {
+                let wait = self.rng.range_f32(Self::REACTION.0, Self::REACTION.1);
+                self.pending = Some((wants, wait));
+            }
+            None => {}
         }
-    }
-
-    fn decide(&mut self, dt: f32, sim: &SurfSim) -> bool {
-        self.cooldown = (self.cooldown - dt).max(0.0);
-        if !sim.running() {
-            self.pending = None;
-            self.held = false;
-            return false;
-        }
-        if let Some((rem, held)) = self.pending {
-            if rem - dt <= 0.0 {
-                self.pending = None;
-                self.cooldown = 0.12;
-                self.held = held;
-                self.reaching = 0.0;
-            } else {
-                self.pending = Some((rem - dt, held));
-            }
-            return self.held;
-        }
-
-        match sim.motion {
-            MotionState::Water => self.schedule(false),
-            MotionState::Air if self.held => {
-                // Pressed for a rail and missed it, or rode one off its end: let go, or the
-                // next thing this press grabs is the sea.
-                self.reaching += dt;
-                if !sim.grip_live || self.reaching > 0.3 {
-                    self.schedule(false);
-                }
-            }
-            MotionState::Air => {
-                // A cautious human: dives as soon as Krampus is in sight behind.
-                let want_bank = sim.dive_margin().is_some_and(|m| m < 4.5);
-                if want_bank || sim.phase != Phase::Heat || sim.affix_lockout > 0.0 {
-                    return false;
-                }
-
-                // Visual cue 1: Star Rail reticle enters near-approach / lock-on sightline (no oracle!).
-                let lead = Vec2::new((sim.vel.x * 0.16).clamp(3.0, 12.0), sim.vel.y * 0.16);
-                let tol = sim.rail_capture_tol() + 1.8;
-                if sim
-                    .rails
-                    .iter()
-                    .any(|r| !r.ridden && r.capture_at(sim.pos + lead, tol).is_some())
-                {
-                    self.schedule(true);
-                    return false;
-                }
-
-                // Visual cue 2: Water approach ring tightens on descent -> react to Water Skim.
-                if sim.vel.y < -3.0 && sim.arc_apex >= 3.5 && sim.consecutive_skims == 0 && sim.time_left > 12.0 {
-                    let tts = sim.time_to_splash();
-                    if tts > 0.14 && tts <= 0.36 {
-                        self.schedule(true);
-                    }
-                }
-            }
-            MotionState::Rail { .. } => {
-                // Visual cue: the white-hot tip rushing up. Start letting go early enough that
-                // an average reaction lands just inside it; a slow one derails.
-                if sim
-                    .current_rail()
-                    .is_some_and(|r| sim.rail_s >= r.tip_s_at(sim.rail_speed) - sim.rail_speed * 0.11)
-                {
-                    self.schedule(false);
-                }
-            }
-            MotionState::Skim => {
-                // Visual cue: skim ring turns gold at SKIM_CREST_START (0.45 s) -> reacts 150 ± 60 ms later.
-                if sim.skim_time >= SKIM_CREST_START {
-                    self.schedule(false);
-                }
-            }
-        }
-        self.held
+        self.down
     }
 }
 
-/// Runs a full 120-second heat with the chosen adversarial bot strategy.
-pub fn run_bot_heat(kind: BotKind, seed: u64) -> BotTelemetry {
+#[derive(Clone, Debug, Default)]
+pub struct Telemetry {
+    pub total: u32,
+    pub cards: Vec<Card>,
+    pub stats: Stats,
+    pub seconds: f32,
+}
+
+/// Play one whole heat with `kind` on `seed`.
+pub fn run_bot_heat(kind: BotKind, seed: u64) -> Telemetry {
     const DT: f32 = 1.0 / 120.0;
     let mut sim = SurfSim::with_seed(seed);
-    sim.start();
-    sim.drain_events();
-
-    let mut demo_bot = DemoBot::new();
-    let mut noisy_human = NoisyHumanBot::new(seed);
-    let (mut timer, mut held) = (0.0_f32, false);
-    let mut taps = 0_u32;
-
-    // The North Star slows the clock, so a heat can outlast its two minutes.
-    for _ in 0..((crate::sim::HEAT_SECONDS + 120.0) / DT) as usize {
-        if sim.phase == Phase::Done {
-            break;
-        }
-        timer += DT;
-        let hold = match kind {
-            BotKind::HandsOff => false,
-            BotKind::Clinger => true,
-            BotKind::Spammer => ((timer / 0.065) as u32).is_multiple_of(2),
-            BotKind::Metronome => timer % 0.83 < 0.5,
-            BotKind::MicroSkimLooper => {
-                // Skims every landing and pops straight off after the grace window, never
-                // waiting for the crest or riding a rail.
-                if sim.is_skimming() {
-                    sim.skim_time < 0.20
-                } else {
-                    sim.can_snap_skim_now()
+    let mut rng = Rng::new(seed ^ 0x5EA_F0A4);
+    let mut surfer = match kind {
+        BotKind::Surfer(style) => Surfer::new(style),
+        _ => Surfer::careful(Style::Complete),
+    };
+    let mut hands = Hands::new(seed ^ 0x7B0B);
+    let (mut mash, mut seconds) = (false, 0.0f32);
+    while sim.phase != Phase::Done && seconds < 400.0 {
+        let between = matches!(sim.phase, Phase::Ready | Phase::Lineup);
+        let down = match kind {
+            BotKind::Human => hands.play(surfer.decide(&sim), DT),
+            _ if between => surfer.decide(&sim),
+            BotKind::Idle => false,
+            BotKind::Holder => true,
+            BotKind::Masher => {
+                if rng.next_f32() < 3.0 * DT {
+                    mash = !mash;
                 }
+                mash
             }
-            BotKind::NoisyHuman => noisy_human.decide(DT, &sim),
-            BotKind::Skilled => demo_bot.decide(DT, &sim),
+            BotKind::Metronome => (sim.ride.time % 2.2) < 1.0,
+            BotKind::Surfer(_) => surfer.decide(&sim),
         };
-
-        if hold != held {
-            held = hold;
-            sim.set_hold(hold);
-            taps += hold as u32;
-        }
+        sim.set_hold(down);
         sim.step(DT);
+        seconds += DT;
+        sim.drain_events();
     }
-
-    assert_eq!(sim.phase, Phase::Done, "{kind:?} heat never finished");
-
-    let landmarks = sim.landmarks.iter().filter(|&&b| b).count();
-    BotTelemetry {
-        kind,
-        score: sim.score,
-        jumps: sim.jumps,
-        clean: sim.clean_entries,
-        flops: sim.flops,
-        rails: sim.total_rails,
-        loops: sim.total_loops,
-        megas: sim.mega_lips,
-        derails: sim.derails,
-        thunderclaps: sim.thunderclaps,
-        escapes: sim.krampus_escapes,
-        snatches: sim.krampus_snatches,
-        best_bank: sim.best_bank,
-        skims: sim.total_skims,
-        super_lips: sim.super_lips,
-        crest_launches: sim.crest_launches,
-        max_apex: sim.max_apex,
-        top_speed: sim.top_speed,
-        landmarks,
-        taps,
-        taps_per_sec: taps as f32 / crate::sim::HEAT_SECONDS,
+    assert_eq!(
+        sim.cards.len(),
+        WAVES_PER_HEAT,
+        "{kind:?} on seed {seed} never finished"
+    );
+    Telemetry {
+        total: sim.total(),
+        cards: sim.cards.clone(),
+        stats: sim.stats,
+        seconds,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
     use super::*;
-    use crate::sim::{DEFAULT_SEED, LANDMARKS, Medal, medal_for};
+    use crate::sim::{MEDAL_TENTHS, Medal, medal_for};
 
-    const SEEDS: [u64; 6] = [DEFAULT_SEED, 42, 999_001, 7_777_777, 31_337, 8_675_309];
+    const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
+    const KINDS: [BotKind; 9] = [
+        BotKind::Idle,
+        BotKind::Holder,
+        BotKind::Masher,
+        BotKind::Metronome,
+        BotKind::Surfer(Style::Cruise),
+        BotKind::Surfer(Style::TurnsOnly),
+        BotKind::Surfer(Style::AirsOnly),
+        BotKind::Surfer(Style::Complete),
+        BotKind::Human,
+    ];
 
-    fn print_telemetry(seed: u64, t: &BotTelemetry) {
-        println!(
-            "seed={seed:<9} {:<16} score={:<8} medal={:<8?} jumps={:<3} rails={:<2} loops={:<2} skims={:<2} lips={:<2} megas={:<2} derails={:<2} claps={:<2} esc={:<2} snatch={:<2} best={:<7} apex={:<5.1} top={:<4.1} lm={}/{} taps={:.2}/s",
-            format!("{:?}", t.kind),
-            t.score,
-            medal_for(t.score),
-            t.jumps,
-            t.rails,
-            t.loops,
-            t.skims,
-            t.super_lips,
-            t.megas,
-            t.derails,
-            t.thunderclaps,
-            t.escapes,
-            t.snatches,
-            t.best_bank,
-            t.max_apex,
-            t.top_speed,
-            t.landmarks,
-            LANDMARKS.len(),
-            t.taps_per_sec,
-        );
+    /// Every bot's heat on every seed, played once (in parallel) and shared by the tests.
+    fn survey() -> &'static Vec<Vec<Telemetry>> {
+        static SURVEY: OnceLock<Vec<Vec<Telemetry>>> = OnceLock::new();
+        SURVEY.get_or_init(|| {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = KINDS
+                    .iter()
+                    .map(|&kind| scope.spawn(move || SEEDS.map(|seed| run_bot_heat(kind, seed)).collect::<Vec<_>>()))
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("bot heat")).collect()
+            })
+        })
     }
 
-    /// Every bot on every seed, each heat on its own thread.
-    fn survey(kinds: &[BotKind]) -> Vec<(u64, BotTelemetry)> {
-        let runs: Vec<_> = SEEDS
-            .iter()
-            .flat_map(|&seed| kinds.iter().map(move |&kind| (seed, kind)))
-            .map(|(seed, kind)| std::thread::spawn(move || (seed, run_bot_heat(kind, seed))))
-            .collect();
-        let out: Vec<_> = runs.into_iter().map(|h| h.join().expect("bot heat panicked")).collect();
-        for (seed, t) in &out {
-            print_telemetry(*seed, t);
-        }
-        out
+    fn heats(kind: BotKind) -> &'static [Telemetry] {
+        &survey()[KINDS.iter().position(|&k| k == kind).expect("surveyed")]
+    }
+
+    fn mean(kind: BotKind) -> f32 {
+        let h = heats(kind);
+        h.iter().map(|t| t.total as f32).sum::<f32>() / h.len() as f32
     }
 
     #[test]
-    fn lazy_and_mashing_play_never_medals() {
-        for (seed, t) in survey(&[
-            BotKind::HandsOff,
-            BotKind::Clinger,
-            BotKind::Spammer,
-            BotKind::MicroSkimLooper,
-        ]) {
-            assert_eq!(
-                medal_for(t.score),
-                Medal::None,
-                "{:?} medaled on seed {seed}: {}",
-                t.kind,
-                t.score
+    fn play_that_does_not_look_at_the_wave_never_medals() {
+        for kind in [BotKind::Idle, BotKind::Holder, BotKind::Masher, BotKind::Metronome] {
+            for (t, seed) in heats(kind).iter().zip(SEEDS) {
+                assert_eq!(medal_for(t.total), Medal::None, "{kind:?} seed {seed}: {}", t.total);
+            }
+        }
+    }
+
+    #[test]
+    fn a_safe_high_line_finishes_every_wave_and_scores_next_to_nothing() {
+        for (t, seed) in heats(BotKind::Surfer(Style::Cruise)).iter().zip(SEEDS) {
+            assert_eq!(t.stats.wipeouts, 0, "seed {seed}");
+            assert!(t.total < MEDAL_TENTHS[0] / 2, "seed {seed}: {}", t.total);
+        }
+    }
+
+    #[test]
+    fn one_trick_surfing_is_beaten_by_reading_the_sections() {
+        let complete = mean(BotKind::Surfer(Style::Complete));
+        for style in [Style::TurnsOnly, Style::AirsOnly] {
+            let one = mean(BotKind::Surfer(style));
+            assert!(one < MEDAL_TENTHS[2] as f32, "{style:?} averages {one:.0}");
+            assert!(complete > one + 8.0, "complete {complete:.0} vs {style:?} {one:.0}");
+        }
+    }
+
+    #[test]
+    fn complete_surfing_averages_gold_and_pleases_all_three_judges() {
+        assert!(mean(BotKind::Surfer(Style::Complete)) >= MEDAL_TENTHS[2] as f32);
+        for (t, seed) in heats(BotKind::Surfer(Style::Complete)).iter().zip(SEEDS) {
+            assert!(medal_for(t.total) >= Medal::Silver, "seed {seed}: {}", t.total);
+        }
+        // Over the survey its best waves please every judge, not one of them three times over.
+        let heats = heats(BotKind::Surfer(Style::Complete));
+        for judge in 0..3 {
+            let sum: f32 = heats
+                .iter()
+                .map(|t| t.cards.iter().max_by_key(|c| c.tenths).expect("three cards").judges[judge])
+                .sum();
+            let mean = sum / heats.len() as f32;
+            assert!(mean > 5.0, "judge {judge} averages {mean:.1} on the best waves");
+        }
+    }
+
+    #[test]
+    fn slow_hands_still_medal_but_trail_the_clean_run() {
+        let (human, clean) = (mean(BotKind::Human), mean(BotKind::Surfer(Style::Complete)));
+        assert!(human > MEDAL_TENTHS[1] as f32, "human averages {human:.0}");
+        assert!(human < clean - 5.0, "human {human:.0} vs clean {clean:.0}");
+        let medals = heats(BotKind::Human)
+            .iter()
+            .filter(|t| medal_for(t.total) >= Medal::Bronze)
+            .count();
+        assert!(medals * 10 >= heats(BotKind::Human).len() * 9, "{medals} medals");
+    }
+
+    #[test]
+    fn a_heat_lasts_about_two_minutes() {
+        for (t, seed) in heats(BotKind::Surfer(Style::Complete)).iter().zip(SEEDS) {
+            assert!((90.0..170.0).contains(&t.seconds), "seed {seed}: {:.0} s", t.seconds);
+        }
+    }
+
+    #[test]
+    #[ignore = "prints the scoring survey for tuning: cargo test -p yeti-surflympics -- --ignored --nocapture"]
+    fn print_survey() {
+        for kind in KINDS {
+            let h = heats(kind);
+            let totals: Vec<u32> = h.iter().map(|t| t.total).collect();
+            let falls: u32 = h.iter().map(|t| t.stats.wipeouts).sum();
+            let j = |i: usize| h.iter().flat_map(|t| &t.cards).map(|c| c.judges[i]).sum::<f32>() / (3 * h.len()) as f32;
+            println!(
+                "{:<22} mean {:>5.1} min {:>3} max {:>3} falls/heat {:.1} judges {:.1}/{:.1}/{:.1} secs {:.0}",
+                format!("{kind:?}"),
+                mean(kind),
+                totals.iter().min().unwrap(),
+                totals.iter().max().unwrap(),
+                falls as f32 / h.len() as f32,
+                j(0),
+                j(1),
+                j(2),
+                h.iter().map(|t| t.seconds).sum::<f32>() / h.len() as f32,
             );
         }
-    }
-
-    /// Pressing to a slow beat without looking does grab rails now and then (it always did:
-    /// tapping to the same beat got further before the button had to be held), but it is no
-    /// way to play.
-    #[test]
-    fn blind_rhythm_is_left_far_behind_by_play_that_looks() {
-        let runs = survey(&[BotKind::Metronome, BotKind::Skilled]);
-        let total = |kind| -> u32 { runs.iter().filter(|(_, t)| t.kind == kind).map(|(_, t)| t.score).sum() };
-        for (seed, t) in runs.iter().filter(|(_, t)| t.kind == BotKind::Metronome) {
-            assert!(medal_for(t.score) < Medal::Platinum, "seed {seed} scored {}", t.score);
-            assert!(t.megas <= 5, "seed {seed}: {} Mega Lips by luck", t.megas);
-        }
-        assert!(total(BotKind::Metronome) * 3 < total(BotKind::Skilled));
-    }
-
-    #[test]
-    fn skilled_one_button_play_earns_gold_on_every_seed() {
-        let runs = survey(&[BotKind::Skilled]);
-        for (seed, t) in &runs {
-            assert!(medal_for(t.score) >= Medal::Gold, "seed {seed} scored {}", t.score);
-            assert!(t.clean >= 4, "seed {seed} clean banks {}", t.clean);
-            assert!(t.rails >= 4, "seed {seed} rode only {} rails", t.rails);
-            assert!(t.landmarks >= 3, "seed {seed} reached {} landmarks", t.landmarks);
-            assert!(t.taps_per_sec < 1.8, "seed {seed} taps/s {:.2}", t.taps_per_sec);
-        }
-        // The Comet Belt is within reach on a good heat, and the Solar Storm above it; the
-        // Milky Way and the North Star are for those who gamble the pot on getting there.
-        let reached = |n: usize| runs.iter().filter(|(_, t)| t.landmarks >= n).count();
-        assert!(reached(7) >= SEEDS.len() - 1, "the comet belt should be routine");
-        assert!(reached(8) >= 2, "nobody reached the solar storm");
-        let skims: u32 = runs.iter().map(|(_, t)| t.skims).sum();
-        // It only skims while Krampus is asleep: about once every other heat (22 in 48 heats),
-        // so six heats can come up with one.
-        assert!(skims >= 1, "skilled play should Water Skim, got {skims}");
-        let megas: u32 = runs.iter().map(|(_, t)| t.megas).sum();
-        assert!(
-            megas >= 6 * SEEDS.len() as u32,
-            "skilled play should Mega Lip, got {megas}"
-        );
-        let (escapes, snatches) = runs
-            .iter()
-            .fold((0, 0), |(e, s), (_, t)| (e + t.escapes, s + t.snatches));
-        assert!(
-            escapes >= 3 * SEEDS.len() as u32,
-            "skilled play should wake Krampus and get away, got {escapes}"
-        );
-        assert!(
-            snatches * 8 <= escapes,
-            "skilled play lost {snatches} pots of {escapes}"
-        );
-        let loops: u32 = runs.iter().map(|(_, t)| t.loops).sum();
-        assert!(
-            loops >= SEEDS.len() as u32,
-            "skilled play should ride loops, got {loops}"
-        );
-    }
-
-    #[test]
-    fn noisy_human_medals_but_trails_the_skilled_bot() {
-        let runs = survey(&[BotKind::NoisyHuman, BotKind::Skilled]);
-        let total = |kind| -> u32 { runs.iter().filter(|(_, t)| t.kind == kind).map(|(_, t)| t.score).sum() };
-        for (seed, t) in runs.iter().filter(|(_, t)| t.kind == BotKind::NoisyHuman) {
-            assert!(
-                medal_for(t.score) >= Medal::Silver,
-                "NoisyHuman (150ms delay ± 60ms jitter, no oracle) missed the podium on seed {seed}: {}",
-                t.score
-            );
-            assert!(t.rails >= 2, "seed {seed}: NoisyHuman hit only {} rails", t.rails);
-            assert!(t.taps_per_sec < 1.8, "seed {seed} taps/s {:.2}", t.taps_per_sec);
-        }
-        assert!(total(BotKind::NoisyHuman) < total(BotKind::Skilled));
     }
 }

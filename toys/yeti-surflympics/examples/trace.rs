@@ -1,52 +1,88 @@
-//! Tuning tool: plays one heat with the skilled bot and prints every Krampus chase second by
-//! second (fuse, margin over the fall to the sea, pot). `cargo run --example trace -- <seed>`.
+//! Tuning tool: one heat with a bot, logging every judged move and a sample each second.
+//! `cargo run --example trace -- <seed> [complete|turns|airs|cruise|human]`.
 
-use yeti_surflympics::controls::DemoBot;
+use yeti_surflympics::controls::{Hands, Style, Surfer};
 use yeti_surflympics::sim::*;
+
 fn main() {
-    let seed: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(31337);
+    let mut args = std::env::args().skip(1);
+    let seed: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_SEED);
+    let mode = args.next();
+    let human = mode.as_deref() == Some("human");
+    let mut hands = Hands::new(seed);
+    let style = match mode.as_deref() {
+        Some("turns") => Style::TurnsOnly,
+        Some("airs") => Style::AirsOnly,
+        Some("cruise") => Style::Cruise,
+        _ => Style::Complete,
+    };
     let dt = 1.0 / 120.0;
     let mut sim = SurfSim::with_seed(seed);
-    sim.start();
-    let mut bot = DemoBot::new();
-    let mut t = 0.0f32;
+    let mut bot = if human {
+        Surfer::careful(style)
+    } else {
+        Surfer::new(style)
+    };
     let mut next = 0.0;
-    while sim.phase != Phase::Done && t < 170.0 {
-        let hold = bot.decide(dt, &sim);
-        if hold != sim.grip {
-            sim.set_hold(hold);
+    for _ in 0..(400.0 / dt) as usize {
+        if sim.phase == Phase::Done {
+            break;
         }
+        let mut down = bot.decide(&sim);
+        if human {
+            down = hands.play(down, dt);
+        }
+        sim.set_hold(down);
         sim.step(dt);
-        t += dt;
+        let t = sim.ride.time;
         for e in sim.drain_events() {
             match e {
-                SurfEvent::KrampusWake => println!("{t:6.2} WAKE y={:.0} mult={:.1}", sim.pos.y, sim.combo_mult),
-                SurfEvent::KrampusSnatch { lost_points, .. } => {
-                    println!("{t:6.2} SNATCH lost={lost_points} y={:.0}", sim.pos.y)
+                SurfEvent::DropIn { wave } => {
+                    next = 0.0;
+                    let w = sim.current_wave();
+                    let plan: Vec<String> = w
+                        .sections
+                        .iter()
+                        .map(|s| format!("{} {:.0}", s.kind.name(), s.x1 - s.x0))
+                        .collect();
+                    println!(
+                        "--- wave {} face {:.1} m, {:.0} m: {}",
+                        wave + 1,
+                        w.face,
+                        w.length,
+                        plan.join(", ")
+                    );
                 }
-                SurfEvent::Splashed(r) => println!(
-                    "{t:6.2} SPLASH pts={} esc={} shave={:.2}",
-                    r.points, r.escaped, r.close_shave
-                ),
-                SurfEvent::RailSnap { kind, .. } => println!("{t:6.2}   snap {kind:?} y={:.0}", sim.pos.y),
-                SurfEvent::RailDerail { .. } => println!("{t:6.2}   derail"),
-                _ => {}
+                SurfEvent::BottomTurn { .. } | SurfEvent::SpinQueued { .. } | SurfEvent::TubeEnter => {}
+                other => println!("{t:6.2} {other:?}"),
             }
         }
-        if sim.krampus.hunting && t >= next {
-            next = t + 0.5;
+        if sim.riding() && t >= next {
+            next += 1.0;
+            let j = sim.judges();
             println!(
-                "{t:6.2}     {:?} y={:.0} v=({:.0},{:.0}) fuse={:.1} margin={:.1} mult={:.1} pot={}",
-                sim.motion,
-                sim.pos.y,
-                sim.vel.x,
-                sim.vel.y,
-                sim.krampus.fuse,
-                sim.dive_margin().unwrap_or(0.0),
-                sim.combo_mult,
-                sim.unbanked_value()
+                "{t:6.2} x={:<4.0} gap={:<5.1} share={:.2} v={:<4.1} {:<6} {} rip {:.1} loft {:.1} deep {:.1}",
+                sim.ride.x,
+                sim.ride.gap(),
+                sim.face_share(),
+                sim.ride.speed,
+                sim.current_wave().section_at(sim.ride.x).kind.name(),
+                if sim.in_air() {
+                    "AIR "
+                } else if sim.ride.in_tube {
+                    "TUBE"
+                } else {
+                    "    "
+                },
+                j[0],
+                j[1],
+                j[2],
             );
         }
     }
-    println!("score {}", sim.score);
+    println!(
+        "heat {:.1} from {:?}",
+        sim.total() as f32 / 10.0,
+        sim.cards.iter().map(|c| c.tenths).collect::<Vec<_>>()
+    );
 }

@@ -1,8 +1,8 @@
 slug = "yeti-surflympics"
 crate = "yeti-surflympics"
 title = "Yeti Surflympics"
-tagline = "Two minutes of one-button polar surfing with a pot thief on your tail. Hold to grind Star Rails that loop, dip and scribble across the sky, let go as late as you dare, climb through the jet stream, low orbit and the comets towards the North Star, and dive to bank before Krampus arrives to take the lot."
-badge = "WebGL2 • One Button • Push Your Luck"
+tagline = "One-button wave riding with three penguin judges. Hold to carve up the face, let go to drop back down; hit the lip hard for an air and press again to spin; stall under a throwing lip for tube time. The whole wave is on the map before you paddle in, the curl behind you is the only clock, and your best two waves of three make the heat."
+badge = "WebGL2 • One Button • Read The Wave"
 accent = "#35d6c8"
-controls_hint = "Hold / Space: grab a rail and grind, let go late to launch, skim, dive before Krampus • R Restart • M Mute"
+controls_hint = "Hold / Space: carve up the face • Let go: drop • Press in the air: spin • R Restart • M Mute"
 order = 12

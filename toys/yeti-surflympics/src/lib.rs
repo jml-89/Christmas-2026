@@ -1,4 +1,5 @@
 pub mod controls;
+pub mod shape;
 pub mod sim;
 
 #[cfg(target_arch = "wasm32")]
