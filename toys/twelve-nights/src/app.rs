@@ -508,7 +508,7 @@ impl AppState {
 
     fn pick_ground(&self, screen: Vec2) -> Option<Vec3> {
         let (origin, dir) = self.ray(screen);
-        self.sim.world.raycast(origin, dir)
+        self.sim.world.raycast_pick(origin, dir)
     }
 
     /// The tree, boulder, toybox or trampoline under the pointer.
