@@ -783,6 +783,8 @@ impl CurlingSim {
         let dt = 1.0 / 60.0;
         let mut outcome = PreviewOutcome::Stops;
         for step in 0..1500 {
+            // Swept ice refreezes under the stone on its way, exactly as in a real `step`.
+            s.ice.decay(dt);
             s.step_physics(dt);
             let Some(b) = s.delivered_body() else {
                 outcome = PreviewOutcome::LeavesSheet;
@@ -1237,6 +1239,50 @@ mod tests {
             !sim.bodies.iter().any(|b| b.kind == BodyKind::Snowman && b.in_play),
             "a full-weight nose hit should bowl the snowman out of the back"
         );
+    }
+
+    #[test]
+    fn preview_allows_for_swept_ice_refreezing_under_the_next_stone() {
+        // Polish the whole centre lane with a heavy stone that sails out of the back.
+        let mut sim = CurlingSim::new();
+        throw_and_rest(
+            &mut sim,
+            Shot {
+                sweep_until: Some(99.0),
+                ..shot(0.0, 0.8, 1.0)
+            },
+        );
+        assert_eq!(sim.phase, Phase::Aiming);
+        assert!(sim.ice.sample(Vec2::new(0.0, 10.0)) > 0.5, "lane should be slick");
+
+        // The slick refreezes while the next stone is on its way, and the preview has to
+        // reckon with that just as the real throw does.
+        for power in [0.5, 0.6] {
+            let s = shot(0.0, power, 1.0);
+            let preview = sim.predict(s);
+            let mut real = sim.clone();
+            throw_and_rest(&mut real, s);
+            let stone = last_stone(&real);
+            assert_eq!(
+                preview.outcome == PreviewOutcome::Stops,
+                stone.in_play,
+                "power {power}: preview says {:?} but the stone {}",
+                preview.outcome,
+                if stone.in_play {
+                    "stayed in play"
+                } else {
+                    "left the sheet"
+                }
+            );
+            if stone.in_play {
+                let end = *preview.points.last().unwrap();
+                assert!(
+                    end.distance(stone.pos) < 0.1,
+                    "power {power}: preview {end:?} vs real {:?}",
+                    stone.pos
+                );
+            }
+        }
     }
 
     #[test]

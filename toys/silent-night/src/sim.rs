@@ -674,7 +674,9 @@ impl SneakSim {
                 self.speed = if self.speed < target {
                     (self.speed + START_ACCEL * dt).min(target)
                 } else {
-                    target
+                    // Set off again mid-skid: he is still shedding the speed he had, no faster
+                    // than the skid itself was.
+                    (self.speed - self.brake * dt).max(target)
                 };
                 self.hold_time = (self.hold_time - 3.0 * dt).max(0.0);
                 self.wobble_warned = self.hold_time > WOBBLE_START;
@@ -793,6 +795,11 @@ impl SneakSim {
 
         // --- Progress ---
         for (idx, w) in self.watchers.iter_mut().enumerate() {
+            // A skid or a stumble that carries him into a zone leaves him standing in it just
+            // the same as a freeze called inside it.
+            if self.mode == Mode::Frozen && self.x > w.spec.zone.0 && self.x < w.spec.zone.1 {
+                w.froze_inside = true;
+            }
             if !w.cleared && self.x >= w.spec.zone.1 {
                 w.cleared = true;
                 let ghosted = !w.froze_inside;
@@ -1394,6 +1401,73 @@ mod tests {
         assert_eq!(
             sim.cookies, START_COOKIES,
             "the stumble's own noise must not be a death sentence"
+        );
+    }
+
+    #[test]
+    fn a_second_thought_mid_skid_does_not_shed_the_momentum() {
+        let mut plain = room(vec![]);
+        plain.tap();
+        run(&mut plain, 2.5);
+        let x0 = plain.x;
+        plain.tap();
+        run(&mut plain, 1.0);
+        let skid = plain.x - x0;
+
+        // Stop, go, stop, as fast as a finger can drum: he is still the same scurrying Santa.
+        let mut drum = room(vec![]);
+        drum.tap();
+        run(&mut drum, 2.5);
+        let x0 = drum.x;
+        for _ in 0..3 {
+            drum.tap();
+            for _ in 0..6 {
+                let before = drum.speed;
+                drum.step(DT);
+                assert!(
+                    before - drum.speed <= BRAKE * DT + 1e-4,
+                    "lost {} m/s in one step: nothing stops him harder than the brake",
+                    before - drum.speed
+                );
+            }
+        }
+        run(&mut drum, 1.0);
+        assert_eq!(drum.speed, 0.0);
+        let drummed = drum.x - x0;
+        assert!(
+            drummed > skid * 0.75,
+            "drumming stopped him in {drummed} m, an honest skid takes {skid} m"
+        );
+    }
+
+    #[test]
+    fn no_ghost_bonus_for_a_zone_he_skidded_into_and_stood_in() {
+        let mut sim = room(vec![test_dog()]);
+        sim.watchers[0].timer = 100.0;
+        let zone = sim.watchers[0].spec.zone;
+        sim.tap();
+        // A brisk walk, short of the speed that jingles: the dog sleeps through all of it.
+        run(&mut sim, 1.6);
+        assert!(!sim.jingle_risk());
+        sim.x = zone.0 - 0.05;
+        sim.tap();
+        run(&mut sim, 1.0);
+        assert!(sim.speed == 0.0 && sim.x > zone.0 + 0.1, "stopped at {}", sim.x);
+        assert_eq!(sim.watchers[0].state, Gaze::Asleep);
+        sim.tap();
+        sim.drain_events();
+        run(&mut sim, 6.0);
+        let evs = sim.drain_events();
+        assert!(
+            evs.iter().any(|e| matches!(
+                e,
+                SneakEvent::ZoneCleared {
+                    ghosted: false,
+                    points: 100,
+                    ..
+                }
+            )),
+            "{evs:?}"
         );
     }
 

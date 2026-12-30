@@ -1871,6 +1871,43 @@ fn level_result_stars_follow_par_and_challenge() {
 }
 
 #[test]
+fn keg_chain_already_burning_when_the_last_elf_falls_still_earns_the_challenge() {
+    // Gingerbread Gate's third star: "Chain 2 kegs with one shot".
+    let mut sim = empty_sim(77);
+    assert_eq!(sim.fort.def().challenge, Some(Challenge::KegChain(2)));
+    let k0 = add_block(&mut sim, 0.0, 0.0, 0.68, 0.78, BlockMaterial::OrnamentKeg);
+    let k1 = add_block(&mut sim, 1.6, 0.0, 0.68, 0.78, BlockMaterial::OrnamentKeg);
+    // The only elf stands next to the first keg: its blast knocks him out and lights the second.
+    add_elf(&mut sim, ElfKind::Scout, -0.8, 0.0);
+    sim.damage_block(k0, 1000.0, DamageSource::BlockImpact);
+
+    let mut result = None;
+    for _ in 0..90 {
+        sim.step(DT);
+        if let Some(r) = sim.result {
+            result = Some(r);
+            break;
+        }
+    }
+    let result = result.expect("the first keg's blast should clear the fort");
+    assert!(result.victory);
+    assert_eq!(sim.elves[0].ko_cause, Some(KoCause::KegBlast));
+    assert!(
+        !sim.blocks[k1].destroyed && sim.blocks[k1].fuse_timer.is_some(),
+        "the second keg should be lit but not yet gone when the fort is cleared"
+    );
+    assert!(
+        result.challenge_met && result.stats.best_keg_chain == 2,
+        "a 2-keg chain whose second fuse is already burning counts: {result:?}"
+    );
+    // ...and it does go off: the chain really happened in this shot.
+    run(&mut sim, 60);
+    assert!(sim.blocks[k1].destroyed);
+    assert_eq!(sim.stats.best_keg_chain, 2);
+    assert_eq!(sim.result, Some(result), "the result itself stays final");
+}
+
+#[test]
 fn score_is_frozen_once_the_fort_is_cleared() {
     let mut sim = SiegeSim::new(75);
     for id in 0..sim.elves.len() {
@@ -2065,6 +2102,42 @@ fn hung_weight_shrugs_off_blasts_and_taps_but_a_solid_hit_tears_it_loose() {
     assert!(!w.pinned && w.hung_from.is_none() && w.pos.y < home.y - 1.0);
     assert!(sim.blocks[rope].destroyed, "the rope goes with it");
     assert!(sim.elves[cap].knocked, "and the captain underneath is flattened");
+}
+
+#[test]
+fn weight_torn_loose_while_its_cut_rope_is_still_letting_go_leaves_no_pending_release() {
+    let (mut sim, rope, weight, _) = gallows(65);
+    // The rope is cut: the weight lets go after a short beat...
+    assert!(sim.damage_block(rope, 1.0e6, DamageSource::Blast { keg: false }));
+    run(&mut sim, 2);
+    assert!(sim.blocks[rope].destroyed && sim.blocks[weight].pinned);
+    // ...and within that beat a solid hit tears it loose.
+    inject(&mut sim, AmmoKind::Snowball, Vec2::new(4.6, 3.4), Vec2::new(16.0, 0.0));
+    run(&mut sim, 12);
+    assert!(
+        !sim.blocks[weight].pinned && sim.blocks[weight].hung_from.is_none(),
+        "the hit tore the weight loose"
+    );
+    run_until_resolved(&mut sim);
+    assert!(!sim.blocks[weight].destroyed);
+
+    // Nothing is waiting to drop any more, so a later harmless shot settles the ordinary way:
+    // the world goes quiet and the quiet period resolves it.
+    assert_eq!(sim.phase, SiegePhase::Aiming);
+    inject(&mut sim, AmmoKind::Snowball, Vec2::new(-8.0, 0.6), Vec2::new(0.5, 0.0));
+    sim.set_world_hold(false);
+    let mut saw_quiet = false;
+    for _ in 0..(20.0 / DT) as usize {
+        sim.step(DT);
+        if !matches!(sim.phase, SiegePhase::InFlight | SiegePhase::Settling) {
+            break;
+        }
+        saw_quiet |= sim.is_quiet() && sim.settle_progress() > 0.5;
+    }
+    assert!(
+        saw_quiet,
+        "a weight that already fell must not keep the fort 'about to drop something' for ever"
+    );
 }
 
 #[test]

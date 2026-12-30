@@ -16,7 +16,7 @@ use crate::sim::{
     Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, DAWN_SECS, Event, FUEL_CAP,
     GOLD_NIGHT, GREMLIN_DEMAND, Gift, Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, NightKind, ORE_CAP, Phase,
     SEASONED_GLOW, SILVER_NIGHT, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND,
-    night_at,
+    night_at, record_secs,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -474,6 +474,12 @@ impl AppState {
         self.tool = Tool::None;
         self.drag = DragState::None;
         self.pending_build = None;
+        self.pending_remove = None;
+        // Warmth and bounce rings are draped over the terrain: a ring kept from the last valley
+        // (the campfire's sits on the same tile every time) would hang over the wrong snow.
+        for (_, (mesh, _)) in self.rings.drain() {
+            self.renderer.delete_mesh(mesh);
+        }
         self.popups.clear();
         self.toast_ttl = 0.0;
         self.forecast_called = 0;
@@ -1202,7 +1208,11 @@ impl AppState {
                     self.audio.play_wind_gust(0.7);
                 }
                 Event::Blackout => {
-                    self.say("You froze in the dark and were dragged back to the fire \u{2014} pockets emptied, thawing out.");
+                    self.say(if self.sim.has_gift(Gift::FurCoat) {
+                        "You froze in the dark and were dragged back to the fire \u{2014} thawing out."
+                    } else {
+                        "You froze in the dark and were dragged back to the fire \u{2014} pockets emptied, thawing out."
+                    });
                     self.toast_ttl = 6.0;
                     self.pending_build = None;
                     self.pending_remove = None;
@@ -1255,7 +1265,7 @@ impl AppState {
                 Event::Won => {
                     self.over_at_ms = self.now_ms;
                     self.audio.play_fanfare(FanfareKind::Strike);
-                    let secs = self.sim.stats.clear_secs.round() as u32;
+                    let secs = record_secs(self.sim.stats.clear_secs);
                     if !self.demo {
                         self.wins += 1;
                         self.store.set(WINS_KEY, self.wins);

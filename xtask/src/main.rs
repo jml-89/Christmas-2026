@@ -152,8 +152,7 @@ fn build_toy_wasm(
 
     let profile_dir = if release { "release" } else { "debug" };
     let wasm_name = format!("{}.wasm", toy.crate_name.replace('-', "_"));
-    let wasm_path = root
-        .join("target")
+    let wasm_path = target_dir(root, env::var_os("CARGO_TARGET_DIR"))
         .join("wasm32-unknown-unknown")
         .join(profile_dir)
         .join(&wasm_name);
@@ -180,6 +179,15 @@ fn build_toy_wasm(
     }
 
     Ok(())
+}
+
+/// Where cargo puts its build output for this workspace: `CARGO_TARGET_DIR` when it is set
+/// (relative paths are relative to the workspace root, where cargo is run), else `target/`.
+fn target_dir(root: &Path, cargo_target_dir: Option<std::ffi::OsString>) -> PathBuf {
+    match cargo_target_dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => root.join(dir),
+        None => root.join("target"),
+    }
 }
 
 fn discover_toys(toys_dir: &Path) -> Result<Vec<ToyManifest>, String> {
@@ -221,7 +229,8 @@ fn parse_toy_manifest(content: &str, default_slug: &str) -> Result<ToyManifest, 
             .split_once('=')
             .ok_or_else(|| format!("invalid toy.toml line {}: {raw_line}", line_idx + 1))?;
         let key = key.trim().to_string();
-        let value = value.trim().trim_matches('"').to_string();
+        let value =
+            parse_toml_value(value).map_err(|e| format!("invalid toy.toml line {}: {e}: {raw_line}", line_idx + 1))?;
         kv.insert(key, value);
     }
 
@@ -253,6 +262,56 @@ fn parse_toy_manifest(content: &str, default_slug: &str) -> Result<ToyManifest, 
         controls_hint,
         order,
     })
+}
+
+/// The value side of a `key = value` line: a basic (`"…"`, with escapes) or literal (`'…'`)
+/// string, or a bare scalar, each optionally followed by a `#` comment.
+fn parse_toml_value(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    let after_string = |rest: &str, value: String| {
+        let rest = rest.trim();
+        if rest.is_empty() || rest.starts_with('#') {
+            Ok(value)
+        } else {
+            Err(format!("unexpected text after string: {rest}"))
+        }
+    };
+    if let Some(body) = raw.strip_prefix('\'') {
+        let (value, rest) = body.split_once('\'').ok_or("unterminated string")?;
+        return after_string(rest, value.to_string());
+    }
+    let Some(body) = raw.strip_prefix('"') else {
+        return Ok(raw.split('#').next().unwrap_or(raw).trim().to_string());
+    };
+    let mut value = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '"' => return after_string(&body[i + 1..], value),
+            '\\' => match chars.next().map(|(_, c)| c) {
+                Some('n') => value.push('\n'),
+                Some('t') => value.push('\t'),
+                Some(c @ ('"' | '\\')) => value.push(c),
+                Some(u @ ('u' | 'U')) => {
+                    let digits = if u == 'u' { 4 } else { 8 };
+                    let hex: String = chars.by_ref().take(digits).map(|(_, c)| c).collect();
+                    let code = u32::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == digits);
+                    value.push(
+                        code.and_then(char::from_u32)
+                            .ok_or(format!("bad unicode escape \\{u}{hex}"))?,
+                    );
+                }
+                other => {
+                    return Err(format!(
+                        "unsupported escape \\{}",
+                        other.map(String::from).unwrap_or_default()
+                    ));
+                }
+            },
+            _ => value.push(ch),
+        }
+    }
+    Err("unterminated string".to_string())
 }
 
 fn render_toy_card(toy: &ToyManifest) -> String {
@@ -318,4 +377,74 @@ fn find_wasm_bindgen() -> Result<PathBuf, String> {
     }
 
     Err("wasm-bindgen CLI not found on PATH or in ~/.cargo/bin. Install wasm-bindgen-cli 0.2.130.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(body: &str) -> ToyManifest {
+        parse_toy_manifest(body, "dir-slug").expect("manifest parses")
+    }
+
+    #[test]
+    fn plain_manifest_values_and_defaults() {
+        let toy = manifest("title = \"Elf Bowling\"\naccent = \"#e63946\"\norder = 3\n");
+        assert_eq!(toy.title, "Elf Bowling");
+        assert_eq!(toy.accent, "#e63946");
+        assert_eq!(toy.order, 3);
+        assert_eq!(toy.slug, "dir-slug");
+        assert_eq!(toy.crate_name, "dir-slug");
+    }
+
+    /// TOML basic strings may carry escaped quotes, including right before the closing quote.
+    #[test]
+    fn escaped_quotes_in_a_string_survive() {
+        let toy = manifest(r#"title = "Santa's \"Night Off\"""#);
+        assert_eq!(toy.title, r#"Santa's "Night Off""#);
+        let toy = manifest(r#"title = "Back\\slash • \u2605""#);
+        assert_eq!(toy.title, "Back\\slash • ★");
+    }
+
+    /// A `#` comment after a value is not part of the value; a `#` inside a string is.
+    #[test]
+    fn trailing_comments_are_not_part_of_the_value() {
+        let toy = manifest("title = \"T\" # the name\naccent = \"#abc\" # pink\norder = 4 # fourth\n");
+        assert_eq!(toy.title, "T");
+        assert_eq!(toy.accent, "#abc");
+        assert_eq!(toy.order, 4);
+    }
+
+    #[test]
+    fn literal_strings_are_taken_verbatim() {
+        let toy = manifest("title = 'C:\\toys \"x\"'\n");
+        assert_eq!(toy.title, "C:\\toys \"x\"");
+    }
+
+    #[test]
+    fn malformed_strings_are_errors() {
+        assert!(parse_toy_manifest("title = \"unterminated\n", "s").is_err());
+        assert!(parse_toy_manifest("title = \"a\" junk\n", "s").is_err());
+    }
+
+    /// Every manifest in the repo parses, and to exactly what its quoted text says.
+    #[test]
+    fn the_repo_manifests_parse() {
+        let toys = discover_toys(&workspace_root().unwrap().join("toys")).expect("toys parse");
+        assert!(!toys.is_empty());
+        for toy in &toys {
+            for text in [&toy.title, &toy.tagline, &toy.badge, &toy.accent, &toy.controls_hint] {
+                assert!(!text.is_empty() && !text.contains(['"', '\\']), "{}: {text}", toy.slug);
+            }
+            assert!(toy.order < 100, "{}: order did not parse", toy.slug);
+        }
+    }
+
+    #[test]
+    fn target_dir_follows_cargo_target_dir() {
+        let root = Path::new("/ws");
+        assert_eq!(target_dir(root, None), Path::new("/ws/target"));
+        assert_eq!(target_dir(root, Some("/tmp/shared".into())), Path::new("/tmp/shared"));
+        assert_eq!(target_dir(root, Some("build".into())), Path::new("/ws/build"));
+    }
 }

@@ -298,6 +298,17 @@ impl Run {
         matches!(self.phase, Phase::Recruit | Phase::Equip)
     }
 
+    /// Whether shelf slot `slot` has something on it right now: a toy while recruiting, a
+    /// trinket while equipping. (The pointer can still be resting on a slot of the longer toy
+    /// shelf when the shorter trinket shelf takes its place.)
+    pub fn on_shelf(&self, slot: usize) -> bool {
+        match self.phase {
+            Phase::Recruit => self.shelf.get(slot).is_some_and(Option::is_some),
+            Phase::Equip => self.gifts.get(slot).is_some_and(Option::is_some),
+            _ => false,
+        }
+    }
+
     fn pick_from<T: Copy>(&mut self, pool: &[T]) -> T {
         pool[(self.rng.next_u64() % pool.len() as u64) as usize]
     }
@@ -853,6 +864,22 @@ mod tests {
         run.tap_shelf(at);
         run.tap_slot(1);
         assert_eq!(run.line[1].unwrap().trinket, Some(other));
+    }
+
+    #[test]
+    fn a_pointer_left_on_the_toy_shelf_finds_nothing_on_the_shorter_trinket_shelf() {
+        let mut run = started(3);
+        assert!((0..SHELF).all(|slot| run.on_shelf(slot)));
+        put(&mut run, 0, ToyKind::Teddy);
+        assert!(run.go());
+        assert_eq!(run.phase, Phase::Equip);
+        // The same spots are asked about again the moment the trinkets come out.
+        let there: Vec<bool> = (0..SHELF + 1).map(|slot| run.on_shelf(slot)).collect();
+        assert_eq!(there, [true, true, true, false, false, false]);
+        run.gifts[1] = None;
+        assert!(!run.on_shelf(1));
+        assert!(run.go());
+        assert!(!run.on_shelf(0), "nothing is on offer on the march");
     }
 
     #[test]

@@ -323,6 +323,12 @@ pub fn night_at(secs: f32) -> u32 {
     1 + (secs.max(0.0) / NIGHT_SECS) as u32
 }
 
+/// The whole seconds a lift-off at `clear_secs` goes on record as (the saved best time). Rounded
+/// down, like the clock on the result card, so the record stays in the night it was flown on.
+pub fn record_secs(clear_secs: f32) -> u32 {
+    clear_secs.max(0.0).floor() as u32
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Wood,
@@ -762,6 +768,8 @@ pub enum BuildError {
     NeedWood,
     NeedOre,
     ZoneLocked,
+    /// The elf froze and is still thawing by the campfire: its hands are as numb as its feet.
+    Thawing,
 }
 
 impl BuildError {
@@ -773,6 +781,7 @@ impl BuildError {
             BuildError::NeedWood => "Not enough wood",
             BuildError::NeedOre => "Not enough star ore",
             BuildError::ZoneLocked => "Pass is still locked \u{2014} satisfy the gatekeeper first",
+            BuildError::Thawing => "Still thawing out by the fire",
         }
     }
 }
@@ -1625,6 +1634,9 @@ impl Sim {
     }
 
     pub fn can_build(&self, kind: Kind, tile: Tile) -> Result<(), BuildError> {
+        if self.player.thaw > 0.0 {
+            return Err(BuildError::Thawing);
+        }
         if !tile.in_bounds() {
             return Err(BuildError::OutOfBounds);
         }
@@ -1663,6 +1675,9 @@ impl Sim {
         if !s.kind.is_movable() {
             return Err(BuildError::BadGround);
         }
+        if self.player.thaw > 0.0 {
+            return Err(BuildError::Thawing);
+        }
         if from == to {
             return Ok(());
         }
@@ -1698,6 +1713,9 @@ impl Sim {
         };
         if !s.kind.is_movable() {
             return Err(BuildError::BadGround);
+        }
+        if self.player.thaw > 0.0 {
+            return Err(BuildError::Thawing);
         }
         if s.centre().distance(self.player.pos) > BUILD_REACH {
             return Err(BuildError::TooFar);

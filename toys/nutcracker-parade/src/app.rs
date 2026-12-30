@@ -1579,7 +1579,8 @@ impl AppState {
             self.seen_phase = phase_now;
             self.skip_armed = false;
             self.phase_since_ms = now_ms;
-            if !self.run.planning() {
+            // A hover over the shelf is stale as well: the shelf has just been restocked or cleared.
+            if !self.run.planning() || matches!(self.hovered, Some(Target::Shelf(_))) {
                 self.hovered = None;
             }
         }
@@ -2011,8 +2012,8 @@ impl AppState {
                         (Phase::Equip, Some(Pick::Shelf(g))) => self.trinket_card(g),
                         (_, Some(Pick::Slot(i))) => run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default(),
                         _ => match (run.phase, self.hovered) {
-                            (Phase::Recruit, Some(Target::Shelf(s))) if run.shelf[s].is_some() => self.offer_card(s),
-                            (Phase::Equip, Some(Target::Shelf(g))) if run.gifts[g].is_some() => self.trinket_card(g),
+                            (Phase::Recruit, Some(Target::Shelf(s))) if run.on_shelf(s) => self.offer_card(s),
+                            (Phase::Equip, Some(Target::Shelf(g))) if run.on_shelf(g) => self.trinket_card(g),
                             (_, Some(Target::Slot(i))) if run.line[i].is_some() => {
                                 run.line[i].map(|m| self.member_card(m, "")).unwrap_or_default()
                             }

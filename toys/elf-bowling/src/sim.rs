@@ -690,11 +690,13 @@ impl BowlingSim {
                 let total_j = j_normal + j_fric;
                 self.elves[i].apply_impulse(-total_j, contact_pt);
                 self.elves[j].apply_impulse(total_j, contact_pt);
+                // An impulse wakes both elves, however gentle: a sleeping elf is never integrated
+                // or damped, so it would hold the nudge's velocity and stall the settle check.
+                self.elves[i].hit = true;
+                self.elves[j].hit = true;
 
                 let impact_speed = (-vn).min(12.0);
                 if impact_speed > 0.35 {
-                    self.elves[i].hit = true;
-                    self.elves[j].hit = true;
                     self.impacts += 1;
                     if emit_events {
                         self.events.push(SimEvent::ElfElfHit {
@@ -1644,6 +1646,43 @@ mod tests {
             "expected strong ski jump to clear the chasm and smash the elf rack, got knocked={} pos={:?}",
             big_sim.knocked_count(),
             big_sim.ball.pos
+        );
+    }
+
+    #[test]
+    fn nudged_sleeping_elf_wakes_so_the_roll_can_settle() {
+        // An elf that has never been hit is "asleep": `step_elves` does not integrate or damp it.
+        // A slow elf-on-elf nudge used to hand it an impulse without waking it, so it kept that
+        // velocity forever and the settle check waited out the whole hard roll timeout on it.
+        let mut sim = BowlingSim::new(7);
+        sim.set_alley(AlleyId::PineLodge);
+        sim.launch(ThrowCommand {
+            start_x: -0.42,
+            power: 0.805,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+        let dt = 1.0 / 120.0;
+        for step in 0..960 {
+            sim.step(dt);
+            for elf in &sim.elves {
+                assert!(
+                    elf.hit || elf.knocked || (elf.vel == Vec3::ZERO && elf.ang_vel == Vec3::ZERO),
+                    "sleeping elf {} carries velocity {:?} / spin {:?} at step {step} that is never integrated",
+                    elf.id,
+                    elf.vel,
+                    elf.ang_vel
+                );
+            }
+            if sim.phase == Phase::Result {
+                break;
+            }
+        }
+        assert_eq!(sim.phase, Phase::Result);
+        assert!(
+            sim.throw_elapsed < 4.8,
+            "the rack was at rest, yet the roll ran to the hard timeout ({}s)",
+            sim.throw_elapsed
         );
     }
 

@@ -615,6 +615,9 @@ impl AppState {
         {
             if action != Action::Remove {
                 self.held = Some((ev.pointer_id(), action, self.time + HOLD_DELAY));
+                // Keep the release coming here even if the mouse drifts onto the banner below,
+                // or the part would go on turning with nothing held.
+                let _ = self.page.canvas.set_pointer_capture(ev.pointer_id());
             }
             return self.act(action);
         }
