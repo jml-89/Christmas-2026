@@ -5608,6 +5608,47 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Tonight's weather over the whole view: a whiteout closes in from the edges, the Northern
+   Lights hang across the top, a Bitter Frost blues the corners. */
+.tn-veil,
+.tn-veil > i {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.tn-veil { z-index: 2; }
+
+.tn-veil > i:nth-child(1) {
+  opacity: var(--white, 0);
+  background: radial-gradient(ellipse at center, rgba(236, 242, 250, 0.06) 22%, rgba(236, 242, 250, 0.5) 62%, rgba(244, 248, 253, 0.92) 100%);
+}
+
+.tn-veil > i:nth-child(2) {
+  opacity: calc(var(--lights, 0) * 0.85);
+  background:
+    linear-gradient(100deg, rgba(90, 255, 170, 0.12) 0%, rgba(90, 255, 170, 0.72) 22%, rgba(90, 255, 170, 0.1) 40%, rgba(120, 200, 255, 0.6) 56%, rgba(120, 200, 255, 0.1) 70%, rgba(150, 255, 190, 0.66) 86%, rgba(150, 255, 190, 0.12) 100%);
+  background-size: 220% 100%;
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.6) 28%, transparent 68%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.6) 28%, transparent 68%);
+  mix-blend-mode: screen;
+  animation: tn-aurora 14s ease-in-out infinite alternate;
+}
+
+.tn-veil > i:nth-child(3) {
+  opacity: var(--bitter, 0);
+  background: radial-gradient(ellipse at center, rgba(40, 110, 200, 0) 45%, rgba(40, 110, 200, 0.22) 82%, rgba(20, 60, 150, 0.46) 100%);
+}
+
+@keyframes tn-aurora {
+  from { background-position: 0% 0; }
+  to { background-position: 100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tn-veil > i:nth-child(2) { animation: none; }
+}
+
 .tn-frost {
   position: fixed;
   inset: 0;
@@ -5743,17 +5784,147 @@ body {
   transition: width 220ms ease-out;
 }
 
-/* The twelve nights: the bar fills as they pass, in the colour of the medal still on offer. */
-.tn-night > i {
-  background: linear-gradient(90deg, #3d4f9a, #8fa4ff);
-  transition: width 400ms linear, background 600ms ease;
+/* The twelve nights: one pip a night, coloured by its weather. Nights gone by are dim, tonight
+   fills as it passes, tomorrow shows its forecast, and the rest stay unknown. */
+.tn-cal {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px;
+  padding-bottom: 5px;
 }
 
-.tn-night.is-gold { border-color: rgba(255, 211, 107, 0.8); }
-.tn-night.is-silver { border-color: rgba(214, 226, 240, 0.8); }
-.tn-night.is-bronze { border-color: rgba(214, 140, 86, 0.85); }
-.tn-night.is-dark { border-color: rgba(120, 130, 160, 0.5); }
-.tn-night.is-dark > i { background: #2a3050; }
+.tn-day {
+  --k: #8fa4ff;
+  --p: 0%;
+  position: relative;
+  height: 1.15rem;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 0.66rem;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.tn-day::before { content: "?"; opacity: 0.35; }
+.tn-day.k-still { --k: #8fa4ff; }
+.tn-day.k-still::before { content: "\263E"; }
+.tn-day.k-stars { --k: #ffd36b; }
+.tn-day.k-stars::before { content: "\2605"; }
+.tn-day.k-aurora { --k: #4fe0a0; }
+.tn-day.k-aurora::before { content: "\2248"; }
+.tn-day.k-white { --k: #dfe8f5; }
+.tn-day.k-white::before { content: "\2744"; }
+.tn-day.k-bitter { --k: #5fb8ff; }
+.tn-day.k-bitter::before { content: "\25BC"; font-size: 0.5rem; }
+.tn-day.k-longest { --k: #ff9a8a; }
+.tn-day.k-longest::before { content: "\2600"; }
+
+.tn-day.is-past {
+  background: color-mix(in srgb, var(--k) 26%, transparent);
+  border-color: color-mix(in srgb, var(--k) 40%, transparent);
+}
+.tn-day.is-past::before { opacity: 0.55; }
+
+.tn-day.is-now {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--k) 78%, #000) var(--p), rgba(255, 255, 255, 0.1) var(--p));
+  border-color: var(--k);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--k) 65%, transparent);
+  transform: scaleY(1.18);
+}
+.tn-day.is-now::before { opacity: 1; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); }
+
+.tn-day.is-next {
+  border: 1px dashed var(--k);
+  color: var(--k);
+}
+.tn-day.is-next::before { opacity: 0.95; }
+
+/* The medal lines: lift off on or before the marked night. */
+.tn-day.m-gold::after,
+.tn-day.m-silver::after,
+.tn-day.m-bronze::after {
+  content: "";
+  position: absolute;
+  left: 15%;
+  right: 15%;
+  bottom: -5px;
+  height: 3px;
+  border-radius: 2px;
+  background: #ffd36b;
+}
+.tn-day.m-silver::after { background: #d6e2f0; }
+.tn-day.m-bronze::after { background: #d68c56; }
+
+.tn-nightline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 0.4rem;
+  font-size: 0.68rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.tn-nightline b { font-weight: 900; }
+.tn-nightline b.k-stars { color: #ffd36b; }
+.tn-nightline b.k-aurora { color: #7df0b8; }
+.tn-nightline b.k-white { color: #eef3fa; }
+.tn-nightline b.k-bitter { color: #8fd0ff; }
+.tn-nightline b.k-longest { color: #ffb3a6; }
+.tn-nightline span { font-weight: 700; font-size: 0.62rem; color: rgba(214, 228, 255, 0.72); }
+.tn-nightline span.is-harsh { color: #ffb3a6; }
+
+/* Nightfall: which night it is, its weather, and what that does. */
+.tn-banner {
+  --k: #8fa4ff;
+  position: fixed;
+  top: calc(17% + env(safe-area-inset-top, 0px));
+  left: 50%;
+  width: min(30rem, calc(100vw - 2rem));
+  transform: translate(-50%, -8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  text-align: center;
+  color: #f4f8ff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 900ms ease, transform 900ms ease;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.9);
+  padding: 1.1rem 1rem 1.3rem;
+  background: radial-gradient(ellipse at center, rgba(7, 13, 24, 0.62) 0%, rgba(7, 13, 24, 0.34) 45%, transparent 72%);
+  z-index: 8;
+}
+
+.tn-banner.is-on { opacity: 1; transform: translate(-50%, 0); transition-duration: 350ms; }
+.tn-banner.k-stars { --k: #ffd36b; }
+.tn-banner.k-aurora { --k: #7df0b8; }
+.tn-banner.k-white { --k: #eef3fa; }
+.tn-banner.k-bitter { --k: #8fd0ff; }
+.tn-banner.k-longest { --k: #ffb3a6; }
+
+.tn-banner small {
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: rgba(228, 238, 255, 0.9);
+}
+
+.tn-banner b {
+  font-size: clamp(1.9rem, 6vw, 3rem);
+  font-weight: 900;
+  line-height: 1.05;
+  color: var(--k);
+}
+
+.tn-banner span { font-size: 0.92rem; font-weight: 700; }
 
 .tn-pockets {
   display: flex;
@@ -5803,7 +5974,6 @@ body {
 
 .tn-gifts:empty { display: none; }
 
-.tn-night.is-last { animation: tn-blink 1.1s ease-in-out infinite; }
 
 /* The North Wind's gift: two choices, stacked just above the status line */
 .tn-gift {
