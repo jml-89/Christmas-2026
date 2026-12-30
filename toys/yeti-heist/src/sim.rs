@@ -11,6 +11,11 @@
 //! Dive back onto a downslope for a "slick" landing; between the dive and the glide the
 //! player picks where the sled comes down. Loot only counts once it is banked at a stash cave; slamming into an uphill face
 //! spills it, and whatever is still in the sack when the avalanche wins is lost.
+//!
+//! Air is never a tax. A slick landing is paid as if the whole fall from the top of the flight
+//! had been a dive, however late the dive began, and the avalanche hands back whatever ground
+//! it made up while the sled was in the sky. Botch the landing and both are forfeit. The rules
+//! this rests on are pinned as falsifiers in `laws.rs`.
 
 use glam::Vec2;
 
@@ -94,6 +99,9 @@ const STASH_RESPITE: f32 = 4.5;
 /// so one mistake is a scare. It only works again after `STAGGER_COOLDOWN`: two in a row kill.
 const STAGGER_TIME: f32 = 2.0;
 const STAGGER_COOLDOWN: f32 = 7.0;
+/// While the avalanche is giving back the ground it took during a cleanly landed flight, this
+/// much of its advance goes to paying that off.
+const REFUND_RATE: f32 = 0.8;
 const SUBSTEPS: u32 = 2;
 
 const AVA_BASE: f32 = 18.5;
@@ -115,8 +123,9 @@ pub enum Phase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
-    /// Dived onto a downslope after real air: keeps all its speed, gets a kick and grows the
-    /// loot multiplier.
+    /// Dived onto a downslope after real air: keeps all its speed (at least a full dive's worth
+    /// from the top of the flight), gets a kick, grows the loot multiplier, and makes the
+    /// avalanche give back the ground it took during the flight.
     Slick,
     /// Gentle touchdown, nothing gained or lost.
     Soft,
@@ -222,6 +231,13 @@ pub struct HeistSim {
     pub ground_time: f32,
     pub pops: u32,
     pub air_time: f32,
+    /// Highest point of the flight so far, and the sled's speed there.
+    apex_y: f32,
+    apex_speed: f32,
+    /// The lead when the sled left the snow.
+    takeoff_lead: f32,
+    /// Metres the avalanche still owes the yeti for flights landed clean.
+    refund: f32,
     /// Consecutive slick landings without a flop or wipeout.
     pub streak: u32,
     /// Multiplier level 0..=4: up one per slick, down one per flop, zero on a wipeout.
@@ -272,7 +288,7 @@ pub fn classify_landing(vel: Vec2, slope: f32, stance: Stance, air_time: f32) ->
     }
     if diving && slope < SLICK_SLOPE && impact < speed * 0.85 && air_time >= SLICK_MIN_AIR {
         // The longer the flight, the bigger the kick out of a clean landing.
-        return (Landing::Slick, speed + 2.5 + 4.0 * air_time.min(1.6));
+        return (Landing::Slick, speed + slick_kick(air_time));
     }
     if impact > THUD_IMPACT {
         if diving {
@@ -286,6 +302,16 @@ pub fn classify_landing(vel: Vec2, slope: f32, stance: Stance, air_time: f32) ->
     } else {
         (Landing::Soft, along)
     }
+}
+
+/// The longer the flight, the bigger the kick out of a clean landing.
+pub fn slick_kick(air_time: f32) -> f32 {
+    2.5 + 4.0 * air_time.min(1.6)
+}
+
+/// Speed a sled arrives with after diving `fall` metres from an apex it crossed at `apex_speed`.
+pub fn full_dive_speed(apex_speed: f32, fall: f32) -> f32 {
+    (apex_speed * apex_speed + 2.0 * DIVE_GRAVITY * fall).sqrt()
 }
 
 pub fn multiplier(level: u32) -> u32 {
@@ -307,6 +333,10 @@ impl HeistSim {
             ground_time: POP_CHARGE_TIME,
             pops: 0,
             air_time: 0.0,
+            apex_y: 0.0,
+            apex_speed: 0.0,
+            takeoff_lead: START_LEAD,
+            refund: 0.0,
             streak: 0,
             mult_level: 0,
             dig_time: 0.0,
@@ -345,6 +375,12 @@ impl HeistSim {
     /// Metres between the yeti and the avalanche front.
     pub fn lead(&self) -> f32 {
         self.pos.x - self.avalanche_x
+    }
+
+    /// Metres of lead the avalanche still owes for flights landed clean: it crawls until they
+    /// are paid back.
+    pub fn refund_owed(&self) -> f32 {
+        self.refund
     }
 
     /// Current avalanche speed, including the slow restart after a stash.
@@ -429,6 +465,14 @@ impl HeistSim {
         (self.ground_time / POP_CHARGE_TIME).clamp(POP_MIN_CHARGE, 1.0)
     }
 
+    fn take_off(&mut self) {
+        self.grounded = false;
+        self.air_time = 0.0;
+        self.apex_y = self.pos.y;
+        self.apex_speed = self.speed();
+        self.takeoff_lead = self.lead();
+    }
+
     /// Spring off the snow. Does nothing in the air or mid-tumble.
     fn pop(&mut self) {
         let power = self.pop_charge();
@@ -437,8 +481,7 @@ impl HeistSim {
         }
         let s = self.speed();
         self.vel = self.popped_velocity(power);
-        self.grounded = false;
-        self.air_time = 0.0;
+        self.take_off();
         self.ground_time = 0.0;
         self.dig_time = 0.0;
         self.pops += 1;
@@ -637,7 +680,10 @@ impl HeistSim {
                 self.collect_gifts();
                 self.check_stash();
 
-                self.avalanche_x += self.avalanche_speed_now() * dt;
+                let advance = self.avalanche_speed_now() * dt;
+                let repaid = self.refund.min(advance * REFUND_RATE);
+                self.refund -= repaid;
+                self.avalanche_x += advance - repaid;
                 self.avalanche_x = self.avalanche_x.max(self.pos.x - MAX_LEAD);
                 if self.avalanche_x >= self.pos.x - 0.5 {
                     self.phase = Phase::Buried;
@@ -694,9 +740,8 @@ impl HeistSim {
             let curv = self.world.second_derivative(self.pos.x) * t.x * t.x * t.x;
             let normal_accel = s * s * curv + g * t.x;
             if normal_accel < 0.0 {
-                self.grounded = false;
-                self.air_time = 0.0;
                 self.vel = t * s;
+                self.take_off();
                 if self.vel.y > 4.0 {
                     self.events.push(HeistEvent::Launched {
                         pos: self.pos,
@@ -714,6 +759,10 @@ impl HeistSim {
             let stance = self.stance();
             Self::air_step(&mut self.vel, stance, h);
             self.pos += self.vel * h;
+            if self.pos.y > self.apex_y {
+                self.apex_y = self.pos.y;
+                self.apex_speed = self.speed();
+            }
             let ground = self.world.height(self.pos.x);
             if self.pos.y <= ground {
                 self.pos.y = ground;
@@ -724,8 +773,14 @@ impl HeistSim {
 
     fn land(&mut self) {
         let slope = self.world.slope(self.pos.x);
-        let (kind, after) = classify_landing(self.vel, slope, self.stance(), self.air_time);
+        let (kind, mut after) = classify_landing(self.vel, slope, self.stance(), self.air_time);
         let air_time = self.air_time;
+        if kind == Landing::Slick {
+            let fall = (self.apex_y - self.pos.y).max(0.0);
+            after = after.max(full_dive_speed(self.apex_speed, fall) + slick_kick(air_time));
+            // Whatever the avalanche made up while the sled was in the sky, it gives back.
+            self.refund += (self.takeoff_lead - self.lead()).max(0.0);
+        }
         let skim = air_time < MIN_AIR_TIME;
         self.grounded = true;
         self.air_time = 0.0;
@@ -1610,3 +1665,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "laws.rs"]
+mod laws;
