@@ -48,7 +48,7 @@ const LEGEND: &str = "Hold: climb the wave &bull; Let go: drop &bull; Tap in the
 const TIPS: [&str; 3] = [
     "Rip wants turns: hold up the face, then let go just under the lip.",
     "Loft wants airs: hold right through the lip, then tap for each spin.",
-    "Deep wants the tube: in a purple barrel, ease off and let the lip come over you.",
+    "Deep wants the tube: in a purple barrel, let the lip come over you. Under it, high is fast and low is deep.",
 ];
 const TIP_CURL: &str = "Everything scores more close to the curl. Let go and wait on the flats to let it catch up.";
 

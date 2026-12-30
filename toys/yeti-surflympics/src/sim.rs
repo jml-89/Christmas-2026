@@ -106,12 +106,12 @@ pub const PEEL_BARREL: f32 = 14.5;
 pub const REFERENCE_FACE: f32 = 8.5;
 /// How far ahead of the curl a barrel's lip throws over, m.
 pub const TUBE_LENGTH: f32 = 8.0;
-/// The push of the foam ball on a board in the tube, m/s²: a steady shove that grows from the
-/// tube's mouth back to the curl, plus a hard one right at the back. The first makes a line in
-/// there holdable (sit lower and the yeti settles deeper, sit higher and it is squeezed out of
-/// the front); the second means only a board that came in far too slowly is swallowed.
-pub const TUBE_PUSH: f32 = 2.2;
-pub const TUBE_WALL: f32 = 10.0;
+/// Under the lip the line is the throttle. On [`TUBE_NEUTRAL`] (a share of the face) the board
+/// keeps pace with the curl; up at the roof it pulls away at the first of these (m/s), and down
+/// at the floor it drops back at the second. The board takes up that pace at [`TUBE_GRIP`] (1/s).
+pub const TUBE_NEUTRAL: f32 = 0.5;
+pub const TUBE_PACE: (f32, f32) = (5.0, 2.5);
+pub const TUBE_GRIP: f32 = 4.0;
 /// How low on the face (as a share of trough-to-lip) still counts as under the thrown lip.
 pub const TUBE_FLOOR: f32 = 0.12;
 /// How high the thrown lip lets the board climb.
@@ -130,10 +130,10 @@ pub const CATCH_SLACK: f32 = 1.0;
 /// Past this distance ahead of the curl the wave has not stood up yet and starts to flatten.
 pub const SHOULDER_START: f32 = 26.0;
 pub const SHOULDER_END: f32 = 80.0;
-/// A wave left behind runs its rider down: the curl peels up to this much faster as the yeti
-/// gets from [`SHOULDER_START`] to [`CHASE_END`] metres ahead, so nobody waits long for it.
+/// A wave left behind comes after its rider: the curl peels up to this much faster as the yeti
+/// gets from the edge of the pocket to [`CHASE_END`] metres ahead, so nobody waits long for it.
 pub const PEEL_CHASE: f32 = 0.7;
-pub const CHASE_END: f32 = 55.0;
+pub const CHASE_END: f32 = 46.0;
 /// Where the yeti drops in, metres ahead of the curl.
 pub const DROP_IN_GAP: f32 = 20.0;
 /// The wave starts peeling at this share of its pace and takes this many seconds to reach it.
@@ -169,7 +169,7 @@ pub const SPIN_VALUE: [f32; 4] = [0.5, 1.6, 3.8, 7.0];
 pub const REPEAT_AIR: f32 = 0.7;
 
 /// Heat totals (tenths of a point, out of 200) for bronze, silver, gold and platinum.
-pub const MEDAL_TENTHS: [u32; 4] = [25, 60, 100, 125];
+pub const MEDAL_TENTHS: [u32; 4] = [30, 70, 110, 140];
 
 pub const DEFAULT_SEED: u64 = 2026_1225;
 
@@ -733,7 +733,7 @@ impl SurfSim {
     /// the first seconds of the ride.
     pub fn peel(&self) -> f32 {
         let ease = PEEL_START.0 + (1.0 - PEEL_START.0) * smoothstep(0.0, PEEL_START.1, self.ride.time);
-        let chase = 1.0 + PEEL_CHASE * smoothstep(SHOULDER_START, CHASE_END, self.ride.gap());
+        let chase = 1.0 + PEEL_CHASE * ((self.ride.gap() - POCKET) / (CHASE_END - POCKET)).clamp(0.0, 1.0);
         self.current_wave().peel_at(self.ride.curl_x) * ease * chase
     }
 
@@ -843,7 +843,6 @@ impl SurfSim {
     fn step_face(&mut self, dt: f32) {
         let hold = self.hold;
         let face = self.face_at(self.ride.x).max(0.1);
-        let depth = self.tube_depth();
         let gap = self.ride.gap();
         let pocket = 1.0 - (gap / POCKET).clamp(0.0, 1.0);
         let power = shoulder(gap).powf(1.5) * face / self.current_wave().face_at(self.ride.x).max(0.1)
@@ -884,15 +883,20 @@ impl SurfSim {
         let share = (r.u / face).clamp(0.0, 1.0);
         let mut accel = if r.u < 0.0 {
             -FLAT_DRAG * (r.speed - FLAT_SPEED).max(0.0)
+        } else if under_lip {
+            // In the tube the line is the throttle: the board settles to the curl's own pace
+            // plus or minus what its height on the face is worth, with no lurch between.
+            let pace = if share >= TUBE_NEUTRAL {
+                TUBE_PACE.0 * (share - TUBE_NEUTRAL) / (TUBE_ROOF - TUBE_NEUTRAL)
+            } else {
+                -TUBE_PACE.1 * (TUBE_NEUTRAL - share) / (TUBE_NEUTRAL - TUBE_FLOOR)
+            };
+            (peel + pace - r.speed) * TUBE_GRIP
         } else {
-            let push = THRUST_LOW
-                + (THRUST_HIGH - THRUST_LOW) * share
-                + THRUST_RAIL * r.heading.sin().abs()
-                + TUBE_PUSH * depth
-                + TUBE_WALL * depth.powi(4);
+            let push = THRUST_LOW + (THRUST_HIGH - THRUST_LOW) * share + THRUST_RAIL * r.heading.sin().abs();
             -FACE_GRAVITY * r.heading.sin() + push * power
         };
-        if r.u >= 0.0 || r.speed > FLAT_SPEED {
+        if !under_lip && (r.u >= 0.0 || r.speed > FLAT_SPEED) {
             accel -= DRAG * r.speed * r.speed + TURN_DRAG * r.turn.abs();
         }
         r.speed = (r.speed + accel * dt).clamp(MIN_SPEED, MAX_SPEED);
@@ -1466,7 +1470,7 @@ mod tests {
             sim.ride.x = sim.ride.curl_x + gap;
             sim.peel()
         };
-        let (near, far) = (peel_at(&mut sim, SHOULDER_START), peel_at(&mut sim, CHASE_END));
+        let (near, far) = (peel_at(&mut sim, POCKET), peel_at(&mut sim, CHASE_END));
         assert_eq!(peel_at(&mut sim, 5.0), near);
         assert!(far > near * 1.5, "near {near:.1}, far {far:.1}");
         // So even a board that never stops running is not left alone out there.
@@ -1592,36 +1596,59 @@ mod tests {
             .iter()
             .find(|s| s.kind == SectionKind::Barrel)
             .expect("a barrel");
-        // Idle along the bottom until the lip comes over.
-        let hug = |s: &SurfSim| trim(if s.ride.gap() < TUBE_LENGTH + 3.0 { 0.45 } else { 0.08 })(s);
-        run(&mut sim, hug, |s| s.ride.in_tube && s.ride.curl_x > barrel.x0 + 20.0);
+        // Mid-face near the start of the barrel, with the curl right behind.
+        sim.ride.x = barrel.x0 + 20.0;
+        sim.ride.curl_x = sim.ride.x - 1.5;
+        sim.ride.u = 0.4 * sim.face_at(sim.ride.x);
+        sim.ride.heading = 0.0;
+        sim.step(DT);
         assert!(sim.ride.in_tube);
-        // Under the lip there is only room to trim.
-        run(
-            &mut sim,
-            |_| true,
-            |s| s.ride.heading >= TUBE_HEADING - 0.01 || !s.ride.in_tube,
-        );
-        assert!(sim.ride.in_tube);
-        // Holding the button under the lip presses against the roof instead of launching.
-        for _ in 0..60 {
+        // Holding the button under the lip trims up to the roof instead of carving or launching.
+        let mut top: f32 = 0.0;
+        for _ in 0..(2.0 / DT) as usize {
             sim.set_hold(true);
             sim.step(DT);
+            if !sim.ride.in_tube {
+                break;
+            }
             assert!(!sim.in_air());
             assert!(sim.ride.heading <= TUBE_HEADING + 0.01);
-            if sim.ride.in_tube {
-                assert!(sim.face_share() <= TUBE_ROOF + 0.01);
-            }
+            assert!(sim.face_share() <= TUBE_ROOF + 0.01);
+            top = top.max(sim.face_share());
         }
-        // Up under the roof is the fast line: the way out of the front.
-        let speed = sim.ride.speed;
-        run(&mut sim, |_| true, |s| !s.ride.in_tube);
-        assert!(sim.riding());
-        assert!(
-            sim.ride.speed > speed + 1.0,
-            "{speed:.1} m/s became {:.1}",
-            sim.ride.speed
-        );
+        assert!(sim.riding() && !sim.in_air());
+        assert!(top > TUBE_ROOF - 0.02, "topped out at {top:.2}");
+    }
+
+    #[test]
+    fn under_the_lip_the_line_is_the_throttle() {
+        // The same start, four metres ahead of the curl, held on a high line and on a low one.
+        let after = |share: f32| {
+            let mut sim = riding();
+            let barrel = *sim
+                .current_wave()
+                .sections
+                .iter()
+                .find(|s| s.kind == SectionKind::Barrel)
+                .expect("a barrel");
+            sim.ride.x = barrel.x0 + 20.0;
+            sim.ride.curl_x = sim.ride.x - 4.0;
+            sim.ride.u = 0.5 * sim.face_at(sim.ride.x);
+            sim.ride.heading = 0.0;
+            sim.ride.speed = sim.peel();
+            for _ in 0..(1.2 / DT) as usize {
+                let h = trim(share)(&sim);
+                sim.set_hold(h);
+                sim.step(DT);
+            }
+            assert!(sim.riding(), "{:?} on a line at {share}", sim.ride.fell);
+            (sim.ride.gap(), sim.ride.in_tube)
+        };
+        let ((low, low_in), (high, _)) = (after(0.3), after(0.8));
+        // High runs for the exit; low sits deeper and is still in there.
+        assert!(high > low + 1.5, "low {low:.1} m, high {high:.1} m");
+        assert!(high > 4.5, "the high line ended {high:.1} m from the curl");
+        assert!(low_in && low < 3.5, "the low line ended {low:.1} m from the curl");
     }
 
     #[test]
