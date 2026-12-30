@@ -1,5 +1,5 @@
 //! Tuning tool: one heat with a bot, logging every judged move and a sample each second.
-//! `cargo run --example trace -- <seed> [complete|turns|airs|cruise|human]`.
+//! `cargo run --example trace -- <seed> [complete|turns|airs|cruise|human|metronome]`.
 
 use yeti_surflympics::controls::{Hands, Style, Surfer};
 use yeti_surflympics::sim::*;
@@ -31,6 +31,10 @@ fn main() {
         let mut down = bot.decide(&sim);
         if human {
             down = hands.play(down, dt);
+        }
+        // A blind rhythm, for seeing what the wave does to someone who is not looking at it.
+        if mode.as_deref() == Some("metronome") && sim.riding() {
+            down = (sim.ride.time % 2.2) < 1.0;
         }
         sim.set_hold(down);
         sim.step(dt);

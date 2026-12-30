@@ -5312,6 +5312,73 @@ body {
   box-shadow: 0 0 14px color-mix(in srgb, var(--judge) 60%, transparent);
 }
 
+.surf-crit {
+  align-self: center;
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  padding: 0.16rem 0.7rem 0.2rem;
+  border-radius: 999px;
+  background: rgba(7, 13, 24, 0.8);
+  border: 1px solid rgba(160, 205, 235, 0.26);
+  transition: border-color 0.15s, box-shadow 0.15s, color 0.15s;
+}
+
+.surf-crit[hidden] {
+  display: none;
+}
+
+.surf-crit b {
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.surf-crit small {
+  font-size: 0.6rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a9c6e4;
+  white-space: nowrap;
+}
+
+.surf-crit.is-hot {
+  color: #ffe27a;
+  border-color: #ffcf47;
+  box-shadow: 0 0 14px rgba(255, 207, 71, 0.55);
+}
+
+.surf-crit.is-hot small {
+  color: #ffe9a8;
+}
+
+.surf-crit.is-cold {
+  color: #9fb4cc;
+}
+
+.surf-hud.is-danger .surf-map {
+  border-color: #ff5460;
+  animation: surf-danger 0.35s ease-in-out infinite alternate;
+}
+
+@keyframes surf-danger {
+  from { box-shadow: 0 0 4px rgba(255, 84, 96, 0.4); }
+  to { box-shadow: 0 0 16px rgba(255, 84, 96, 0.95); }
+}
+
+.surf-tip {
+  max-width: 24rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  color: #ffe9a8;
+}
+
+.toy-surf .score-pop.surf-pop.tone-call {
+  font-size: 1.25rem;
+  color: #ffe27a;
+}
+
 .toy-surf .score-pop.surf-pop {
   font-size: 1.05rem;
   text-align: center;

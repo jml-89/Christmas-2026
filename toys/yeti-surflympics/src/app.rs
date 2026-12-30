@@ -13,8 +13,8 @@ use crate::controls::{Style, Surfer};
 use crate::scene;
 use crate::shape;
 use crate::sim::{
-    COUNTING_WAVES, Card, FALL_PENALTY, Judge, MEDAL_TENTHS, Medal, Phase, SectionKind, SurfEvent, SurfSim,
-    TUMBLE_TIME, TurnKind, WAVES_PER_HEAT, Wave, medal_for,
+    BAIL_TIME, COUNTING_WAVES, Card, FALL_PENALTY, Judge, MEDAL_TENTHS, Medal, POCKET, Phase, SHOULDER_START,
+    SectionKind, SurfEvent, SurfSim, TUMBLE_TIME, TurnKind, WAVES_PER_HEAT, Wave, critical, medal_for,
 };
 
 /// Best heat total, in tenths of a point.
@@ -39,9 +39,18 @@ const HUD_HTML: &str = r#"
   <div id="surf-judge-1" class="surf-judge is-loft"><small>Loft &middot; airs</small><b id="surf-j1">0.0</b><i><u id="surf-j1-bar"></u></i></div>
   <div id="surf-judge-2" class="surf-judge is-deep"><small>Deep &middot; tube</small><b id="surf-j2">0.0</b><i><u id="surf-j2-bar"></u></i></div>
 </div>
+<div id="surf-crit" class="surf-crit"><b id="surf-crit-x"></b><small id="surf-crit-where"></small></div>
 "#;
 
-const LEGEND: &str = "Hold: carve up the wave &bull; Let go: drop &bull; Tap in the air: spin";
+const LEGEND: &str = "Hold: climb the wave &bull; Let go: drop &bull; Tap in the air: spin";
+
+/// What to try next, by which judge liked the last wave least ([`Judge::ALL`] order).
+const TIPS: [&str; 3] = [
+    "Rip wants turns: hold up the face, then let go just under the lip.",
+    "Loft wants airs: hold right through the lip, then tap for each spin.",
+    "Deep wants the tube: in a purple barrel, let the lip come over you. Under it, high is fast and low is deep.",
+];
+const TIP_CURL: &str = "Everything scores more close to the curl. Let go and wait on the flats to let it catch up.";
 
 const SPRAY: [[f32; 3]; 3] = [[0.96, 1.0, 1.0], [0.70, 0.94, 1.0], [0.48, 0.84, 0.98]];
 const CONFETTI: [[f32; 3]; 4] = [
@@ -80,6 +89,9 @@ struct Hud {
     judges: [Node; 3],
     scores: [Node; 3],
     bars: [Node; 3],
+    crit: Node,
+    crit_x: Node,
+    crit_where: Node,
 }
 
 struct Meshes {
@@ -125,6 +137,8 @@ struct AppState {
     cam_x: f32,
     cam_lift: f32,
     cam_shake: f32,
+    /// How fast the yeti is going, 0..=1 and eased: the camera opens up with it.
+    cam_rush: f32,
     /// Board roll into the turn, eased.
     roll: f32,
     /// Seconds since the last landing, for the squash.
@@ -218,6 +232,9 @@ impl AppState {
             judges: [0, 1, 2].map(|i| page.node(&format!("surf-judge-{i}"))),
             scores: [0, 1, 2].map(|i| page.node(&format!("surf-j{i}"))),
             bars: [0, 1, 2].map(|i| page.node(&format!("surf-j{i}-bar"))),
+            crit: page.node("surf-crit"),
+            crit_x: page.node("surf-crit-x"),
+            crit_where: page.node("surf-crit-where"),
         };
         hud.panel.attr("aria-label", "Judges' cards");
         hud.panel.class("scoreboard-wrap surf-panel");
@@ -278,6 +295,7 @@ impl AppState {
             cam_x: 0.0,
             cam_lift: 0.0,
             cam_shake: 0.0,
+            cam_rush: 0.0,
             roll: 0.0,
             since_landing: 9.0,
             map_wave: None,
@@ -409,8 +427,9 @@ impl AppState {
         let (up_face, out) = shape::face_frame(face, r.u);
         let forward = (Vec3::X * r.heading.cos() + up_face * r.heading.sin()).normalize();
         let pos = Vec3::new(r.x, p.y, p.x) + out * 0.14;
-        // Bank into the turn.
-        let up = (Quat::from_axis_angle(forward, -self.roll) * out).normalize();
+        // Bank into the turn, and flail after a bail.
+        let flail = (self.time * 24.0).sin() * 0.55 * (r.stumble / BAIL_TIME).clamp(0.0, 1.0);
+        let up = (Quat::from_axis_angle(forward, flail - self.roll) * out).normalize();
         (pos, forward, up)
     }
 
@@ -496,6 +515,28 @@ impl AppState {
                 SurfEvent::SpinQueued { count } => {
                     let f = 520.0 * 1.26_f32.powi(count as i32);
                     self.audio.play_note(0, f, f * 1.12, 0.0, 0.07, 0.06);
+                    self.pop(format!("{}", count * 360), "score-pop surf-pop tone-call", 0.55);
+                }
+                SurfEvent::Bailed { spins } => {
+                    self.since_landing = 0.0;
+                    self.cam_shake = 0.35;
+                    self.spawn(pos, Vec3::new(1.0, 5.0, 2.0), 5.0, 40, 0.9, 0.3, &SPRAY);
+                    self.audio.play_noise(360.0, 0.7, 0.0, 0.4, 0.12);
+                    self.audio.play_note(2, 260.0, 120.0, 0.0, 0.3, 0.05);
+                    self.pop(
+                        format!("BAIL<small>the {} did not come round</small>", spins * 360),
+                        "score-pop surf-pop tone-miss",
+                        1.3,
+                    );
+                }
+                SurfEvent::CloseCall { gain } => {
+                    self.audio.play_note(1, 523.0, 1046.0, 0.0, 0.16, 0.05);
+                    self.spawn(pos, forward * 6.0 + Vec3::Y * 3.0, 3.0, 18, 0.7, 0.22, &CONFETTI);
+                    self.pop(
+                        format!("CLOSE CALL<small>Deep +{gain:.1}</small>"),
+                        "score-pop surf-pop",
+                        1.2,
+                    );
                 }
                 SurfEvent::Landed {
                     spins,
@@ -663,12 +704,22 @@ impl AppState {
             String::new()
         };
         let fell = if card.fell { " is-fell" } else { "" };
+        // Coach the judge that saw least, or the curl once all three have seen something.
+        let least = (0..3)
+            .min_by(|&a, &b| card.judges[a].total_cmp(&card.judges[b]))
+            .unwrap_or(0);
+        let tip = if card.judges[least] >= 3.0 {
+            TIP_CURL
+        } else {
+            TIPS[least]
+        };
         let html = format!(
             r#"<div class="surf-result{fell}">
 <div class="surf-result-head">Wave {} of {WAVES_PER_HEAT}<span>{verdict}</span></div>
 {}
 <div class="surf-wave-score">{}</div>
 {}
+<div class="surf-tip">{tip}</div>
 <div class="surf-next"><small>Next &middot; {}</small><div class="surf-map-track">{}</div></div>
 <div class="surf-go">Press to paddle out</div>
 </div>"#,
@@ -701,7 +752,7 @@ impl AppState {
 <div class="surf-medal {class}">{medal}</div>
 <div class="surf-wave-score">{}<small>/ 20</small></div>
 {}
-<div class="surf-stats">{} turns &bull; {} airs (most spins {}) &bull; {:.1} s in the tube &bull; {} wipeout{}</div>
+<div class="surf-stats">{} turns &bull; {} airs (biggest {}) &bull; {:.1} s in the tube &bull; {} close call{} &bull; {} wipeout{}</div>
 <div class="surf-stats">{next} &bull; {best}</div>
 <div class="surf-go">Press to surf again</div>
 </div>"#,
@@ -709,8 +760,10 @@ impl AppState {
             self.heat_line(),
             stats.turns,
             stats.airs,
-            stats.most_spins,
+            stats.most_spins * 360,
             stats.tube_seconds,
+            stats.close_calls,
+            if stats.close_calls == 1 { "" } else { "s" },
             stats.wipeouts,
             if stats.wipeouts == 1 { "" } else { "s" },
         );
@@ -856,6 +909,26 @@ impl AppState {
             self.hud.judges[i].toggle("is-lit", lit[i]);
         }
 
+        // How much a move is worth right here, and why.
+        let gap = sim.ride.gap();
+        let crit = critical(gap);
+        self.hud.crit.show(sim.riding());
+        self.hud.crit_x.text(&format!("\u{d7}{crit:.1}"));
+        self.hud.crit_where.text(if sim.ride.in_tube {
+            "in the tube"
+        } else if gap <= POCKET {
+            "in the pocket"
+        } else if gap > SHOULDER_START {
+            "out on the shoulder: let the curl catch up"
+        } else {
+            "ahead of the pocket"
+        });
+        self.hud.crit.toggle("is-hot", crit >= 1.2);
+        self.hud.crit.toggle("is-cold", crit < 0.85);
+        self.hud
+            .root
+            .toggle("is-danger", sim.riding() && gap < 3.0 && !sim.ride.in_tube);
+
         let status = match sim.phase {
             Phase::Ready => Some(format!("Press to drop in &bull; {LEGEND}")),
             Phase::Riding if self.legend_time > 0.0 => Some(LEGEND.to_string()),
@@ -894,7 +967,13 @@ impl AppState {
         let shake = Vec3::new((t * 61.0).sin(), (t * 53.0).cos(), 0.0) * self.cam_shake * 0.5;
         let eye = focus + Vec3::new(lerp(-30.0, -9.0), lerp(15.0, 9.5), lerp(25.0, 36.0)) + shake;
         let target = focus + Vec3::new(lerp(13.0, 14.0), lerp(1.0, 2.4), -3.0) + shake;
-        let fov = lerp(58.0, 44.0).to_radians();
+        let rush = if sim.riding() {
+            ((r.speed - 9.0) / 14.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.cam_rush += (rush - self.cam_rush) * (1.0 - (-2.5 * dt).exp());
+        let fov = (lerp(58.0, 44.0) + 9.0 * self.cam_rush).to_radians();
         let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.3, 400.0);
         let view = glam::camera::rh::view::look_at_mat4(eye * S, target * S, Vec3::Y);
         let view_proj = proj * view;

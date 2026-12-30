@@ -1,8 +1,8 @@
 slug = "yeti-surflympics"
 crate = "yeti-surflympics"
 title = "Yeti Surflympics"
-tagline = "One-button wave riding with three penguin judges. Hold to carve up the face, let go to drop back down; hit the lip hard for an air and press again to spin; stall under a throwing lip for tube time. The whole wave is on the map before you paddle in, the curl behind you is the only clock, and your best two waves of three make the heat."
-badge = "WebGL2 • One Button • Read The Wave"
+tagline = "One-button wave riding with three penguin judges. Hold to climb the face, let go to drop back down; hold through the lip for an air and tap to spin; let a barrel's lip come over you for tube time. Only the curl can end a wave, and everything is worth more the closer you let it get. Best two waves of three make the heat."
+badge = "WebGL2 • One Button • Ride The Pocket"
 accent = "#35d6c8"
-controls_hint = "Hold / Space: carve up the face • Let go: drop • Press in the air: spin • R Restart • M Mute"
+controls_hint = "Hold / Space: climb the face • Let go: drop • Tap in the air: spin • R Restart • M Mute"
 order = 12
