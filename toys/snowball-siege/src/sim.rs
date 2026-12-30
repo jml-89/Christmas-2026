@@ -544,6 +544,8 @@ impl BlockBody {
         }
         self.pinned = false;
         self.hung_from = None;
+        // Nothing is left to let go of (a hit can tear the block loose during the release beat).
+        self.release_in = None;
         let (w, h) = (self.half.x * 2.0, self.half.y * 2.0);
         let inertia = self.mass * (w * w + h * h) / 12.0;
         self.inv_mass = 1.0 / self.mass;
@@ -1762,6 +1764,17 @@ impl SiegeSim {
 
     fn finish_level(&mut self, victory: bool) {
         self.close_shot();
+        if victory {
+            // The result is taken now, but a keg whose fuse is already burning is certain to go
+            // off: it is part of this shot's chain (the fuse outlasts the blast that lit it and
+            // felled the last elf), so the keg-chain challenge must count it.
+            let lit = self
+                .blocks
+                .iter()
+                .filter(|b| !b.destroyed && b.fuse_timer.is_some())
+                .count() as u32;
+            self.stats.best_keg_chain = self.stats.best_keg_chain.max(self.shot.kegs + lit);
+        }
         let bonus = if victory {
             self.ammo_left.total() * UNUSED_SHOT_BONUS
         } else {

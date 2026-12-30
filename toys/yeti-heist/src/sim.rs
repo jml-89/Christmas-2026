@@ -743,7 +743,8 @@ impl HeistSim {
             }
             s += a * h;
             if self.tumble > 0.0 {
-                s = s.min(self.scramble_speed() * 0.6);
+                // A tumbling sled can be stopped dead by the hill, but it never slides back up it.
+                s = s.clamp(0.0, self.scramble_speed() * 0.6);
             } else {
                 let floor = self.scramble_speed();
                 if s < floor {
@@ -1196,6 +1197,29 @@ mod tests {
         assert_eq!(sim.sack_count, 13);
         assert_eq!(sim.sack_points, 650);
         assert_eq!(sim.spilled_points, 350);
+    }
+
+    #[test]
+    fn a_wiped_out_sled_never_slides_back_up_the_mountain() {
+        // Dive into the first uphill face (x 30..47) and keep the dive held through the tumble.
+        let mut sim = HeistSim::new(1);
+        sim.set_hold(true);
+        sim.grounded = false;
+        sim.air_time = 1.0;
+        sim.pos = Vec2::new(34.0, sim.world.height(34.0) + 3.0);
+        sim.vel = Vec2::new(15.0, -20.0);
+        sim.avalanche_x = sim.pos.x - 40.0;
+        let mut x = sim.pos.x;
+        let mut tumbled = false;
+        for _ in 0..(1.2 / DT) as usize {
+            sim.step(DT);
+            tumbled |= sim.tumble > 0.0;
+            assert!(sim.pos.x >= x, "slid back from {x} to {}", sim.pos.x);
+            assert!(sim.vel.x >= 0.0, "moving backwards at {:?}", sim.vel);
+            x = sim.pos.x;
+        }
+        assert_eq!(sim.wipeouts, 1);
+        assert!(tumbled && sim.phase == Phase::Playing);
     }
 
     #[test]

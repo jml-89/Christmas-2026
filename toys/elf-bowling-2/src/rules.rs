@@ -432,6 +432,23 @@ impl RunState {
     pub fn needs_full_rack(&self) -> bool {
         self.roll_in_round == 1
     }
+
+    /// The score to hold against the saved best: everything the run can no longer lose. A round
+    /// that may yet be replayed (a boss round, or the last one) takes its points back if it is, so
+    /// they only count once it is over.
+    pub fn banked_score(&self) -> u32 {
+        let replayable = match self.mode {
+            GameMode::Championship => self.current_stage().boss_kind().is_some() || self.is_final_round(),
+            GameMode::Overkill => self.is_final_round(),
+            GameMode::Endless | GameMode::Practice(_) => false,
+        };
+        let mid_round = self.phase == RunPhase::Playing && self.roll_in_round > 1;
+        if replayable && mid_round {
+            self.score - self.round_score_accum
+        } else {
+            self.score
+        }
+    }
 }
 
 #[cfg(test)]
@@ -532,6 +549,62 @@ mod tests {
             assert_eq!(run.round, boss_round);
             assert_eq!(run.phase, RunPhase::Playing);
         }
+    }
+
+    /// A best score is a score the run really had: points a replayed round takes back never count.
+    #[test]
+    fn points_a_replay_can_take_back_are_not_banked_as_a_best_score() {
+        for (mode, round) in [
+            (GameMode::Championship, 6),
+            (GameMode::Championship, 10),
+            (GameMode::Overkill, OVERKILL_MAX_LEVEL as usize),
+        ] {
+            let mut run = RunState::new(mode, 3);
+            run.round = round;
+            run.score = 1000;
+            run.begin_round_with_elf_count(40);
+            let mut best = run.banked_score();
+            // Every roll flattens a few elves, but the boss stands and the quota is missed.
+            let rolls = run.max_rolls();
+            for roll in 1..=rolls {
+                let rep = run.record_roll(&RollStyleStats {
+                    elf_points: 150,
+                    knocked: 2,
+                    remaining: 40 - 2 * roll as usize,
+                    boss_still_standing: true,
+                    ..Default::default()
+                });
+                best = best.max(run.banked_score());
+                assert_eq!(rep.retrying_boss, roll == rolls, "{mode:?} round {round}");
+            }
+            assert_eq!(run.score, 1000);
+            assert_eq!(
+                best, 1000,
+                "{mode:?} round {round}: the best score kept forfeited points"
+            );
+
+            // Won on the replay, the round's points are the run's for good.
+            run.begin_round_with_elf_count(40);
+            let _ = run.record_roll(&RollStyleStats {
+                elf_points: 400,
+                knocked: 40,
+                remaining: 0,
+                ..Default::default()
+            });
+            assert!(run.score > 1400);
+            assert_eq!(run.banked_score(), run.score);
+        }
+
+        // Rounds that are never replayed bank every roll as it lands.
+        let mut run = RunState::new(GameMode::Endless, 3);
+        run.begin_round_with_elf_count(10);
+        let _ = run.record_roll(&RollStyleStats {
+            elf_points: 30,
+            knocked: 3,
+            remaining: 7,
+            ..Default::default()
+        });
+        assert_eq!((run.score, run.banked_score()), (30, 30));
     }
 
     #[test]

@@ -980,9 +980,11 @@ impl AppState {
     }
 
     fn on_roll_recorded(&mut self, report: &RollReport, standing: &[(usize, ElfKind)]) {
-        if self.best_score.is_none_or(|b| self.run.score > b) {
-            self.best_score = Some(self.run.score);
-            self.store.set(self.run.mode.storage_key(), self.run.score);
+        // Not `run.score`: a round that can still be replayed has not earned its points yet.
+        let banked = self.run.banked_score();
+        if self.best_score.is_none_or(|b| banked > b) {
+            self.best_score = Some(banked);
+            self.store.set(self.run.mode.storage_key(), banked);
         }
 
         if report.is_strike {

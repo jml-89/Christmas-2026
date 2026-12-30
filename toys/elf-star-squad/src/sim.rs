@@ -494,25 +494,31 @@ impl SquadSim {
         self.lean_vel += accel * dt;
         self.lean += self.lean_vel * dt;
 
-        if self.phase != Phase::Stacking || self.pending_end.is_some() {
+        if self.won {
             return;
         }
-        let danger = self.danger();
-        if danger > 0.72 && !self.teetering {
-            self.teetering = true;
-            self.events.push(SquadEvent::Teeter);
-        } else if danger < 0.45 {
-            self.teetering = false;
+        if self.phase == Phase::Stacking && self.pending_end.is_none() {
+            let danger = self.danger();
+            if danger > 0.72 && !self.teetering {
+                self.teetering = true;
+                self.events.push(SquadEvent::Teeter);
+            } else if danger < 0.45 {
+                self.teetering = false;
+            }
         }
+        // A mission lost to misses leaves the tower standing, but it can still overbalance.
         if self.lean.abs() > TOPPLE_ANGLE {
             self.topple();
         }
     }
 
     fn topple(&mut self) {
-        self.phase = Phase::Collapsing;
-        self.pending_end = Some(false);
-        self.end_timer = 0.0;
+        // Once the mission is over the squad just falls: there is no second ending to schedule.
+        if self.phase != Phase::Finished {
+            self.phase = Phase::Collapsing;
+            self.pending_end = Some(false);
+            self.end_timer = 0.0;
+        }
         self.combo = 0;
         let (lean, w) = (self.lean, self.lean_vel);
         let n = self.tower.len();
@@ -813,6 +819,54 @@ mod tests {
         }
         assert_eq!(zigzag.phase, Phase::Stacking);
         assert!(zigzag.lean.abs() < 0.1);
+    }
+
+    /// Running out of spare elves must not turn the tower into a rigid stick: a squad that
+    /// loses its balance after the last miss still collapses into the snow instead of swinging
+    /// on through the ground.
+    #[test]
+    fn a_tower_that_overbalances_after_the_last_miss_still_collapses() {
+        let mut sim = SquadSim::new(LevelId::CottageFir);
+        let steps: Vec<f32> = (1..=9).map(|i| i as f32 * 0.42).collect();
+        stack_directly(&mut sim, &steps);
+        sim.lives = 1;
+        // The balloon starts far out on the other side from the staircase: a certain miss.
+        while !sim.recruit_ready() {
+            sim.step(DT);
+        }
+        assert_eq!(sim.predict_drop().outcome, Landing::Miss);
+        assert!(sim.drop_elf());
+        let mut lost_at_height = None;
+        for _ in 0..(12.0 / DT) as usize {
+            sim.step(DT);
+            if sim.lives == 0 && lost_at_height.is_none() {
+                lost_at_height = Some(sim.tower.len());
+            }
+            for i in 0..sim.tower.len() {
+                let p = sim.elf_world(i);
+                assert!(
+                    p.y > -0.01,
+                    "stacked elf {i} swung under the snow at {p:?} (lean {}, {:?})",
+                    sim.lean,
+                    sim.phase
+                );
+            }
+        }
+        assert_eq!(
+            lost_at_height,
+            Some(10),
+            "the last life went while the tower still stood"
+        );
+        assert_eq!(sim.phase, Phase::Finished);
+        assert!(!sim.won);
+        assert!(sim.tower.is_empty(), "lean {}", sim.lean);
+        assert_eq!(
+            sim.drain_events()
+                .iter()
+                .filter(|e| matches!(e, SquadEvent::Finished { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -33,6 +33,14 @@ const CROWD_RACK: usize = 16;
 const SMALL_RACK_FOOTING: f32 = 1.6;
 /// Cracker blast strength in a small rack, where one full-strength pop reaches most of the deck.
 const SMALL_RACK_CRACKER: f32 = 0.75;
+/// Longest a roll is held open past its time limit for a ball that is still rolling with the rack
+/// untouched (a gate can knock a soft throw back up a downhill lane, twice over).
+const LATE_BALL_GRACE: f32 = 4.0;
+/// The least time a rack gets to fall over after the first thing touches it.
+const LATE_BALL_SETTLE: f32 = 3.0;
+/// A ball bounced into the air can sail clean over the gutter: this far past the lane's edge it is
+/// out of the roll (the aim line stops there, and the roll stops waiting for it).
+const OFF_LANE_MARGIN: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -524,6 +532,8 @@ pub struct Bowling2Sim {
     pub throw_elapsed: f32,
     pub settle_timer: f32,
     pub impacts: u32,
+    /// `throw_elapsed` when the rack was first touched this roll.
+    first_impact_at: Option<f32>,
     /// At least one 5th-tap power has gone off this roll.
     pub power_used: bool,
     /// 5th-tap charges still in hand this roll (more than one with Second Wind).
@@ -572,6 +582,7 @@ impl Bowling2Sim {
             throw_elapsed: 0.0,
             settle_timer: 0.0,
             impacts: 0,
+            first_impact_at: None,
             power_used: false,
             powers_left: 1,
             wells: Vec::new(),
@@ -648,6 +659,7 @@ impl Bowling2Sim {
         self.throw_elapsed = 0.0;
         self.settle_timer = 0.0;
         self.impacts = 0;
+        self.first_impact_at = None;
         self.power_used = false;
         self.powers_left = self.perks.power_charges();
         self.wells.clear();
@@ -1274,7 +1286,11 @@ impl Bowling2Sim {
 
             // 5. Elf rigid-body integration, cracker fuses, elf-elf domino chains, floor/walls!
             self.step_elves(sub_dt);
-            self.tick_cracker_fuses(sub_dt, emit_audio);
+            // Once the roll is scored the rack is closed: a fuse still burning then would take its
+            // elf (and nobody's points) out of the next roll.
+            if emit_audio {
+                self.tick_cracker_fuses(sub_dt);
+            }
             self.resolve_elf_elf_collisions(emit_audio);
             self.resolve_elf_floor_and_walls(sub_dt);
         }
@@ -1325,9 +1341,31 @@ impl Bowling2Sim {
             && max_deck_lin < 0.34
             && max_deck_ang < 0.85
             && !any_wobbling;
-        if calm || self.throw_elapsed > max_roll_time {
+
+        // The time limit is there to end a roll that will not settle, not one whose ball has yet to
+        // arrive: a ball still rolling on the lane or the deck with the rack untouched holds the roll
+        // open (for so long), and the rack then gets its time to fall over. A ball knocked back past
+        // the foul line or clean off the lane is lost, exactly as the aim preview calls it.
+        if self.impacts > 0 && self.first_impact_at.is_none() {
+            self.first_impact_at = Some(self.throw_elapsed);
+        }
+        let time_limit = max_roll_time.max(self.first_impact_at.map_or(0.0, |t| t + LATE_BALL_SETTLE));
+        let ball_on_its_way = self.impacts == 0
+            && self.throw_elapsed <= max_roll_time + LATE_BALL_GRACE
+            && self.balls.iter().any(|b| {
+                let off_to_the_side = (b.pos.x - self.layout.center_x(b.pos.z)).abs()
+                    > self.layout.half_width_at(b.pos.z) + OFF_LANE_MARGIN;
+                !b.fell_out
+                    && !b.in_gutter
+                    && b.pos.z > self.layout.deck_end_z
+                    && b.pos.z <= BALL_START_Z + 0.8
+                    && !off_to_the_side
+                    && b.vel.length() >= 0.30
+            });
+        let out_of_time = self.throw_elapsed > time_limit && !ball_on_its_way;
+        if calm || out_of_time {
             self.settle_timer += dt;
-            if self.settle_timer >= 0.40 || self.throw_elapsed > max_roll_time + 0.55 {
+            if self.settle_timer >= 0.40 || (out_of_time && self.throw_elapsed > time_limit + 0.55) {
                 self.phase = Phase::Result;
             }
         } else {
@@ -1650,7 +1688,7 @@ impl Bowling2Sim {
         }
     }
 
-    fn tick_cracker_fuses(&mut self, dt: f32, emit_events: bool) {
+    fn tick_cracker_fuses(&mut self, dt: f32) {
         let mut detonations = Vec::new();
         for elf in &mut self.elves {
             if elf.removed || elf.cracker_detonated {
@@ -1677,9 +1715,7 @@ impl Bowling2Sim {
             self.cracker_chains_this_roll += 1;
             let radius = 1.32 * blast_scale;
             self.apply_radial_blast(pos, radius, 9.0 * blast_scale * rack_scale, false);
-            if emit_events {
-                self.events.push(SimEvent::CrackerExploded { pos, radius });
-            }
+            self.events.push(SimEvent::CrackerExploded { pos, radius });
         }
     }
 
@@ -1935,8 +1971,6 @@ impl Bowling2Sim {
         const MAX_STEPS: usize = 540; // 4.5 s: longer than the slowest throw needs to reach the rack
         const DASH_SPACING: f32 = 0.40;
         const LIFT: f32 = 0.03;
-        // A ball bounced into the air can sail clean over the gutter; the line stops once it is past it.
-        const LEFT_LANE_MARGIN: f32 = 0.6;
 
         let mut ball = Ball::from_throw(cmd, self.selected_ball, &self.perks, self.stage);
         // Nothing can be hit before the ball is level with the front-most elf: on a 200-elf rack
@@ -2040,7 +2074,7 @@ impl Bowling2Sim {
                     || ball.pos.z > BALL_START_Z + 0.8
                     || ball.vel.length() < 0.4
                     || (ball.pos.x - self.layout.center_x(ball.pos.z)).abs()
-                        > self.layout.half_width_at(ball.pos.z) + LEFT_LANE_MARGIN
+                        > self.layout.half_width_at(ball.pos.z) + OFF_LANE_MARGIN
                 {
                     AimPreviewEnd::Missed
                 } else {
@@ -2341,6 +2375,13 @@ fn step_ball_physics(
             ball.ang_vel.y *= (1.0 - 0.55 * dt).max(0.0);
         } else {
             ball.grounded = false;
+            // Off the side of a sky-track where the edge check above does not look (behind the
+            // foul line, or after bouncing off an elf): once it is under the deck it has fallen
+            // out, and lands in the valley instead of dropping for ever.
+            if !supported && ball.pos.y < surf_y {
+                ball.fell_out = true;
+                event = Some(SimEvent::FallOut { pos: ball.pos });
+            }
         }
     }
 
@@ -3503,6 +3544,116 @@ mod tests {
             let gated = sim.preview_trajectory(straight(0.0));
             assert!(!gated.bounces.is_empty() && gated.end.is_miss());
         }
+    }
+
+    /// Elves lying on their sides, whatever the scoreboard says.
+    fn toppled(sim: &Bowling2Sim) -> usize {
+        sim.elves
+            .iter()
+            .filter(|e| !e.removed && (e.rot * Vec3::Y).y < 0.48)
+            .count()
+    }
+
+    /// Elfpocalypse Arena's gate can knock a soft throw back up the downhill catwalk; it rolls down
+    /// again and reaches the rack later than a direct throw ever would. The roll must wait for it.
+    #[test]
+    fn a_ball_knocked_back_up_the_lane_is_waited_for_before_the_roll_is_scored() {
+        let mut sim = Bowling2Sim::new(5);
+        sim.load_stage(StageId::ElfpocalypseArena, PerkLoadout::new());
+        sim.set_selected_ball(BallKind::BlackHole);
+        sim.launch(ThrowCommand {
+            start_x: 0.6,
+            power: 0.5,
+            aim_angle: 0.0,
+            spin: 0.0,
+        });
+        let mut events = Vec::new();
+        for _ in 0..(20 * 120) {
+            sim.step(1.0 / 120.0);
+            events.extend(sim.drain_events());
+            if sim.phase == Phase::Result {
+                break;
+            }
+        }
+        assert_eq!(sim.phase, Phase::Result);
+        assert!(
+            events.iter().any(|e| matches!(e, SimEvent::BumperHit { .. })),
+            "this throw is meant to bounce off the gate"
+        );
+        let scored = sim.compute_roll_style_stats().knocked;
+
+        // The ball was always going to reach the rack: it must have by the time the roll is scored.
+        for _ in 0..(6 * 120) {
+            sim.step(1.0 / 120.0);
+        }
+        let lying = toppled(&sim);
+        assert!(
+            scored > 0,
+            "roll scored {scored} elves, then the ball arrived and floored {lying}"
+        );
+    }
+
+    /// Once a roll is scored the scoreboard is closed: a cracker whose fuse is still burning must
+    /// not take itself (uncredited) out of the rack afterwards.
+    #[test]
+    fn nothing_is_knocked_down_after_the_roll_is_scored() {
+        for (stage, ball, power, start_x, aim_angle, spin) in [
+            (StageId::Overkill(3), BallKind::CrackerBomb, 0.22, 0.0, 0.0, -1.0),
+            (StageId::Overkill(2), BallKind::StarPinball, 0.5, -0.3, 0.1, -1.0),
+            (StageId::Overkill(4), BallKind::Avalanche, 0.3, -0.3, 0.0, -1.0),
+        ] {
+            let mut sim = Bowling2Sim::new(5);
+            sim.load_stage(stage, PerkLoadout::new());
+            sim.set_selected_ball(ball);
+            sim.launch(ThrowCommand {
+                start_x,
+                power,
+                aim_angle,
+                spin,
+            });
+            let _ = run_to_settle(&mut sim, None);
+            assert_eq!(sim.phase, Phase::Result);
+            let scored = sim.compute_roll_style_stats();
+            let down = sim.knocked_count();
+            for _ in 0..(4 * 120) {
+                sim.step(1.0 / 120.0);
+            }
+            assert_eq!(
+                sim.knocked_count(),
+                down,
+                "{stage:?} {ball:?}: {} elves were scored, then more went down unscored",
+                scored.knocked
+            );
+        }
+    }
+
+    /// A gate can send a soft throw back up the lane and off the side of the sky-track behind the
+    /// foul line. That is a fall-out like any other: the ball lands in the valley and the roll ends.
+    #[test]
+    fn a_ball_knocked_off_the_track_behind_the_foul_line_falls_out_and_lands() {
+        let mut sim = Bowling2Sim::new(5);
+        sim.load_stage(StageId::KingpinCitadel, PerkLoadout::new());
+        sim.set_selected_ball(BallKind::TripleSplit);
+        sim.launch(ThrowCommand {
+            start_x: -0.6,
+            power: 0.22,
+            aim_angle: 0.2,
+            spin: 0.0,
+        });
+        let events = run_to_settle(&mut sim, None);
+        assert_eq!(sim.phase, Phase::Result);
+        let ball = &sim.balls[0];
+        assert!(
+            ball.pos.z > LANE_START_Z,
+            "this throw is meant to come back past the foul line"
+        );
+        assert!(
+            ball.pos.y >= sim.layout.yonder_floor_y(),
+            "the ball is still falling, {} below the valley floor",
+            sim.layout.yonder_floor_y() - ball.pos.y
+        );
+        assert!(ball.fell_out && events.iter().any(|e| matches!(e, SimEvent::FallOut { .. })));
+        assert!(sim.compute_roll_style_stats().fell_out);
     }
 
     #[test]

@@ -859,6 +859,68 @@ fn buildings_can_be_moved_preserving_state_and_updating_links() {
     );
 }
 
+#[test]
+fn a_thawing_elf_cannot_build_move_or_pack_up() {
+    // A Fur Coat spares the pockets, so only the thaw itself stands between a frozen elf and the
+    // build bar. "The elf can do nothing until it runs out" covers its hands as well as its feet.
+    let mut sim = workshop(5);
+    sim.set_calendar([NightKind::Still; NIGHTS as usize]);
+    sim.grant_gift(Gift::FurCoat);
+    let a = open_tile(&sim);
+    sim.player.pos = a.center() + Vec2::new(1.2, 0.0);
+    sim.build(Kind::Trampoline, a).unwrap();
+
+    // Freeze far from camp; the elf wakes beside the campfire with everything still in its pockets.
+    sim.player.pos = sim.world.centre() + Vec2::new(0.0, 35.0);
+    sim.player.warmth = 0.5;
+    run(&mut sim, 1.0);
+    assert_eq!(sim.stats.blackouts, 1);
+    assert!(sim.player.thaw > 0.0);
+    assert_eq!(sim.player.wood, WOOD_CAP - Kind::Trampoline.cost().0);
+
+    let b = (-4..=4)
+        .flat_map(|dz| (-4..=4).map(move |dx| a.offset(dx, dz)))
+        .find(|t| *t != a && sim.site_free(*t) && t.center().distance(sim.player.pos) < BUILD_REACH - 1.0)
+        .expect("a free tile in reach of the thawing elf");
+    assert!(a.center().distance(sim.player.pos) < BUILD_REACH);
+    let wood = sim.player.wood;
+    assert!(sim.build(Kind::Brazier, b).is_err(), "built a Brazier while thawing");
+    assert!(sim.move_structure(a, b).is_err(), "moved a Trampoline while thawing");
+    assert!(!sim.remove(a), "packed up a Trampoline while thawing");
+    assert!(sim.structure_at(b).is_none());
+    assert_eq!(sim.structure_at(a).map(|s| s.kind), Some(Kind::Trampoline));
+    assert_eq!(sim.player.wood, wood);
+
+    // Thawed out, the same hands work again.
+    run(&mut sim, BLACKOUT_THAW_SECS);
+    assert_eq!(sim.player.thaw, 0.0);
+    assert_eq!(sim.move_structure(a, b), Ok(()));
+    assert!(sim.remove(b));
+}
+
+#[test]
+fn the_recorded_best_time_stays_in_the_night_it_was_flown_on() {
+    // The best time is saved as whole seconds and shown back as "Best: Night N (m:ss)". A lift-off
+    // in the last half second of a night must not be recorded as the first second of the next.
+    for night in 1..=NIGHTS {
+        for back in [0.01, 0.3, 0.49, 0.5, 0.75, 1.0, 20.0] {
+            let clear_secs = NIGHT_SECS * night as f32 - back;
+            assert_eq!(night_at(clear_secs), night);
+            let recorded = record_secs(clear_secs);
+            assert_eq!(
+                night_at(recorded as f32),
+                night,
+                "a Night {night} lift-off at {clear_secs}s was recorded as {recorded}s"
+            );
+            assert_eq!(
+                Medal::for_night(night_at(recorded as f32)),
+                Medal::for_night(night),
+                "the record at {clear_secs}s shows the wrong medal night"
+            );
+        }
+    }
+}
+
 // ------------------------------------------------------------------ nights, gifts and dawn
 
 #[test]

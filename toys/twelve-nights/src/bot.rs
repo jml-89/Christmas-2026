@@ -363,6 +363,8 @@ impl Bot {
                     sim.set_goal(Goal::Walk(stop));
                     return true;
                 }
+                // Frozen stiff: the site is fine, it just has to wait for the thaw.
+                Err(BuildError::Thawing) => return true,
                 Err(_) => {
                     self.skipped += 1;
                     self.step += 1;
