@@ -4,19 +4,28 @@
 //! button leans the board: **hold** to carve up the face, **let go** to drop back down it.
 //! Everything else follows from the line that draws:
 //!
-//! - High on the face the wave pushes hardest, so a high line is fast and the trough is slow.
-//!   Dropping trades height for speed, and climbing spends it.
-//! - Turning back down from high on the face is a **top turn**. The closer to the lip, the more
-//!   face it covered and the nearer the curl, the more it is worth.
+//! - High on the face the wave pushes hardest and carving on the rail makes speed, so a full
+//!   up-and-down rhythm keeps pace with the curl and a board left alone in the trough does not.
+//! - Turning back down from high on the face is a **top turn**. The closer to the lip and the
+//!   more face it covered, the more it is worth.
 //! - Carrying speed up through the lip is an **air**. Each fresh press in the air commits to one
-//!   full spin, which has to be finished before the landing.
-//! - In a barrel section the lip throws over just ahead of the curl. Riding under it is
-//!   **tube time**, and anywhere close to the curl counts as riding the pocket.
+//!   full spin. An air carries all of its speed down the line, so it does not cost ground.
+//! - In a barrel section the lip throws over just ahead of the curl. Under it the board can only
+//!   trim: hold to climb and run for the exit, let go to sink and sit deeper. That is **tube
+//!   time**, and it pays more the deeper it is.
+//!
+//! Two rules make it a game of nerve rather than of survival:
+//!
+//! - **Only the curl ends a wave.** Every other mistake costs speed, which is to say room: a
+//!   spin that does not come round is a [`SurfEvent::Bailed`] flail, not a wipeout.
+//! - **Everything is worth more close to the curl** ([`critical`]), and the wave pushes hardest
+//!   there too ([`POCKET_POWER`]). Riding far out in front is safe, slow and cheap; letting go
+//!   and stalling on the flats lets the curl catch up. How close to let it come is the player's
+//!   call at every moment, and getting away from the foam is a [`SurfEvent::CloseCall`].
 //!
 //! Nothing is sprung on the player: the wave's sections ([`SectionKind`]) are fixed when the
 //! wave is made and can be read far ahead, and the only clock is the curl, which is always in
-//! plain sight. What is asked for is a plan (where to turn, where to launch, how much room the
-//! curl leaves) rather than a reflex.
+//! plain sight.
 //!
 //! Three judges each keep to one thing ([`Judge`]): turns, airs, and commitment. Each has
 //! sharply diminishing returns, so a ride that only does one of them scores badly however well
@@ -37,8 +46,8 @@ pub const TURN_DOWN: f32 = 2.7;
 /// How quickly the lean answers the button, 1/s.
 pub const TURN_RESPONSE: f32 = 14.0;
 /// Heading limits, radians from "straight along the wave": the yeti never turns back.
-pub const HEADING_MAX: f32 = 1.05;
-pub const HEADING_MIN: f32 = -1.0;
+pub const HEADING_MAX: f32 = 0.95;
+pub const HEADING_MIN: f32 = -0.9;
 
 /// Gravity along the face, m/s².
 pub const FACE_GRAVITY: f32 = 7.0;
@@ -47,16 +56,19 @@ pub const THRUST_LOW: f32 = 1.0;
 pub const THRUST_HIGH: f32 = 4.8;
 /// Extra push for driving the board across the face on its rail, m/s² at straight up or down:
 /// carving makes speed that trimming in a straight line does not.
-pub const THRUST_RAIL: f32 = 3.4;
+pub const THRUST_RAIL: f32 = 5.0;
 /// Quadratic water drag, 1/m.
 pub const DRAG: f32 = 0.012;
 /// Speed scrubbed by leaning hard, m/s² per rad/s.
 pub const TURN_DRAG: f32 = 0.22;
 /// The flat water in front of the wave: how far out it can be ridden (m) and its drag (1/s).
 pub const FLAT_DEPTH: f32 = 3.5;
-pub const FLAT_DRAG: f32 = 0.45;
+pub const FLAT_DRAG: f32 = 0.3;
 /// The flats never slow the board below this: there is always enough way on to climb back.
 pub const FLAT_SPEED: f32 = 8.5;
+/// Right out at the edge of the flats the board stalls: down to this speed (m/s), at this rate
+/// (1/s). Letting go and waiting is how to let the curl catch up.
+pub const STALL_FLAT: (f32, f32) = (7.5, 2.0);
 pub const MIN_SPEED: f32 = 5.0;
 pub const MAX_SPEED: f32 = 30.0;
 /// Below this speed the board will not climb: the nose falls away.
@@ -71,19 +83,25 @@ pub const LAUNCH_MIN: f32 = 5.0;
 pub const LAUNCH_LIFT: f32 = 0.85;
 /// Extra lift off a bowl's lip.
 pub const BOWL_KICK: f32 = 0.28;
-pub const AIR_GRAVITY: f32 = 20.0;
+pub const AIR_GRAVITY: f32 = 16.0;
 /// Seconds one full spin takes.
-pub const SPIN_TIME: f32 = 0.6;
+pub const SPIN_TIME: f32 = 0.55;
 pub const MAX_SPINS: u32 = 3;
+/// A press with less than this long (s) left in the air does not ask for a spin.
+pub const SPIN_LOCKOUT: f32 = 0.25;
 /// A spin this close to finished (radians) is landed anyway, sketchily.
 pub const SKETCHY_SPIN: f32 = 1.0;
+/// Landing with more than that left is a bail: the yeti keeps its feet but flails for
+/// [`BAIL_TIME`] seconds, no faster than [`BAIL_SPEED`] and deaf to the button.
+pub const BAIL_SPEED: f32 = 6.0;
+pub const BAIL_TIME: f32 = 0.8;
 /// Heading on touching down: dropping back in.
 pub const LAND_HEADING: f32 = -0.85;
 
 /// Curl speeds by section, m/s (for a wave of [`REFERENCE_FACE`]).
-pub const PEEL_WALL: f32 = 14.0;
-pub const PEEL_BOWL: f32 = 13.0;
-pub const PEEL_BARREL: f32 = 17.0;
+pub const PEEL_WALL: f32 = 11.5;
+pub const PEEL_BOWL: f32 = 11.0;
+pub const PEEL_BARREL: f32 = 14.5;
 /// Face length (trough to lip, metres along the face) the peel speeds are quoted for.
 pub const REFERENCE_FACE: f32 = 8.5;
 /// How far ahead of the curl a barrel's lip throws over, m.
@@ -94,19 +112,30 @@ pub const TUBE_LENGTH: f32 = 8.0;
 /// the front); the second means only a board that came in far too slowly is swallowed.
 pub const TUBE_PUSH: f32 = 2.2;
 pub const TUBE_WALL: f32 = 10.0;
-/// The band of the face (as a share of trough-to-lip) that is under the thrown lip.
-pub const TUBE_BAND: (f32, f32) = (0.25, 0.86);
-/// How high the thrown lip lets the board climb: pressed against the roof is not in the tube.
-pub const TUBE_ROOF: f32 = 0.93;
+/// How low on the face (as a share of trough-to-lip) still counts as under the thrown lip.
+pub const TUBE_FLOOR: f32 = 0.12;
+/// How high the thrown lip lets the board climb.
+pub const TUBE_ROOF: f32 = 0.9;
+/// Under the lip the board can only trim: its heading is held within this of level (radians),
+/// and a steeper one brought in from outside settles to it at [`TUBE_SETTLE`] rad/s.
+pub const TUBE_HEADING: f32 = 0.38;
+pub const TUBE_SETTLE: f32 = 5.0;
 /// Within this distance of the curl is "the pocket", m.
 pub const POCKET: f32 = 16.0;
+/// How much harder the wave pushes right at the curl than outside the pocket: the pocket is
+/// where the power is, so a board about to be run down is also the one being flung clear.
+pub const POCKET_POWER: f32 = 0.6;
 /// How far behind the curl line the foam is survivable, m.
 pub const CATCH_SLACK: f32 = 1.0;
 /// Past this distance ahead of the curl the wave has not stood up yet and starts to flatten.
-pub const SHOULDER_START: f32 = 38.0;
-pub const SHOULDER_END: f32 = 105.0;
+pub const SHOULDER_START: f32 = 26.0;
+pub const SHOULDER_END: f32 = 80.0;
+/// A wave left behind runs its rider down: the curl peels up to this much faster as the yeti
+/// gets from [`SHOULDER_START`] to [`CHASE_END`] metres ahead, so nobody waits long for it.
+pub const PEEL_CHASE: f32 = 0.7;
+pub const CHASE_END: f32 = 55.0;
 /// Where the yeti drops in, metres ahead of the curl.
-pub const DROP_IN_GAP: f32 = 18.0;
+pub const DROP_IN_GAP: f32 = 20.0;
 /// The wave starts peeling at this share of its pace and takes this many seconds to reach it.
 pub const PEEL_START: (f32, f32) = (0.6, 4.0);
 
@@ -119,19 +148,28 @@ pub const LINEUP_MIN: f32 = 1.1;
 
 /// How much judged work earns about 6.3 from each judge.
 pub const RIP_SCALE: f32 = 12.0;
-pub const LOFT_SCALE: f32 = 5.5;
-pub const DEEP_SCALE: f32 = 4.0;
+pub const LOFT_SCALE: f32 = 9.0;
+pub const DEEP_SCALE: f32 = 5.5;
 /// Commitment credit per second in the tube: at its mouth, and right back at the curl.
 pub const TUBE_RATE: (f32, f32) = (0.6, 1.6);
-/// Commitment credit per second in the pocket.
-pub const POCKET_RATE: f32 = 0.05;
+/// Commitment credit per second for riding the pocket, right at the curl: it falls away with
+/// the square of the distance and is nothing at [`POCKET`] metres.
+pub const POCKET_RATE: f32 = 0.3;
+/// What a turn or an air is worth by where it is done ([`critical`]): times the first of these
+/// within the first of [`CRITICAL_GAP`] metres of the curl, times the second beyond the second.
+pub const CRITICAL: (f32, f32) = (1.5, 0.5);
+pub const CRITICAL_GAP: (f32, f32) = (6.0, 40.0);
+/// A close call: the curl gets within the first of these (m) and the yeti then gets clear by
+/// the second. Commitment credit for each.
+pub const SCARE_GAP: (f32, f32) = (1.5, 6.0);
+pub const SCARE_VALUE: f32 = 0.35;
 /// Air credit for 0, 1, 2 and 3 spins.
-pub const SPIN_VALUE: [f32; 4] = [0.0, 1.5, 3.8, 7.0];
+pub const SPIN_VALUE: [f32; 4] = [0.5, 1.6, 3.8, 7.0];
 /// What a repeat of an air already landed on this wave is worth, per repeat.
-pub const REPEAT_AIR: f32 = 0.6;
+pub const REPEAT_AIR: f32 = 0.7;
 
 /// Heat totals (tenths of a point, out of 200) for bronze, silver, gold and platinum.
-pub const MEDAL_TENTHS: [u32; 4] = [60, 95, 125, 150];
+pub const MEDAL_TENTHS: [u32; 4] = [25, 60, 100, 125];
 
 pub const DEFAULT_SEED: u64 = 2026_1225;
 
@@ -215,7 +253,7 @@ impl Wave {
             x1: rng.range_f32(52.0, 64.0),
         }];
         let mut barrels = 0;
-        let target = rng.range_f32(430.0, 470.0);
+        let target = rng.range_f32(370.0, 410.0);
         loop {
             let last = *sections.last().expect("starts with a wall");
             if last.x1 >= target {
@@ -319,6 +357,16 @@ pub fn shoulder(gap: f32) -> f32 {
     1.0 - 0.5 * smoothstep(SHOULDER_START, SHOULDER_END, gap)
 }
 
+/// How much the judges make of a move `gap` metres ahead of the curl: half as much again right
+/// in front of it, face value at the edge of the pocket, and half out on the shoulder.
+pub fn critical(gap: f32) -> f32 {
+    if gap <= POCKET {
+        CRITICAL.0 + (1.0 - CRITICAL.0) * smoothstep(CRITICAL_GAP.0, POCKET, gap)
+    } else {
+        1.0 + (CRITICAL.1 - 1.0) * smoothstep(POCKET, CRITICAL_GAP.1, gap)
+    }
+}
+
 /// The three penguins, and the one thing each of them scores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judge {
@@ -400,8 +448,6 @@ impl TurnKind {
 pub enum Wipeout {
     /// The curl ran the yeti down.
     Caught,
-    /// Came down still spinning.
-    UnderRotated,
     /// Came down behind the curl.
     LandedInFoam,
 }
@@ -410,7 +456,6 @@ impl Wipeout {
     pub fn name(self) -> &'static str {
         match self {
             Wipeout::Caught => "Caught by the curl",
-            Wipeout::UnderRotated => "Landed mid-spin",
             Wipeout::LandedInFoam => "Landed in the foam",
         }
     }
@@ -441,6 +486,8 @@ pub struct Air {
     /// Radians spun so far.
     pub spun: f32,
     pub launch_speed: f32,
+    /// [`critical`] where it left the lip.
+    pub critical: f32,
 }
 
 impl Air {
@@ -485,6 +532,14 @@ pub enum SurfEvent {
         spins: u32,
         apex: f32,
         sketchy: bool,
+        gain: f32,
+    },
+    /// Came down mid-spin and kept its feet, just: no score, and `spins` were asked for.
+    Bailed {
+        spins: u32,
+    },
+    /// Got away after the curl was within [`SCARE_GAP`]. `gain` is what Deep's score rose by.
+    CloseCall {
         gain: f32,
     },
     TubeEnter,
@@ -534,6 +589,10 @@ pub struct Ride {
     climbing: bool,
     /// Airs landed on this wave by spin count.
     landed: [u32; MAX_SPINS as usize + 1],
+    /// Seconds left of flailing after a bail: the button does nothing until it is over.
+    pub stumble: f32,
+    /// The curl has been within a whisker since the last close call was paid.
+    scared: bool,
     pub fell: Option<Wipeout>,
 }
 
@@ -557,6 +616,8 @@ impl Ride {
             low_speed: 12.0,
             climbing: false,
             landed: [0; MAX_SPINS as usize + 1],
+            stumble: 0.0,
+            scared: false,
             fell: None,
         }
     }
@@ -586,6 +647,8 @@ pub struct Stats {
     pub tube_seconds: f32,
     pub longest_tube: f32,
     pub top_speed: f32,
+    pub bails: u32,
+    pub close_calls: u32,
     pub wipeouts: u32,
 }
 
@@ -670,7 +733,8 @@ impl SurfSim {
     /// the first seconds of the ride.
     pub fn peel(&self) -> f32 {
         let ease = PEEL_START.0 + (1.0 - PEEL_START.0) * smoothstep(0.0, PEEL_START.1, self.ride.time);
-        self.current_wave().peel_at(self.ride.curl_x) * ease
+        let chase = 1.0 + PEEL_CHASE * smoothstep(SHOULDER_START, CHASE_END, self.ride.gap());
+        self.current_wave().peel_at(self.ride.curl_x) * ease * chase
     }
 
     /// How far over the lip has thrown at `x`, 0..=1: only in barrels, only just ahead of the
@@ -693,7 +757,7 @@ impl SurfSim {
     pub fn tube_depth(&self) -> f32 {
         let r = &self.ride;
         let share = r.u / self.face_at(r.x).max(0.1);
-        if r.air.is_some() || !self.covered(r.x) || !(TUBE_BAND.0..=TUBE_BAND.1).contains(&share) {
+        if r.air.is_some() || !self.covered(r.x) || share < TUBE_FLOOR {
             return 0.0;
         }
         (1.0 - r.gap() / TUBE_LENGTH).clamp(0.0, 1.0)
@@ -723,8 +787,11 @@ impl SurfSim {
                 self.drop_in();
             }
             Phase::Riding => {
+                // A press on the way down to the water is the thumb getting ready for the
+                // face, not another spin.
                 if let Some(air) = &mut self.ride.air
                     && air.queued < MAX_SPINS
+                    && air.time_left() >= SPIN_LOCKOUT
                 {
                     air.queued += 1;
                     self.events.push(SurfEvent::SpinQueued { count: air.queued });
@@ -777,8 +844,15 @@ impl SurfSim {
         let hold = self.hold;
         let face = self.face_at(self.ride.x).max(0.1);
         let depth = self.tube_depth();
-        let power = shoulder(self.ride.gap()).powf(1.5) * face / self.current_wave().face_at(self.ride.x).max(0.1);
+        let gap = self.ride.gap();
+        let pocket = 1.0 - (gap / POCKET).clamp(0.0, 1.0);
+        let power = shoulder(gap).powf(1.5) * face / self.current_wave().face_at(self.ride.x).max(0.1)
+            * (1.0 + POCKET_POWER * pocket * pocket);
+        let peel = self.peel();
+        let under_lip = self.covered(self.ride.x) && self.ride.u >= TUBE_FLOOR * face;
         let r = &mut self.ride;
+        r.stumble = (r.stumble - dt).max(0.0);
+        let hold = hold && r.stumble == 0.0;
 
         // Lean.
         let stalled = r.speed < STALL_SPEED && r.heading > 0.0;
@@ -792,8 +866,17 @@ impl SurfSim {
         r.turn += (target - r.turn) * (1.0 - (-TURN_RESPONSE * dt).exp());
         let before = r.heading;
         r.heading += r.turn * dt;
-        if r.heading >= HEADING_MAX || r.heading <= HEADING_MIN {
-            r.heading = r.heading.clamp(HEADING_MIN, HEADING_MAX);
+        // Under the thrown lip there is only room to trim, not to carve.
+        let (min, max) = if under_lip {
+            (
+                (before + TUBE_SETTLE * dt).min(-TUBE_HEADING),
+                (before - TUBE_SETTLE * dt).max(TUBE_HEADING),
+            )
+        } else {
+            (HEADING_MIN, HEADING_MAX)
+        };
+        if r.heading >= max || r.heading <= min {
+            r.heading = r.heading.clamp(min, max);
             r.turn = 0.0;
         }
 
@@ -813,12 +896,17 @@ impl SurfSim {
             accel -= DRAG * r.speed * r.speed + TURN_DRAG * r.turn.abs();
         }
         r.speed = (r.speed + accel * dt).clamp(MIN_SPEED, MAX_SPEED);
+        if r.stumble > 0.0 {
+            r.speed = r.speed.min(BAIL_SPEED);
+        }
         r.x += r.speed * r.heading.cos() * dt;
         r.u += r.speed * r.heading.sin() * dt;
         if r.u < -FLAT_DEPTH {
+            // As far out as the flats go, the yeti sits back on the tail and waits for the wave.
             r.u = -FLAT_DEPTH;
             r.heading = r.heading.max(0.0);
             r.turn = r.turn.max(0.0);
+            r.speed += (STALL_FLAT.0 - r.speed).min(0.0) * (1.0 - (-STALL_FLAT.1 * dt).exp());
         }
         self.stats.top_speed = self.stats.top_speed.max(r.speed);
 
@@ -835,12 +923,14 @@ impl SurfSim {
                 let air = Air {
                     y: 0.0,
                     vy,
-                    vx: r.speed * r.heading.cos(),
+                    // An air carries all of its speed down the line, at least as fast as the curl.
+                    vx: r.speed.max(peel),
                     apex: 0.0,
                     time: 0.0,
                     queued: 0,
                     spun: 0.0,
                     launch_speed: r.speed,
+                    critical: critical(gap),
                 };
                 r.u = face;
                 r.climbing = false;
@@ -855,7 +945,10 @@ impl SurfSim {
             // Too gentle to leave: slide along the top.
             r.u = ceiling;
             if r.heading > 0.0 {
-                r.speed *= 1.0 - 0.06 * r.heading.sin();
+                // Sliding along the top of an open lip scrubs speed; the roof of a tube does not.
+                if !covered {
+                    r.speed *= 1.0 - 0.06 * r.heading.sin();
+                }
                 r.heading = 0.0;
                 r.turn = r.turn.min(0.0);
             }
@@ -876,13 +969,13 @@ impl SurfSim {
         } else if before > 0.0 && r.heading <= 0.0 && r.climbing {
             r.climbing = false;
             let span = share - r.low;
-            if share >= 0.55 && span >= 0.35 {
+            // Trimming under the lip is not a turn.
+            if share >= 0.55 && span >= 0.35 && !covered {
                 let lip = ((share - 0.55) / 0.4).clamp(0.0, 1.0);
                 let sweep = 0.45 + 0.55 * ((span - 0.35) / 0.45).clamp(0.0, 1.0);
                 let pace = (r.low_speed / 16.0).clamp(0.6, 1.25);
-                let critical = 1.3 - 0.7 * ((r.gap() - POCKET) / 30.0).clamp(0.0, 1.0);
                 let before_score = judge(r.sums[0], RIP_SCALE);
-                r.sums[0] += (0.25 + 0.75 * lip * lip) * sweep * pace * critical;
+                r.sums[0] += (0.1 + 0.9 * lip * lip) * sweep * pace * critical(r.gap());
                 let kind = if share >= 0.9 {
                     TurnKind::OffTheLip
                 } else if share >= 0.75 {
@@ -911,7 +1004,19 @@ impl SurfSim {
             self.wipe_out(Wipeout::Caught);
             return;
         }
-        let in_tube = covered && (TUBE_BAND.0..=TUBE_BAND.1).contains(&share);
+        // A close call: the foam at the tail, and then daylight again.
+        if gap < SCARE_GAP.0 {
+            r.scared = true;
+        } else if r.scared && gap > SCARE_GAP.1 {
+            r.scared = false;
+            let before = judge(r.sums[2], DEEP_SCALE);
+            r.sums[2] += SCARE_VALUE;
+            self.stats.close_calls += 1;
+            self.events.push(SurfEvent::CloseCall {
+                gain: judge(r.sums[2], DEEP_SCALE) - before,
+            });
+        }
+        let in_tube = covered && share >= TUBE_FLOOR;
         let depth_now = (1.0 - gap / TUBE_LENGTH).clamp(0.0, 1.0);
         if in_tube {
             if !r.in_tube {
@@ -925,7 +1030,8 @@ impl SurfSim {
             self.stats.tube_seconds += dt;
         } else {
             if gap < POCKET && share > 0.15 {
-                r.sums[2] += POCKET_RATE * dt;
+                let close = 1.0 - (gap / POCKET).clamp(0.0, 1.0);
+                r.sums[2] += POCKET_RATE * close * close * dt;
             }
             self.leave_tube();
         }
@@ -966,18 +1072,31 @@ impl SurfSim {
         let air = *air;
         r.air = None;
         let unfinished = air.queued as f32 * TAU - air.spun;
-        if unfinished > SKETCHY_SPIN {
-            self.wipe_out(Wipeout::UnderRotated);
-            return;
-        }
         if r.gap() < 0.0 && r.x < length {
             self.wipe_out(Wipeout::LandedInFoam);
+            return;
+        }
+        if unfinished > SKETCHY_SPIN {
+            // Came down sideways: nothing for Loft, and a board dragging through the water
+            // while the curl makes up ground.
+            let face = self.face_at(self.ride.x);
+            let r = &mut self.ride;
+            r.u = 0.93 * face;
+            r.heading = LAND_HEADING;
+            r.turn = 0.0;
+            r.speed = BAIL_SPEED;
+            r.stumble = BAIL_TIME;
+            r.low = 0.93;
+            r.low_speed = r.speed;
+            r.climbing = false;
+            self.stats.bails += 1;
+            self.events.push(SurfEvent::Bailed { spins: air.queued });
             return;
         }
         let sketchy = unfinished > 0.05;
         let spins = air.queued.min(MAX_SPINS) as usize;
         let height = 0.6 * (air.apex / 5.0).min(1.2);
-        let mut value = SPIN_VALUE[spins] + height * if spins == 0 { 0.5 } else { 1.0 };
+        let mut value = (SPIN_VALUE[spins] + height) * air.critical;
         value *= REPEAT_AIR.powi(r.landed[spins] as i32);
         if sketchy {
             value *= 0.6;
@@ -1093,7 +1212,7 @@ mod tests {
                 assert_eq!(w.sections.last().unwrap().kind, SectionKind::Bowl);
                 let barrels = w.sections.iter().filter(|s| s.kind == SectionKind::Barrel).count();
                 assert!((1..=2).contains(&barrels), "seed {seed}: {barrels} barrels");
-                assert!((430.0..640.0).contains(&w.length), "seed {seed}: length {}", w.length);
+                assert!((370.0..580.0).contains(&w.length), "seed {seed}: length {}", w.length);
                 for pair in w.sections.windows(2) {
                     assert_ne!(pair[0].kind, pair[1].kind, "seed {seed}");
                     assert_eq!(pair[0].x1, pair[1].x0);
@@ -1121,8 +1240,8 @@ mod tests {
             assert!((sim.face_share() - share).abs() < 0.12, "at {}", sim.face_share());
             sim.ride.speed
         };
-        let (low, high) = (speed_at(0.3), speed_at(0.8));
-        assert!(high > low + 3.0, "low {low:.1}, high {high:.1}");
+        let (low, high) = (speed_at(0.25), speed_at(0.8));
+        assert!(high > low + 2.0, "low {low:.1}, high {high:.1}");
         // A high line outruns the curl; that is what makes room for everything else.
         assert!(high > PEEL_WALL + 3.0, "high line {high:.1}");
     }
@@ -1206,10 +1325,10 @@ mod tests {
     }
 
     #[test]
-    fn an_air_lands_what_it_has_time_for_and_wipes_out_on_what_it_has_not() {
+    fn an_air_lands_the_spins_it_has_time_for() {
         let mut sim = riding();
         let air_time = launch(&mut sim);
-        assert!(air_time > SPIN_TIME + 0.1, "air time {air_time:.2}");
+        assert!(air_time > SPIN_TIME + 0.2, "air time {air_time:.2}");
         // One spin: let go, press once.
         sim.release();
         sim.press();
@@ -1221,20 +1340,182 @@ mod tests {
         });
         let (spins, gain) = landed.expect("landed");
         assert_eq!(spins, 1);
-        assert!(gain > 2.0, "a 360 moved Loft by {gain:.2}");
+        assert!(gain > 0.8, "a 360 moved Loft by {gain:.2}");
         assert!(sim.riding());
+    }
 
-        // Three spins do not fit in that much air.
+    #[test]
+    fn a_spin_asked_for_too_late_is_a_bail_not_a_wipeout() {
         let mut sim = riding();
-        let air_time = launch(&mut sim);
-        assert!(air_time < 3.0 * SPIN_TIME - 0.2, "air time {air_time:.2}");
-        for _ in 0..3 {
-            sim.release();
-            sim.press();
-        }
+        launch(&mut sim);
+        sim.release();
+        run(
+            &mut sim,
+            |_| false,
+            |s| s.ride.air.is_none_or(|a| a.time_left() < 0.6 * SPIN_TIME),
+        );
+        let gap_before = sim.ride.gap();
+        sim.press();
         sim.release();
         run(&mut sim, |_| false, |s| !s.in_air());
-        assert_eq!(sim.ride.fell, Some(Wipeout::UnderRotated));
+        // Still riding, with nothing for Loft and no speed.
+        assert!(sim.riding() && sim.ride.fell.is_none());
+        let events = sim.drain_events();
+        assert!(events.iter().any(|e| matches!(e, SurfEvent::Bailed { spins: 1 })));
+        assert!(!events.iter().any(|e| matches!(e, SurfEvent::Landed { .. })));
+        assert_eq!(sim.judges()[1], 0.0);
+        assert_eq!(sim.stats.bails, 1);
+        // While it flails the button does nothing and the curl makes up ground.
+        let heading = sim.ride.heading;
+        for _ in 0..(0.9 * BAIL_TIME / DT) as usize {
+            sim.set_hold(true);
+            sim.step(DT);
+            assert!(sim.ride.speed <= BAIL_SPEED + 0.01);
+            assert!(sim.ride.heading <= heading + 0.01);
+        }
+        run(&mut sim, |_| true, |s| s.ride.heading > 0.5);
+        assert!(sim.riding(), "the button never came back");
+        assert!(
+            sim.ride.gap() < gap_before - 5.0,
+            "a bail cost {:.1} m",
+            gap_before - sim.ride.gap()
+        );
+    }
+
+    #[test]
+    fn a_press_just_before_touching_down_is_not_a_spin() {
+        let mut sim = riding();
+        launch(&mut sim);
+        sim.release();
+        run(
+            &mut sim,
+            |_| false,
+            |s| s.ride.air.is_none_or(|a| a.time_left() < SPIN_LOCKOUT - 0.05),
+        );
+        assert!(sim.in_air());
+        sim.press();
+        assert_eq!(sim.ride.air.unwrap().queued, 0);
+        // Held through the landing, it is the next climb.
+        run(&mut sim, |_| true, |s| !s.in_air());
+        assert_eq!(sim.stats.bails, 0);
+        run(&mut sim, |_| true, |s| s.ride.heading > 0.5);
+        assert!(sim.riding());
+    }
+
+    #[test]
+    fn an_air_does_not_cost_ground() {
+        let mut sim = riding();
+        // Off an open wall, with the curl up to speed and close enough not to be chasing.
+        run(&mut sim, trim(0.75), |s| s.ride.time > PEEL_START.1);
+        run(&mut sim, |_| false, |s| s.face_share() < 0.15);
+        run(&mut sim, |_| true, |s| s.in_air());
+        assert!(sim.in_air());
+        sim.ride.curl_x = sim.ride.x - 12.0;
+        run(&mut sim, |_| true, |s| !s.in_air());
+        assert!(sim.riding());
+        assert!(sim.ride.gap() >= 12.0, "12 m became {:.1} m", sim.ride.gap());
+    }
+
+    #[test]
+    fn only_the_curl_ends_a_wave() {
+        // Mash the button on every seed's first wave: whatever goes wrong, the wipeout is the
+        // curl's doing.
+        for seed in 1..=30 {
+            let mut sim = SurfSim::with_seed(seed);
+            sim.press();
+            let mut rng = Rng::new(seed);
+            let mut down = false;
+            while sim.riding() {
+                if rng.next_f32() < 4.0 * DT {
+                    down = !down;
+                }
+                sim.set_hold(down);
+                sim.step(DT);
+                if sim.riding() {
+                    assert!(sim.ride.gap() >= -CATCH_SLACK - 0.5 || sim.in_air(), "seed {seed}");
+                }
+            }
+            if let Some(cause) = sim.ride.fell {
+                assert!(
+                    sim.ride.gap() < 0.0,
+                    "seed {seed}: {cause:?} at {:.1} m",
+                    sim.ride.gap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn everything_is_worth_more_close_to_the_curl() {
+        assert_eq!(critical(0.0), CRITICAL.0);
+        assert_eq!(critical(POCKET), 1.0);
+        assert_eq!(critical(SHOULDER_END), CRITICAL.1);
+        let mut last = f32::INFINITY;
+        for gap in 0..=60 {
+            let c = critical(gap as f32);
+            assert!(c <= last, "rises at {gap} m");
+            last = c;
+        }
+    }
+
+    #[test]
+    fn a_wave_left_behind_comes_after_its_rider() {
+        let mut sim = riding();
+        run(&mut sim, trim(0.5), |s| s.ride.time > PEEL_START.1);
+        let peel_at = |sim: &mut SurfSim, gap: f32| {
+            sim.ride.x = sim.ride.curl_x + gap;
+            sim.peel()
+        };
+        let (near, far) = (peel_at(&mut sim, SHOULDER_START), peel_at(&mut sim, CHASE_END));
+        assert_eq!(peel_at(&mut sim, 5.0), near);
+        assert!(far > near * 1.5, "near {near:.1}, far {far:.1}");
+        // So even a board that never stops running is not left alone out there.
+        let mut sim = riding();
+        run(&mut sim, trim(0.85), |s| s.ride.time > 15.0);
+        assert!(sim.riding());
+        assert!(sim.ride.gap() < CHASE_END, "ran {:.0} m ahead", sim.ride.gap());
+    }
+
+    #[test]
+    fn the_wave_pushes_hardest_in_the_pocket() {
+        // The same high line, once just ahead of the curl and once out at the pocket's edge.
+        let speed_at = |gap: f32| {
+            let mut sim = riding();
+            sim.ride.curl_x = sim.ride.x - gap;
+            let peel = sim.peel();
+            for _ in 0..(1.5 / DT) as usize {
+                let h = trim(0.7)(&sim);
+                sim.set_hold(h);
+                sim.step(DT);
+                // Hold the curl where it is, so only the distance to it differs.
+                sim.ride.curl_x = sim.ride.x - gap;
+            }
+            assert!(sim.riding());
+            (sim.ride.speed, peel)
+        };
+        let ((near, peel), (far, _)) = (speed_at(2.0), speed_at(POCKET));
+        assert!(near > far + 1.5, "near {near:.1}, far {far:.1}");
+        assert!(near > peel + 4.0, "near {near:.1} against a curl at {peel:.1}");
+    }
+
+    #[test]
+    fn getting_away_from_the_foam_is_a_close_call() {
+        let mut sim = riding();
+        // Mid-face with the foam a metre off the tail: run for it.
+        run(&mut sim, trim(0.5), |s| s.ride.time > 2.0);
+        sim.ride.curl_x = sim.ride.x - 1.0;
+        sim.step(DT);
+        assert!(sim.riding());
+        let deep = sim.judges()[2];
+        run(&mut sim, trim(0.85), |s| s.ride.gap() > SCARE_GAP.1 + 1.0);
+        assert!(sim.riding(), "{:?}", sim.ride.fell);
+        let calls = sim
+            .drain_events()
+            .iter()
+            .filter(|e| matches!(e, SurfEvent::CloseCall { .. }))
+            .count();
+        assert_eq!((calls, sim.stats.close_calls), (1, 1));
+        assert!(sim.judges()[2] > deep + 0.3);
     }
 
     #[test]
@@ -1275,7 +1556,7 @@ mod tests {
         }
         assert_eq!(gains.len(), 2, "landed {} spins", gains.len());
         let (first, second) = (gains[0], gains[1] - gains[0]);
-        assert!(second < first * 0.75, "first {first:.2}, second {second:.2}");
+        assert!(second < first * 0.9, "first {first:.2}, second {second:.2}");
     }
 
     #[test]
@@ -1311,16 +1592,36 @@ mod tests {
             .iter()
             .find(|s| s.kind == SectionKind::Barrel)
             .expect("a barrel");
-        let hug = |s: &SurfSim| trim(if s.ride.gap() < 4.5 { 0.85 } else { 0.35 })(s);
+        // Idle along the bottom until the lip comes over.
+        let hug = |s: &SurfSim| trim(if s.ride.gap() < TUBE_LENGTH + 3.0 { 0.45 } else { 0.08 })(s);
         run(&mut sim, hug, |s| s.ride.in_tube && s.ride.curl_x > barrel.x0 + 20.0);
+        assert!(sim.ride.in_tube);
+        // Under the lip there is only room to trim.
+        run(
+            &mut sim,
+            |_| true,
+            |s| s.ride.heading >= TUBE_HEADING - 0.01 || !s.ride.in_tube,
+        );
         assert!(sim.ride.in_tube);
         // Holding the button under the lip presses against the roof instead of launching.
         for _ in 0..60 {
             sim.set_hold(true);
             sim.step(DT);
             assert!(!sim.in_air());
-            assert!(sim.face_share() <= TUBE_ROOF + 0.01);
+            assert!(sim.ride.heading <= TUBE_HEADING + 0.01);
+            if sim.ride.in_tube {
+                assert!(sim.face_share() <= TUBE_ROOF + 0.01);
+            }
         }
+        // Up under the roof is the fast line: the way out of the front.
+        let speed = sim.ride.speed;
+        run(&mut sim, |_| true, |s| !s.ride.in_tube);
+        assert!(sim.riding());
+        assert!(
+            sim.ride.speed > speed + 1.0,
+            "{speed:.1} m/s became {:.1}",
+            sim.ride.speed
+        );
     }
 
     #[test]

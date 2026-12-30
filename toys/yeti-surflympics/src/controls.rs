@@ -42,6 +42,8 @@ pub struct Surfer {
     /// Spins wanted from this air.
     spins_wanted: u32,
     air_planned: bool,
+    /// Sitting out on the flats while the curl catches up.
+    waiting: bool,
     was_down: bool,
 }
 
@@ -59,6 +61,7 @@ impl Surfer {
             line: Line::Drop,
             spins_wanted: 0,
             air_planned: false,
+            waiting: false,
             was_down: false,
         }
     }
@@ -111,44 +114,62 @@ impl Surfer {
         let wave = sim.current_wave();
         let gap = r.gap();
         let face = sim.face_at(r.x).max(0.1);
+        let share = r.u / face;
         // Hold a line at `want` of the face (below zero is out on the flats, which is a brake).
-        let trim = |want: f32| r.heading < ((want - r.u / face) * 3.0).clamp(-0.6, 0.6);
+        let trim = |want: f32| r.heading < ((want - share) * 3.0).clamp(-0.6, 0.6);
 
         if self.style == Style::Cruise {
             return trim(0.8);
         }
+        let reads = self.style == Style::Complete;
+        // Under the lip: climb to run for the exit, sink to sit deeper. The band between is
+        // left to whatever the thumb was already doing, so it is not a flutter.
+        if sim.covered(r.x) && share > 0.05 {
+            self.line = Line::Drop;
+            let (run, sit) = if reads {
+                (2.4 + 1.6 * self.caution, 4.6 + 1.2 * self.caution)
+            } else {
+                (TUBE_LENGTH, TUBE_LENGTH)
+            };
+            let want = if gap < run {
+                0.8
+            } else if gap > sit {
+                0.3
+            } else {
+                0.55
+            };
+            return if (share - want).abs() < 0.12 {
+                self.was_down
+            } else {
+                share < want
+            };
+        }
         // Too close for anything but running: take the high line until there is room again.
-        if gap < 4.5 + 2.5 * self.caution && !sim.covered(r.x) {
+        if gap < 4.5 + 2.5 * self.caution {
             self.line = Line::Drop;
             return trim(0.85);
         }
-        let barrel_near =
-            wave.amount(SectionKind::Barrel, r.x) > 0.3 || wave.amount(SectionKind::Barrel, r.x + 20.0) > 0.3;
-        // No tube riding: a barrel peels faster than a carve covers ground, so run through it.
-        if self.style != Style::Complete && barrel_near && gap < 13.0 {
+        let barrel_here = wave.amount(SectionKind::Barrel, r.x) > 0.5;
+        let barrel_ahead = wave.amount(SectionKind::Barrel, r.x + 14.0) > 0.5;
+        if reads && barrel_here && barrel_ahead {
+            // Idle along the bottom of the face until the lip comes over, then climb in.
             self.line = Line::Drop;
-            return trim(0.85);
+            return trim(if gap < TUBE_LENGTH + 3.0 + 2.0 * self.caution {
+                0.4
+            } else {
+                0.08
+            });
         }
-        if self.style == Style::Complete {
-            // The barrel: sit under the lip, climbing to speed up and sinking to slow down.
-            let barrel_here = wave.amount(SectionKind::Barrel, r.x) > 0.5;
-            if barrel_here && gap < TUBE_LENGTH + 1.0 {
-                self.line = Line::Drop;
-                let want = if gap < 2.5 + 1.5 * self.caution {
-                    0.8
-                } else if gap > 5.0 + 1.0 * self.caution {
-                    0.3
-                } else {
-                    0.55
-                };
-                return trim(want);
-            }
-            // Nearly there: stop turning and settle on a low line so the curl closes the last
-            // of the gap before the barrel runs out.
-            if barrel_here && wave.amount(SectionKind::Barrel, r.x + 12.0) > 0.5 {
-                self.line = Line::Drop;
-                return trim(if gap < TUBE_LENGTH + 5.0 { 0.35 } else { 0.1 });
-            }
+        // Scores are made near the curl: with too much room, sit out on the flats and let it
+        // come.
+        let bowl_near = (0..4).any(|i| wave.amount(SectionKind::Bowl, r.x + 10.0 * i as f32) > 0.3);
+        self.waiting = reads
+            && !bowl_near
+            && self.line == Line::Drop
+            && r.heading <= 0.05
+            && gap > if self.waiting { 12.0 } else { 20.0 } + 3.0 * self.caution;
+        if self.waiting {
+            return false;
         }
 
         match self.line {
@@ -163,7 +184,7 @@ impl Surfer {
                     // Airs belong on the bowls.
                     Style::Complete => wave.amount(SectionKind::Bowl, r.x + 12.0) > 0.4,
                 };
-                self.line = if launch && gap > 9.0 + 3.0 * self.caution {
+                self.line = if launch {
                     Line::Launch
                 } else {
                     Line::Climb {
@@ -179,14 +200,7 @@ impl Surfer {
                 }
                 true
             }
-            Line::Launch => {
-                // Call it off if the landing would be in the foam or there is no lift in it.
-                if r.heading > 0.5 && !landing_is_clear(sim, self.caution) {
-                    self.line = Line::Drop;
-                    return false;
-                }
-                true
-            }
+            Line::Launch => true,
         }
     }
 }
@@ -218,15 +232,6 @@ fn top_if_released(sim: &SurfSim) -> Option<f32> {
     (ahead.riding() && !ahead.in_air()).then(|| ahead.face_share())
 }
 
-/// Whether holding on leads to an air with time for a spin that comes down ahead of the curl.
-fn landing_is_clear(sim: &SurfSim, caution: f32) -> bool {
-    let ahead = look_ahead(sim, true, |s| s.in_air());
-    let Some(air) = ahead.ride.air else { return false };
-    let time = air.time_left();
-    let landing_gap = ahead.ride.gap() + (air.vx - ahead.current_wave().peel_at(ahead.ride.curl_x)) * time;
-    time > SPIN_TIME + 0.15 + 0.2 * caution && landing_gap > 2.5 + 4.0 * caution
-}
-
 /// Strategies for the scoring tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BotKind {
@@ -241,6 +246,56 @@ pub enum BotKind {
     Surfer(Style),
     /// A careful [`Style::Complete`] surfer played through a person's hands ([`Hands`]).
     Human,
+    /// A first-timer's [`Rhythm`], played through a person's hands.
+    Beginner(Rhythm),
+}
+
+/// What someone does in their first minute, before they have read anything: hold when the yeti
+/// is low on the wave and let go when it is high. No plan, no look at the curl or the sections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rhythm {
+    /// Lets go early: turns under the lip and never leaves it.
+    Turner,
+    /// Lets go late: flies off the lip every time, and taps once up there.
+    Flyer,
+    /// Wiggles around the middle of the face.
+    Timid,
+}
+
+impl Rhythm {
+    pub const ALL: [Rhythm; 3] = [Rhythm::Turner, Rhythm::Flyer, Rhythm::Timid];
+
+    /// Share of the face to press below and to let go above.
+    fn band(self) -> (f32, f32) {
+        match self {
+            Rhythm::Turner => (0.1, 0.6),
+            Rhythm::Flyer => (0.25, 0.85),
+            Rhythm::Timid => (0.35, 0.65),
+        }
+    }
+
+    /// Whether the button is wanted down, given what it was last wanted to be.
+    pub fn decide(self, sim: &SurfSim, was_down: bool) -> bool {
+        match sim.phase {
+            Phase::Ready | Phase::Lineup => !sim.hold,
+            Phase::Riding => match sim.ride.air {
+                // One tap, early, from the surfer who likes the air.
+                Some(air) => self == Rhythm::Flyer && air.queued == 0 && air.time > 0.1 && air.time < 0.5,
+                None => {
+                    let (low, high) = self.band();
+                    let share = sim.ride.u / sim.face_at(sim.ride.x).max(0.1);
+                    if share < low {
+                        true
+                    } else if share > high {
+                        false
+                    } else {
+                        was_down
+                    }
+                }
+            },
+            _ => false,
+        }
+    }
 }
 
 /// A person's thumb: it acts a moment after the decision is made, and once it has moved it
@@ -313,12 +368,16 @@ pub fn run_bot_heat(kind: BotKind, seed: u64) -> Telemetry {
         _ => Surfer::careful(Style::Complete),
     };
     let mut hands = Hands::new(seed ^ 0x7B0B);
-    let (mut mash, mut seconds) = (false, 0.0f32);
+    let (mut mash, mut seconds, mut wanted) = (false, 0.0f32, false);
     while sim.phase != Phase::Done && seconds < 400.0 {
         let between = matches!(sim.phase, Phase::Ready | Phase::Lineup);
         let down = match kind {
             BotKind::Human => hands.play(surfer.decide(&sim), DT),
             _ if between => surfer.decide(&sim),
+            BotKind::Beginner(rhythm) => {
+                wanted = rhythm.decide(&sim, wanted);
+                hands.play(wanted, DT)
+            }
             BotKind::Idle => false,
             BotKind::Holder => true,
             BotKind::Masher => {
@@ -356,7 +415,7 @@ mod tests {
     use crate::sim::{MEDAL_TENTHS, Medal, medal_for};
 
     const SEEDS: std::ops::RangeInclusive<u64> = 1..=24;
-    const KINDS: [BotKind; 9] = [
+    const KINDS: [BotKind; 12] = [
         BotKind::Idle,
         BotKind::Holder,
         BotKind::Masher,
@@ -366,6 +425,9 @@ mod tests {
         BotKind::Surfer(Style::AirsOnly),
         BotKind::Surfer(Style::Complete),
         BotKind::Human,
+        BotKind::Beginner(Rhythm::Turner),
+        BotKind::Beginner(Rhythm::Flyer),
+        BotKind::Beginner(Rhythm::Timid),
     ];
 
     /// Every bot's heat on every seed, played once (in parallel) and shared by the tests.
@@ -391,12 +453,57 @@ mod tests {
         h.iter().map(|t| t.total as f32).sum::<f32>() / h.len() as f32
     }
 
+    fn falls(kind: BotKind) -> f32 {
+        let h = heats(kind);
+        h.iter().map(|t| t.stats.wipeouts as f32).sum::<f32>() / h.len() as f32
+    }
+
     #[test]
-    fn play_that_does_not_look_at_the_wave_never_medals() {
-        for kind in [BotKind::Idle, BotKind::Holder, BotKind::Masher, BotKind::Metronome] {
+    fn doing_nothing_or_one_thing_never_medals() {
+        for kind in [BotKind::Idle, BotKind::Holder] {
             for (t, seed) in heats(kind).iter().zip(SEEDS) {
                 assert_eq!(medal_for(t.total), Medal::None, "{kind:?} seed {seed}: {}", t.total);
             }
+        }
+        // Left alone, the yeti is run down on every wave.
+        assert_eq!(falls(BotKind::Idle), WAVES_PER_HEAT as f32);
+    }
+
+    #[test]
+    fn play_that_does_not_look_at_the_wave_gets_nowhere_much() {
+        // Mashing is run down on nearly every wave.
+        assert!(falls(BotKind::Masher) >= 2.0, "{:.1} falls", falls(BotKind::Masher));
+        // A blind rhythm lasts longer, but neither is worth more than the odd lucky medal.
+        for kind in [BotKind::Masher, BotKind::Metronome] {
+            assert!(
+                mean(kind) < MEDAL_TENTHS[1] as f32,
+                "{kind:?} averages {:.0}",
+                mean(kind)
+            );
+            assert!(mean(kind) < mean(BotKind::Beginner(Rhythm::Timid)));
+            for (t, seed) in heats(kind).iter().zip(SEEDS) {
+                assert!(medal_for(t.total) < Medal::Gold, "{kind:?} seed {seed}: {}", t.total);
+            }
+        }
+    }
+
+    #[test]
+    fn a_beginners_rhythm_stays_on_the_wave_and_gets_a_medal_for_it() {
+        for rhythm in Rhythm::ALL {
+            let kind = BotKind::Beginner(rhythm);
+            assert!(falls(kind) <= 0.5, "{rhythm:?} falls {:.1} times a heat", falls(kind));
+            let medals = heats(kind)
+                .iter()
+                .filter(|t| medal_for(t.total) >= Medal::Bronze)
+                .count();
+            assert!(medals * 10 >= heats(kind).len() * 9, "{rhythm:?}: {medals} medals");
+            // It is not the way to gold, and reading the wave beats it.
+            assert!(
+                mean(kind) < MEDAL_TENTHS[2] as f32,
+                "{rhythm:?} averages {:.0}",
+                mean(kind)
+            );
+            assert!(mean(kind) < mean(BotKind::Human) - 10.0);
         }
     }
 
@@ -432,7 +539,7 @@ mod tests {
                 .map(|t| t.cards.iter().max_by_key(|c| c.tenths).expect("three cards").judges[judge])
                 .sum();
             let mean = sum / heats.len() as f32;
-            assert!(mean > 5.0, "judge {judge} averages {mean:.1} on the best waves");
+            assert!(mean > 3.5, "judge {judge} averages {mean:.1} on the best waves");
         }
     }
 
@@ -464,7 +571,7 @@ mod tests {
             let falls: u32 = h.iter().map(|t| t.stats.wipeouts).sum();
             let j = |i: usize| h.iter().flat_map(|t| &t.cards).map(|c| c.judges[i]).sum::<f32>() / (3 * h.len()) as f32;
             println!(
-                "{:<22} mean {:>5.1} min {:>3} max {:>3} falls/heat {:.1} judges {:.1}/{:.1}/{:.1} secs {:.0}",
+                "{:<24} mean {:>5.1} min {:>3} max {:>3} falls/heat {:.1} judges {:.1}/{:.1}/{:.1} secs {:.0}",
                 format!("{kind:?}"),
                 mean(kind),
                 totals.iter().min().unwrap(),
