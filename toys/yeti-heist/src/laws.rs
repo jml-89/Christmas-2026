@@ -11,6 +11,8 @@
 //!    than the smallest.
 //! 5. The avalanche's pace depends only on the gap: it eases as it closes, and a sled holding
 //!    the leg's cruising pace is never caught.
+//! 6. The avalanche never buries a sled in the sky. The verdict waits for the landing: a clean
+//!    one rides on, a botched one that was overrun in the air is buried where it comes down.
 
 use super::*;
 use engine::sim::Rng;
@@ -466,4 +468,126 @@ fn the_avalanche_eases_as_it_closes_and_cruising_pace_is_never_caught() {
             assert!(sim.lead() > 4.0, "leg {leg}: cruising pace was run down");
         }
     }
+}
+
+// ---- 6. The verdict waits for the landing ------------------------------------------------------
+
+/// From `sim` (just airborne): hold `stance` for `tau`, then dive. Returns how the flight ends
+/// and how long it was in the air. With `ghost` the avalanche is pinned at the lead cap, so the
+/// flight is judged on its own merits.
+fn flight_verdict(mut sim: HeistSim, stance: Stance, tau: f32, ghost: bool) -> (FlightEnd, f32) {
+    let t0 = sim.elapsed;
+    while sim.elapsed - t0 < 8.0 {
+        let diving = sim.elapsed - t0 >= tau;
+        sim.set_input(diving, !diving && stance == Stance::Glide);
+        if ghost {
+            sim.avalanche_x = sim.pos.x - MAX_LEAD;
+        }
+        let airborne = !sim.grounded;
+        sim.step(DT);
+        let air = sim.elapsed - t0;
+        let landed = sim.drain_events().into_iter().find_map(|e| match e {
+            HeistEvent::Landed { kind, .. } => Some(kind),
+            _ => None,
+        });
+        match (landed, sim.phase) {
+            (Some(kind), _) => return (FlightEnd::Landed(kind, sim.phase == Phase::Buried), air),
+            (None, Phase::Buried) if airborne => return (FlightEnd::BuriedInTheSky, air),
+            (None, Phase::Playing) if !sim.grounded => {}
+            _ => break,
+        }
+    }
+    (FlightEnd::Other, sim.elapsed - t0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FlightEnd {
+    /// Touched down: the landing call, and whether the avalanche took the yeti on the spot.
+    Landed(Landing, bool),
+    BuriedInTheSky,
+    /// Skimmed back onto the snow without a call, or never came down.
+    Other,
+}
+
+/// Every third takeoff down `seed`, flown every way the laws fly them, with the real avalanche
+/// and with none. Returns (clean flights the avalanche caught up with in the air, botched ones
+/// it caught up with), panicking on any flight the law forbids.
+fn flights_the_avalanche_overran(seed: u64) -> (u32, u32) {
+    let (mut clean, mut botched) = (0, 0);
+    let mut sim = HeistSim::new(seed);
+    sim.set_input(true, false);
+    let mut takeoffs = 0;
+    while sim.elapsed < 90.0 && sim.phase == Phase::Playing {
+        let c = sim.autopilot();
+        let was_grounded = sim.grounded;
+        sim.set_input(c.tuck, c.lift);
+        sim.step(DT);
+        sim.drain_events();
+        if !(was_grounded && !sim.grounded && sim.vel.y > 3.0) {
+            continue;
+        }
+        takeoffs += 1;
+        if takeoffs % 3 != 0 {
+            continue;
+        }
+        for stance in [Stance::Neutral, Stance::Glide] {
+            for k in 0..20 {
+                let tau = 0.2 * k as f32;
+                let (FlightEnd::Landed(kind, _), air) = flight_verdict(sim.clone(), stance, tau, true) else {
+                    continue;
+                };
+                // Would the avalanche, left to run, have reached the sled before it came down?
+                let mut chased = sim.clone();
+                // Held at the sled's tail for two steps running: a front still closing crosses
+                // that last millimetre in one.
+                let mut at_the_tail = 0;
+                while chased.elapsed - sim.elapsed < air - DT && chased.phase == Phase::Playing {
+                    let diving = chased.elapsed - sim.elapsed >= tau;
+                    chased.set_input(diving, !diving && stance == Stance::Glide);
+                    chased.step(DT);
+                    at_the_tail += (chased.lead() <= 0.501) as u32;
+                }
+                let (end, _) = flight_verdict(sim.clone(), stance, tau, false);
+                let what = format!(
+                    "seed {seed} t={:.1}s leg {} lead {:.1} m: {stance:?} for {tau:.1}s then dive, a {air:.2}s {kind:?}",
+                    sim.elapsed,
+                    sim.stashes_reached,
+                    sim.lead()
+                );
+                assert_ne!(end, FlightEnd::BuriedInTheSky, "{what} was buried in the sky");
+                let FlightEnd::Landed(landed, buried) = end else {
+                    panic!("{what} ended as {end:?} with the avalanche behind it");
+                };
+                assert_eq!(landed, kind, "{what}: the avalanche changed the landing");
+                if at_the_tail < 2 {
+                    continue;
+                }
+                if kind == Landing::Slick {
+                    clean += 1;
+                    assert!(!buried, "{what} was buried on a clean touchdown");
+                    // And the ground it is owed is real: ridden on tidily, the yeti gets away.
+                    let rode_on = lead_after(sim.clone(), stance, tau, air + 3.0);
+                    assert!(rode_on.is_some(), "{what} landed clean and was buried anyway");
+                } else {
+                    botched += 1;
+                    assert!(buried, "{what} was overrun in the air and got away with it");
+                }
+            }
+        }
+    }
+    (clean, botched)
+}
+
+#[test]
+fn the_avalanche_never_buries_a_sled_in_the_sky() {
+    let tallies = per_seed(1..=6, flights_the_avalanche_overran);
+    let (clean, botched) = tallies.iter().fold((0, 0), |a, t| (a.0 + t.0, a.1 + t.1));
+    assert!(
+        clean >= 10,
+        "the law was never exercised on a clean flight: {tallies:?}"
+    );
+    assert!(
+        botched >= 10,
+        "the law was never exercised on a botched flight: {tallies:?}"
+    );
 }

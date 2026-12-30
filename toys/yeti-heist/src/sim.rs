@@ -14,8 +14,10 @@
 //!
 //! Air is never a tax. A slick landing is paid as if the whole fall from the top of the flight
 //! had been a dive, however late the dive began, and the avalanche hands back whatever ground
-//! it made up while the sled was in the sky. Botch the landing and both are forfeit. The rules
-//! this rests on are pinned as falsifiers in `laws.rs`.
+//! it made up while the sled was in the sky. Botch the landing and both are forfeit. That holds
+//! even when the avalanche catches the sled up mid-flight: it cannot bury what is in the sky, so
+//! it waits underneath and the landing decides. The rules this rests on are pinned as falsifiers
+//! in `laws.rs`.
 
 use glam::Vec2;
 
@@ -91,6 +93,8 @@ pub const MAX_LEAD: f32 = 48.0;
 /// `MAX_LEAD`. The gap therefore settles where the yeti's pace puts it, mistakes cost metres
 /// rather than the run, and only a pace below `CHASE_NEAR` × cruising gets buried.
 const CHASE_NEAR: f32 = 0.82;
+/// The avalanche has the sled once its front is this close behind.
+const BURY_LEAD: f32 = 0.5;
 const CHASE_FAR: f32 = 1.5;
 const START_LEAD: f32 = 32.0;
 /// Seconds the avalanche takes to get back up to speed after a stash holds it up.
@@ -238,6 +242,10 @@ pub struct HeistSim {
     takeoff_lead: f32,
     /// Metres the avalanche still owes the yeti for flights landed clean.
     refund: f32,
+    /// The avalanche caught the sled up in the air and is waiting under it for the landing.
+    overrun: bool,
+    /// An overrun flight was botched: the avalanche takes the yeti where it came down.
+    forfeit: bool,
     /// Consecutive slick landings without a flop or wipeout.
     pub streak: u32,
     /// Multiplier level 0..=4: up one per slick, down one per flop, zero on a wipeout.
@@ -337,6 +345,8 @@ impl HeistSim {
             apex_speed: 0.0,
             takeoff_lead: START_LEAD,
             refund: 0.0,
+            overrun: false,
+            forfeit: false,
             streak: 0,
             mult_level: 0,
             dig_time: 0.0,
@@ -471,6 +481,7 @@ impl HeistSim {
         self.apex_y = self.pos.y;
         self.apex_speed = self.speed();
         self.takeoff_lead = self.lead();
+        self.overrun = false;
     }
 
     /// Spring off the snow. Does nothing in the air or mid-tumble.
@@ -680,17 +691,24 @@ impl HeistSim {
                 self.collect_gifts();
                 self.check_stash();
 
+                let ava = self.avalanche_x;
                 let advance = self.avalanche_speed_now() * dt;
                 let repaid = self.refund.min(advance * REFUND_RATE);
                 self.refund -= repaid;
                 self.avalanche_x += advance - repaid;
                 self.avalanche_x = self.avalanche_x.max(self.pos.x - MAX_LEAD);
-                if self.avalanche_x >= self.pos.x - 0.5 {
+                let caught = self.avalanche_x >= self.pos.x - BURY_LEAD;
+                if self.forfeit || (caught && self.grounded) {
                     self.phase = Phase::Buried;
                     self.hold = false;
                     self.lift = false;
                     let lost = self.sack_points;
                     self.events.push(HeistEvent::Buried { pos: self.pos, lost });
+                } else if caught {
+                    // Nothing is buried in the sky: the avalanche waits under the sled, and
+                    // the landing decides (a clean one is owed all of this ground back).
+                    self.avalanche_x = ava.max(self.pos.x - BURY_LEAD);
+                    self.overrun = true;
                 }
                 self.world.extend(self.pos.x + 170.0);
                 self.world.prune(self.avalanche_x.min(self.pos.x) - 130.0);
@@ -780,7 +798,11 @@ impl HeistSim {
             after = after.max(full_dive_speed(self.apex_speed, fall) + slick_kick(air_time));
             // Whatever the avalanche made up while the sled was in the sky, it gives back.
             self.refund += (self.takeoff_lead - self.lead()).max(0.0);
+        } else {
+            // A flight the avalanche overran is charged in full unless it lands clean.
+            self.forfeit |= self.overrun;
         }
+        self.overrun = false;
         let skim = air_time < MIN_AIR_TIME;
         self.grounded = true;
         self.air_time = 0.0;
