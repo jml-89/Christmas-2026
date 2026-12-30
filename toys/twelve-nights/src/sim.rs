@@ -218,6 +218,106 @@ pub const OILED_SPRINGS_SPEED: f32 = 1.4;
 pub const SILVER_THIMBLE_SPEED: f32 = 1.5;
 pub const TINSEL_ROAD_BOOST: f32 = 1.6;
 
+/// What kind of night it is. Every night after the first has its own weather, the valley's
+/// calendar is seeded, and tomorrow's is forecast, so a night is something to get ready for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NightKind {
+    /// Calm and clear: nothing but the cold.
+    Still,
+    /// A Starfall lands in the deepest open ring at nightfall, and another halfway through.
+    FallingStars,
+    /// The aurora winds every spring: Nutcrackers, Tin-Bots and Teddies all work faster.
+    Aurora,
+    /// Driving snow pulls every fire's glow in. Toyboxes left at the fringe go cold.
+    Whiteout,
+    /// The open snow bites much harder and every fire eats its logs faster.
+    Bitter,
+    /// The twelfth night: a Bitter night with dawn behind it.
+    Longest,
+}
+
+impl NightKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            NightKind::Still => "Still Night",
+            NightKind::FallingStars => "Falling Stars",
+            NightKind::Aurora => "Northern Lights",
+            NightKind::Whiteout => "Whiteout",
+            NightKind::Bitter => "Bitter Frost",
+            NightKind::Longest => "The Longest Night",
+        }
+    }
+
+    /// One line on what the night does.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            NightKind::Still => "Calm and clear. Only the cold.",
+            NightKind::FallingStars => "Star ore falls in your deepest ring, now and at midnight.",
+            NightKind::Aurora => "The aurora winds every spring: all toys work 35% faster.",
+            NightKind::Whiteout => "Every fire's glow is pulled in 2 tiles. Toyboxes at the fringe stop.",
+            NightKind::Bitter => "The open snow bites 60% harder and fires eat logs 60% faster.",
+            NightKind::Longest => "Bitter Frost to the end. Dawn comes when it is over.",
+        }
+    }
+
+    /// What to do about it while it is still only forecast.
+    pub fn prepare(self) -> &'static str {
+        match self {
+            NightKind::Still => "a quiet night to build in",
+            NightKind::FallingStars => "have a Tin-Bot Toybox ready for the craters",
+            NightKind::Aurora => "stock the Teddies so the fast hours are not wasted",
+            NightKind::Whiteout => "pull toyboxes in close or light a Brazier beside them",
+            NightKind::Bitter => "feed every fire and stay on the garlands",
+            NightKind::Longest => "feed every fire: this is the last one",
+        }
+    }
+
+    /// Does the night make things harder (rather than easier or neither)?
+    pub fn is_harsh(self) -> bool {
+        matches!(self, NightKind::Whiteout | NightKind::Bitter | NightKind::Longest)
+    }
+
+    fn frost(self) -> bool {
+        matches!(self, NightKind::Bitter | NightKind::Longest)
+    }
+}
+
+/// How much faster every toy works under the Northern Lights.
+pub const AURORA_SPEED: f32 = 1.35;
+/// Tiles a Whiteout takes off the glow of every fire (never below [`WHITEOUT_MIN_GLOW`]).
+pub const WHITEOUT_GLOW_LOSS: f32 = 2.0;
+pub const WHITEOUT_MIN_GLOW: f32 = 2.5;
+/// How much harder the open snow bites on a Bitter Frost night, on top of the night's own chill.
+pub const BITTER_CHILL: f32 = 1.6;
+/// How much faster fires burn their logs on a Bitter Frost night.
+pub const BITTER_BURN: f32 = 1.6;
+
+/// The twelve nights of the valley `seed`. The first is always Still and the twelfth always the
+/// Longest; nights 2-6 hold one of each other kind (the second never a harsh one), and nights
+/// 7-11 the same again with a second Whiteout in place of the Still night.
+pub fn night_calendar(seed: u64) -> [NightKind; NIGHTS as usize] {
+    use NightKind::*;
+    let mut rng = Rng::new(seed ^ 0x0012_4E16_4875);
+    let mut shuffle = |bag: &mut [NightKind]| {
+        for i in (1..bag.len()).rev() {
+            bag.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
+        }
+    };
+    let mut early = [FallingStars, Aurora, Still, Whiteout, Bitter];
+    shuffle(&mut early);
+    if early[0].is_harsh() {
+        let gentle = early.iter().position(|k| !k.is_harsh()).unwrap_or(0);
+        early.swap(0, gentle);
+    }
+    let mut late = [FallingStars, Aurora, Whiteout, Whiteout, Bitter];
+    shuffle(&mut late);
+    let mut out = [Still; NIGHTS as usize];
+    out[1..6].copy_from_slice(&early);
+    out[6..11].copy_from_slice(&late);
+    out[11] = Longest;
+    out
+}
+
 /// The night a run is in after `secs` seconds (1-based; it keeps counting past the twelfth).
 pub fn night_at(secs: f32) -> u32 {
     1 + (secs.max(0.0) / NIGHT_SECS) as u32
@@ -767,6 +867,7 @@ pub enum Event {
     /// A new night began: the whole valley just got colder.
     Nightfall {
         night: u32,
+        kind: NightKind,
     },
     /// The North Wind left two gifts to choose between.
     GiftOffered,
@@ -882,6 +983,9 @@ pub struct Sim {
     rescue_starfall_cd: f32,
     gate_warn_cd: f32,
     night: u32,
+    calendar: [NightKind; NIGHTS as usize],
+    /// True once tonight's midnight Starfall has fallen (Falling Stars nights only).
+    midnight_star: bool,
     /// Lasting gifts taken so far, in the order they were chosen.
     gifts: Vec<Gift>,
     /// The two gifts on offer right now, if the North Wind has called.
@@ -967,6 +1071,8 @@ impl Sim {
             rescue_starfall_cd: 0.0,
             gate_warn_cd: 0.0,
             night: 1,
+            calendar: night_calendar(seed),
+            midnight_star: false,
             gifts: Vec::new(),
             gift_offer: None,
             gifts_waiting: 0,
@@ -1048,6 +1154,47 @@ impl Sim {
         (self.time / NIGHT_SECS).fract()
     }
 
+    /// What kind of night `night` is (1-based; anything past the twelfth is the Longest).
+    pub fn night_kind(&self, night: u32) -> NightKind {
+        match night {
+            0 => NightKind::Still,
+            n => self.calendar.get(n as usize - 1).copied().unwrap_or(NightKind::Longest),
+        }
+    }
+
+    /// Tonight's weather.
+    pub fn tonight(&self) -> NightKind {
+        self.night_kind(self.night)
+    }
+
+    /// Tomorrow night's weather, if there is a tomorrow night.
+    pub fn forecast(&self) -> Option<NightKind> {
+        (self.night < NIGHTS).then(|| self.night_kind(self.night + 1))
+    }
+
+    /// Make tonight (and only tonight) a night of `kind`: for tests and the sandbox.
+    pub fn set_tonight(&mut self, kind: NightKind) {
+        if let Some(slot) = self.calendar.get_mut(self.night as usize - 1) {
+            *slot = kind;
+        }
+        self.rebuild_heat();
+    }
+
+    /// Replace the whole calendar: for tests that want the weather out of the way.
+    pub fn set_calendar(&mut self, calendar: [NightKind; NIGHTS as usize]) {
+        self.calendar = calendar;
+        self.rebuild_heat();
+    }
+
+    /// Speed multiplier the sky gives every toy tonight.
+    pub fn aurora_speed(&self) -> f32 {
+        if self.tonight() == NightKind::Aurora {
+            AURORA_SPEED
+        } else {
+            1.0
+        }
+    }
+
     /// How much harder the cold bites tonight than on the first night.
     pub fn night_chill(&self) -> f32 {
         1.0 + NIGHT_CHILL_STEP * (self.night.min(NIGHTS) - 1) as f32
@@ -1065,7 +1212,8 @@ impl Sim {
         } else {
             1.0
         };
-        ZONE_CHILL[self.world.zone_of(pos).min(2) as usize] * self.night_chill() * coat
+        let frost = if self.tonight().frost() { BITTER_CHILL } else { 1.0 };
+        ZONE_CHILL[self.world.zone_of(pos).min(2) as usize] * self.night_chill() * coat * frost
     }
 
     /// Seconds left until dawn ends the run.
@@ -1118,18 +1266,28 @@ impl Sim {
         } else {
             BURN_SECS
         };
-        base * if self.has_gift(Gift::SeasonedLogs) {
+        let seasoned = if self.has_gift(Gift::SeasonedLogs) {
             SEASONED_BURN
         } else {
             1.0
-        }
+        };
+        let frost = if self.tonight().frost() { BITTER_BURN } else { 1.0 };
+        base * seasoned / frost
     }
 
     /// How far `s` throws its warmth right now (0 if it gives none).
     pub fn glow_radius(&self, s: &Structure) -> f32 {
         let r = s.heat_radius();
-        if s.kind.is_fire() && s.fuel > 0.0 && r > 0.0 && self.has_gift(Gift::SeasonedLogs) {
+        if !s.kind.is_fire() || s.fuel <= 0.0 || r <= 0.0 {
+            return r;
+        }
+        let r = if self.has_gift(Gift::SeasonedLogs) {
             r + SEASONED_GLOW
+        } else {
+            r
+        };
+        if self.tonight() == NightKind::Whiteout {
+            (r - WHITEOUT_GLOW_LOSS).max(WHITEOUT_MIN_GLOW)
         } else {
             r
         }
@@ -2102,9 +2260,18 @@ impl Sim {
         let night = night_at(self.time);
         if night != self.night {
             self.night = night;
-            self.events.push(Event::Nightfall { night });
+            self.midnight_star = false;
+            let kind = self.tonight();
+            self.events.push(Event::Nightfall { night, kind });
             self.gifts_waiting += 1;
             self.roll_gift_offer();
+            if kind == NightKind::FallingStars {
+                self.night_starfall();
+            }
+        }
+        if self.tonight() == NightKind::FallingStars && !self.midnight_star && self.night_progress() >= 0.5 {
+            self.midnight_star = true;
+            self.night_starfall();
         }
         self.gate_warn_cd = (self.gate_warn_cd - dt).max(0.0);
         self.rebuild_heat();
@@ -2128,6 +2295,16 @@ impl Sim {
             self.stats.clear_secs = self.time;
             self.stats.clear_night = self.night;
             self.events.push(Event::Won);
+        }
+    }
+
+    /// A Falling Stars night's Starfall: three boulders in the deepest ring that is open.
+    fn night_starfall(&mut self) {
+        let amount = [3, 4, 6][self.unlocked_zone() as usize];
+        for zone in (0..=self.unlocked_zone()).rev() {
+            if self.trigger_starfall(zone, 3, amount).is_some() {
+                break;
+            }
         }
     }
 
@@ -2748,7 +2925,7 @@ impl Sim {
                 1.0
             };
             let gremlin = self.gremlin_speed_at(home_tile.center());
-            let boost = gremlin * oiled;
+            let boost = gremlin * oiled * self.aurora_speed();
             let walk_boost = if gremlin > 1.0 { 1.25 } else { 1.0 } * oiled;
             let kind = self.toys[idx].kind;
             let slot = self.toys[idx].slot;
@@ -2969,7 +3146,7 @@ impl Sim {
                 }
                 Kind::Workshop => {
                     let warm = !setting_up && self.winds_toys(tile.center());
-                    let boost = self.gremlin_speed_at(tile.center());
+                    let boost = self.gremlin_speed_at(tile.center()) * self.aurora_speed();
                     let craft_secs = self.workshop_secs();
                     let s = self.structures[id].as_mut().unwrap();
                     let mut crafted = false;

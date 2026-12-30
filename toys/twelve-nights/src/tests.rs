@@ -251,7 +251,7 @@ fn each_night_is_colder_and_the_liftoff_night_sets_the_medal() {
     assert_eq!(sim.chill_at(basin), ZONE_CHILL[2]);
 
     // Nightfall is announced once a night, and every night bites harder than the one before.
-    let mut last = sim.chill_at(basin);
+    let mut last = sim.night_chill();
     run(&mut sim, 1.0);
     for night in 2..=NIGHTS {
         sim.events.clear();
@@ -264,11 +264,13 @@ fn each_night_is_colder_and_the_liftoff_night_sets_the_medal() {
                 .count(),
             1
         );
-        assert!(sim.events.contains(&Event::Nightfall { night }));
-        let chill = sim.chill_at(basin);
+        let kind = sim.tonight();
+        assert!(sim.events.contains(&Event::Nightfall { night, kind }));
+        let chill = sim.night_chill();
         assert!(chill > last, "night {night} is no colder");
         last = chill;
     }
+    let last = sim.chill_at(basin);
     // By the twelfth night, an unlit stroll in the Outer Basin is a matter of seconds.
     assert!(100.0 / last < 5.0, "twelfth-night basin lasts {:.1}s", 100.0 / last);
     assert_eq!(sim.phase, Phase::Playing);
@@ -725,6 +727,7 @@ fn rescue_starfall_prevents_softlock_when_zone_0_ore_is_lost() {
 #[test]
 fn ore_sunk_into_toyboxes_does_not_summon_free_starfalls() {
     let mut sim = Sim::new(7);
+    sim.set_calendar([NightKind::Still; NIGHTS as usize]);
     // Mine out the whole Inner Clearing and sink every ore into Tin-Bot Toyboxes, which refund in
     // full when packed up. Nothing is lost, so no rescue Starfall is owed.
     let mut mined = 0;
@@ -1048,6 +1051,123 @@ fn every_gift_does_what_it_says() {
         0,
         "it lands in the deepest open ring"
     );
+}
+
+#[test]
+fn every_valley_has_a_calendar_of_twelve_nights_with_a_forecast() {
+    use NightKind::*;
+    let mut second_nights = std::collections::HashSet::new();
+    for seed in 0..150u64 {
+        let cal = night_calendar(seed * 7919 + 1);
+        assert_eq!(cal, night_calendar(seed * 7919 + 1), "a valley's calendar replays");
+        assert_eq!(cal[0], Still, "the first night is for learning the fire");
+        assert!(!cal[1].is_harsh(), "seed {seed}: the second night is harsh");
+        assert_eq!(cal[11], Longest);
+        let count = |range: std::ops::Range<usize>, kind| cal[range].iter().filter(|k| **k == kind).count();
+        // A Gold run (six nights) meets every kind of weather exactly once.
+        for kind in [Still, FallingStars, Aurora, Whiteout, Bitter] {
+            assert_eq!(count(1..6, kind), 1, "seed {seed}: {kind:?} in nights 2-6");
+        }
+        // The back half is the harder half: three harsh nights in five, then the Longest.
+        assert_eq!(count(6..11, Whiteout), 2);
+        assert_eq!(count(6..11, Bitter), 1);
+        assert_eq!(count(6..11, FallingStars), 1);
+        assert_eq!(count(6..11, Aurora), 1);
+        second_nights.insert(cal[1]);
+    }
+    assert_eq!(second_nights.len(), 3, "valleys open differently");
+
+    // The forecast is always tomorrow night's weather, and there is none on the last night.
+    let mut sim = Sim::new(9);
+    let cal = night_calendar(9);
+    run(&mut sim, 1.0);
+    for night in 1..=NIGHTS {
+        assert_eq!(sim.night(), night);
+        assert_eq!(sim.tonight(), cal[night as usize - 1]);
+        assert_eq!(sim.forecast(), cal.get(night as usize).copied());
+        if night < NIGHTS {
+            run(&mut sim, NIGHT_SECS);
+        }
+    }
+    assert_eq!(sim.forecast(), None);
+}
+
+#[test]
+fn every_kind_of_night_does_what_it_says() {
+    let c = Sim::new(5).world.centre();
+    let open = c + Vec2::new(14.0, 0.0);
+
+    // Still: nothing but the night's own chill.
+    let mut sim = workshop(5);
+    sim.set_tonight(NightKind::Still);
+    let calm_chill = sim.chill_at(open);
+    let calm_glow = sim.glow_radius(sim.campfire());
+    let calm_burn = sim.burn_secs(Kind::Campfire);
+    assert_eq!(sim.aurora_speed(), 1.0);
+
+    // Bitter Frost (and the Longest Night): the open bites harder, fires eat faster.
+    for kind in [NightKind::Bitter, NightKind::Longest] {
+        sim.set_tonight(kind);
+        assert!((sim.chill_at(open) - calm_chill * BITTER_CHILL).abs() < 1e-4);
+        assert!((sim.burn_secs(Kind::Campfire) - calm_burn / BITTER_BURN).abs() < 1e-4);
+        assert_eq!(
+            sim.glow_radius(sim.campfire()),
+            calm_glow,
+            "frost leaves the glow alone"
+        );
+    }
+
+    // Whiteout: the glow is pulled in, so a toybox at the fringe goes cold and one close in does not,
+    // while a lit garland is as warm as ever.
+    sim.set_tonight(NightKind::Whiteout);
+    assert_eq!(sim.glow_radius(sim.campfire()), calm_glow - WHITEOUT_GLOW_LOSS);
+    assert_eq!(sim.chill_at(open), calm_chill, "a whiteout is no colder");
+    let fire = sim.campfire_tile.center();
+    let fringe = fire + Vec2::new(calm_glow - 0.5, 0.0);
+    let close = fire + Vec2::new(calm_glow - WHITEOUT_GLOW_LOSS - 0.5, 0.0);
+    assert!(!sim.winds_toys(fringe) && sim.winds_toys(close));
+    sim.set_tonight(NightKind::Still);
+    assert!(sim.winds_toys(fringe));
+
+    // Northern Lights: a stocked Teddy makes more Baubles in the same time.
+    let made = |kind: NightKind| {
+        let mut sim = workshop(5);
+        sim.set_calendar([kind; NIGHTS as usize]);
+        let ws = (0..3)
+            .rev()
+            .map(|dx| sim.sleigh_tile.offset(dx, 2))
+            .find(|t| sim.site_free(*t))
+            .unwrap();
+        sim.build(Kind::Workshop, ws).unwrap();
+        for _ in 0..(30.0 / DT) as u32 {
+            sim.player.wood = 6;
+            sim.player.ore = 6;
+            sim.set_goal(Goal::Use(ws));
+            sim.step(DT);
+        }
+        sim.delivered + sim.player.baubles
+    };
+    let (calm, aurora) = (made(NightKind::Still), made(NightKind::Aurora));
+    assert!(calm >= 5, "a stocked Teddy made only {calm} Baubles in 30 s");
+    assert!(aurora as f32 >= calm as f32 * 1.2, "aurora {aurora} vs calm {calm}");
+
+    // Falling Stars: one Starfall at nightfall and one at midnight, in the deepest open ring.
+    let mut sim = Sim::new(5);
+    let mut cal = [NightKind::Still; NIGHTS as usize];
+    cal[1] = NightKind::FallingStars;
+    sim.set_calendar(cal);
+    let mut landed = Vec::new();
+    for _ in 0..(NIGHT_SECS * 2.0 / DT) as u32 {
+        sim.step(DT);
+        for e in sim.events.drain(..) {
+            if let Event::StarfallLanded { zone: 0, .. } = e {
+                landed.push(sim.time);
+            }
+        }
+    }
+    assert_eq!(landed.len(), 2, "clearing Starfalls at {landed:?}");
+    assert!(landed[0] > NIGHT_SECS && landed[0] < NIGHT_SECS + 5.0);
+    assert!(landed[1] > NIGHT_SECS * 1.5 && landed[1] < NIGHT_SECS * 1.5 + 5.0);
 }
 
 #[test]

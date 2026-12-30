@@ -14,8 +14,9 @@ use crate::bot::{Bot, Strategy};
 use crate::scene::{self, CHUNKS_PER_SIDE};
 use crate::sim::{
     Action, BAUBLES_GOAL, BOUNCE_RADIUS, BRAZIER_RADIUS, BUILD_REACH, BuildError, DAWN_SECS, Event, FUEL_CAP,
-    GREMLIN_DEMAND, Gift, Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, ORE_CAP, Phase, SEASONED_GLOW, Sim, Status,
-    Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND, night_at,
+    GOLD_NIGHT, GREMLIN_DEMAND, Gift, Goal, Item, Kind, Medal, NIGHT_SECS, NIGHTS, NightKind, ORE_CAP, Phase,
+    SEASONED_GLOW, SILVER_NIGHT, Sim, Status, Structure, ToyKind, ToyState, WOOD_CAP, YETI_BOUNCE_RADIUS, YETI_DEMAND,
+    night_at,
 };
 use crate::world::{Dir, HARVEST_REACH, NodeKind, Tile};
 
@@ -37,7 +38,8 @@ const HUD_HTML: &str = r#"
   <span id="tn-step-2" class="tn-pip">Yeti</span>
   <b id="tn-clock-label">0:00</b>
 </div>
-<div class="tn-row"><label>Night</label><div id="tn-night" class="tn-track tn-night"><i id="tn-night-fill"></i><span id="tn-night-label">Night 1 of 12</span></div></div>
+<div id="tn-cal" class="tn-cal" title="The twelve nights: tonight, tomorrow's forecast, and the medal lines"></div>
+<div class="tn-nightline"><b id="tn-night-label">Night 1 of 12</b><span id="tn-forecast"></span></div>
 <div class="tn-row"><label>Warmth</label><div id="tn-warm" class="tn-track tn-warm"><i id="tn-warm-fill"></i></div></div>
 <div class="tn-row"><label>Sleigh</label><div class="tn-track tn-sleigh"><i id="tn-sleigh-fill"></i><span id="tn-sleigh-label">0 / 40 baubles</span></div></div>
 <div class="tn-pockets">
@@ -47,6 +49,31 @@ const HUD_HTML: &str = r#"
 </div>
 <div id="tn-gifts" class="tn-gifts"></div>
 "#;
+
+const BANNER_HTML: &str =
+    r#"<small id="tn-banner-night"></small><b id="tn-banner-name"></b><span id="tn-banner-blurb"></span>"#;
+
+const ORDINALS: [&str; 12] = [
+    "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth", "Eleventh",
+    "Twelfth",
+];
+
+/// Seconds the nightfall banner stays up.
+const BANNER_SECS: f32 = 5.5;
+/// Seconds before nightfall that tomorrow's weather is called out.
+const FORECAST_WARN_SECS: f32 = 12.0;
+
+/// The CSS class that colours a night of `kind` on the calendar and the banner.
+fn night_class(kind: NightKind) -> &'static str {
+    match kind {
+        NightKind::Still => "k-still",
+        NightKind::FallingStars => "k-stars",
+        NightKind::Aurora => "k-aurora",
+        NightKind::Whiteout => "k-white",
+        NightKind::Bitter => "k-bitter",
+        NightKind::Longest => "k-longest",
+    }
+}
 
 const GIFT_HTML: &str = r#"
 <div id="tn-gift-head" class="tn-gift-head"></div>
@@ -61,6 +88,7 @@ const INTRO_HTML: &str = r#"
 <p class="tn-intro-sub">Hang 40 Baubles on the Sleigh before dawn ends the twelfth night.</p>
 <ul>
   <li><b>Twelve nights, then dawn.</b> Lift off by Night 6 for Gold, Night 9 for Silver, Night 12 for Bronze. At dawn the run is over, flown or not.</li>
+  <li><b>Every night has its weather.</b> Falling Stars, Northern Lights, a Whiteout, a Bitter Frost: the calendar shows tonight and forecasts tomorrow, so get ready for it.</li>
   <li><b>A gift every nightfall.</b> Each night is colder, but the North Wind leaves a choice of two gifts. Take the one your valley needs.</li>
   <li><b>Let the toys do the work.</b> Nutcrackers chop, Tin-Bots mine, Teddies craft Baubles, Trampolines bounce it all home &mdash; but only beside a burning fire, a lit garland or a glowing star.</li>
   <li><b>Pay the Gremlin &amp; the Yeti.</b> Baubles open the deeper rings, where the rich star ore is. Freeze out there and you lose your pockets and a long thaw.</li>
@@ -116,9 +144,13 @@ struct Hud {
     warm_fill: Node,
     sleigh_fill: Node,
     sleigh_label: Node,
-    night: Node,
-    night_fill: Node,
+    days: Vec<Node>,
     night_label: Node,
+    forecast: Node,
+    banner: Node,
+    banner_night: Node,
+    banner_name: Node,
+    banner_blurb: Node,
     wood: Node,
     ore: Node,
     bauble: Node,
@@ -132,6 +164,7 @@ struct Hud {
     tools: Vec<Node>,
     del: Node,
     frost: Node,
+    veil: Node,
     intro: Node,
     mark_ore: Node,
     mark_camp: Node,
@@ -245,6 +278,12 @@ struct AppState {
     last_bounce_sfx: f32,
     /// Seconds the current gift offer has been on screen.
     gift_age: f32,
+    /// Seconds the nightfall banner has left on screen.
+    banner_ttl: f32,
+    /// The night whose forecast has already been called out.
+    forecast_called: u32,
+    /// How much of each weather is in the air right now (whiteout, aurora, frost), eased 0..1.
+    weather: [f32; 3],
     hud: Hud,
     best: Option<u32>,
     wins: u32,
@@ -339,7 +378,7 @@ impl AppState {
             .unwrap_or(0.0);
 
         let mut snow_rng = Rng::new(1224);
-        let snow = (0..150)
+        let snow = (0..360)
             .map(|_| Flake {
                 pos: Vec3::new(
                     snow_rng.range_f32(-16.0, 16.0),
@@ -372,6 +411,9 @@ impl AppState {
             bot: demo.then(|| Bot::new(Strategy::Toyshop)),
             demo,
             gift_age: 0.0,
+            banner_ttl: 0.0,
+            forecast_called: 0,
+            weather: [0.0; 3],
             seed,
             timestep: FixedTimestep::new(1.0 / 60.0),
             time: 0.0,
@@ -434,6 +476,8 @@ impl AppState {
         self.pending_build = None;
         self.popups.clear();
         self.toast_ttl = 0.0;
+        self.forecast_called = 0;
+        self.show_banner();
         self.dirty.iter_mut().for_each(|d| *d = true);
         self.cam_target = self.sim.world.point(self.sim.player.pos);
         self.hud.card.html("");
@@ -476,7 +520,40 @@ impl AppState {
         if !self.started {
             self.started = true;
             self.audio.play_wind_gust(0.5);
+            self.show_banner();
         }
+    }
+
+    /// Call tomorrow's weather out while there is still time to get ready for it.
+    fn call_forecast(&mut self) {
+        let sim = &self.sim;
+        let night = sim.night();
+        if sim.phase != Phase::Playing
+            || self.demo
+            || self.forecast_called == night
+            || sim.night_progress() * NIGHT_SECS < NIGHT_SECS - FORECAST_WARN_SECS
+        {
+            return;
+        }
+        self.forecast_called = night;
+        if let Some(next) = sim.forecast().filter(|k| *k != NightKind::Still) {
+            let line = format!("Tomorrow night: {} \u{2014} {}.", next.name(), next.prepare());
+            self.say(&line);
+            self.toast_ttl = 6.0;
+            self.audio.play_note(0, 523.0, 659.0, 0.0, 0.22, 0.04);
+        }
+    }
+
+    /// Announce tonight: which night it is, its weather, and what that does.
+    fn show_banner(&mut self) {
+        let night = self.sim.night().clamp(1, NIGHTS);
+        let kind = self.sim.tonight();
+        self.hud
+            .banner_night
+            .text(&format!("The {} Night", ORDINALS[night as usize - 1]));
+        self.hud.banner_name.text(kind.name());
+        self.hud.banner_blurb.text(kind.blurb());
+        self.banner_ttl = BANNER_SECS;
     }
 
     /// The night is over and the result card has been up long enough: go again?
@@ -1133,19 +1210,23 @@ impl AppState {
                     self.audio.play_fanfare(FanfareKind::Gutter);
                     self.cam_target = self.sim.world.point(self.sim.player.pos);
                 }
-                Event::Nightfall { night } => {
+                Event::Nightfall { night, kind } => {
+                    self.show_banner();
                     if night == NIGHTS {
                         self.say(
                             "The twelfth night. Dawn is coming \u{2014} hang the last Baubles or stay in the snow.",
                         );
                     } else {
-                        self.say(&format!(
-                            "Night {night} of {NIGHTS} \u{2014} colder still, and the North Wind has left a gift."
-                        ));
+                        self.say(&format!("Night {night}: {}. {}", kind.name(), kind.blurb()));
                     }
-                    self.toast_ttl = 4.5;
-                    self.audio.play_wind_gust(0.8);
-                    self.audio.play_note(0, 392.0, 294.0, 0.0, 0.5, 0.05);
+                    self.toast_ttl = 5.0;
+                    self.audio.play_wind_gust(if kind.is_harsh() { 1.0 } else { 0.6 });
+                    // The valley's bell tolls the night: count the strokes and you know which it is.
+                    for stroke in 0..night.min(NIGHTS) {
+                        let at = stroke as f64 * 0.3;
+                        self.audio.play_note(0, 392.0, 388.0, at, 0.55, 0.05);
+                        self.audio.play_note(0, 784.0, 780.0, at, 0.3, 0.018);
+                    }
                 }
                 Event::GiftOffered => {
                     self.gift_age = 0.0;
@@ -1243,8 +1324,8 @@ impl AppState {
             "<p>{}</p>",
             match medal {
                 Some(Medal::Gold) => "Gold: off before the worst of the cold.".to_string(),
-                Some(Medal::Silver) => format!("Silver. Lift off by Night {} for Gold.", crate::sim::GOLD_NIGHT),
-                Some(Medal::Bronze) => format!("Bronze. Lift off by Night {} for Silver.", crate::sim::SILVER_NIGHT),
+                Some(Medal::Silver) => format!("Silver. Lift off by Night {} for Gold.", GOLD_NIGHT),
+                Some(Medal::Bronze) => format!("Bronze. Lift off by Night {} for Silver.", SILVER_NIGHT),
                 None => String::new(),
             }
         ));
@@ -1446,6 +1527,20 @@ impl AppState {
                 note
             );
         }
+        if sim.tonight() == NightKind::Whiteout {
+            let cold = sim
+                .structures()
+                .filter(|s| s.kind.needs_heat() && s.status == Status::Cold)
+                .count();
+            if cold > 0 {
+                return format!(
+                    "Whiteout: {cold} toybox{} out of the glow. Drag {} closer to a fire, or light a Brazier beside {}.",
+                    if cold == 1 { " is" } else { "es are" },
+                    if cold == 1 { "it" } else { "them" },
+                    if cold == 1 { "it" } else { "them" },
+                );
+            }
+        }
         if p.thaw > 0.0 {
             return format!(
                 "Thawing out by the fire\u{2026} {:.0}s. Next time, turn back while the Warmth bar still has a third left.",
@@ -1613,27 +1708,59 @@ impl AppState {
             "tn-pip"
         });
         self.hud.clock.text(&clock(sim.time));
-        let night = sim.night();
-        let total = NIGHT_SECS * NIGHTS as f32;
-        self.hud
-            .night_fill
-            .style(&format!("width:{:.1}%", (sim.time / total).min(1.0) * 100.0));
-        let night = night.min(NIGHTS);
+        let night = sim.night().min(NIGHTS);
+        let tonight = sim.tonight();
+        let over = sim.phase != Phase::Playing;
+        for (i, day) in self.hud.days.iter_mut().enumerate() {
+            let n = i as u32 + 1;
+            // Past nights and tonight show their weather; tomorrow shows its forecast; the rest are unknown.
+            let state = match n {
+                _ if over && n <= night => "is-past",
+                _ if n < night => "is-past",
+                _ if n == night => "is-now",
+                _ if n == night + 1 && !over => "is-next",
+                _ => "is-hidden",
+            };
+            let kind = if state == "is-hidden" {
+                "k-unknown"
+            } else {
+                night_class(sim.night_kind(n))
+            };
+            let medal = match n {
+                GOLD_NIGHT => " m-gold",
+                SILVER_NIGHT => " m-silver",
+                NIGHTS => " m-bronze",
+                _ => "",
+            };
+            day.class(&format!("tn-day {kind} {state}{medal}"));
+            if state == "is-now" {
+                day.style(&format!("--p:{:.0}%", sim.night_progress() * 100.0));
+            }
+        }
         self.hud.night_label.text(&match (sim.phase, sim.medal()) {
             (Phase::Dawn, _) => "Dawn".to_string(),
-            (_, Some(Medal::Bronze)) if night >= NIGHTS - 1 => {
+            (_, Some(Medal::Bronze)) if night >= NIGHTS => {
                 format!("Night {night} \u{2022} dawn in {}", clock(sim.secs_to_dawn()))
             }
-            (_, Some(medal)) => format!("Night {night} of {NIGHTS} \u{2022} {} pace", medal.name()),
-            (_, None) => format!("Night {night} of {NIGHTS}"),
+            _ => format!("Night {night} \u{2022} {}", tonight.name()),
         });
-        self.hud.night.class(match (sim.phase, sim.medal()) {
-            (Phase::Dawn, _) | (_, None) => "tn-track tn-night is-dark",
-            (_, Some(Medal::Gold)) => "tn-track tn-night is-gold",
-            (_, Some(Medal::Silver)) => "tn-track tn-night is-silver",
-            (_, Some(Medal::Bronze)) if night >= NIGHTS => "tn-track tn-night is-bronze is-last",
-            (_, Some(Medal::Bronze)) => "tn-track tn-night is-bronze",
+        self.hud.night_label.class(night_class(tonight));
+        self.hud.forecast.text(&match sim.forecast() {
+            Some(next) if !over => format!("Tomorrow: {}", next.name()),
+            _ => String::new(),
         });
+        self.hud.forecast.class(match sim.forecast() {
+            Some(next) if next.is_harsh() => "is-harsh",
+            _ => "",
+        });
+        self.banner_ttl = (self.banner_ttl - dt).max(0.0);
+        self.hud
+            .banner
+            .class(&if self.banner_ttl > 0.0 && self.started && !over {
+                format!("tn-banner is-on {}", night_class(tonight))
+            } else {
+                "tn-banner".to_string()
+            });
         self.hud.warm_fill.style(&format!("width:{:.0}%", p.warmth));
         self.hud.warm.class(if p.in_warmth {
             "tn-track tn-warm is-warming"
@@ -1716,6 +1843,10 @@ impl AppState {
 
         let frost = ((70.0 - p.warmth) / 70.0).clamp(0.0, 1.0);
         self.hud.frost.style(&format!("opacity:{:.2}", frost * frost));
+        let [white, lights, bitter] = self.weather;
+        self.hud
+            .veil
+            .style(&format!("--white:{white:.2};--lights:{lights:.2};--bitter:{bitter:.2}"));
         self.hud
             .intro
             .class(if self.started { "tn-intro is-gone" } else { "tn-intro" });
@@ -1950,6 +2081,17 @@ impl AppState {
             }
         }
         self.handle_events();
+        self.call_forecast();
+        let target = match self.sim.tonight() {
+            _ if self.sim.phase != Phase::Playing => [0.0; 3],
+            NightKind::Whiteout => [1.0, 0.0, 0.0],
+            NightKind::Aurora => [0.0, 1.0, 0.0],
+            NightKind::Bitter | NightKind::Longest => [0.0, 0.0, 1.0],
+            NightKind::Still | NightKind::FallingStars => [0.0; 3],
+        };
+        for (w, t) in self.weather.iter_mut().zip(target) {
+            *w += (t - *w) * (raw_dt * 0.9).min(1.0);
+        }
         if self.demo && self.sim.phase != Phase::Playing && now_ms - self.over_at_ms > 10000.0 {
             self.restart(true);
         }
@@ -2012,8 +2154,22 @@ impl AppState {
             (aurora, solstice, (p - 0.45) / 0.55)
         };
         let flash = self.starfall_flash * 0.18;
+        // Tonight's weather: a whiteout greys everything out, the aurora washes it green, frost blues it.
+        let [white, lights, frost] = self.weather;
+        let lights = lights * (0.75 + 0.25 * aurora_wave);
+        let weather = |c: [f32; 3], grey: [f32; 3], k: f32| {
+            let c = lerp3(c, grey, white * k);
+            let c = [c[0] * (1.0 - 0.25 * lights), c[1] + 0.16 * lights, c[2] + 0.05 * lights];
+            [
+                c[0] * (1.0 - 0.3 * frost),
+                c[1] * (1.0 - 0.14 * frost),
+                c[2] * (1.0 + 0.12 * frost),
+            ]
+        };
         let clear = lerp3(scale3(lerp3(a.0, b.0, t), dim), [0.42, 0.27, 0.3], dawn * 0.85);
+        let clear = weather(clear, [0.3, 0.33, 0.42], 0.75);
         let key_base = lerp3(scale3(lerp3(a.1, b.1, t), dim), [0.95, 0.7, 0.55], dawn * 0.8);
+        let key_base = weather(key_base, [0.4, 0.42, 0.5], 0.5);
         let mut env = LightingEnv {
             clear_color: [clear[0] + flash * 0.4, clear[1] + flash * 0.3, clear[2] + flash * 0.1],
             fog_color: scale3(clear, 1.28),
@@ -3001,10 +3157,12 @@ impl AppState {
 
         // --- snow, brisker in deeper spatial rings
         let zone_k = self.sim.world.zone_of(self.sim.player.pos) as f32 * 0.45;
-        let count = ((65.0 + 75.0 * zone_k) as usize).min(self.snow.len());
-        let wind = 0.7 + 1.1 * zone_k;
+        let blizzard = self.weather[0];
+        let count = ((65.0 + 75.0 * zone_k + 220.0 * blizzard) as usize).min(self.snow.len());
+        let wind = 0.7 + 1.1 * zone_k + 7.0 * blizzard;
+        let flake_size = 0.035 + 0.02 * blizzard;
         for flake in self.snow.iter_mut().take(count) {
-            flake.pos.y -= flake.fall * raw_dt * (1.0 + zone_k * 0.6);
+            flake.pos.y -= flake.fall * raw_dt * (1.0 + zone_k * 0.6 + blizzard);
             flake.pos.x += ((t * 0.7 + flake.phase).sin() * 0.5 + wind) * raw_dt;
             if flake.pos.y < 0.0 {
                 flake.pos.y += 12.0;
@@ -3017,7 +3175,7 @@ impl AppState {
                 self.cam_target.y + flake.pos.y - 1.0,
                 self.cam_target.z + flake.pos.z - 2.0,
             );
-            let m = Mat4::from_translation(world) * Mat4::from_scale(Vec3::splat(0.035));
+            let m = Mat4::from_translation(world) * Mat4::from_scale(Vec3::splat(flake_size));
             self.renderer.draw_translucent(&self.meshes.gem, m, white, 1.0, 0.8);
         }
     }
@@ -3058,12 +3216,20 @@ impl Hud {
     /// Add the toy's own HUD elements to the shared page shell and take handles on all of it.
     fn new(page: &Page) -> Self {
         page.set_body_class("toy-page toy-minimal-hud toy-twelve");
+        let veil = page.add("tn-veil", "tn-veil", "<i></i><i></i><i></i>");
         let frost = page.add("tn-frost", "tn-frost", "");
         page.add("tn-hud", "tn-hud", HUD_HTML);
         let mark_ore = page.add("tn-mark-ore", "tn-mark tn-mark-ore", "");
         let mark_camp = page.add("tn-mark-camp", "tn-mark tn-mark-camp", "");
         let mark_gate = page.add("tn-mark-gate", "tn-mark tn-mark-gate", "");
+        let banner = page.add("tn-banner", "tn-banner", BANNER_HTML);
         let intro = page.add("tn-intro", "tn-intro", INTRO_HTML);
+        if let Some(cal) = page.el("tn-cal") {
+            let pips: String = (1..=NIGHTS)
+                .map(|n| format!(r#"<i id="tn-day-{n}" class="tn-day"></i>"#))
+                .collect();
+            cal.set_inner_html(&pips);
+        }
         // The gift card rides in the bottom stack, just above the status line.
         let gift = match page.query(".toy-bottom-hud").el() {
             Some(stack) => page.add_in(stack, "div", "tn-gift", "tn-gift", GIFT_HTML),
@@ -3106,9 +3272,13 @@ impl Hud {
             warm_fill: page.node("tn-warm-fill"),
             sleigh_fill: page.node("tn-sleigh-fill"),
             sleigh_label: page.node("tn-sleigh-label"),
-            night: page.node("tn-night"),
-            night_fill: page.node("tn-night-fill"),
+            days: (1..=NIGHTS).map(|n| page.node(&format!("tn-day-{n}"))).collect(),
             night_label: page.node("tn-night-label"),
+            forecast: page.node("tn-forecast"),
+            banner_night: page.node("tn-banner-night"),
+            banner_name: page.node("tn-banner-name"),
+            banner_blurb: page.node("tn-banner-blurb"),
+            banner,
             wood: page.node("tn-wood"),
             ore: page.node("tn-ore"),
             bauble: page.node("tn-part"),
@@ -3124,6 +3294,7 @@ impl Hud {
             del: page.node("tn-del"),
             build_bar,
             frost,
+            veil,
             intro,
             mark_ore,
             mark_camp,
