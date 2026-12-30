@@ -1,182 +1,101 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
+use std::fmt::Write as _;
 
 use engine::audio::{FanfareKind, SynthAudio};
 use engine::gl::{GpuMesh, LightingEnv, Renderer};
 use engine::sim::{FixedTimestep, Rng};
-use engine::ui::{App, Node, Page, Placed, PopupLook, Popups, Projector, Store, clamp_span, fmt_num};
-use glam::{Mat4, Quat, Vec2, Vec3};
-use web_sys::{Event, KeyboardEvent, PointerEvent};
+use engine::ui::{App, Node, Page, PopupLook, Popups, Projector, Store};
+use glam::{Mat3, Mat4, Quat, Vec3};
+use wasm_bindgen::JsCast;
+use web_sys::{Element, Event, KeyboardEvent, PointerEvent};
 
-use crate::controls::DemoBot;
-use crate::scene::{self, Lcg};
+use crate::controls::{Style, Surfer};
+use crate::scene;
+use crate::shape;
 use crate::sim::{
-    COMET_BELT_FLOOR, Entry, JET_STREAM, JumpReport, KRAMPUS_FUSE, KRAMPUS_WAKE_MULT, LANDMARKS, LOW_ORBIT_FLOOR,
-    MAX_TRICK_SPINS, MEDAL_SCORES, MILKY_WAY_FLOOR, Medal, MotionState, NORTH_STAR_FLOOR, Phase, RAIL_CATCH_END_MARGIN,
-    RAIL_GRACE, RAIL_LOOP_POINTS, SKIM_CREST_END, SKIM_CREST_START, SKIM_GRACE, SKIM_TIME_WINDOW, SOLAR_STORM_FLOOR,
-    STICK_EARLY_TOL, SurfEvent, SurfSim, TapOutcome, Zone, gravity_at, medal_for,
+    COUNTING_WAVES, Card, FALL_PENALTY, Judge, MEDAL_TENTHS, Medal, Phase, SectionKind, SurfEvent, SurfSim,
+    TUMBLE_TIME, TurnKind, WAVES_PER_HEAT, Wave, medal_for,
 };
 
-const BEST_KEY: &str = "yeti-surflympics-best";
-const RUNS_KEY: &str = "yeti-surflympics-heats";
-/// Milliseconds after the heat ends before a tap starts the next one.
-const RETRY_DELAY_MS: f64 = 1100.0;
+/// Best heat total, in tenths of a point.
+const BEST_KEY: &str = "yeti-surflympics-best-heat";
+const HEATS_KEY: &str = "yeti-surflympics-heats-surfed";
+/// Milliseconds after the heat ends before a press starts the next one.
+const RETRY_DELAY_MS: f64 = 1400.0;
+
+/// Render units per metre. The engine's haze starts 20 units from the camera and is thick by
+/// 58, so the scene is drawn small enough to see a long way down the wave through it.
+const S: f32 = 0.3;
+const YETI_SCALE: f32 = 1.35;
 
 const HUD_HTML: &str = r#"
-<div class="surf-row">
-  <div class="surf-stat"><small>Score</small><b id="surf-score">0</b></div>
-  <div class="surf-stat surf-stat-time"><small>Heat</small><b id="surf-time">2:00</b></div>
-  <div id="surf-combo" class="surf-combo"><small>Bank</small><b>×1.0</b></div>
+<div class="surf-map" aria-hidden="true">
+  <div id="surf-map-track" class="surf-map-track"></div>
+  <i id="surf-map-foam" class="surf-map-foam"></i>
+  <i id="surf-map-yeti" class="surf-map-yeti"></i>
 </div>
-<div class="surf-track"><i id="surf-alt-fill"></i><span id="surf-alt-label">Cloud deck</span></div>
-<div id="surf-krampus" class="surf-krampus" hidden>
-  <div class="surf-krampus-bar"><i id="surf-krampus-fill"></i><u id="surf-krampus-sea"></u></div>
-  <span id="surf-krampus-label"></span>
+<div class="surf-judges">
+  <div id="surf-judge-0" class="surf-judge is-rip"><small>Rip &middot; turns</small><b id="surf-j0">0.0</b><i><u id="surf-j0-bar"></u></i></div>
+  <div id="surf-judge-1" class="surf-judge is-loft"><small>Loft &middot; airs</small><b id="surf-j1">0.0</b><i><u id="surf-j1-bar"></u></i></div>
+  <div id="surf-judge-2" class="surf-judge is-deep"><small>Deep &middot; tube</small><b id="surf-j2">0.0</b><i><u id="surf-j2-bar"></u></i></div>
 </div>
-<div id="surf-cue" class="surf-cue" role="status"></div>
 "#;
 
-/// With less than this many seconds to spare, the cue banner stops offering rails and says dive.
-const DIVE_NOW_MARGIN: f32 = 1.6;
+const LEGEND: &str = "Hold: carve up the wave &bull; Let go: drop &bull; Tap in the air: spin";
 
-/// The thumb pad carries no text: a thumb rests on it all heat, so what to do next is spelled
-/// out in the `surf-cue` banner at the top of the screen and the pad only glows.
-const BARS_HTML: &str = r#"
-<button id="surf-pad" class="surf-bar" type="button" aria-label="Hold to grind"></button>
-"#;
-
-/// Tier colors for the 11 Star Rail altitude bands.
-const RAIL_TIER_COLORS: [[f32; 3]; 11] = [
-    [0.32, 0.95, 1.00], // Band 0: Sea-Spray Aqua
-    [0.54, 0.80, 1.00], // Band 1: Cloud Deck Periwinkle
-    [0.24, 1.00, 0.72], // Band 2: Aurora Emerald
-    [0.84, 0.70, 1.00], // Band 3: Lunar Starlight Lavender
-    [1.00, 0.86, 0.30], // Band 4: Santa's Golden Starway
-    [0.82, 0.98, 1.00], // Band 5: Jet Stream Vapour White
-    [1.00, 0.46, 0.84], // Band 6: Low Orbit Magenta
-    [1.00, 0.62, 0.26], // Band 7: Comet Belt Ember
-    [1.00, 0.94, 0.42], // Band 8: Solar Storm Flare
-    [0.76, 0.82, 1.00], // Band 9: Milky Way Pearl
-    [1.00, 0.97, 0.84], // Band 10: North Star Silver-Gold
+const SPRAY: [[f32; 3]; 3] = [[0.96, 1.0, 1.0], [0.70, 0.94, 1.0], [0.48, 0.84, 0.98]];
+const CONFETTI: [[f32; 3]; 4] = [
+    [1.0, 0.82, 0.30],
+    [0.74, 0.50, 1.0],
+    [0.40, 0.95, 0.80],
+    [1.0, 0.45, 0.50],
 ];
-/// The tint of each zone's air: wind streaks, boundary lines, comet tails.
-const JET_COL: [f32; 3] = [0.70, 0.97, 1.0];
-const ORBIT_COL: [f32; 3] = [1.0, 0.55, 0.90];
-const COMET_COL: [f32; 3] = [1.0, 0.74, 0.40];
-const STORM_COL: [f32; 3] = [1.0, 0.90, 0.36];
-const MILKY_COL: [f32; 3] = [0.80, 0.84, 1.0];
-const STAR_COL: [f32; 3] = [1.0, 0.97, 0.82];
-/// Speed at which the camera is pulled all the way out and the speed lines are at full
-/// strength, m/s.
-const RUSH_SPEED: f32 = 150.0;
-
-/// What the air does in each zone above Santa's flight path, for banners.
-fn zone_blurb(zone: Zone) -> Option<&'static str> {
-    match zone {
-        Zone::Sky => None,
-        Zone::JetStream => Some("screaming tailwind • free speed"),
-        Zone::LowOrbit => Some("low gravity • loops whip double"),
-        Zone::CometBelt => Some("catch a comet • it slings you"),
-        Zone::SolarStorm => Some("every rail is thunder • double or half"),
-        Zone::MilkyWay => Some("hang on • grinding pours on multiplier"),
-        Zone::NorthStar => Some("time crawls • the clock and Krampus slow"),
-    }
-}
-
-/// Cheap repeatable 0..1 noise for scattering streaks.
-fn hash01(n: f32) -> f32 {
-    ((n * 12.9898).sin() * 43_758.547).fract().abs()
-}
-const RAIL_LIP_GOLD: [f32; 3] = [1.0, 0.88, 0.24];
-/// The white-hot tip of a lip, and the two colours a Thunder Rail crackles between.
-const RAIL_TIP_HOT: [f32; 3] = [1.0, 0.42, 0.30];
-const THUNDER_A: [f32; 3] = [1.0, 0.96, 0.45];
-const THUNDER_B: [f32; 3] = [0.78, 0.55, 1.0];
-const EMBERS: [[f32; 3]; 3] = [[1.0, 0.45, 0.12], [1.0, 0.78, 0.22], [0.95, 0.20, 0.12]];
-
-const DROPLETS: [[f32; 3]; 3] = [[0.92, 0.98, 1.0], [0.60, 0.90, 1.0], [0.40, 0.78, 0.96]];
-const RAIL_SPARKS: [[f32; 3]; 3] = [[1.0, 0.92, 0.34], [1.0, 0.76, 0.20], [1.0, 0.99, 0.86]];
-const SKIM_SPRAY: [[f32; 3]; 3] = [[0.96, 1.0, 1.0], [0.58, 0.96, 1.0], [0.35, 0.88, 0.98]];
-const CONFETTI: [[f32; 3]; 5] = [
-    [1.0, 0.24, 0.30],
-    [1.0, 0.84, 0.22],
-    [0.20, 0.94, 0.56],
-    [0.42, 0.90, 1.0],
-    [1.0, 0.98, 0.92],
-];
-const COMBO_COLORS: [[f32; 3]; 5] = [
-    [0.80, 0.92, 1.0],
-    [0.45, 0.96, 1.0],
-    [0.40, 1.0, 0.72],
-    [1.0, 0.86, 0.32],
-    [1.0, 0.54, 0.86],
-];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Fx {
-    Drop,
-    Bubble,
-}
 
 struct Spark {
     pos: Vec3,
     vel: Vec3,
-    color: [f32; 3],
-    scale: f32,
-    ttl: f32,
-    max_ttl: f32,
+    life: f32,
+    max_life: f32,
+    size: f32,
+    col: [f32; 3],
     gravity: f32,
-    spin_phase: f32,
-    kind: Fx,
 }
 
-struct Mote {
+struct Flake {
     pos: Vec3,
     speed: f32,
     phase: f32,
 }
 
-struct Ripple {
-    pos: Vec2,
-    ttl: f32,
-    size: f32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PopupKind {
-    Flip,
-    Rail,
-    Skim,
-    AffixErr,
-    Bank,
-    Milestone,
-    Krampus,
-}
-
-/// Popups rise 1.4 m/s, pop in a touch softer and fade a touch quicker than the kit's default.
-const POPUP_LOOK: PopupLook = PopupLook {
-    rise: 1.4,
-    pop: 0.45,
-    fade: 0.3,
-};
-
 struct Hud {
     pins: Node,
     status: Node,
     popups: Node,
-    results: Node,
+    panel: Node,
     mute_btn: Node,
-    score: Node,
-    time: Node,
-    combo: Node,
-    alt_fill: Node,
-    alt_label: Node,
-    jump: Node,
-    cue: Node,
-    pad: Node,
-    krampus: Node,
-    krampus_fill: Node,
-    krampus_sea: Node,
-    krampus_label: Node,
+    root: Node,
+    map_track: Node,
+    map_foam: Node,
+    map_yeti: Node,
+    judges: [Node; 3],
+    scores: [Node; 3],
+    bars: [Node; 3],
+}
+
+struct Meshes {
+    yeti: GpuMesh,
+    board: GpuMesh,
+    quad: GpuMesh,
+    blob: GpuMesh,
+    sky: GpuMesh,
+    stars: GpuMesh,
+    moon: GpuMesh,
+    aurora: GpuMesh,
+    bergs: GpuMesh,
+    floe: GpuMesh,
+    penguin: GpuMesh,
+    sleigh: GpuMesh,
+    spark: GpuMesh,
 }
 
 struct AppState {
@@ -185,33 +104,13 @@ struct AppState {
     hud: Hud,
     renderer: Renderer,
     audio: SynthAudio,
-
-    yeti_mesh: GpuMesh,
-    board_mesh: GpuMesh,
-    backdrop_mesh: GpuMesh,
-    quad_mesh: GpuMesh,
-    wave_back_mesh: GpuMesh,
-    wave_front_mesh: GpuMesh,
-    berg_mesh: GpuMesh,
-    floe_mesh: GpuMesh,
-    penguin_mesh: GpuMesh,
-    cloud_mesh: GpuMesh,
-    aurora_mesh: GpuMesh,
-    stars_mesh: GpuMesh,
-    moon_mesh: GpuMesh,
-    sleigh_mesh: GpuMesh,
-    fish_meshes: [GpuMesh; 3],
-    bubble_mesh: GpuMesh,
-    spark_mesh: GpuMesh,
-    rail_seg_mesh: GpuMesh,
-    star_crystal_mesh: GpuMesh,
-    reticle_mesh: GpuMesh,
-    ring_mesh: GpuMesh,
-    krampus_mesh: GpuMesh,
+    meshes: Meshes,
 
     sim: SurfSim,
-    bot: DemoBot,
+    bot: Surfer,
     demo: bool,
+    /// A seed pinned in the URL; otherwise every heat draws a fresh one.
+    fixed_seed: Option<u64>,
     best: Option<u32>,
     new_best: bool,
     heats: u32,
@@ -220,53 +119,33 @@ struct AppState {
     over_at_ms: f64,
     time: f32,
 
-    cam: Vec2,
-    cam_half_h: f32,
-    cam_shake: f32,
-    /// A kick outward on every big boost, 0..=1, easing back.
-    cam_punch: f32,
-    /// Distance the speed lines have streamed past, metres.
-    rush_phase: f32,
-    /// The zone the yeti was last seen in, and seconds until its banner may show again.
-    zone: Zone,
-    zone_quiet: f32,
-    origin: Vec3,
-    lean: f32,
-    squash: f32,
-    squash_v: f32,
-    submerge: f32,
-    flash: f32,
-    cheer: f32,
-    judge_timer: f32,
-    bank_flash: f32,
-    wipe_flash: f32,
-    pad_flash: f32,
     /// The fingers and keys holding the button down right now.
     holders: Vec<String>,
-    trail_timer: f32,
-    /// Krampus after the chase is over: where he is, where he is going, and for how long.
-    krampus_exit: Option<(Vec2, Vec2, f32)>,
-    /// Whole seconds left on his fuse at the last heartbeat tick.
-    krampus_tick: i32,
+    /// Where along the wave the camera is looking, and how far it has lifted for an air.
+    cam_x: f32,
+    cam_lift: f32,
+    cam_shake: f32,
+    /// Board roll into the turn, eased.
+    roll: f32,
+    /// Seconds since the last landing, for the squash.
+    since_landing: f32,
+    /// The wave whose section map is on the HUD.
+    map_wave: Option<usize>,
+    /// Seconds the legend stays up after dropping in.
+    legend_time: f32,
     sparks: Vec<Spark>,
-    motes: Vec<Mote>,
-    ripples: Vec<Ripple>,
-    popups: Popups<PopupKind>,
+    flakes: Vec<Flake>,
+    popups: Popups,
     fx_rng: Rng,
-}
-
-fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn points(tenths: u32) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 fn medal_label(m: Medal) -> (&'static str, &'static str) {
@@ -279,167 +158,151 @@ fn medal_label(m: Medal) -> (&'static str, &'static str) {
     }
 }
 
-fn combo_color(mult: f32) -> [f32; 3] {
-    let idx = (((mult - 1.0) / 1.5).floor().max(0.0) as usize).min(COMBO_COLORS.len() - 1);
-    COMBO_COLORS[idx]
+fn section_class(kind: SectionKind) -> &'static str {
+    match kind {
+        SectionKind::Wall => "is-wall",
+        SectionKind::Bowl => "is-bowl",
+        SectionKind::Barrel => "is-barrel",
+    }
+}
+
+/// The wave's sections as a strip of coloured spans, widths in proportion.
+fn map_html(wave: &Wave) -> String {
+    let mut out = String::new();
+    for s in &wave.sections {
+        let _ = write!(
+            out,
+            r#"<span class="{}" style="flex:{:.0}"></span>"#,
+            section_class(s.kind),
+            s.x1 - s.x0
+        );
+    }
+    out
+}
+
+fn wave_blurb(wave: &Wave) -> String {
+    let count = |kind| wave.sections.iter().filter(|s| s.kind == kind).count();
+    let (barrels, bowls) = (count(SectionKind::Barrel), count(SectionKind::Bowl));
+    let size = if wave.face > 9.0 {
+        "The set wave"
+    } else if wave.face > 8.0 {
+        "A solid one"
+    } else {
+        "A small one"
+    };
+    format!(
+        "{size}: {barrels} barrel{}, {bowls} bowl{}",
+        if barrels == 1 { "" } else { "s" },
+        if bowls == 1 { "" } else { "s" }
+    )
 }
 
 impl AppState {
     fn new(page: &Page) -> Result<Self, String> {
-        page.set_body_class("toy-page toy-surf");
+        page.set_body_class("toy-page toy-minimal-hud toy-surf");
         page.add("surf-hud", "surf-hud", HUD_HTML);
-        page.add("surf-jump", "surf-jump", "");
-        page.add("surf-bars", "surf-bars", BARS_HTML);
         page.node("btn-reset").text("Restart");
         page.node("hud-meter").show(false);
-        // V2 removes the control-scheme switcher completely.
         page.node("btn-alley").show(false);
 
         let mut hud = Hud {
             pins: page.node("hud-pins"),
             status: page.node("hud-status"),
             popups: page.node("hud-bubbles"),
-            results: page.node("hud-scoreboard"),
+            panel: page.node("hud-scoreboard"),
             mute_btn: page.node("btn-mute"),
-            score: page.node("surf-score"),
-            time: page.node("surf-time"),
-            combo: page.node("surf-combo"),
-            alt_fill: page.node("surf-alt-fill"),
-            alt_label: page.node("surf-alt-label"),
-            jump: page.node("surf-jump"),
-            cue: page.node("surf-cue"),
-            pad: page.node("surf-pad"),
-            krampus: page.node("surf-krampus"),
-            krampus_fill: page.node("surf-krampus-fill"),
-            krampus_sea: page.node("surf-krampus-sea"),
-            krampus_label: page.node("surf-krampus-label"),
+            root: page.node("surf-hud"),
+            map_track: page.node("surf-map-track"),
+            map_foam: page.node("surf-map-foam"),
+            map_yeti: page.node("surf-map-yeti"),
+            judges: [0, 1, 2].map(|i| page.node(&format!("surf-judge-{i}"))),
+            scores: [0, 1, 2].map(|i| page.node(&format!("surf-j{i}"))),
+            bars: [0, 1, 2].map(|i| page.node(&format!("surf-j{i}-bar"))),
         };
-        hud.results.attr("aria-label", "Heat results");
+        hud.panel.attr("aria-label", "Judges' cards");
+        hud.panel.class("scoreboard-wrap surf-panel");
 
         let renderer = Renderer::from_canvas(&page.canvas)?;
+        let up = |data| renderer.upload_mesh(&data);
+        let meshes = Meshes {
+            yeti: up(scene::build_yeti())?,
+            board: up(scene::build_board())?,
+            quad: up(scene::build_quad())?,
+            blob: up(scene::build_blob())?,
+            sky: up(scene::build_sky())?,
+            stars: up(scene::build_stars())?,
+            moon: up(scene::build_moon())?,
+            aurora: up(scene::build_aurora())?,
+            bergs: up(scene::build_icebergs())?,
+            floe: up(scene::build_floe())?,
+            penguin: up(scene::build_penguin())?,
+            sleigh: up(scene::build_sleigh())?,
+            spark: up(scene::build_spark())?,
+        };
 
         let mut rng = Rng::new(2026_1225);
-        let mut motes = Vec::with_capacity(120);
-        for _ in 0..120 {
-            motes.push(Mote {
+        let flakes = (0..90)
+            .map(|_| Flake {
                 pos: Vec3::new(
-                    rng.range_f32(-40.0, 40.0),
-                    rng.range_f32(-30.0, 30.0),
-                    rng.range_f32(-9.0, 1.5),
+                    rng.range_f32(0.0, 90.0),
+                    rng.range_f32(0.0, 26.0),
+                    rng.range_f32(-12.0, 30.0),
                 ),
-                speed: rng.range_f32(0.5, 1.6),
+                speed: rng.range_f32(1.2, 3.0),
                 phase: rng.range_f32(0.0, TAU),
-            });
-        }
+            })
+            .collect();
 
-        let url = page.url();
         let store = page.store();
-        let demo = url.contains("?demo") || url.contains("&demo");
-
-        let wave_back = scene::build_wave_strip([0.72, 0.90, 0.98], [0.09, 0.44, 0.62], 0.7);
-        let wave_front = scene::build_wave_strip([0.96, 0.99, 1.0], [0.16, 0.60, 0.76], 0.42);
-
+        let fixed_seed = page.url_param("seed").and_then(|s| s.parse().ok());
+        let seed = fixed_seed.unwrap_or_else(|| page.seed_from_clock());
         Ok(Self {
-            yeti_mesh: renderer.upload_mesh(&scene::build_yeti())?,
-            board_mesh: renderer.upload_mesh(&scene::build_board())?,
-            backdrop_mesh: renderer.upload_mesh(&scene::build_backdrop())?,
-            quad_mesh: renderer.upload_mesh(&scene::build_quad())?,
-            wave_back_mesh: renderer.upload_mesh(&wave_back)?,
-            wave_front_mesh: renderer.upload_mesh(&wave_front)?,
-            berg_mesh: renderer.upload_mesh(&scene::build_icebergs())?,
-            floe_mesh: renderer.upload_mesh(&scene::build_floe())?,
-            penguin_mesh: renderer.upload_mesh(&scene::build_penguin())?,
-            cloud_mesh: renderer.upload_mesh(&scene::build_cloud())?,
-            aurora_mesh: renderer.upload_mesh(&scene::build_aurora())?,
-            stars_mesh: renderer.upload_mesh(&scene::build_stars())?,
-            moon_mesh: renderer.upload_mesh(&scene::build_moon())?,
-            sleigh_mesh: renderer.upload_mesh(&scene::build_sleigh())?,
-            fish_meshes: [
-                renderer.upload_mesh(&scene::build_fish([1.0, 0.62, 0.22]))?,
-                renderer.upload_mesh(&scene::build_fish([0.55, 0.85, 1.0]))?,
-                renderer.upload_mesh(&scene::build_fish([0.95, 0.40, 0.55]))?,
-            ],
-            bubble_mesh: renderer.upload_mesh(&scene::build_bubble())?,
-            spark_mesh: renderer.upload_mesh(&scene::build_spark())?,
-            rail_seg_mesh: renderer.upload_mesh(&scene::build_rail_segment())?,
-            star_crystal_mesh: renderer.upload_mesh(&scene::build_star_crystal())?,
-            reticle_mesh: renderer.upload_mesh(&scene::build_reticle())?,
-            ring_mesh: renderer.upload_mesh(&scene::build_ring())?,
-            krampus_mesh: renderer.upload_mesh(&scene::build_krampus())?,
             best: store.get(BEST_KEY),
-            heats: store.get(RUNS_KEY).unwrap_or(0),
+            heats: store.get(HEATS_KEY).unwrap_or(0),
+            demo: page.url_param("demo").is_some(),
+            fixed_seed,
             page: page.clone(),
             store,
             hud,
             renderer,
             audio: SynthAudio::new(),
-            sim: SurfSim::new(),
-            bot: DemoBot::new(),
-            demo,
+            meshes,
+            sim: SurfSim::with_seed(seed),
+            bot: Surfer::new(Style::Complete),
             new_best: false,
             timestep: FixedTimestep::new(1.0 / 120.0),
             last_time_ms: None,
             over_at_ms: 0.0,
             time: 0.0,
-            cam: Vec2::new(4.0, 2.0),
-            cam_half_h: 9.0,
-            cam_shake: 0.0,
-            cam_punch: 0.0,
-            rush_phase: 0.0,
-            zone: Zone::Sky,
-            zone_quiet: 0.0,
-            origin: Vec3::ZERO,
-            lean: 0.0,
-            squash: 0.0,
-            squash_v: 0.0,
-            submerge: 0.0,
-            flash: 0.0,
-            cheer: 0.0,
-            judge_timer: 0.0,
-            bank_flash: 0.0,
-            wipe_flash: 0.0,
-            pad_flash: 0.0,
             holders: Vec::new(),
-            trail_timer: 0.0,
-            krampus_exit: None,
-            krampus_tick: 0,
-            sparks: Vec::with_capacity(420),
-            motes,
-            ripples: Vec::new(),
-            popups: Popups::new(6),
+            cam_x: 0.0,
+            cam_lift: 0.0,
+            cam_shake: 0.0,
+            roll: 0.0,
+            since_landing: 9.0,
+            map_wave: None,
+            legend_time: 0.0,
+            sparks: Vec::with_capacity(400),
+            flakes,
+            popups: Popups::new(5),
             fx_rng: Rng::new(2026_777),
         })
     }
 
     fn restart(&mut self) {
-        self.sim = SurfSim::new();
-        self.bot = DemoBot::new();
+        let seed = self.fixed_seed.unwrap_or_else(|| self.page.seed_from_clock());
+        self.sim = SurfSim::with_seed(seed);
+        self.bot = Surfer::new(Style::Complete);
         self.new_best = false;
-        self.cam = Vec2::new(4.0, 2.0);
-        self.cam_half_h = 9.0;
         self.cam_shake = 0.0;
-        self.cam_punch = 0.0;
-        self.zone = Zone::Sky;
-        self.zone_quiet = 0.0;
-        self.lean = 0.0;
-        self.squash = 0.0;
-        self.squash_v = 0.0;
-        self.submerge = 0.0;
-        self.flash = 0.0;
-        self.cheer = 0.0;
-        self.judge_timer = 0.0;
-        self.bank_flash = 0.0;
-        self.wipe_flash = 0.0;
-        self.pad_flash = 0.0;
-        self.trail_timer = 0.0;
-        self.krampus_exit = None;
-        self.krampus_tick = 0;
+        self.cam_lift = 0.0;
+        self.roll = 0.0;
+        self.map_wave = None;
         self.sparks.clear();
-        self.ripples.clear();
         self.popups.clear();
         self.timestep.reset();
         self.audio.set_roll_rumble(0.0, false);
-        self.hud.results.html("");
+        self.hud.panel.html("");
     }
 
     fn toggle_mute(&mut self) {
@@ -447,56 +310,33 @@ impl AppState {
         self.hud.mute_btn.text(if muted { "SFX: OFF" } else { "SFX: ON" });
     }
 
-    fn start_or_restart(&mut self, now_ms: f64) {
-        self.audio.unlock();
-        match self.sim.phase {
-            Phase::Ready => self.sim.start(),
-            Phase::Done if now_ms - self.over_at_ms >= RETRY_DELAY_MS => {
-                self.restart();
-                self.sim.start();
-            }
-            _ => {}
-        }
-    }
-
-    /// The one and only button goes down: start a heat, or reach for a rail or a wave and hang
-    /// on to it. `source` names the finger or key, so two of them held count as one hold.
+    /// The one and only button goes down. `source` names the finger or key, so two of them
+    /// held count as one hold.
     fn button_down(&mut self, source: String, now_ms: f64) {
         if self.holders.contains(&source) {
             return;
         }
         self.holders.push(source);
-        if self.holders.len() > 1 {
+        if self.holders.len() > 1 || self.demo {
             return;
         }
         self.audio.unlock();
-        match self.sim.phase {
-            Phase::Ready | Phase::Done => {
-                self.pad_flash = 0.16;
-                self.start_or_restart(now_ms);
+        if self.sim.phase == Phase::Done {
+            if now_ms - self.over_at_ms >= RETRY_DELAY_MS {
+                self.restart();
+                self.sim.press();
             }
-            Phase::Heat | Phase::Final => match self.sim.press() {
-                TapOutcome::Accepted => {
-                    self.pad_flash = 0.16;
-                    self.audio.play_note(1, 520.0, 520.0 * 1.18, 0.0, 0.045, 0.04);
-                }
-                TapOutcome::Blocked => {
-                    self.pad_flash = 0.12;
-                    self.audio.play_note(0, 185.0, 120.0, 0.0, 0.06, 0.055);
-                }
-                TapOutcome::Ignored => {
-                    // Silent under water and on the final dive.
-                }
-            },
+            return;
         }
+        self.sim.press();
     }
 
-    /// A finger or key comes up; once the last one has, the yeti lets go.
+    /// A finger or key comes up; once the last one has, the button is up.
     fn button_up(&mut self, source: &str) {
         let before = self.holders.len();
         self.holders.retain(|h| h != source);
-        if before > 0 && self.holders.is_empty() {
-            self.let_go();
+        if before > 0 && self.holders.is_empty() && !self.demo {
+            self.sim.release();
         }
     }
 
@@ -504,17 +344,12 @@ impl AppState {
     fn all_buttons_up(&mut self) {
         if !self.holders.is_empty() {
             self.holders.clear();
-            self.let_go();
+            if !self.demo {
+                self.sim.release();
+            }
         }
     }
 
-    fn let_go(&mut self) {
-        if self.sim.release() == TapOutcome::Accepted {
-            self.audio.play_note(1, 620.0, 620.0 * 1.25, 0.0, 0.05, 0.04);
-        }
-    }
-
-    /// The keys that work the button.
     fn button_key(key: &str) -> Option<String> {
         match key {
             " " | "Enter" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => Some(format!("key:{key}")),
@@ -526,14 +361,12 @@ impl AppState {
     }
 
     fn on_key_down(&mut self, ev: &KeyboardEvent, now_ms: f64) {
-        if ev.repeat() || ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+        if ev.repeat() || ev.ctrl_key() || ev.meta_key() || ev.alt_key() || self.page.focus_on_control() {
             return;
         }
         let key = ev.key();
         if let Some(source) = Self::button_key(&key) {
-            if key.len() != 1 || key == " " {
-                ev.prevent_default();
-            }
+            ev.prevent_default();
             self.button_down(source, now_ms);
             return;
         }
@@ -550,1021 +383,338 @@ impl AppState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_sparks(
-        &mut self,
-        origin: Vec3,
-        count: usize,
-        palette: &[[f32; 3]],
-        speed: f32,
-        bias: Vec3,
-        gravity: f32,
-        kind: Fx,
-    ) {
-        for i in 0..count {
-            if self.sparks.len() >= 420 {
+    /// Where the yeti is in space, and the board's forward and up directions there.
+    fn yeti_pose(&self) -> (Vec3, Vec3, Vec3) {
+        let sim = &self.sim;
+        let r = &sim.ride;
+        let face = sim.face_at(r.x).max(0.3);
+        if sim.phase == Phase::Tumble {
+            // Rolled along in the foam just behind the curl.
+            let t = sim.phase_time;
+            let x = r.curl_x - 2.5 - t * 2.0;
+            let p = shape::foam_point(face, 0.35);
+            let pos = Vec3::new(x, p.y + 0.3 + 0.5 * (t * 9.0).sin().abs(), p.x + 1.0);
+            let spin = Quat::from_euler(glam::EulerRot::ZXY, t * 7.0, t * 5.0, t * 3.0);
+            return (pos, spin * Vec3::X, spin * Vec3::Y);
+        }
+        if let Some(air) = &r.air {
+            let lip = shape::face_point(face, face);
+            // Drift a little shoreward so the yeti comes down on the face it left.
+            let pos = Vec3::new(r.x, lip.y + air.y + 0.15, lip.x + (air.time * 1.6).min(1.2));
+            let pitch = (air.vy / air.vx.max(4.0)).atan().clamp(-0.9, 0.9) * 0.7;
+            let turn = Quat::from_rotation_y(air.spun) * Quat::from_rotation_z(pitch);
+            return (pos, turn * Vec3::X, turn * Vec3::Y);
+        }
+        let p = shape::face_point(face, r.u);
+        let (up_face, out) = shape::face_frame(face, r.u);
+        let forward = (Vec3::X * r.heading.cos() + up_face * r.heading.sin()).normalize();
+        let pos = Vec3::new(r.x, p.y, p.x) + out * 0.14;
+        // Bank into the turn.
+        let up = (Quat::from_axis_angle(forward, -self.roll) * out).normalize();
+        (pos, forward, up)
+    }
+
+    fn spawn(&mut self, pos: Vec3, vel: Vec3, spread: f32, count: usize, life: f32, size: f32, palette: &[[f32; 3]]) {
+        for _ in 0..count {
+            if self.sparks.len() >= 400 {
                 self.sparks.remove(0);
             }
-            let ang = self.fx_rng.range_f32(0.0, TAU);
-            let spd = self.fx_rng.range_f32(0.3, 1.0) * speed;
-            let life = self.fx_rng.range_f32(0.4, 0.95);
-            let up = if kind == Fx::Drop { ang.sin().abs() } else { ang.sin() };
+            let rng = &mut self.fx_rng;
+            let jitter = Vec3::new(
+                rng.range_f32(-1.0, 1.0),
+                rng.range_f32(-0.4, 1.0),
+                rng.range_f32(-1.0, 1.0),
+            ) * spread;
+            let life = life * rng.range_f32(0.6, 1.2);
             self.sparks.push(Spark {
-                pos: origin,
-                vel: Vec3::new(ang.cos() * spd, up * spd, self.fx_rng.range_f32(-1.0, 1.0) * spd * 0.4) + bias,
-                color: palette[i % palette.len()],
-                scale: self.fx_rng.range_f32(0.6, 1.5),
-                ttl: life,
-                max_ttl: life,
-                gravity,
-                spin_phase: self.fx_rng.range_f32(0.0, TAU),
-                kind,
+                pos,
+                vel: vel + jitter,
+                life,
+                max_life: life,
+                size: size * rng.range_f32(0.6, 1.3),
+                col: palette[(rng.next_f32() * palette.len() as f32) as usize % palette.len()],
+                gravity: 12.0,
             });
         }
     }
 
-    fn splash_fx(&mut self, pos: Vec2, speed: f32, carry: Vec2) {
-        let power = (speed / 30.0).clamp(0.25, 2.2);
-        let p3 = Vec3::new(pos.x, 0.1, 0.0);
-        self.spawn_sparks(
-            p3,
-            (10.0 + 22.0 * power) as usize,
-            &DROPLETS,
-            4.0 + 7.0 * power,
-            Vec3::new(carry.x * 0.12, 3.0 + 3.0 * power, 0.0),
-            GRAVITY_FX,
-            Fx::Drop,
-        );
-        self.spawn_sparks(
-            Vec3::new(pos.x, -0.4, 0.0),
-            (6.0 + 10.0 * power) as usize,
-            &[[0.85, 0.97, 1.0]],
-            2.0 + 3.0 * power,
-            Vec3::new(carry.x * 0.2, carry.y.min(0.0) * 0.25, 0.0),
-            -3.0,
-            Fx::Bubble,
-        );
-        if self.ripples.len() >= 6 {
-            self.ripples.remove(0);
-        }
-        self.ripples.push(Ripple {
-            pos: Vec2::new(pos.x, 0.0),
-            ttl: 0.7,
-            size: 1.5 + 2.5 * power,
-        });
-    }
-
-    fn push_popup(&mut self, pos: Vec2, html: String, class: &'static str, kind: PopupKind, ttl: f32) {
-        // Supersede immediately-replaced transition popups so rapid transitions stay legible.
-        match kind {
-            PopupKind::Skim | PopupKind::Rail | PopupKind::Flip | PopupKind::AffixErr | PopupKind::Krampus => {
-                self.popups.items.retain(|p| p.kind != kind);
-            }
-            PopupKind::Bank => self.popups.items.retain(|p| p.kind == PopupKind::Milestone),
-            PopupKind::Milestone => {}
-        }
-        self.popups
-            .push_kind(Vec3::new(pos.x, pos.y, 0.0), html, class, kind, ttl);
-    }
-
-    /// Flash a banner the moment the yeti crosses into the Jet Stream, Low Orbit or the Comet
-    /// Belt, saying what the air does there.
-    fn announce_zone(&mut self) {
-        let zone = if self.sim.running() && !self.sim.in_water() {
-            self.sim.zone()
-        } else {
-            Zone::Sky
-        };
-        if zone == self.zone {
-            return;
-        }
-        self.zone = zone;
-        // The first time up, the landmark banner does the introducing.
-        let (Some(what), Some(landmark)) = (zone_blurb(zone), zone.landmark()) else {
-            return;
-        };
-        if self.zone_quiet > 0.0 || !self.sim.landmarks[landmark] {
-            return;
-        }
-        self.zone_quiet = 6.0;
-        self.audio.play_boost_whoosh();
-        self.audio.play_note(1, 520.0, 1040.0, 0.0, 0.3, 0.07);
-        self.push_popup(
-            self.sim.pos - Vec2::Y * 6.0,
-            format!("{}<small>{what}</small>", zone.name()),
-            "score-pop tone-big",
-            PopupKind::Milestone,
-            1.8,
-        );
+    fn pop(&mut self, html: String, class: &'static str, ttl: f32) {
+        let (pos, _, _) = self.yeti_pose();
+        self.popups.push((pos + Vec3::Y * 3.2) * S, html, class, ttl);
     }
 
     fn handle_events(&mut self, now_ms: f64) {
         for ev in self.sim.drain_events() {
+            let (pos, forward, _) = self.yeti_pose();
             match ev {
-                SurfEvent::Started => {
-                    self.audio.play_boost_whoosh();
-                    self.heats += 1;
-                    self.store.set(RUNS_KEY, self.heats);
-                    self.push_popup(
-                        Vec2::new(2.0, 3.5),
-                        "PADDLE OUT!<small>Ride Star Rails. Get greedy. Dive before Krampus comes.</small>".to_string(),
-                        "score-pop tone-big",
-                        PopupKind::Milestone,
-                        1.8,
-                    );
+                SurfEvent::DropIn { wave } => {
+                    self.cam_x = self.sim.ride.x;
+                    self.hud.panel.html("");
+                    self.popups.clear();
+                    self.legend_time = if self.heats == 0 && wave == 0 { 14.0 } else { 0.0 };
+                    self.audio.play_note(1, 300.0, 520.0, 0.0, 0.18, 0.05);
+                    self.audio.play_noise(900.0, 0.8, 0.0, 0.35, 0.06);
                 }
-                SurfEvent::Launched { pos, speed } => {
-                    self.audio.play_noise(1500.0 + speed * 20.0, 0.8, 0.0, 0.22, 0.10);
-                    self.audio.play_note(0, 260.0, 520.0 + speed * 6.0, 0.0, 0.24, 0.05);
-                    self.squash_v += 4.0;
-                    let carry = self.sim.vel;
-                    self.splash_fx(pos, speed, carry);
+                SurfEvent::BottomTurn { speed } => {
+                    self.spawn(pos, -forward * 3.0 + Vec3::Y * 2.0, 2.0, 8, 0.5, 0.2, &SPRAY);
+                    self.audio.play_noise(700.0 + speed * 30.0, 1.2, 0.0, 0.16, 0.03);
                 }
-                SurfEvent::BreachFlip { pos } => {
-                    self.audio.play_meter_lock(2);
-                    self.flash = self.flash.max(0.75);
-                    self.push_popup(
-                        pos + Vec2::Y * 2.5,
-                        "BREACH SPIN!<small>+90 • stick on gold</small>".to_string(),
-                        "score-pop tone-big",
-                        PopupKind::Flip,
-                        0.9,
-                    );
-                }
-                SurfEvent::TrickStart { pos, apex } => {
-                    self.squash_v -= 2.2;
-                    if apex {
-                        self.audio.play_note(1, 580.0, 780.0, 0.0, 0.10, 0.07);
-                        self.spawn_sparks(
-                            Vec3::new(pos.x, pos.y, 0.0),
-                            8,
-                            &RAIL_SPARKS,
-                            4.5,
-                            Vec3::ZERO,
-                            1.5,
-                            Fx::Drop,
-                        );
-                    }
-                }
-                SurfEvent::TrickStick {
-                    pos,
-                    spins,
-                    perfect,
-                    apex,
-                    stale,
-                    points,
-                } => {
-                    let name = match spins {
-                        1 => "360°",
-                        2 => "720° CORK",
-                        _ => "1080° RODEO",
-                    };
-                    if stale {
-                        self.audio.play_note(0, 380.0, 440.0, 0.0, 0.10, 0.06);
-                        self.flash = self.flash.max(0.25);
-                        self.squash_v += 1.5;
-                    } else {
-                        let base = 520.0 + (spins.saturating_sub(1)) as f32 * 150.0;
-                        self.audio.play_note(1, base, base * 1.48, 0.0, 0.14, 0.10);
-                        if perfect || apex || spins >= 2 {
-                            self.audio
-                                .play_chimney_chime(spins + u32::from(apex) + 1, perfect || spins >= 3);
-                        }
-                        self.flash = self.flash.max(if spins >= 2 || apex { 1.0 } else { 0.72 });
-                        self.squash_v += 2.5 + spins as f32 * 1.1;
-                    }
-                    let col = if apex || perfect {
-                        RAIL_LIP_GOLD
-                    } else {
-                        combo_color(self.sim.combo_mult)
-                    };
-                    let spark_count = if stale {
-                        5
-                    } else {
-                        (8 + spins as usize * 6 + if apex { 6 } else { 0 }).min(30)
-                    };
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        spark_count,
-                        &[col, [1.0, 1.0, 1.0]],
-                        5.2 + spins as f32 * 1.4,
-                        Vec3::ZERO,
-                        2.5,
-                        Fx::Drop,
-                    );
-                    let (html, class, ttl) = if stale {
-                        (
-                            format!("STALE {name}<small>+{points} • hit a rail to refresh</small>"),
-                            "score-pop",
-                            0.75,
-                        )
-                    } else if apex && perfect {
-                        (
-                            format!(
-                                "APEX {name}!<small>PERFECT! +{points} • ×{:.1}</small>",
-                                self.sim.combo_mult
-                            ),
-                            "score-pop tone-big",
-                            1.15,
-                        )
-                    } else if apex {
-                        (
-                            format!("APEX {name}!<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
-                            "score-pop tone-big",
-                            1.05,
-                        )
-                    } else if perfect {
-                        (
-                            format!("PERFECT {name}!<small>+{points} • ×{:.1}</small>", self.sim.combo_mult),
-                            "score-pop tone-big",
-                            1.0,
-                        )
-                    } else {
-                        (
-                            format!("{name} STICK!<small>+{points}</small>"),
-                            if spins >= 2 { "score-pop tone-big" } else { "score-pop" },
-                            0.85,
-                        )
-                    };
-                    self.push_popup(pos + Vec2::Y * 2.4, html, class, PopupKind::Flip, ttl);
-                }
-                SurfEvent::TrickFumble { pos } => {
-                    self.audio.play_note(0, 210.0, 130.0, 0.0, 0.14, 0.08);
-                    self.cam_shake = self.cam_shake.max(0.10);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        8,
-                        &[[1.0, 0.35, 0.30], [1.0, 0.72, 0.30]],
-                        4.5,
-                        Vec3::ZERO,
-                        5.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 2.1,
-                        "FUMBLE!<small>stick on gold ring</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::Flip,
+                SurfEvent::TopTurn { kind, gain, .. } => {
+                    let big = kind == TurnKind::OffTheLip;
+                    self.spawn(
+                        pos,
+                        forward * 4.0 + Vec3::new(0.0, 6.0, -3.0),
+                        3.5,
+                        if big { 34 } else { 16 },
                         0.8,
+                        0.26,
+                        &SPRAY,
                     );
-                }
-                SurfEvent::TrickOverspin { pos } => {
-                    self.audio.play_note(0, 260.0, 115.0, 0.0, 0.18, 0.09);
-                    self.cam_shake = self.cam_shake.max(0.14);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        10,
-                        &[[1.0, 0.35, 0.30], [1.0, 0.80, 0.35]],
-                        5.5,
-                        Vec3::ZERO,
-                        6.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 2.2,
-                        "OVER-SPIN!<small>stick by 1080°</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::Flip,
-                        0.9,
-                    );
-                }
-                SurfEvent::TrickWhiff { pos } => {
-                    self.audio.play_note(0, 230.0, 155.0, 0.0, 0.12, 0.06);
-                    self.push_popup(
-                        pos + Vec2::Y * 1.8,
-                        "TOO EARLY<small>wait for surface</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::Flip,
-                        0.65,
-                    );
-                }
-                SurfEvent::TrickLockout { pos } => {
-                    self.audio.play_note(0, 170.0, 110.0, 0.0, 0.15, 0.08);
-                    self.cam_shake = self.cam_shake.max(0.09);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        6,
-                        &[[1.0, 0.35, 0.30]],
-                        4.0,
-                        Vec3::ZERO,
-                        4.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 2.0,
-                        "STUMBLE!<small>don't mash trick</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::Flip,
-                        0.7,
-                    );
-                }
-                SurfEvent::RailSnap {
-                    pos,
-                    tier,
-                    kind,
-                    tight,
-                    charged,
-                    points,
-                } => {
-                    if charged {
-                        self.audio.play_noise(3200.0, 2.0, 0.0, 0.25, 0.10);
-                        self.audio.play_note(2, 110.0, 220.0, 0.0, 0.25, 0.06);
+                    self.audio
+                        .play_noise(2200.0, 0.9, 0.0, 0.22, if big { 0.09 } else { 0.05 });
+                    if big {
+                        self.audio.play_note(1, 660.0, 880.0, 0.0, 0.09, 0.035);
                     }
-                    let base = 660.0 + tier as f32 * 110.0;
-                    self.audio.play_note(1, base, base * 1.5, 0.0, 0.16, 0.12);
-                    if tight {
-                        self.audio.play_chimney_chime(tier as u32 + 3, true);
-                    }
-                    self.flash = 1.0;
-                    self.squash_v -= 3.5;
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        if tight { 22 } else { 14 },
-                        &RAIL_SPARKS,
-                        7.5,
-                        Vec3::new(-self.sim.vel.x * 0.2, 2.5, 0.0),
-                        5.0,
-                        Fx::Drop,
-                    );
-                    let name = kind.name();
-                    let lock = if tight { "STAR LOCK • " } else { "" };
-                    let html = if charged {
-                        format!("⚡ THUNDER {name}!<small>white tip doubles the pot • fall off and lose half</small>")
-                    } else {
-                        format!("{name}!<small>{lock}+{points} • ×{:.1}</small>", self.sim.combo_mult)
-                    };
-                    self.push_popup(
-                        pos + Vec2::Y * 2.6,
-                        html,
-                        "score-pop tone-big",
-                        PopupKind::Rail,
-                        if charged { 1.5 } else { 1.0 },
-                    );
-                }
-                SurfEvent::RailPopFlip { pos, star_pop, points } => {
-                    self.audio.play_ramp_launch();
-                    if star_pop {
-                        self.audio.play_chimney_chime(4, true);
-                    }
-                    self.flash = if star_pop { 1.0 } else { 0.8 };
-                    self.squash_v += if star_pop { 5.8 } else { 4.2 };
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        if star_pop { 22 } else { 12 },
-                        &RAIL_SPARKS,
-                        if star_pop { 8.2 } else { 6.0 },
-                        Vec3::new(0.0, 4.5, 0.0),
-                        5.0,
-                        Fx::Drop,
-                    );
-                    let title = if star_pop { "STAR POP!" } else { "RAIL POP" };
-                    self.push_popup(
-                        pos + Vec2::Y * 2.8,
-                        format!(
-                            "{title}<small>+{points} • ×{:.1} • stick gold</small>",
-                            self.sim.combo_mult
-                        ),
-                        if star_pop { "score-pop tone-big" } else { "score-pop" },
-                        PopupKind::Rail,
-                        1.0,
-                    );
-                }
-                SurfEvent::RailLaunch {
-                    pos,
-                    super_lip,
-                    mega,
-                    speed,
-                    points,
-                } => {
-                    self.cam_punch = self.cam_punch.max(if mega {
-                        1.0
-                    } else if super_lip {
-                        0.6
-                    } else {
-                        0.0
-                    });
-                    if mega {
-                        self.audio.play_catapult_launch();
-                        self.audio.play_boost_whoosh();
-                        self.audio.play_chimney_chime(6, true);
-                        self.flash = 1.0;
-                        self.cam_shake = self.cam_shake.max(0.12);
-                        self.cheer = self.cheer.max(1.0);
-                        self.squash_v += 7.0;
-                        self.spawn_sparks(
-                            Vec3::new(pos.x, pos.y, 0.0),
-                            40,
-                            &[[1.0, 1.0, 1.0], RAIL_TIP_HOT, RAIL_LIP_GOLD],
-                            12.0,
-                            Vec3::new(self.sim.vel.x * 0.2, 4.0, 0.0),
-                            4.0,
-                            Fx::Drop,
+                    if gain >= 0.05 {
+                        self.pop(
+                            format!("{}<small>Rip +{gain:.1}</small>", kind.name().to_uppercase()),
+                            if big {
+                                "score-pop surf-pop tone-big"
+                            } else {
+                                "score-pop surf-pop"
+                            },
+                            1.0,
                         );
-                        let stall = if self.sim.krampus.hunting {
-                            " • Krampus stalled"
-                        } else {
-                            ""
-                        };
-                        self.push_popup(
-                            pos + Vec2::Y * 3.0,
-                            format!(
-                                "MEGA LIP!<small>+{points} • {speed:.0} m/s • ×{:.1}{stall}</small>",
-                                self.sim.combo_mult
-                            ),
-                            "score-pop tone-big tone-mega",
-                            PopupKind::Rail,
+                    }
+                }
+                SurfEvent::Launch { air_time, .. } => {
+                    self.spawn(pos, Vec3::new(2.0, 7.0, 0.0), 3.0, 20, 0.7, 0.24, &SPRAY);
+                    let lift = (air_time / 1.8).clamp(0.3, 1.0);
+                    self.audio
+                        .play_note(1, 320.0, 320.0 + 520.0 * lift, 0.0, 0.2 + 0.2 * lift as f64, 0.05);
+                }
+                SurfEvent::SpinQueued { count } => {
+                    let f = 520.0 * 1.26_f32.powi(count as i32);
+                    self.audio.play_note(0, f, f * 1.12, 0.0, 0.07, 0.06);
+                }
+                SurfEvent::Landed {
+                    spins,
+                    apex,
+                    sketchy,
+                    gain,
+                } => {
+                    self.since_landing = 0.0;
+                    self.cam_shake = (0.12 + 0.1 * spins as f32).min(0.4);
+                    self.spawn(
+                        pos,
+                        Vec3::new(3.0, 5.0, 2.0),
+                        4.0,
+                        18 + 10 * spins as usize,
+                        0.8,
+                        0.26,
+                        &SPRAY,
+                    );
+                    self.audio.play_noise(420.0, 0.8, 0.0, 0.24, 0.1);
+                    if spins > 0 {
+                        self.audio.play_chimney_chime(spins, spins >= 2);
+                        self.spawn(
+                            pos + Vec3::Y,
+                            Vec3::Y * 5.0,
+                            5.0,
+                            8 * spins as usize,
+                            1.0,
+                            0.2,
+                            &CONFETTI,
+                        );
+                    }
+                    let name = match (spins, sketchy) {
+                        (0, _) if apex < 1.2 => "HOP".to_string(),
+                        (0, _) => "STRAIGHT AIR".to_string(),
+                        (n, true) => format!("SKETCHY {}", n * 360),
+                        (n, false) => format!("{}!", n * 360),
+                    };
+                    if gain >= 0.05 {
+                        self.pop(
+                            format!("{name}<small>Loft +{gain:.1}</small>"),
+                            if spins >= 2 {
+                                "score-pop surf-pop tone-big"
+                            } else {
+                                "score-pop surf-pop"
+                            },
                             1.3,
                         );
-                    } else if super_lip {
-                        self.audio.play_boost_whoosh();
-                        self.audio.play_meter_lock(3);
-                        self.flash = 1.0;
-                        self.squash_v += 5.5;
-                        self.spawn_sparks(
-                            Vec3::new(pos.x, pos.y, 0.0),
-                            24,
-                            &RAIL_SPARKS,
-                            9.5,
-                            Vec3::new(self.sim.vel.x * 0.2, 4.0, 0.0),
-                            4.0,
-                            Fx::Drop,
-                        );
-                        self.push_popup(
-                            pos + Vec2::Y * 3.0,
-                            format!(
-                                "SUPER LIP!<small>+{points} • {speed:.0} m/s • ×{:.1}</small>",
-                                self.sim.combo_mult
-                            ),
-                            "score-pop tone-big",
-                            PopupKind::Rail,
-                            1.2,
-                        );
-                    } else {
-                        self.audio.play_note(0, 440.0, 680.0, 0.0, 0.16, 0.07);
-                        self.squash_v += 3.0;
-                        self.push_popup(
-                            pos + Vec2::Y * 2.4,
-                            format!("RAIL LAUNCH<small>+{points} • {speed:.0} m/s</small>"),
-                            "score-pop",
-                            PopupKind::Rail,
-                            0.75,
+                    }
+                }
+                SurfEvent::TubeEnter => {
+                    self.audio.play_noise(240.0, 1.6, 0.0, 0.5, 0.09);
+                    self.audio.play_note(0, 196.0, 262.0, 0.0, 0.35, 0.04);
+                }
+                SurfEvent::TubeExit { seconds, gain } => {
+                    if seconds >= 0.5 && self.sim.riding() {
+                        self.spawn(pos, forward * 7.0 + Vec3::Y * 2.0, 3.0, 26, 0.7, 0.24, &SPRAY);
+                        self.audio.play_note(1, 392.0, 784.0, 0.0, 0.2, 0.05);
+                        self.pop(
+                            format!("TUBE {seconds:.1} s<small>Deep +{gain:.1}</small>"),
+                            if seconds >= 2.0 {
+                                "score-pop surf-pop tone-big"
+                            } else {
+                                "score-pop surf-pop"
+                            },
+                            1.4,
                         );
                     }
                 }
-                SurfEvent::RailDrop { pos } => {
-                    self.audio.play_note(0, 320.0, 210.0, 0.0, 0.12, 0.06);
-                    self.push_popup(
-                        pos + Vec2::Y * 1.8,
-                        "LET GO".to_string(),
-                        "score-pop",
-                        PopupKind::Rail,
-                        0.6,
-                    );
-                }
-                SurfEvent::RailDerail { pos, zapped } => {
-                    self.audio.play_stone_clack(0.9, false);
-                    self.audio.play_note(0, 300.0, 90.0, 0.0, 0.3, 0.09);
-                    if zapped > 0 {
-                        self.audio.play_explosion();
-                        self.wipe_flash = 0.6;
-                    }
-                    self.cam_shake = self.cam_shake.max(if zapped > 0 { 0.3 } else { 0.2 });
-                    self.squash_v -= 5.0;
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        if zapped > 0 { 30 } else { 14 },
-                        &[[1.0, 0.35, 0.30], [1.0, 0.80, 0.35], THUNDER_B],
-                        8.0,
-                        Vec3::ZERO,
-                        8.0,
-                        Fx::Drop,
-                    );
-                    let html = if zapped > 0 {
-                        format!(
-                            "ZAPPED!<small>fell off a Thunder Rail • -{} burned</small>",
-                            fmt_num(zapped)
-                        )
-                    } else {
-                        format!(
-                            "DERAILED!<small>launch before the rail runs out • ×{:.1}</small>",
-                            self.sim.combo_mult
-                        )
-                    };
-                    self.push_popup(
-                        pos + Vec2::Y * 2.6,
-                        html,
-                        "score-pop tone-miss tone-bad",
-                        PopupKind::Rail,
-                        1.4,
-                    );
-                }
-                SurfEvent::CometSling { pos, speed } => {
-                    self.audio.play_boost_whoosh();
-                    self.audio.play_note(2, 180.0, 720.0, 0.0, 0.3, 0.09);
-                    self.flash = 1.0;
-                    self.cam_punch = 1.0;
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        34,
-                        &[[1.0, 1.0, 1.0], COMET_COL, [0.7, 0.9, 1.0]],
-                        14.0,
-                        Vec3::new(-self.sim.vel.x * 0.3, 0.0, 0.0),
-                        2.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos - Vec2::Y * 5.0,
-                        format!("COMET SLING!<small>+{speed:.0} m/s of comet</small>"),
-                        "score-pop tone-big",
-                        PopupKind::Milestone,
-                        1.3,
-                    );
-                }
-                SurfEvent::Thunderclap { pos, bonus } => {
-                    self.cam_punch = 1.0;
-                    self.audio.play_explosion();
-                    self.audio.play_fanfare(FanfareKind::Spare);
-                    self.flash = 1.0;
-                    self.bank_flash = 0.5;
-                    self.cam_shake = self.cam_shake.max(0.3);
-                    self.cheer = self.cheer.max(2.0);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        60,
-                        &[THUNDER_A, THUNDER_B, [1.0, 1.0, 1.0]],
-                        15.0,
-                        Vec3::new(self.sim.vel.x * 0.2, 2.0, 0.0),
-                        3.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 5.0,
-                        format!("⚡ THUNDERCLAP! ⚡<small>POT DOUBLED • +{}</small>", fmt_num(bonus)),
-                        "score-pop tone-big tone-mega",
-                        PopupKind::Milestone,
-                        2.0,
-                    );
-                }
-                SurfEvent::KrampusWake => {
-                    self.audio.play_note(2, 70.0, 48.0, 0.0, 0.9, 0.16);
-                    self.audio.play_note(2, 105.0, 72.0, 0.05, 0.9, 0.10);
-                    self.audio.play_wind_gust(0.9);
-                    self.audio.play_bell_jingle(0.7);
-                    self.cam_shake = self.cam_shake.max(0.16);
-                    self.krampus_exit = None;
-                    self.krampus_tick = KRAMPUS_FUSE as i32;
-                    let p = self.sim.pos;
-                    self.push_popup(
-                        p + Vec2::Y * 5.0,
-                        format!(
-                            "KRAMPUS IS COMING!<small>×{KRAMPUS_WAKE_MULT:.0} woke him • be under water in {KRAMPUS_FUSE:.0} s</small>"
-                        ),
-                        "score-pop tone-miss tone-bad",
-                        PopupKind::Krampus,
-                        2.4,
-                    );
-                }
-                SurfEvent::KrampusSnatch { pos, lost_points } => {
-                    self.audio.play_explosion();
-                    self.audio.play_elf_panic(-0.8);
-                    self.audio.play_note(2, 180.0, 60.0, 0.0, 0.7, 0.14);
-                    self.audio.play_bell_jingle(1.0);
+                SurfEvent::Wipeout { cause } => {
                     self.cam_shake = 0.5;
-                    self.wipe_flash = 1.2;
-                    self.squash_v -= 8.0;
-                    // He peels away up and ahead with the sack.
-                    self.krampus_exit = Some((pos, Vec2::new(self.sim.vel.x + 30.0, 26.0), 2.6));
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        50,
-                        &CONFETTI,
-                        13.0,
-                        Vec3::new(self.sim.vel.x * 0.3, 6.0, 0.0),
-                        9.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 4.0,
+                    self.spawn(pos, Vec3::Y * 6.0, 6.0, 60, 1.1, 0.3, &SPRAY);
+                    self.audio.play_noise(300.0, 0.6, 0.0, 0.7, 0.14);
+                    self.audio.play_note(2, 300.0, 70.0, 0.0, 0.5, 0.05);
+                    self.pop(
                         format!(
-                            "SNATCHED!<small>Krampus took the lot • -{}</small>",
-                            fmt_num(lost_points)
+                            "{}<small>wipeout &minus;{FALL_PENALTY:.1}</small>",
+                            cause.name().to_uppercase()
                         ),
-                        "score-pop tone-miss tone-bad",
-                        PopupKind::Krampus,
-                        2.6,
+                        "score-pop surf-pop tone-miss",
+                        TUMBLE_TIME,
                     );
                 }
-                SurfEvent::RailLoop { pos, count, points } => {
-                    self.audio.play_chimney_chime(count + 3, true);
-                    self.audio.play_note(1, 700.0, 1400.0, 0.0, 0.22, 0.10);
-                    self.flash = 1.0;
-                    self.cheer = self.cheer.max(1.2);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        26,
-                        &CONFETTI,
-                        9.0,
-                        Vec3::new(0.0, 3.0, 0.0),
-                        6.0,
-                        Fx::Drop,
-                    );
-                    let title = match count {
-                        1 => "LOOP-DE-LOOP!",
-                        2 => "DOUBLE LOOP!",
-                        _ => "TRIPLE CORKSCREW!",
-                    };
-                    let whip = if points > RAIL_LOOP_POINTS {
-                        "orbit whip ×2"
-                    } else {
-                        "whipped faster"
-                    };
-                    self.cam_punch = self.cam_punch.max(0.4);
-                    self.push_popup(
-                        pos + Vec2::Y * 3.0,
-                        format!("{title}<small>+{points} • {whip} • ×{:.1}</small>", self.sim.combo_mult),
-                        "score-pop tone-big",
-                        PopupKind::Rail,
-                        1.1,
-                    );
-                }
-                SurfEvent::RailClank { pos } => {
-                    self.audio.play_stone_clack(0.7, false);
-                    self.cam_shake = self.cam_shake.max(0.14);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        10,
-                        &[[1.0, 0.35, 0.30], [1.0, 0.80, 0.35]],
-                        6.0,
-                        Vec3::ZERO,
-                        8.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 2.2,
-                        "CLANK!<small>stick spin first</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::AffixErr,
-                        0.85,
-                    );
-                }
-                SurfEvent::SkimStart { pos, consecutive } => {
-                    self.audio.play_noise(2800.0, 1.3, 0.0, 0.20, 0.11);
-                    self.audio.play_note(1, 392.0, 587.0, 0.0, 0.14, 0.09);
-                    self.flash = 0.85;
-                    self.squash_v -= 2.5;
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, 0.15, 0.0),
-                        18,
-                        &SKIM_SPRAY,
-                        6.5,
-                        Vec3::new(-self.sim.vel.x * 0.25, 3.2, 0.0),
-                        GRAVITY_FX,
-                        Fx::Drop,
-                    );
-                    let sub = if consecutive >= 2 {
-                        format!("×{:.1} • hold for gold crest!", self.sim.combo_mult)
-                    } else {
-                        format!("×{:.1} • wait for gold crest", self.sim.combo_mult)
-                    };
-                    self.push_popup(
-                        pos + Vec2::Y * 2.6,
-                        format!("WAVE SKIM!<small>{sub}</small>"),
-                        "score-pop tone-big",
-                        PopupKind::Skim,
-                        0.95,
-                    );
-                }
-                SurfEvent::SkimLaunch {
-                    pos,
-                    crest,
-                    with_flip,
-                    points,
-                    speed,
-                } => {
-                    if crest {
-                        self.cam_punch = self.cam_punch.max(0.8);
-                        self.audio.play_boost_whoosh();
-                        self.audio.play_ramp_launch();
-                        self.flash = 1.0;
-                        self.squash_v += 5.5;
-                        self.spawn_sparks(
-                            Vec3::new(pos.x, 0.2, 0.0),
-                            26,
-                            &RAIL_SPARKS,
-                            8.5,
-                            Vec3::new(self.sim.vel.x * 0.2, 5.0, 0.0),
-                            GRAVITY_FX * 0.7,
-                            Fx::Drop,
-                        );
-                        let (title, sub) = if with_flip {
-                            (
-                                "CREST SPIN!",
-                                format!("+{points} • ×{:.1} • stick gold!", self.sim.combo_mult),
-                            )
-                        } else {
-                            (
-                                "CREST LAUNCH!",
-                                format!("+{points} • {speed:.0} m/s • ×{:.1}", self.sim.combo_mult),
-                            )
-                        };
-                        self.push_popup(
-                            pos + Vec2::Y * 3.2,
-                            format!("{title}<small>{sub}</small>"),
-                            "score-pop tone-big",
-                            PopupKind::Skim,
-                            1.25,
-                        );
-                    } else {
-                        self.audio.play_note(0, 340.0, 560.0, 0.0, 0.16, 0.07);
-                        self.squash_v += 3.0;
-                        let title = if with_flip { "WAVE SPIN" } else { "WAVE POP" };
-                        self.push_popup(
-                            pos + Vec2::Y * 2.4,
-                            format!("{title}<small>early pop</small>"),
-                            "score-pop",
-                            PopupKind::Skim,
-                            0.75,
-                        );
-                    }
-                }
-                SurfEvent::SkimWipeout { pos, lost_points } => {
-                    self.audio.play_wood_thump(0.95);
-                    self.audio.play_noise(520.0, 0.6, 0.0, 0.45, 0.16);
-                    self.audio.play_elf_panic(-0.5);
-                    self.cam_shake = 0.36;
-                    self.wipe_flash = 0.9;
-                    self.squash_v -= 7.0;
-                    self.splash_fx(pos, 22.0, self.sim.vel);
-                    let lost = if lost_points > 0 {
-                        format!(" • -{} lost", fmt_num(lost_points))
-                    } else {
-                        String::new()
-                    };
-                    self.push_popup(
-                        pos + Vec2::Y * 3.0,
-                        format!("EDGE CATCH!<small>skimmed too long{lost}</small>"),
-                        "score-pop tone-miss tone-bad",
-                        PopupKind::Skim,
-                        1.8,
-                    );
-                }
-                SurfEvent::AffixWhiff { pos } => {
-                    self.audio.play_note(0, 220.0, 150.0, 0.0, 0.14, 0.07);
-                    self.push_popup(
-                        pos + Vec2::Y * 2.0,
-                        "WHIFF<small>locked</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::AffixErr,
-                        0.65,
-                    );
-                }
-                SurfEvent::AffixLockout { pos } => {
-                    self.audio.play_note(0, 170.0, 110.0, 0.0, 0.16, 0.09);
-                    self.cam_shake = self.cam_shake.max(0.10);
-                    self.spawn_sparks(
-                        Vec3::new(pos.x, pos.y, 0.0),
-                        6,
-                        &[[1.0, 0.35, 0.30]],
-                        4.0,
-                        Vec3::ZERO,
-                        4.0,
-                        Fx::Drop,
-                    );
-                    self.push_popup(
-                        pos + Vec2::Y * 2.0,
-                        "STUMBLE!<small>don't mash</small>".to_string(),
-                        "score-pop tone-miss",
-                        PopupKind::AffixErr,
-                        0.7,
-                    );
-                }
-                SurfEvent::Landmark { index } => {
-                    let (alt, name, bonus) = LANDMARKS[index];
-                    self.audio.play_fanfare(if index + 1 == LANDMARKS.len() {
-                        FanfareKind::Strike
-                    } else {
-                        FanfareKind::Spare
-                    });
-                    self.flash = 1.0;
-                    let p = self.sim.pos;
-                    self.spawn_sparks(
-                        Vec3::new(p.x, p.y, 0.0),
-                        30,
-                        &CONFETTI,
-                        9.0,
-                        Vec3::new(self.sim.vel.x * 0.5, self.sim.vel.y * 0.7, 0.0),
-                        6.0,
-                        Fx::Drop,
-                    );
-                    let what = Zone::SPECIAL
-                        .into_iter()
-                        .find(|&z| z.landmark() == Some(index))
-                        .and_then(zone_blurb)
-                        .map_or(format!("{alt:.0} m up"), str::to_string);
-                    self.zone_quiet = 6.0;
-                    self.push_popup(
-                        p + Vec2::Y * 4.0,
-                        format!("{}!<small>{what} • +{}</small>", name.to_uppercase(), fmt_num(bonus)),
-                        "score-pop tone-big",
-                        PopupKind::Milestone,
-                        2.2,
-                    );
-                }
-                SurfEvent::Splashed(r) => self.on_splash(r),
-                SurfEvent::Hop { pos, speed } => {
-                    self.audio.play_noise(1200.0, 0.9, 0.0, 0.12, 0.05);
-                    let carry = self.sim.vel;
-                    self.splash_fx(pos, speed * 0.4, carry);
-                }
-                SurfEvent::Finished => {
-                    self.over_at_ms = now_ms;
-                    let score = self.sim.score;
-                    self.new_best = score > 0 && self.best.map(|b| score > b).unwrap_or(true);
-                    if self.new_best {
-                        self.best = Some(score);
-                        self.store.set(BEST_KEY, score);
-                    }
+                SurfEvent::Scored { wave, card, completed } => {
                     self.audio.set_roll_rumble(0.0, false);
-                    self.audio.play_fanfare(match medal_for(score) {
-                        Medal::None => FanfareKind::Gutter,
-                        Medal::Bronze | Medal::Silver => FanfareKind::GameOver,
-                        _ => FanfareKind::Strike,
+                    for (i, score) in card.judges.iter().enumerate() {
+                        let f = 392.0 + 40.0 * score;
+                        self.audio.play_note(1, f, f * 1.01, 0.25 + 0.3 * i as f64, 0.16, 0.05);
+                    }
+                    if self.sim.phase != Phase::Done {
+                        self.show_cards(wave, card, completed);
+                    }
+                }
+                SurfEvent::HeatOver { total } => {
+                    self.over_at_ms = now_ms;
+                    self.heats += 1;
+                    self.store.set(HEATS_KEY, self.heats);
+                    self.new_best = self.best.is_none_or(|b| total > b);
+                    if self.new_best && !self.demo {
+                        self.best = Some(total);
+                        self.store.set(BEST_KEY, total);
+                    }
+                    self.audio.play_fanfare(match medal_for(total) {
+                        Medal::Gold | Medal::Platinum => FanfareKind::Strike,
+                        Medal::Silver | Medal::Bronze => FanfareKind::Spare,
+                        Medal::None => FanfareKind::GameOver,
                     });
-                    self.cheer = 3.0;
-                    self.judge_timer = 0.0;
-                    self.show_results();
+                    self.show_results(total);
                 }
             }
         }
     }
 
-    fn on_splash(&mut self, r: JumpReport) {
-        if r.escaped {
-            // Foiled: he pulls up out of his dive and climbs away empty-handed.
-            let from = self.sim.krampus.pos;
-            self.krampus_exit = Some((from, Vec2::new(r.speed_after + 14.0, 20.0), 2.2));
-            self.audio.play_note(2, 90.0, 140.0, 0.1, 0.5, 0.08);
+    fn card_html(card: &Card) -> String {
+        let mut out = String::from(r#"<div class="surf-paddles">"#);
+        for (judge, score) in Judge::ALL.iter().zip(card.judges) {
+            let _ = write!(
+                out,
+                r#"<div class="surf-paddle is-{}"><small>{} &middot; {}</small><b>{score:.1}</b></div>"#,
+                judge.name().to_lowercase(),
+                judge.name(),
+                judge.wants()
+            );
         }
-        let carry = Vec2::from_angle(self.sim.heading) * r.speed_after;
-        self.splash_fx(r.pos, (r.speed_after - r.speed_change).max(10.0), carry);
-        self.judge_timer = 2.4;
-        let stats = format!(
-            "{} rail{} • {:.0} m",
-            r.rails,
-            if r.rails == 1 { "" } else { "s" },
-            r.apex
-        );
-        match r.entry {
-            Entry::Clean => {
-                self.audio.play_noise(2600.0, 1.2, 0.0, 0.18, 0.10);
-                self.audio.play_chimney_chime(r.streak.min(7), r.mult >= 2.5);
-                self.squash_v -= 3.0;
-                self.flash = 1.0;
-                self.bank_flash = 0.85;
-                self.cheer = 1.5;
-                let mult = if r.mult > 1.05 {
-                    format!(" • ×{:.1}", r.mult)
-                } else {
-                    String::new()
-                };
-                let streak_tag = if r.streak >= 2 {
-                    let pct = r.streak.min(5) * 12;
-                    format!(" • +{pct}% streak")
-                } else {
-                    String::new()
-                };
-                let title = if r.close_shave > 0.0 {
-                    self.audio.play_fanfare(FanfareKind::Spare);
-                    self.cheer = 2.5;
-                    format!("CLOSE SHAVE! +{}", fmt_num(r.points))
-                } else if r.escaped {
-                    format!("ESCAPED! +{}", fmt_num(r.points))
-                } else {
-                    format!("BANKED +{}!", fmt_num(r.points))
-                };
-                let shave_tag = if r.close_shave > 0.0 {
-                    format!(" • +{:.0}% under his nose", r.close_shave * 100.0)
-                } else {
-                    String::new()
-                };
-                self.push_popup(
-                    r.pos + Vec2::Y * 3.0,
-                    format!("{title}<small>{stats}{mult}{streak_tag}{shave_tag}</small>"),
-                    if r.close_shave > 0.0 {
-                        "score-pop tone-big tone-mega"
-                    } else {
-                        "score-pop tone-big"
-                    },
-                    PopupKind::Bank,
-                    if r.escaped { 2.2 } else { 1.75 },
-                );
-            }
-            Entry::Sloppy => {
-                self.audio.play_snow_plop();
-                self.audio.play_noise(900.0, 0.7, 0.0, 0.3, 0.12);
-                self.cam_shake = self.cam_shake.max(0.14);
-                self.push_popup(
-                    r.pos + Vec2::Y * 3.0,
-                    format!(
-                        "SLOPPY +{}<small>40% banked • nose off the line</small>",
-                        fmt_num(r.points)
-                    ),
-                    "score-pop tone-miss",
-                    PopupKind::Bank,
-                    1.6,
-                );
-            }
-            Entry::Flop => {
-                self.audio.play_wood_thump(0.9);
-                self.audio.play_noise(500.0, 0.6, 0.0, 0.45, 0.16);
-                self.audio.play_elf_panic(-0.6);
-                self.cam_shake = 0.35;
-                self.wipe_flash = 0.9;
-                self.squash_v -= 7.0;
-                let why = if r.still_spinning {
-                    "hit the water mid-flip"
-                } else {
-                    "landed flat"
-                };
-                let lost = if r.lost_points > 0 {
-                    format!(" • -{} lost", fmt_num(r.lost_points))
-                } else {
-                    String::new()
-                };
-                self.push_popup(
-                    r.pos + Vec2::Y * 3.2,
-                    format!("BELLY FLOP!<small>{why}{lost}</small>"),
-                    "score-pop tone-miss tone-bad",
-                    PopupKind::Bank,
-                    1.9,
-                );
-            }
-        }
+        out.push_str("</div>");
+        out
     }
 
-    fn show_results(&mut self) {
-        let sim = &self.sim;
-        let medal = medal_for(sim.score);
-        let (label, class) = medal_label(medal);
-        let next = MEDAL_SCORES
-            .iter()
-            .find(|&&s| s > sim.score)
-            .map(|&s| {
-                let (name, _) = medal_label(medal_for(s));
-                format!("<div>{} more for {name}</div>", fmt_num(s - sim.score))
-            })
-            .unwrap_or_default();
-        let best_line = if self.new_best {
-            "<div class=\"result-new\">New personal best!</div>".to_string()
-        } else {
-            match self.best {
-                Some(b) => format!("<div>Best: {}</div>", fmt_num(b)),
-                None => String::new(),
+    fn heat_line(&self) -> String {
+        let cards = &self.sim.cards;
+        let mut order: Vec<usize> = (0..cards.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(cards[i].tenths));
+        let counting = &order[..order.len().min(COUNTING_WAVES)];
+        let mut out = String::from(r#"<div class="surf-heat">"#);
+        for i in 0..WAVES_PER_HEAT {
+            match cards.get(i) {
+                Some(c) => {
+                    let _ = write!(
+                        out,
+                        r#"<span class="{}">Wave {} <b>{}</b></span>"#,
+                        if counting.contains(&i) {
+                            "is-counting"
+                        } else {
+                            "is-dropped"
+                        },
+                        i + 1,
+                        points(c.tenths)
+                    );
+                }
+                None => {
+                    let _ = write!(out, r#"<span class="is-todo">Wave {} <b>&ndash;</b></span>"#, i + 1);
+                }
             }
-        };
-        let tip = if sim.total_rails == 0 {
-            "<div class=\"result-tip\">Tip: press and hold as you fly into a glowing Star Rail to grind it and multiply your bank!</div>"
-        } else if sim.super_lips == 0 {
-            "<div class=\"result-tip\">Tip: keep holding until the rail turns gold, then let go for a Super Lip Launch!</div>"
-        } else if sim.derails > sim.mega_lips + 2 {
-            "<div class=\"result-tip\">Tip: hold on past the end of a rail and you derail. Let go on the gold; dare the white tip for a Mega Lip.</div>"
-        } else if sim.krampus_snatches > sim.krampus_escapes {
-            "<div class=\"result-tip\">Tip: Krampus can't follow you under water. When his bar nears the sea mark, let go where a rail points down and dive!</div>"
-        } else if sim.krampus_escapes + sim.krampus_snatches == 0 {
-            "<div class=\"result-tip\">Tip: the big scores are past ×5, where Krampus wakes. Chain rails and Mega Lips, then dive before he arrives!</div>"
-        } else if sim.mega_lips == 0 {
-            "<div class=\"result-tip\">Tip: the last white-hot stretch of every lip is a Mega Lip. Let go as late as you dare!</div>"
-        } else if sim.total_loops == 0 {
-            "<div class=\"result-tip\">Tip: hunt for rails with a loop in them and ride all the way round!</div>"
-        } else if sim.total_skims == 0 {
-            "<div class=\"result-tip\">Tip: press and hold just above the waves to Water Skim, then let go on the gold crest!</div>"
+        }
+        out.push_str("</div>");
+        out
+    }
+
+    fn show_cards(&mut self, wave: usize, card: Card, completed: bool) {
+        let next = &self.sim.waves[wave + 1];
+        let verdict = if card.fell {
+            format!("Wipeout &minus;{FALL_PENALTY:.1}")
+        } else if completed {
+            "Ridden out".to_string()
         } else {
-            ""
+            String::new()
         };
-        let landmarks = sim.landmarks.iter().filter(|h| **h).count();
-        self.hud.results.html(&format!(
-            "<div class=\"result-card surf-result\"><div class=\"surf-medal {class}\">{label}</div>\
-             <div class=\"result-score\">{}</div>{best_line}{next}\
-             <div>highest {:.0} m • top speed {:.0} m/s • {} rails • {} loops</div>\
-             <div>{} Mega Lips • {} comet slings • {} derails</div>\
-             <div>Krampus: escaped {} • robbed {} • {} thunderclaps</div>\
-             <div>best bank {} • {landmarks}/{} sky landmarks • {} skims</div>\
-             {tip}<div class=\"result-again\">Tap or press Space to surf again</div></div>",
-            fmt_num(sim.score),
-            sim.max_apex,
-            sim.top_speed,
-            sim.total_rails,
-            sim.total_loops,
-            sim.mega_lips,
-            sim.comet_slings,
-            sim.derails,
-            sim.krampus_escapes,
-            sim.krampus_snatches,
-            sim.thunderclaps,
-            fmt_num(sim.best_bank),
-            LANDMARKS.len(),
-            sim.total_skims,
-        ));
+        let fell = if card.fell { " is-fell" } else { "" };
+        let html = format!(
+            r#"<div class="surf-result{fell}">
+<div class="surf-result-head">Wave {} of {WAVES_PER_HEAT}<span>{verdict}</span></div>
+{}
+<div class="surf-wave-score">{}</div>
+{}
+<div class="surf-next"><small>Next &middot; {}</small><div class="surf-map-track">{}</div></div>
+<div class="surf-go">Press to paddle out</div>
+</div>"#,
+            wave + 1,
+            Self::card_html(&card),
+            points(card.tenths),
+            self.heat_line(),
+            wave_blurb(next),
+            map_html(next),
+        );
+        self.hud.panel.html(&html);
+    }
+
+    fn show_results(&mut self, total: u32) {
+        let (medal, class) = medal_label(medal_for(total));
+        let stats = self.sim.stats;
+        let next = MEDAL_TENTHS
+            .iter()
+            .find(|&&t| total < t)
+            .map(|&t| format!("{} more for {}", points(t - total), medal_label(medal_for(t)).0))
+            .unwrap_or_else(|| "Top of the podium".to_string());
+        let best = match (self.new_best, self.best) {
+            (true, _) => "New personal best!".to_string(),
+            (false, Some(b)) => format!("Best {}", points(b)),
+            (false, None) => String::new(),
+        };
+        let html = format!(
+            r#"<div class="surf-result">
+<div class="surf-result-head">Heat over<span>best {COUNTING_WAVES} of {WAVES_PER_HEAT} waves</span></div>
+<div class="surf-medal {class}">{medal}</div>
+<div class="surf-wave-score">{}<small>/ 20</small></div>
+{}
+<div class="surf-stats">{} turns &bull; {} airs (most spins {}) &bull; {:.1} s in the tube &bull; {} wipeout{}</div>
+<div class="surf-stats">{next} &bull; {best}</div>
+<div class="surf-go">Press to surf again</div>
+</div>"#,
+            points(total),
+            self.heat_line(),
+            stats.turns,
+            stats.airs,
+            stats.most_spins,
+            stats.tube_seconds,
+            stats.wipeouts,
+            if stats.wipeouts == 1 { "" } else { "s" },
+        );
+        self.hud.panel.html(&html);
     }
 
     fn frame(&mut self, now_ms: f64) {
@@ -1575,1447 +725,416 @@ impl AppState {
         self.last_time_ms = Some(now_ms);
         self.time += raw_dt;
 
-        if self.demo {
-            match self.sim.phase {
-                Phase::Ready => self.sim.start(),
-                Phase::Done if now_ms - self.over_at_ms > 4500.0 => {
-                    self.restart();
-                    self.sim.start();
-                }
-                _ => {}
-            }
+        if self.demo && self.sim.phase == Phase::Done && now_ms - self.over_at_ms > 6000.0 {
+            self.restart();
         }
         {
             let (sim, bot, demo) = (&mut self.sim, &mut self.bot, self.demo);
             self.timestep.advance(raw_dt, |dt| {
                 if demo {
-                    let hold = bot.decide(dt, sim);
-                    if hold != sim.grip {
-                        sim.set_hold(hold);
-                    }
+                    // Give the cards a moment before the bot paddles back out.
+                    let waiting = sim.phase == Phase::Lineup && sim.phase_time < 3.0;
+                    let down = !waiting && bot.decide(sim);
+                    sim.set_hold(down);
                 }
                 sim.step(dt);
             });
         }
         self.handle_events(now_ms);
-        self.announce_zone();
-
-        let sim = &self.sim;
-        let running = sim.running();
-        let speed = sim.speed();
-        let motion = sim.motion;
-        let pos = sim.pos;
-        let heading = sim.heading;
-
-        // Distinct yeti poses per state: Water, Spin/Gold-Ready, Stomp Poise, Affix Stance, Lockout Stumble, Rail, Skim.
-        let (lean_target, squash_target) = if !running {
-            (0.0, 0.0)
-        } else {
-            match motion {
-                MotionState::Water => (-0.75, -0.08),
-                MotionState::Rail { .. } => (-0.28, -0.16),
-                MotionState::Skim => (-0.48, -0.12),
-                MotionState::Air => {
-                    if sim.flipping {
-                        if sim.trick_stick_zone().is_some() {
-                            (-0.22, -0.08)
-                        } else {
-                            (-0.58, -0.28)
-                        }
-                    } else if sim.trick_poise > 0.0 {
-                        (0.18, 0.24)
-                    } else if sim.reaching() {
-                        (0.28, 0.20)
-                    } else if sim.affix_lockout > 0.0 || sim.trick_lockout > 0.0 {
-                        ((self.time * 28.0).sin() * 0.45, -0.05)
-                    } else {
-                        (0.08, 0.0)
-                    }
-                }
-            }
-        };
-        self.lean += (lean_target - self.lean) * (1.0 - (-12.0 * raw_dt).exp());
-        let mut left = raw_dt;
-        while left > 1e-5 {
-            let h = left.min(1.0 / 120.0);
-            self.squash_v += ((squash_target - self.squash) * 165.0 - self.squash_v * 11.5) * h;
-            self.squash = (self.squash + self.squash_v * h).clamp(-0.4, 0.45);
-            left -= h;
-        }
-        let sub_target = if pos.y < -0.2 && running { 1.0 } else { 0.0 };
-        self.submerge += (sub_target - self.submerge) * (1.0 - (-6.0 * raw_dt).exp());
-
-        self.flash = (self.flash - raw_dt * 2.4).max(0.0);
-        self.cheer = (self.cheer - raw_dt).max(0.0);
-        self.judge_timer = (self.judge_timer - raw_dt).max(0.0);
-        self.bank_flash = (self.bank_flash - raw_dt).max(0.0);
-        self.wipe_flash = (self.wipe_flash - raw_dt).max(0.0);
-        self.cam_shake = (self.cam_shake - raw_dt * 0.9).max(0.0);
-        self.cam_punch *= (-2.4 * raw_dt).exp();
-        self.rush_phase = (self.rush_phase + speed * raw_dt).rem_euclid(100_000.0);
-        self.zone_quiet = (self.zone_quiet - raw_dt).max(0.0);
-        self.pad_flash = (self.pad_flash - raw_dt).max(0.0);
-
-        // State-specific trail particle FX.
-        self.trail_timer -= raw_dt;
-        if running && self.trail_timer <= 0.0 {
-            let back = Vec2::from_angle(heading) * -1.4;
-            let at = Vec3::new(pos.x + back.x, pos.y + back.y, self.fx_rng.range_f32(-0.3, 0.3));
-            match motion {
-                MotionState::Water => {
-                    self.trail_timer = (0.45 / speed.max(5.0)).max(0.012);
-                    self.spawn_sparks(at, 1, &[[0.85, 0.97, 1.0]], 1.2, Vec3::ZERO, -2.5, Fx::Bubble);
-                }
-                MotionState::Rail { .. } => {
-                    // Continuous golden star-spark shower off the board tail!
-                    self.trail_timer = 0.014;
-                    let tail_vel = Vec3::new(-self.sim.vel.x * 0.25, -1.5, 0.0);
-                    self.spawn_sparks(at, 2, &RAIL_SPARKS, 5.5, tail_vel, 7.0, Fx::Drop);
-                }
-                MotionState::Skim => {
-                    // Thick white-cyan spray rooster-tail!
-                    self.trail_timer = 0.014;
-                    let crest = self.sim.in_skim_crest_zone();
-                    let pal = if crest { &RAIL_SPARKS } else { &SKIM_SPRAY };
-                    let spray_vel = Vec3::new(-self.sim.vel.x * 0.28, 4.2, 0.0);
-                    let spray_pos = Vec3::new(pos.x - 1.1, 0.15, self.fx_rng.range_f32(-0.25, 0.25));
-                    self.spawn_sparks(spray_pos, 2, pal, 4.5, spray_vel, GRAVITY_FX * 0.85, Fx::Drop);
-                }
-                MotionState::Air => {
-                    self.trail_timer = 0.028;
-                    if sim.flipping || sim.combo_mult > 1.2 {
-                        let col = if sim.trick_stick_zone().is_some() {
-                            RAIL_LIP_GOLD
-                        } else {
-                            combo_color(sim.combo_mult)
-                        };
-                        self.spawn_sparks(at, 1, &[col], 0.9, Vec3::ZERO, 1.0, Fx::Drop);
-                    }
-                }
-            }
-        }
-        if running {
-            let rumble_on = matches!(
-                motion,
-                MotionState::Water | MotionState::Rail { .. } | MotionState::Skim
-            );
-            self.audio.set_roll_rumble((speed / 120.0).clamp(0.08, 0.85), rumble_on);
-        }
-
-        // Krampus: rocket embers, a heartbeat that quickens as he closes, and his exit.
-        if self.sim.krampus.hunting && running {
-            let k = self.sim.krampus;
-            let nozzle = Vec3::new(k.pos.x - 3.0, k.pos.y - 0.3, 0.6);
-            self.spawn_sparks(nozzle, 2, &EMBERS, 3.5, Vec3::new(-14.0, 0.0, 0.0), 2.0, Fx::Drop);
-            let whole = k.fuse.ceil() as i32;
-            if whole < self.krampus_tick {
-                self.krampus_tick = whole;
-                if whole <= 6 {
-                    let urgency = 1.0 - whole as f32 / 6.0;
-                    self.audio
-                        .play_note(0, 62.0 + 30.0 * urgency, 44.0, 0.0, 0.16, 0.14 + 0.10 * urgency);
-                    self.audio
-                        .play_note(0, 58.0 + 30.0 * urgency, 40.0, 0.18, 0.14, 0.10 + 0.08 * urgency);
-                }
-            } else if whole > self.krampus_tick {
-                self.krampus_tick = whole;
-            }
-        }
-        if let Some((p, v, ttl)) = &mut self.krampus_exit {
-            *p += *v * raw_dt;
-            v.y += 14.0 * raw_dt;
-            *ttl -= raw_dt;
-            let at = Vec3::new(p.x - 3.0, p.y - 0.3, 0.6);
-            if *ttl <= 0.0 {
-                self.krampus_exit = None;
-            } else {
-                self.spawn_sparks(at, 1, &EMBERS, 3.0, Vec3::new(-8.0, -4.0, 0.0), 2.0, Fx::Drop);
-            }
-        }
-
-        for p in &mut self.sparks {
-            p.ttl -= raw_dt;
-            p.vel.y -= p.gravity * raw_dt;
-            if p.kind == Fx::Bubble {
-                p.vel *= 1.0 - 2.5 * raw_dt;
-                if p.pos.y > -0.05 {
-                    p.ttl = 0.0;
-                }
-            }
-            p.pos += p.vel * raw_dt;
-        }
-        self.sparks.retain(|p| p.ttl > 0.0);
-        for r in &mut self.ripples {
-            r.ttl -= raw_dt;
-        }
-        self.ripples.retain(|r| r.ttl > 0.0);
-        self.popups.tick(raw_dt);
-
-        self.sync_hud(now_ms);
+        self.animate(raw_dt);
         let cam = self.render(raw_dt);
-        self.sync_popups(&cam);
-    }
-
-    /// What the single button does right now: the cue banner's text and mood.
-    fn cue_state(&self) -> (String, &'static str) {
-        let sim = &self.sim;
-        match sim.phase {
-            Phase::Ready => {
-                return (
-                    "TAP TO PADDLE OUT<small>then hold to grind • let go to launch</small>".to_string(),
-                    "is-ready",
-                );
-            }
-            Phase::Done => return ("TAP TO SURF AGAIN".to_string(), "is-ready"),
-            _ => {}
-        }
-
-        match sim.motion {
-            MotionState::Water => {
-                if sim.phase == Phase::Final {
-                    ("FINAL DIVE<small>land clean to bank!</small>".to_string(), "is-final")
-                } else {
-                    ("SURFACING…<small>aim for a Star Rail</small>".to_string(), "is-dim")
-                }
-            }
-            MotionState::Air => {
-                if sim.phase == Phase::Final {
-                    ("FINAL DIVE<small>land clean to bank!</small>".to_string(), "is-final")
-                } else if let Some(margin) = sim.dive_margin().filter(|&m| m < DIVE_NOW_MARGIN) {
-                    if margin < 0.0 {
-                        (
-                            "TOO HIGH!<small>only a Mega Lip can stall him now</small>".to_string(),
-                            "is-danger",
-                        )
-                    } else {
-                        (
-                            format!(
-                                "DIVE! DIVE!<small>hands off • Krampus in {:.1} s</small>",
-                                sim.krampus.fuse
-                            ),
-                            "is-danger",
-                        )
-                    }
-                } else if sim.affix_lockout > 0.0 {
-                    ("LOCKED<small>recovering…</small>".to_string(), "is-locked")
-                } else if sim.can_snap_rail_now().is_some_and(|r| r.charged) {
-                    (
-                        "HOLD! ⚡ THUNDER RAIL<small>double or half the pot</small>".to_string(),
-                        "is-mega",
-                    )
-                } else if sim.can_snap_rail_now().is_some() {
-                    ("HOLD! STAR RAIL<small>press and hang on</small>".to_string(), "is-gold")
-                } else if sim.can_snap_skim_now() {
-                    (
-                        "HOLD! WATER SKIM<small>or hands off to dive and bank</small>".to_string(),
-                        "is-cyan",
-                    )
-                } else if sim.reaching() {
-                    ("REACHING…<small>catching</small>".to_string(), "is-cyan")
-                } else if sim.grip {
-                    (
-                        "LET GO<small>then press again at the next rail</small>".to_string(),
-                        "is-dim",
-                    )
-                } else {
-                    let sub = match sim.zone() {
-                        Zone::Sky => "press and hold when you reach a rail",
-                        Zone::JetStream => "jet stream • the wind is with you",
-                        Zone::LowOrbit => "low orbit • hunt the giant loops",
-                        Zone::CometBelt => "comet belt • catch one for a sling",
-                        Zone::SolarStorm => "solar storm • every rail is thunder",
-                        Zone::MilkyWay => "milky way • hang on to the long ones",
-                        Zone::NorthStar => "north star • time crawls up here",
-                    };
-                    (format!("FLYING<small>{sub}</small>"), "is-air")
-                }
-            }
-            MotionState::Rail { .. } => {
-                if !sim.grip {
-                    ("LETTING GO…".to_string(), "is-dim")
-                } else if sim.rail_time < RAIL_GRACE {
-                    ("GRINDING!<small>keep holding</small>".to_string(), "is-cyan")
-                } else if sim.in_rail_tip_zone() {
-                    (
-                        "LET GO!! MEGA LIP<small>before it runs out!</small>".to_string(),
-                        "is-mega",
-                    )
-                } else if sim.in_rail_lip_zone() {
-                    (
-                        "LET GO: SUPER LIP<small>or dare the white tip for MEGA</small>".to_string(),
-                        "is-gold",
-                    )
-                } else if sim
-                    .current_rail()
-                    .is_some_and(|r| r.loop_marks().iter().any(|&m| m > sim.rail_s))
-                {
-                    (
-                        "LOOP AHEAD!<small>keep holding for the gold lip</small>".to_string(),
-                        "is-cyan",
-                    )
-                } else if sim.zone() == Zone::MilkyWay {
-                    (
-                        format!(
-                            "GRINDING ×{:.1}<small>the multiplier is pouring on</small>",
-                            sim.combo_mult
-                        ),
-                        "is-cyan",
-                    )
-                } else {
-                    (
-                        "GRINDING<small>let go anywhere • gold lip launches biggest</small>".to_string(),
-                        "is-air",
-                    )
-                }
-            }
-            MotionState::Skim => {
-                let max_t = sim.max_skim_time();
-                if sim.skim_time < SKIM_GRACE {
-                    ("SKIMMING…<small>hold for the gold crest</small>".to_string(), "is-cyan")
-                } else if sim.skim_time >= max_t - 0.16 {
-                    ("LET GO NOW!<small>about to wipe out!</small>".to_string(), "is-danger")
-                } else if sim.in_skim_crest_zone() {
-                    ("LET GO! CREST LAUNCH<small>max boost</small>".to_string(), "is-gold")
-                } else {
-                    ("SKIMMING…<small>hold for the gold crest</small>".to_string(), "is-air")
-                }
-            }
-        }
-    }
-
-    fn sync_hud(&mut self, now_ms: f64) {
-        let sim = &self.sim;
-
-        let pins = match self.best {
-            Some(b) => format!("Best: {} • {}", fmt_num(b), medal_label(medal_for(b)).0),
-            None => "Best: — • Chain rails, dive before Krampus".to_string(),
-        };
-        self.hud.pins.html(&pins);
-
-        self.hud.score.text(&fmt_num(sim.score));
-        let secs = sim.time_left.ceil() as u32;
-        let time_low = secs <= 10 && sim.running();
-        self.hud.time.text(&format!("{}:{:02}", secs / 60, secs % 60));
-        self.hud.time.class(if time_low { "is-low" } else { "" });
-
-        // Live Combo Bank Pill: warm gold when unbanked pot > 0, flashes green on bank, red on wipeout.
-        let pot = sim.unbanked_value();
-        let combo_html = if pot > 0 {
-            format!("<small>Unbanked ×{:.1}</small><b>+{}</b>", sim.combo_mult, fmt_num(pot))
-        } else if self.bank_flash > 0.0 {
-            "<small>Safe Dive</small><b>BANKED!</b>".to_string()
-        } else if self.wipe_flash > 0.0 {
-            "<small>Wipeout</small><b>LOST!</b>".to_string()
-        } else if sim.streak >= 1 {
-            format!("<small>Streak {}</small><b>×{:.2}</b>", sim.streak, sim.combo_mult)
-        } else {
-            "<small>Bank</small><b>×1.0</b>".to_string()
-        };
-        let combo_class = if self.wipe_flash > 0.0 {
-            "surf-combo is-wiped"
-        } else if self.bank_flash > 0.0 && pot == 0 {
-            "surf-combo is-banked"
-        } else if pot > 0 {
-            "surf-combo is-hot"
-        } else {
-            "surf-combo"
-        };
-        self.hud.combo.html(&combo_html);
-        self.hud.combo.class(combo_class);
-
-        // Cached Landmark progress bar (quantized to 0.5% steps to eliminate per-frame style thrash).
-        let next = LANDMARKS.iter().enumerate().find(|(i, _)| !sim.landmarks[*i]);
-        let alt = sim.pos.y.max(0.0);
-        let (pct, label) = match next {
-            Some((_, (target, name, _))) => (
-                (alt / target).clamp(0.0, 1.0) * 100.0,
-                if !sim.in_water() && alt > 1.0 {
-                    format!("{alt:.0} m • {:.0} m/s ▲ {name} at {target:.0} m", sim.speed())
-                } else {
-                    format!("Next up: {name} at {target:.0} m")
-                },
-            ),
-            None => (
-                100.0,
-                if !sim.in_water() {
-                    format!("{alt:.0} m • {:.0} m/s ▲ Every landmark reached!", sim.speed())
-                } else {
-                    "Every landmark reached!".to_string()
-                },
-            ),
-        };
-        let pct_half = (pct * 2.0).round() as i32;
-        self.hud.alt_fill.style(&format!("width:{:.1}%", pct_half as f32 * 0.5));
-        self.hud.alt_label.html(&label);
-
-        // Krampus bar: how long until he arrives, with a tick where the sea is from here.
-        let hunting = sim.krampus.hunting && sim.running();
-        let (k_class, k_label, k_fill, k_sea) = if hunting {
-            let fuse = sim.krampus.fuse.max(0.0);
-            let sea = sim.time_to_sea();
-            let margin = fuse - sea;
-            let shave = sim.close_shave_bonus();
-            let class = if margin < 0.0 {
-                "surf-krampus is-doomed"
-            } else if margin < DIVE_NOW_MARGIN {
-                "surf-krampus is-danger"
-            } else {
-                "surf-krampus"
-            };
-            let label = if shave > 0.0 {
-                format!("👹 {fuse:.1} s • close shave +{:.0}%", shave * 100.0)
-            } else {
-                format!("👹 Krampus in {fuse:.1} s • sea {sea:.1} s away")
-            };
-            (
-                class,
-                label,
-                (fuse / KRAMPUS_FUSE * 200.0).round().min(200.0) as i32,
-                (sea / KRAMPUS_FUSE * 200.0).round().min(200.0) as i32,
-            )
-        } else {
-            ("surf-krampus", String::new(), -1, -1)
-        };
-        self.hud.krampus.class(k_class);
-        self.hud.krampus.show(hunting);
-        self.hud.krampus_label.text(&k_label);
-        self.hud
-            .krampus_fill
-            .style(&format!("width:{:.1}%", k_fill.max(0) as f32 * 0.5));
-        self.hud
-            .krampus_sea
-            .style(&format!("left:{:.1}%", k_sea.max(0) as f32 * 0.5));
-
-        // Judge card after diving cleanly/sloppily/flopping, or gentle first-run coaching (no splash countdown!).
-        let jump = if self.judge_timer > 0.0 && sim.phase != Phase::Done && sim.in_water() {
-            match sim.last_report {
-                Some(r) => {
-                    let (verdict, class) = match r.entry {
-                        Entry::Clean => ("Safe Bank", "is-clean"),
-                        Entry::Sloppy => ("Sloppy Entry", "is-sloppy"),
-                        Entry::Flop => ("Belly Flop", "is-flop"),
-                    };
-                    let cards: String = ["Air", "Style", "Entry"]
-                        .iter()
-                        .zip(r.judges)
-                        .map(|(name, s)| format!("<span>🐧<b>{s:.1}</b><small>{name}</small></span>"))
-                        .collect();
-                    format!(
-                        "<div class=\"surf-judges {class}\">{cards}</div><div class=\"surf-verdict {class}\">{verdict}</div>"
-                    )
-                }
-                None => String::new(),
-            }
-        } else {
-            String::new()
-        };
-        self.hud.jump.html(&jump);
-
-        // The cue banner says what a tap does; the thumb pad underneath only glows to match.
-        let (label, mood) = self.cue_state();
-        self.hud.cue.html(&label);
-        self.hud.cue.class(&format!("surf-cue {mood}"));
-        let lit = self.pad_flash > 0.0 || !self.holders.is_empty();
-        self.hud
-            .pad
-            .class(&format!("surf-bar {mood}{}", if lit { " is-hit" } else { "" }));
-
-        let status = match sim.phase {
-            Phase::Ready => "One button: hold to grind Star Rails, let go late off the lip, and dive to bank before \
-                 Krampus comes for the pot. Tap to start!"
-                .to_string(),
-            Phase::Heat => String::new(),
-            Phase::Final => "Time! Land this line to bank your final combo!".to_string(),
-            Phase::Done => {
-                if now_ms - self.over_at_ms > RETRY_DELAY_MS {
-                    "Heat over — tap or press Space to surf again".to_string()
-                } else {
-                    "Heat over!".to_string()
-                }
-            }
-        };
-        self.hud.status.text(&status);
-        self.hud.status.show(!status.is_empty());
-    }
-
-    fn sync_popups(&mut self, cam: &Projector) {
-        let (vw, vh) = (cam.size.x, cam.size.y);
-        let short_landscape = vh <= 480.0;
-        // Popups use `translate(-50%, -100%)`, so `top` is the popup's bottom edge;
-        // keep enough headroom for a ~56px popup to clear `.surf-hud` + altitude bar.
-        let top = if short_landscape {
-            (vh * 0.44).clamp(164.0, 185.0)
-        } else {
-            (vh * 0.30).clamp(178.0, 210.0)
-        };
-        let bottom_pad = if short_landscape { 88.0 } else { 190.0 };
-        let bottom = (vh - bottom_pad).max(top);
-
-        let mut placed: Vec<Placed<'_, PopupKind>> = self.popups.placed(cam, POPUP_LOOK, self.origin);
-        for p in &mut placed {
-            let margin_x = if p.popup.html.len() > 40 || vw < 520.0 {
-                (vw * 0.45).min(220.0)
-            } else {
-                (vw * 0.2).min(110.0)
-            };
-            p.x = clamp_span(p.x, margin_x, vw - margin_x);
-            p.y = p.y.clamp(top, bottom);
-        }
-
-        // Stagger vertical Y of concurrent active popups (newest keeps primary anchor,
-        // older overlapping popups lift cleanly upward) so 2 or 3 popups never collide.
-        let min_sep_y = if short_landscape { 42.0 } else { 54.0 };
-        let stagger_floor = top;
-        for i in (0..placed.len()).rev() {
-            for j in ((i + 1)..placed.len()).rev() {
-                let dx = (placed[i].x - placed[j].x).abs();
-                let dy = (placed[i].y - placed[j].y).abs();
-                if dx < 190.0 && dy < min_sep_y {
-                    placed[i].y = (placed[j].y - min_sep_y).max(stagger_floor);
-                }
-            }
-        }
-
+        self.sync_hud();
         let mut html = String::new();
-        for p in &placed {
-            p.write(&mut html);
-        }
+        self.popups.write_within(
+            &mut html,
+            &cam,
+            PopupLook {
+                rise: 1.2 * S,
+                pop: 0.45,
+                fade: 0.3,
+            },
+            105.0,
+            150.0,
+            60.0,
+        );
         self.hud.popups.html(&html);
     }
 
-    fn render(&mut self, raw_dt: f32) -> Projector {
-        let vp = self.page.fit_canvas();
+    /// Spray, snow and everything else that moves without the simulation's say-so.
+    fn animate(&mut self, dt: f32) {
+        let sim = &self.sim;
+        let riding = sim.riding();
+        let r = &sim.ride;
+        self.popups.tick(dt);
+        self.since_landing += dt;
+        self.legend_time = (self.legend_time - dt).max(0.0);
+        self.cam_shake = (self.cam_shake - dt * 1.6).max(0.0);
+        let roll_target = if riding && r.air.is_none() { r.turn * 0.16 } else { 0.0 };
+        self.roll += (roll_target - self.roll) * (1.0 - (-10.0 * dt).exp());
 
+        let on_face = riding && r.air.is_none();
+        let (speed, turn, in_tube, depth) = (r.speed, r.turn, r.in_tube, sim.tube_depth());
+        let (curl_x, face_curl) = (r.curl_x, sim.current_wave().face_at(r.curl_x));
+        let throw = sim.lip_throw(r.curl_x + 1.0);
+        let breaking = matches!(sim.phase, Phase::Riding | Phase::Tumble);
+        let close = 1.0 - (r.gap() / 30.0).clamp(0.0, 1.0);
+        let (pos, forward, up) = self.yeti_pose();
+
+        // Wake off the tail, heavier the harder the board is turning.
+        if on_face {
+            let rate = (speed * 0.9 + turn.abs() * speed * 0.7) * dt;
+            let n = rate as usize + usize::from(self.fx_rng.next_f32() < rate.fract());
+            let throw_out = up * (2.0 + turn.abs() * 1.4) - forward * (speed * 0.25);
+            self.spawn(pos - forward * 1.4, throw_out, 1.4, n, 0.45, 0.17, &SPRAY);
+            if in_tube && self.fx_rng.next_f32() < (4.0 + 14.0 * depth) * dt {
+                self.spawn(pos + Vec3::Y * 2.5, Vec3::X * 6.0, 2.5, 1, 0.6, 0.16, &CONFETTI[1..3]);
+            }
+        }
+        // The curl throws spray as it breaks.
+        if breaking {
+            let n = (36.0 * dt) as usize + usize::from(self.fx_rng.next_f32() < (36.0 * dt).fract());
+            for _ in 0..n {
+                let v = self.fx_rng.range_f32(0.2, 1.0);
+                let p = shape::face_point(face_curl, face_curl * v);
+                let at = Vec3::new(curl_x + self.fx_rng.range_f32(-1.5, 1.0), p.y, p.x + 2.0 * throw);
+                self.spawn(at, Vec3::new(7.0, 3.0 + 3.0 * v, 3.0), 2.5, 1, 0.9, 0.3, &SPRAY[..2]);
+            }
+        }
+
+        for s in &mut self.sparks {
+            s.life -= dt;
+            s.vel.y -= s.gravity * dt;
+            s.pos += s.vel * dt;
+        }
+        self.sparks.retain(|s| s.life > 0.0);
+
+        // Water noise: louder with speed and with the curl close behind.
+        if riding {
+            self.audio
+                .set_roll_rumble((0.2 + 0.4 * speed / 24.0 + 0.4 * close).min(1.0), true);
+        } else {
+            self.audio.set_roll_rumble(0.0, false);
+        }
+    }
+
+    fn sync_hud(&mut self) {
+        let sim = &self.sim;
+        let mut pins = match sim.phase {
+            Phase::Ready => format!("{WAVES_PER_HEAT} waves, best {COUNTING_WAVES} count"),
+            Phase::Done => format!("Heat {}", points(sim.total())),
+            _ => format!(
+                "Wave {}/{WAVES_PER_HEAT} &bull; Heat {}",
+                (sim.cards.len() + 1).min(WAVES_PER_HEAT),
+                points(sim.total())
+            ),
+        };
+        if let Some(b) = self.best {
+            let _ = write!(pins, " &bull; Best {} {}", points(b), medal_label(medal_for(b)).0);
+        }
+        self.hud.pins.html(&pins);
+
+        let riding = matches!(sim.phase, Phase::Riding | Phase::Tumble);
+        self.hud.root.toggle("is-idle", !riding && sim.phase != Phase::Ready);
+        if self.map_wave != Some(sim.wave) {
+            self.map_wave = Some(sim.wave);
+            self.hud.map_track.html(&map_html(sim.current_wave()));
+        }
+        let length = sim.current_wave().length;
+        let pct = |x: f32| (x / length * 100.0).clamp(0.0, 100.0);
+        self.hud.map_foam.style(&format!("width:{:.2}%", pct(sim.ride.curl_x)));
+        self.hud.map_yeti.style(&format!("left:{:.2}%", pct(sim.ride.x)));
+
+        let scores = sim.judges();
+        let lit = [
+            sim.riding() && sim.ride.air.is_none() && sim.ride.heading.abs() > 0.5,
+            sim.in_air(),
+            sim.ride.in_tube,
+        ];
+        for i in 0..3 {
+            self.hud.scores[i].text(&format!("{:.1}", scores[i]));
+            self.hud.bars[i].style(&format!("width:{:.1}%", scores[i] * 10.0));
+            self.hud.judges[i].toggle("is-lit", lit[i]);
+        }
+
+        let status = match sim.phase {
+            Phase::Ready => Some(format!("Press to drop in &bull; {LEGEND}")),
+            Phase::Riding if self.legend_time > 0.0 => Some(LEGEND.to_string()),
+            _ => None,
+        };
+        match status {
+            Some(text) if !self.demo => {
+                self.hud.status.show(true);
+                self.hud.status.html(&text);
+            }
+            _ => self.hud.status.show(false),
+        }
+    }
+
+    fn render(&mut self, dt: f32) -> Projector {
+        let vp = self.page.fit_canvas();
+        let aspect = vp.aspect();
         let t = self.time;
         let white = [1.0, 1.0, 1.0];
-        let phase = self.sim.phase;
-        let running = self.sim.running();
-        let motion = self.sim.motion;
-        let speed = self.sim.speed();
-        let vel = self.sim.vel;
-        let aspect = vp.aspect();
+        let scale = Mat4::from_scale(Vec3::splat(S));
 
-        let bob = (t * 1.7).sin() * 0.12;
-        let (yeti, heading) = match phase {
-            Phase::Ready => (Vec2::new(0.0, 0.12 + bob), (t * 1.3).sin() * 0.06),
-            Phase::Done => (Vec2::new(self.sim.pos.x, 0.12 + bob), (t * 1.3).sin() * 0.06),
-            _ => (self.sim.pos, self.sim.heading),
-        };
+        let (pos, forward, up) = self.yeti_pose();
+        let sim = &self.sim;
+        let r = &sim.ride;
 
-        // Forward-biased camera (~65-70% sightline ahead for reading Star Rails, extra zoom-out
-        // and forward lead on portrait phones so mobile players get ~0.8-1.0 s of forward cue).
-        let portrait = (1.0 - aspect).max(0.0);
-        // The faster the yeti goes the further the camera pulls back, more and more steeply, so
-        // there is always about a second of sky ahead to read. It snaps out and eases back in,
-        // and every big boost kicks it out a little further for a moment.
-        let v = if running { speed.min(RUSH_SPEED) } else { 0.0 };
-        let half_target = (9.2 + 0.27 * v + 0.0011 * v * v) * (1.0 + 0.85 * portrait);
-        let rate = if half_target > self.cam_half_h { 2.8 } else { 1.1 };
-        self.cam_half_h += (half_target - self.cam_half_h) * (1.0 - (-rate * raw_dt).exp());
-        let half_h = self.cam_half_h * (1.0 + 0.14 * self.cam_punch);
-        let half_w = half_h * aspect;
-
-        let forward_bias = if running {
-            half_w * (0.30 + 0.16 * portrait)
-        } else {
-            half_w * 0.18
-        };
-        let descent_drop = if running && motion == MotionState::Air && vel.y < -1.0 {
-            let d = (-vel.y / 30.0).clamp(0.0, 1.0);
-            -half_h * (0.20 + 0.22 * d)
-        } else if running {
-            (vel.y * 0.16).clamp(-half_h * 0.25, half_h * 0.28)
-        } else {
-            1.6
-        };
-        let desired = Vec2::new(yeti.x + forward_bias, yeti.y + descent_drop - half_h * 0.10);
-        let k = (1.0 - (-6.5 * raw_dt).exp()).clamp(0.0, 1.0);
-        self.cam += (desired - self.cam) * k;
-        self.cam.x = self
-            .cam
-            .x
-            .clamp(yeti.x - half_w * 0.2, yeti.x + half_w * (0.55 + 0.12 * portrait));
-        self.cam.y = self.cam.y.clamp(yeti.y - half_h * 0.52, yeti.y + half_h * 0.36);
-        let (cam_x, cam_y) = (self.cam.x, self.cam.y);
-
-        let fov = 40.0_f32.to_radians();
-        let dist = half_h / (fov * 0.5).tan();
-        let origin = Vec3::new(cam_x.round(), cam_y.round() - 300.0, 0.0);
-        self.origin = origin;
-        let w = |x: f32, y: f32, z: f32| Vec3::new(x, y, z) - origin;
-
-        let shake = if self.cam_shake > 0.002 {
-            Vec3::new(
-                (t * 58.0).sin() * self.cam_shake,
-                (t * 49.0).cos() * self.cam_shake * 0.8,
-                0.0,
-            ) * (half_h / 8.5)
-        } else {
-            Vec3::ZERO
-        };
-        let cam_pos = w(cam_x, cam_y, dist) + shake;
-        let cam_target = w(cam_x, cam_y, 0.0) + shake;
-        let lit_cam = cam_target + Vec3::Z * 14.0;
-        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.5, dist + 120.0);
-        let view = glam::camera::rh::view::look_at_mat4(cam_pos, cam_target, Vec3::Y);
+        // The camera stands on the shore side, behind the yeti's shoulder, and looks down the
+        // line: the curl stays in frame on the left and the sections ahead run off to the
+        // right. A tall screen gets a steeper, more down-the-line view of the same thing.
+        let follow = 1.0 - (-7.0 * dt).exp();
+        self.cam_x += (r.x - self.cam_x) * follow;
+        let lift_target = r.air.map_or(0.0, |a| a.y * 0.45);
+        self.cam_lift += (lift_target - self.cam_lift) * (1.0 - (-5.0 * dt).exp());
+        let wide = smoothstep(0.62, 1.35, aspect);
+        let lerp = |a: f32, b: f32| a + (b - a) * wide;
+        let focus = Vec3::new(self.cam_x, self.cam_lift, 0.0);
+        let shake = Vec3::new((t * 61.0).sin(), (t * 53.0).cos(), 0.0) * self.cam_shake * 0.5;
+        let eye = focus + Vec3::new(lerp(-30.0, -9.0), lerp(15.0, 9.5), lerp(25.0, 36.0)) + shake;
+        let target = focus + Vec3::new(lerp(13.0, 14.0), lerp(1.0, 2.4), -3.0) + shake;
+        let fov = lerp(58.0, 44.0).to_radians();
+        let proj = glam::camera::rh::proj::opengl::perspective(fov, aspect, 0.3, 400.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye * S, target * S, Vec3::Y);
         let view_proj = proj * view;
-        let far = (dist - scene::BACK_Z) / dist;
-        let (view_w, view_h) = (half_w * far, half_h * far);
 
-        let sub = self.submerge;
-        let c_col = combo_color(self.sim.combo_mult);
+        let horizon = [0.16, 0.30, 0.52];
         let mut point_pos = [Vec3::new(0.0, -5000.0, 0.0); 4];
         let mut point_col = [[0.0_f32; 3]; 4];
-        point_pos[0] = w(yeti.x, yeti.y + 1.0, 3.2);
-        point_col[0] = lerp3(
-            lerp3([0.50, 0.58, 0.85], [0.25, 0.75, 0.85], sub),
-            c_col,
-            0.3 + 0.6 * self.flash,
-        );
-        let sky_fog = lerp3([0.10, 0.16, 0.36], [0.01, 0.02, 0.07], smoothstep(35.0, 200.0, cam_y));
+        point_pos[0] = (pos + Vec3::new(0.0, 2.5, 4.0)) * S;
+        point_col[0] = [0.45, 0.55, 0.75];
         let env = LightingEnv {
             clear_color: [0.02, 0.04, 0.12],
-            fog_color: lerp3(sky_fog, [0.03, 0.20, 0.38], smoothstep(1.0, -6.0, cam_y)),
-            light_dir: Vec3::new(-0.34, 0.80, 0.54).normalize(),
-            key_color: lerp3([0.95, 0.97, 1.05], [0.45, 0.85, 0.95], sub),
-            sky_color: lerp3([0.45, 0.60, 0.95], [0.20, 0.62, 0.80], sub),
-            ground_color: lerp3([0.20, 0.30, 0.50], [0.06, 0.22, 0.42], sub),
+            fog_color: horizon,
+            light_dir: Vec3::new(-0.25, 0.80, 0.55).normalize(),
+            key_color: [0.92, 0.97, 1.08],
+            sky_color: [0.42, 0.60, 0.95],
+            ground_color: [0.12, 0.30, 0.46],
             point_pos,
             point_col,
         };
         self.renderer
-            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, lit_cam);
+            .begin_frame_env(vp.width as i32, vp.height as i32, &env, view_proj, eye * S);
+        let m = &self.meshes;
+        let rd = &self.renderer;
+        let cx = self.cam_x;
 
-        // Painted sea and sky backdrop.
-        self.renderer.draw_mesh(
-            &self.backdrop_mesh,
-            Mat4::from_translation(w(cam_x, 0.0, 0.0)),
+        // Sky, stars, moon and aurora: far enough away to ride along with the camera.
+        let far = -260.0;
+        rd.draw_mesh(
+            &m.sky,
+            scale
+                * Mat4::from_translation(Vec3::new(cx + 60.0, -1.0, far))
+                * Mat4::from_scale(Vec3::new(900.0, 420.0, 1.0)),
             white,
             0.0,
             1.0,
         );
+        let twinkle = 0.85 + 0.15 * (t * 2.1).sin();
+        for (dx, dy) in [(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+            let span = scene::STAR_SPAN * 2.4;
+            rd.draw_mesh(
+                &m.stars,
+                scale
+                    * Mat4::from_translation(Vec3::new(cx + 60.0 + dx * span, 190.0 + dy * span, far + 2.0))
+                    * Mat4::from_scale(Vec3::splat(2.4)),
+                [twinkle, twinkle, twinkle],
+                0.0,
+                1.0,
+            );
+        }
+        rd.draw_mesh(
+            &m.moon,
+            scale
+                * Mat4::from_translation(Vec3::new(cx + 175.0, 105.0, far + 6.0))
+                * Mat4::from_rotation_y(0.4)
+                * Mat4::from_scale(Vec3::splat(17.0)),
+            white,
+            0.0,
+            0.9,
+        );
+        let drift = (cx * 0.06 + t * 1.5).rem_euclid(scene::AURORA_PERIOD * 3.0);
+        for n in -1..=1 {
+            let x = cx + 60.0 - drift + n as f32 * scene::AURORA_PERIOD * 3.0;
+            rd.draw_translucent(
+                &m.aurora,
+                scale * Mat4::from_translation(Vec3::new(x, 38.0, far + 10.0)) * Mat4::from_scale(Vec3::splat(3.0)),
+                white,
+                1.0,
+                0.34 + 0.08 * (t * 0.7 + n as f32).sin(),
+            );
+        }
+        // Santa crosses the sky every so often.
+        let sweep = (t * 0.035).fract();
+        rd.draw_mesh(
+            &m.sleigh,
+            scale
+                * Mat4::from_translation(Vec3::new(
+                    cx - 260.0 + sweep * 700.0,
+                    78.0 + (t * 0.9).sin() * 2.0,
+                    -190.0,
+                ))
+                * Mat4::from_rotation_z(0.07)
+                * Mat4::from_scale(Vec3::splat(5.0)),
+            white,
+            0.2,
+            0.6,
+        );
+        // Icebergs on the horizon, half as fast as the wave goes by.
+        let berg_shift = cx * 0.5;
+        let base = ((cx - berg_shift) / scene::BERG_PERIOD).floor();
+        for n in -1..=2 {
+            let x = berg_shift + (base + n as f32) * scene::BERG_PERIOD;
+            rd.draw_mesh(
+                &m.bergs,
+                scale * Mat4::from_translation(Vec3::new(x, 0.0, -150.0)),
+                white,
+                0.2,
+                0.55,
+            );
+        }
+        // Open sea out to the horizon.
+        rd.draw_mesh(
+            &m.quad,
+            scale
+                * Mat4::from_translation(Vec3::new(cx + 60.0, -0.05, -90.0))
+                * Mat4::from_rotation_x(-TAU / 4.0)
+                * Mat4::from_scale(Vec3::new(1400.0, 360.0, 1.0)),
+            [0.03, 0.13, 0.27],
+            0.0,
+            0.6,
+        );
 
-        // Stars, brighter at upper altitudes.
-        if cam_y + view_h > 0.0 {
-            let b = 0.5 + 0.5 * smoothstep(12.0, 110.0, cam_y);
-            let tw = b * (0.9 + 0.1 * (t * 2.2).sin());
-            let par = 0.04;
-            let sx = cam_x - (cam_x * par).rem_euclid(scene::STAR_SPAN);
-            let sy = cam_y - (cam_y * par).rem_euclid(scene::STAR_SPAN);
-            for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                let (x, y) = (sx + dx * scene::STAR_SPAN, sy + dy * scene::STAR_SPAN);
-                if (x - cam_x).abs() > view_w + scene::STAR_SPAN * 0.5
-                    || (y - cam_y).abs() > view_h + scene::STAR_SPAN * 0.5
-                {
-                    continue;
+        // The wave, skinned as it stands this frame.
+        let built = scene::build_wave(sim, cx - 46.0, cx + 210.0, t);
+        let uploaded = [&built.water, &built.lip, &built.veil].map(|d| rd.upload_mesh(d));
+        if let [Ok(water), Ok(lip), Ok(veil)] = uploaded {
+            rd.draw_mesh(&water, scale, white, 0.55, 0.42);
+            rd.draw_mesh(&lip, scale, white, 0.3, 0.92);
+
+            // Floes on the flat water in front, with penguins that hop as the yeti goes by.
+            let spacing = 44.0;
+            let first = ((cx - 60.0) / spacing).floor() as i32;
+            for n in first..first + 6 {
+                let h = (n as f32 * 12.9898).sin() * 43_758.547;
+                let (h1, h2) = (h.fract().abs(), (h * 1.7).fract().abs());
+                let at = Vec3::new(n as f32 * spacing + h1 * 20.0, 0.25, 13.0 + h2 * 9.0);
+                let bob = (t * 1.3 + n as f32).sin() * 0.12;
+                rd.draw_mesh(
+                    &m.floe,
+                    scale * Mat4::from_translation(at + Vec3::Y * bob) * Mat4::from_rotation_y(h1 * TAU),
+                    white,
+                    0.4,
+                    0.3,
+                );
+                if n.rem_euclid(2) == 0 {
+                    let near = 1.0 - ((at.x - pos.x).abs() / 16.0).clamp(0.0, 1.0);
+                    let hop = (t * 11.0 + n as f32).sin().abs() * 0.8 * near;
+                    rd.draw_mesh(
+                        &m.penguin,
+                        scale * Mat4::from_translation(at + Vec3::Y * (bob + hop)) * Mat4::from_scale(Vec3::splat(1.5)),
+                        white,
+                        0.3,
+                        0.25,
+                    );
                 }
-                self.renderer.draw_mesh(
-                    &self.stars_mesh,
-                    Mat4::from_translation(w(x, y, scene::BACK_Z + 0.5)),
-                    [tw, tw, tw],
+            }
+
+            // The yeti and its board.
+            let shown = sim.phase != Phase::Lineup && sim.phase != Phase::Done || r.fell.is_none();
+            if shown {
+                let right = forward.cross(up).normalize();
+                let basis = Mat4::from_mat3(Mat3::from_cols(forward, up, right));
+                let squash = 1.0 - 0.22 * (1.0 - (self.since_landing / 0.25).clamp(0.0, 1.0));
+                let model = scale
+                    * Mat4::from_translation(pos)
+                    * basis
+                    * Mat4::from_scale(Vec3::new(YETI_SCALE, YETI_SCALE * squash, YETI_SCALE));
+                // A pale outline keeps the yeti readable against foam and night sea alike.
+                rd.draw_outline(&m.yeti, model * Mat4::from_scale(Vec3::splat(1.07)), [0.02, 0.05, 0.14]);
+                rd.draw_mesh(&m.board, model, white, 0.5, 0.3);
+                rd.draw_mesh(&m.yeti, model, white, 0.25, 0.3);
+            }
+            // In the air: a shadow on the lip where the yeti will come down.
+            if let Some(air) = &r.air {
+                let left = air.time_left();
+                let land_x = r.x + air.vx * left;
+                let face = sim.face_at(land_x).max(0.3);
+                let p = shape::face_point(face, face * 0.93);
+                let (_, out) = shape::face_frame(face, face * 0.93);
+                let size = 1.0 + 0.5 * (air.y / 4.0).min(1.5);
+                let turn = Quat::from_rotation_arc(Vec3::Y, out);
+                rd.draw_translucent(
+                    &m.blob,
+                    scale
+                        * Mat4::from_translation(Vec3::new(land_x, p.y, p.x) + out * 0.1)
+                        * Mat4::from_quat(turn)
+                        * Mat4::from_scale(Vec3::new(size * 1.6, 1.0, size)),
+                    // Dark while the spins asked for still fit, red once they do not.
+                    if air.spin_left() > left + 0.02 {
+                        [0.9, 0.1, 0.1]
+                    } else {
+                        [0.0, 0.02, 0.08]
+                    },
+                    0.6,
+                    0.5,
+                );
+            }
+
+            for s in &self.sparks {
+                let k = (s.life / s.max_life).clamp(0.0, 1.0);
+                rd.draw_mesh(
+                    &m.spark,
+                    scale
+                        * Mat4::from_translation(s.pos)
+                        * Mat4::from_scale(Vec3::splat(s.size * (0.4 + 0.6 * k) * 6.0)),
+                    s.col,
                     0.0,
                     1.0,
                 );
             }
-        }
-
-        // The Moon (110 m) and Santa's sleigh (175 m) mark the upper landmarks.
-        let moon_y = LANDMARKS[2].0 + 8.0;
-        if (moon_y - cam_y).abs() < view_h + 20.0 {
-            let m = Mat4::from_translation(w(cam_x * 0.9 + 14.0, moon_y, -27.0))
-                * Mat4::from_rotation_y(0.4)
-                * Mat4::from_scale(Vec3::splat(11.0));
-            self.renderer.draw_mesh(&self.moon_mesh, m, white, 0.0, 0.85);
-        }
-        let sleigh_y = LANDMARKS[3].0 + 6.0;
-        if (sleigh_y - cam_y).abs() < view_h + 12.0 {
-            let sweep = ((t * 0.12).fract() - 0.5) * 2.0 * (view_w + 30.0);
-            let m = Mat4::from_translation(w(cam_x + sweep, sleigh_y + (t * 1.1).sin() * 0.8, -7.0))
-                * Mat4::from_rotation_z(0.08 + 0.05 * (t * 1.1).cos())
-                * Mat4::from_scale(Vec3::splat(1.5));
-            self.renderer.draw_mesh(&self.sleigh_mesh, m, white, 0.3, 0.35);
-        }
-
-        let sea_visible = cam_y - view_h < 14.0 && cam_y + view_h > -4.0;
-
-        // Icebergs along the horizon.
-        if sea_visible {
-            let parallax = 0.5;
-            let base = (cam_x * (1.0 - parallax) / scene::BERG_PERIOD).floor();
-            for n in -1..=1 {
-                let x = cam_x * parallax + (base + n as f32) * scene::BERG_PERIOD;
-                self.renderer.draw_mesh(
-                    &self.berg_mesh,
-                    Mat4::from_translation(w(x, 0.0, 0.0)),
-                    white,
-                    0.2,
-                    0.12,
-                );
-            }
-        }
-
-        // Clouds through the Cloud Deck band (22 m).
-        if cam_y + view_h > 8.0 && cam_y - view_h < 72.0 {
-            let period = 44.0;
-            let (lo, hi) = (
-                ((cam_x - view_w - 10.0) / period).floor() as i32,
-                ((cam_x + view_w + 10.0) / period).floor() as i32,
-            );
-            for tile in lo..=hi {
-                let mut rng = Lcg((tile as u32).wrapping_mul(0x9E37_79B9) ^ 0xC10D_0001 | 1);
-                rng.next();
-                for _ in 0..2 {
-                    let x = tile as f32 * period + rng.next() * period + (t * 0.3).sin();
-                    let y = 14.0 + rng.next() * 44.0;
-                    let z = -6.0 - rng.next() * 13.0;
-                    let s = 1.0 + rng.next() * 1.8;
-                    if (y - cam_y).abs() > view_h + 8.0 {
-                        continue;
-                    }
-                    let m = Mat4::from_translation(w(x, y, z)) * Mat4::from_scale(Vec3::new(s * 1.3, s * 0.8, s));
-                    self.renderer.draw_mesh(&self.cloud_mesh, m, white, 0.0, 0.35);
-                }
-            }
-        }
-
-        // Ice floes with cheering penguin gallery.
-        if sea_visible {
-            let period = 36.0;
-            let (lo, hi) = (
-                ((cam_x - view_w - 6.0) / period).floor() as i32,
-                ((cam_x + view_w + 6.0) / period).floor() as i32,
-            );
-            for tile in lo..=hi {
-                let mut rng = Lcg((tile as u32).wrapping_mul(0x85EB_CA6B) ^ 0xF10E_0001 | 1);
-                rng.next();
-                let x = tile as f32 * period + 6.0 + rng.next() * 22.0;
-                let z = -4.6 - rng.next() * 3.5;
-                let fy = 0.28 + (t * 1.2 + tile as f32).sin() * 0.1;
-                let tilt = (t * 0.9 + tile as f32 * 2.0).sin() * 0.04;
-                let floe = Mat4::from_translation(w(x, fy, z)) * Mat4::from_rotation_z(tilt);
-                self.renderer.draw_mesh(&self.floe_mesh, floe, white, 0.4, 0.1);
-                let crowd = 1 + (rng.next() * 3.0) as usize;
-                for k in 0..crowd {
-                    let kx = -1.2 + k as f32 * 1.1 + rng.next() * 0.3;
-                    let hop = if self.cheer > 0.0 {
-                        (t * 12.0 + k as f32 * 1.9 + tile as f32).sin().abs() * 0.7
-                    } else {
-                        (t * 2.0 + k as f32 * 2.3).sin().max(0.0) * 0.06
-                    };
-                    let look = ((yeti.x - x) * 0.08).clamp(-0.7, 0.7);
-                    let m =
-                        floe * Mat4::from_translation(Vec3::new(kx, hop, 0.2 * k as f32)) * Mat4::from_rotation_y(look);
-                    self.renderer.draw_mesh(&self.penguin_mesh, m, white, 0.2, 0.15);
-                }
-            }
-        }
-
-        // Fish schools under the surface.
-        if cam_y - view_h < -1.0 {
-            let period = 24.0;
-            let (lo, hi) = (
-                ((cam_x - half_w - 14.0) / period).floor() as i32,
-                ((cam_x + half_w + 14.0) / period).floor() as i32,
-            );
-            for tile in lo..=hi {
-                let mut rng = Lcg((tile as u32).wrapping_mul(0xC2B2_AE35) ^ 0xF15B_0001 | 1);
-                rng.next();
-                let school_y = -3.0 - rng.next() * rng.next() * 60.0;
-                let dir = if rng.next() > 0.5 { 1.0 } else { -1.0 };
-                let kind = (rng.next() * 3.0) as usize % 3;
-                let z = -3.0 - rng.next() * 5.0;
-                if (school_y - cam_y).abs() > half_h * 1.3 + 4.0 {
-                    continue;
-                }
-                for k in 0..5 {
-                    let off = rng.next();
-                    let fx = tile as f32 * period + ((off + t * 0.05 * dir).rem_euclid(1.0)) * period;
-                    let fy = school_y + (rng.next() - 0.5) * 3.0 + (t * 2.0 + k as f32).sin() * 0.15;
-                    let m = Mat4::from_translation(w(fx, fy, z - k as f32 * 0.3))
-                        * Mat4::from_rotation_y(if dir > 0.0 { 0.0 } else { PI })
-                        * Mat4::from_rotation_y((t * 6.0 + k as f32).sin() * 0.25)
-                        * Mat4::from_scale(Vec3::splat(0.9));
-                    self.renderer.draw_mesh(&self.fish_meshes[kind], m, white, 0.3, 0.45);
-                }
-            }
-        }
-
-        // Swell behind the yeti.
-        let wave_tiles = |offset: f32| -> (i32, i32, f32) {
-            let lo = ((cam_x - view_w - offset) / scene::WAVE_PERIOD).floor() as i32 - 1;
-            let hi = ((cam_x + view_w - offset) / scene::WAVE_PERIOD).floor() as i32 + 1;
-            (lo, hi, offset)
-        };
-        if sea_visible {
-            let (lo, hi, off) = wave_tiles((t * 0.9).rem_euclid(scene::WAVE_PERIOD));
-            for i in lo..=hi {
-                let m = Mat4::from_translation(w(
-                    i as f32 * scene::WAVE_PERIOD + off,
-                    0.12 + (t * 1.3).sin() * 0.05,
-                    -3.0,
-                ));
-                self.renderer.draw_mesh(&self.wave_back_mesh, m, white, 0.0, 0.8);
-            }
-        }
-
-        let grow = (half_h / 8.5).powf(0.62);
-        let ret_grow = grow.min(1.65);
-
-        // --- Procedural Star Rails (beam segments, golden lip zone, star crystals, lock-on reticles) ---
-        let active_rail_id = match motion {
-            MotionState::Rail { rail_id } => Some(rail_id),
-            _ => None,
-        };
-        let capture_tol = self.sim.rail_capture_tol();
-        let blocked = self.sim.is_mid_flip_blocked() || self.sim.affix_lockout > 0.0;
-        // How near a rail has to be before its reticle starts homing in.
-        let look = (13.0 + 0.35 * vel.length()).min(30.0);
-
-        for rail in &self.sim.rails {
-            if rail.max.x < cam_x - half_w - 16.0
-                || rail.min.x > cam_x + half_w + 26.0
-                || rail.max.y < cam_y - half_h - 10.0
-                || rail.min.y > cam_y + half_h + 10.0
-            {
-                continue;
-            }
-
-            let is_active = active_rail_id == Some(rail.id);
-            let tier_col = RAIL_TIER_COLORS[(rail.tier as usize).min(RAIL_TIER_COLORS.len() - 1)];
-            let dim = if rail.ridden && !is_active { 0.42 } else { 1.0 };
-            let lip_pulse = 0.78 + 0.22 * (t * if is_active { 14.0 } else { 6.5 }).sin();
-            let lip_s = rail.lip_s();
-
-            let rail_thick = (0.95 + 0.14 * rail.tier as f32) * grow.clamp(1.0, 2.0);
-            // Thunder Rails crackle: every stretch flickers between two electric colours, and a
-            // jagged bolt jitters along the beam.
-            let crackle = (t * 22.0).floor();
-            for (i, (pair, &s0)) in rail.points().windows(2).zip(rail.point_lengths()).enumerate() {
-                let d = pair[1] - pair[0];
-                let in_lip = s0 >= lip_s - 0.01;
-                let body = if rail.charged {
-                    let flick = ((i as f32 * 12.9898 + crackle * 78.233).sin() * 43_758.547)
-                        .fract()
-                        .abs();
-                    if !rail.ridden || is_active {
-                        let off = (flick - 0.5) * 2.4 * rail_thick;
-                        let n = Vec2::new(-d.y, d.x).normalize_or_zero() * off;
-                        let bolt = Mat4::from_translation(w(pair[0].x + n.x, pair[0].y + n.y, 0.1))
-                            * Mat4::from_rotation_z(d.y.atan2(d.x) + (flick - 0.5) * 0.5)
-                            * Mat4::from_scale(Vec3::new(d.length(), rail_thick * 0.3, rail_thick * 0.3));
-                        self.renderer
-                            .draw_mesh(&self.rail_seg_mesh, bolt, [1.0, 1.0, 0.9], 0.0, 1.0);
-                    }
-                    lerp3(THUNDER_B, THUNDER_A, flick)
-                } else {
-                    tier_col
-                };
-                let col = if in_lip {
-                    let g = lerp3(body, RAIL_LIP_GOLD, 0.72 + 0.28 * lip_pulse);
-                    [g[0] * dim, g[1] * dim, g[2] * dim]
-                } else {
-                    [body[0] * dim, body[1] * dim, body[2] * dim]
-                };
-                let glow = if in_lip { 0.95 * dim } else { 0.78 * dim };
-                // A hair of overlap hides the joints on tight loops.
-                let m = Mat4::from_translation(w(pair[0].x, pair[0].y, -0.22))
-                    * Mat4::from_rotation_z(d.y.atan2(d.x))
-                    * Mat4::from_scale(Vec3::new(d.length() + 0.12, rail_thick, rail_thick));
-                self.renderer.draw_mesh(&self.rail_seg_mesh, m, col, 0.25, glow);
-            }
-
-            // The white-hot Mega Lip tip, laid over the end of the gold and strobing.
-            if !rail.ridden || is_active {
-                let strobe = 0.5 + 0.5 * (t * if is_active { 26.0 } else { 11.0 }).sin();
-                let hot = lerp3(RAIL_TIP_HOT, [1.0, 1.0, 1.0], strobe);
-                // At speed the tip of the rail being ridden reaches further back.
-                let tip_s = if is_active {
-                    rail.tip_s_at(self.sim.rail_speed)
-                } else {
-                    rail.tip_s()
-                };
-                let len = rail.len();
-                const TIP_SEGS: usize = 4;
-                for k in 0..TIP_SEGS {
-                    let a = rail.point_at(tip_s + (len - tip_s) * k as f32 / TIP_SEGS as f32);
-                    let b = rail.point_at(tip_s + (len - tip_s) * (k + 1) as f32 / TIP_SEGS as f32);
-                    let d = b - a;
-                    let m = Mat4::from_translation(w(a.x, a.y, -0.1))
-                        * Mat4::from_rotation_z(d.y.atan2(d.x))
-                        * Mat4::from_scale(Vec3::new(d.length() + 0.1, rail_thick * 1.5, rail_thick * 1.5));
-                    self.renderer.draw_mesh(&self.rail_seg_mesh, m, hot, 0.2, 1.0);
-                }
-            }
-
-            // A comet: a blazing head on the trailing end, the tail drawn with the translucents.
-            if rail.drift > 0.0 {
-                let head = rail.start();
-                let m = Mat4::from_translation(w(head.x, head.y, -0.3))
-                    * Mat4::from_rotation_z(t * 2.0 + rail.id as f32)
-                    * Mat4::from_scale(Vec3::splat(2.6 * grow.clamp(1.0, 2.4)));
-                self.renderer
-                    .draw_mesh(&self.star_crystal_mesh, m, lerp3(COMET_COL, white, 0.5), 0.1, dim);
-            }
-
-            // Star-crystal posts at each end, one in the heart of every loop, and a pulsing
-            // golden beacon at the tip of the lip.
-            let mut crystals = vec![(rail.start(), false, false), (rail.point_at(lip_s), true, false)];
-            crystals.extend(rail.loop_centres().iter().map(|&c| (c, false, false)));
-            crystals.push((rail.end(), true, true));
-            for (i, (at, gold, is_lip_beacon)) in crystals.into_iter().enumerate() {
-                let scale = if is_lip_beacon {
-                    (1.25 + 0.22 * lip_pulse) * grow.clamp(1.0, 2.1)
-                } else {
-                    0.75 * grow.clamp(1.0, 1.9)
-                };
-                let col = if gold {
-                    [RAIL_LIP_GOLD[0] * dim, RAIL_LIP_GOLD[1] * dim, RAIL_LIP_GOLD[2] * dim]
-                } else {
-                    [tier_col[0] * dim, tier_col[1] * dim, tier_col[2] * dim]
-                };
-                let spin = t * if is_lip_beacon { 3.0 } else { 1.2 } + i as f32;
-                let m = Mat4::from_translation(w(at.x, at.y, -0.22))
-                    * Mat4::from_rotation_z(spin)
-                    * Mat4::from_scale(Vec3::splat(scale));
-                self.renderer.draw_mesh(
-                    &self.star_crystal_mesh,
-                    m,
-                    col,
-                    0.1,
-                    if is_lip_beacon { 0.98 * dim } else { 0.84 * dim },
-                );
-            }
-
-            // Dynamic Star Rail lock-on reticle (ONLY during Phase::Heat when snapping is active!).
-            if phase == Phase::Heat && motion == MotionState::Air && !rail.ridden {
-                let catch_end = (rail.len() - RAIL_CATCH_END_MARGIN).max(0.0);
-                let (near_s, near_dist) = rail.nearest(yeti, catch_end);
-                let in_range = near_dist <= capture_tol;
-
-                // Ballistic arc preview ~0.75 s ahead for clear advance telegraphing on fast/steep arcs.
-                let arc_s = (1..=15).find_map(|step| {
-                    let ta = step as f32 * 0.05;
-                    let ahead = yeti + vel * ta - Vec2::Y * (0.5 * gravity_at(yeti.y) * ta * ta);
-                    rail.capture_at(ahead, capture_tol + 2.0).map(|(s, _)| s)
-                });
-
-                let target_s = if in_range {
-                    Some(near_s)
-                } else if arc_s.is_some() {
-                    arc_s
-                } else {
-                    (near_dist <= look).then_some(near_s)
-                };
-                if let Some(target) = target_s.map(|s| rail.point_at(s))
-                    && (target.x - cam_x).abs() <= half_w + 1.5
-                    && target.y <= cam_y + half_h - 1.5 * ret_grow
-                    && target.y >= cam_y - half_h + 1.2 * ret_grow
-                {
-                    let (col, rscale, rot) = if in_range && !blocked {
-                        let pulse = 1.0 + 0.12 * (t * 16.0).sin();
-                        ([1.0, 0.90, 0.24], 1.35 * ret_grow * pulse, t * 2.5)
-                    } else if in_range && blocked {
-                        ([1.0, 0.30, 0.28], 1.45 * ret_grow, 0.0)
-                    } else {
-                        let approach = (near_dist / look).clamp(0.0, 1.0);
-                        ([0.62, 0.96, 1.0], (1.12 + 0.52 * approach) * ret_grow, t * 0.8)
-                    };
-                    let m = Mat4::from_translation(w(target.x, target.y, 0.55))
-                        * Mat4::from_rotation_z(rot)
-                        * Mat4::from_scale(Vec3::splat(rscale));
-                    self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.95);
-                }
-            }
-        }
-
-        // The yeti and candy-striped surfboard, scaled cleanly with camera zoom.
-        let tall = 1.0 + self.squash;
-        let wide = 1.0 / tall.max(0.5).sqrt();
-        let board_m = Mat4::from_translation(w(yeti.x, yeti.y, 0.0))
-            * Mat4::from_rotation_z(heading)
-            * Mat4::from_scale(Vec3::splat(grow));
-        self.renderer.draw_mesh(&self.board_mesh, board_m, white, 0.6, 0.3);
-        let yeti_m = board_m
-            * Mat4::from_rotation_z(self.lean * 0.55)
-            * Mat4::from_scale(Vec3::new(wide, tall, wide) * YETI_SCALE);
-        let glow = 0.42 + 0.3 * self.flash;
-        let yeti_tint = if (self.sim.affix_lockout > 0.0 || self.sim.trick_lockout > 0.0) && motion == MotionState::Air
-        {
-            lerp3(white, [1.0, 0.45, 0.40], 0.35)
-        } else {
-            lerp3(white, c_col, 0.3 * self.flash)
-        };
-        self.renderer.draw_mesh(&self.yeti_mesh, yeti_m, yeti_tint, 0.28, glow);
-
-        // Krampus on his rocket sled: hunting, or peeling away after the chase.
-        let krampus_at = if self.sim.krampus.hunting && running {
-            let fuse = self.sim.krampus.fuse;
-            // He bucks and lunges as he closes.
-            let lunge = (1.0 - fuse / 3.0).clamp(0.0, 1.0);
-            let buck = Vec2::new((t * 9.0).sin() * 0.4, (t * 13.0).sin() * (0.5 + 0.6 * lunge));
-            let p = self.sim.krampus.pos + buck;
-            Some((p, (yeti - p).to_angle().clamp(-1.2, 1.2), 1.0 + 0.25 * lunge))
-        } else {
-            self.krampus_exit.map(|(p, v, _)| (p, v.to_angle(), 1.0))
-        };
-        if let Some((kp, tilt, swell)) = krampus_at
-            && (kp.x - cam_x).abs() < half_w + 12.0
-            && (kp.y - cam_y).abs() < half_h + 10.0
-        {
-            let k_scale = 1.5 * grow * swell;
-            let m = Mat4::from_translation(w(kp.x, kp.y, 0.6))
-                * Mat4::from_rotation_z(tilt)
-                * Mat4::from_rotation_x(0.25 * (t * 5.0).sin())
-                * Mat4::from_scale(Vec3::splat(k_scale));
-            let menace = 0.5 + 0.5 * (t * 10.0).sin();
-            self.renderer.draw_mesh(
-                &self.krampus_mesh,
-                m,
-                lerp3(white, [1.0, 0.55, 0.45], 0.4 * menace),
-                0.35,
-                0.30 + 0.2 * menace,
-            );
-            // A hot halo so he reads against the night sky.
-            let halo = Mat4::from_translation(w(kp.x, kp.y + 0.6 * k_scale, 0.2))
-                * Mat4::from_scale(Vec3::splat(3.6 * k_scale));
-            self.renderer
-                .draw_translucent(&self.ring_mesh, halo, [1.0, 0.25, 0.15], 1.0, 0.35 + 0.3 * menace);
-        }
-
-        // Sparks & bubbles.
-        for p in &self.sparks {
-            let frac = (p.ttl / p.max_ttl).clamp(0.0, 1.0);
-            if p.kind == Fx::Bubble {
-                let s = p.scale * (0.5 + 0.5 * frac) * grow;
-                let m = Mat4::from_translation(p.pos - origin) * Mat4::from_scale(Vec3::splat(s));
-                self.renderer.draw_mesh(&self.bubble_mesh, m, p.color, 0.6, 0.7);
-            } else {
-                let s = p.scale * (0.3 + 0.7 * frac) * grow;
-                let rot = Quat::from_euler(glam::EulerRot::YXZ, t * 7.0 + p.spin_phase, t * 5.0 + p.spin_phase, 0.0);
-                let m = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, p.pos - origin);
-                self.renderer.draw_mesh(&self.spark_mesh, m, p.color, 0.1, 0.85);
-            }
-        }
-
-        // Drifting snow above water, slow motes below it.
-        for mote in &mut self.motes {
-            let above = mote.pos.y > 0.0;
-            mote.pos.y += if above { -mote.speed } else { mote.speed * 0.25 } * raw_dt;
-            mote.pos.x += (t * 0.8 + mote.phase).sin() * 0.4 * raw_dt;
-            let (span_x, span_y) = (half_w + 6.0, half_h + 6.0);
-            if mote.pos.x - cam_x > span_x {
-                mote.pos.x -= 2.0 * span_x;
-            } else if mote.pos.x - cam_x < -span_x {
-                mote.pos.x += 2.0 * span_x;
-            }
-            if mote.pos.y - cam_y > span_y {
-                mote.pos.y -= 2.0 * span_y;
-            } else if mote.pos.y - cam_y < -span_y {
-                mote.pos.y += 2.0 * span_y;
-            }
-            if mote.pos.y.abs() < 0.3 || mote.pos.y > 60.0 {
-                continue;
-            }
-            let (tint, s) = if mote.pos.y > 0.0 {
-                ([0.96, 0.98, 1.0], 0.5)
-            } else {
-                ([0.62, 0.95, 1.0], 0.32)
-            };
-            let m = Mat4::from_translation(mote.pos - origin) * Mat4::from_scale(Vec3::splat(s * grow));
-            self.renderer.draw_mesh(&self.spark_mesh, m, tint, 0.0, 0.8);
-        }
-
-        // Swell in front of the yeti.
-        if sea_visible {
-            let (lo, hi, off) = wave_tiles((-t * 1.6).rem_euclid(scene::WAVE_PERIOD) + 4.0);
-            for i in lo..=hi {
-                let m = Mat4::from_translation(w(
-                    i as f32 * scene::WAVE_PERIOD + off,
-                    -0.02 + (t * 1.6 + 1.0).sin() * 0.06,
-                    2.4,
-                ));
-                self.renderer.draw_mesh(&self.wave_front_mesh, m, white, 0.0, 0.9);
-            }
-        }
-
-        // --- Translucent layers ---
-
-        // Zone floors: a faint glowing line where the air changes.
-        for (y, col) in [
-            (JET_STREAM.0, JET_COL),
-            (JET_STREAM.1, JET_COL),
-            (LOW_ORBIT_FLOOR, ORBIT_COL),
-            (COMET_BELT_FLOOR, COMET_COL),
-            (SOLAR_STORM_FLOOR, STORM_COL),
-            (MILKY_WAY_FLOOR, MILKY_COL),
-            (NORTH_STAR_FLOOR, STAR_COL),
-        ] {
-            if (y - cam_y).abs() < half_h + 2.0 {
-                let m = Mat4::from_translation(w(cam_x, y, -1.0))
-                    * Mat4::from_scale(Vec3::new(2.0 * half_w + 60.0, 0.22 * grow, 1.0));
-                self.renderer
-                    .draw_translucent(&self.quad_mesh, m, col, 1.0, 0.20 + 0.06 * (t * 1.7 + y).sin());
-            }
-        }
-
-        // The Jet Stream: long streaks of vapour tearing along the whole band.
-        if cam_y + half_h > JET_STREAM.0 && cam_y - half_h < JET_STREAM.1 {
-            let period = 70.0;
-            let (lo, hi) = (
-                ((cam_x - half_w) / period).floor() as i32 - 2,
-                ((cam_x + half_w) / period).floor() as i32 + 1,
-            );
-            for tile in lo..=hi {
-                for k in 0..4 {
-                    let seed = tile as f32 * 7.13 + k as f32 * 3.71;
-                    let y = JET_STREAM.0 + 4.0 + hash01(seed) * (JET_STREAM.1 - JET_STREAM.0 - 8.0);
-                    if (y - cam_y).abs() > half_h + 2.0 {
-                        continue;
-                    }
-                    let len = 26.0 + 50.0 * hash01(seed + 1.7);
-                    let x =
-                        (tile as f32 + (hash01(seed + 5.3) + t * (0.9 + hash01(seed + 9.1))).fract() * 2.0) * period;
-                    let m = Mat4::from_translation(w(x, y, -1.5 - k as f32))
-                        * Mat4::from_scale(Vec3::new(len, (0.16 + 0.3 * hash01(seed + 2.9)) * grow, 1.0));
-                    self.renderer
-                        .draw_translucent(&self.quad_mesh, m, JET_COL, 1.0, 0.14 + 0.16 * hash01(seed + 4.2));
-                }
-            }
-        }
-
-        // The Solar Storm: forks of lightning flickering on and off all through the band.
-        if cam_y + half_h > SOLAR_STORM_FLOOR && cam_y - half_h < MILKY_WAY_FLOOR {
-            let period = 90.0;
-            let (lo, hi) = (
-                ((cam_x - half_w) / period).floor() as i32 - 1,
-                ((cam_x + half_w) / period).floor() as i32 + 1,
-            );
-            for tile in lo..=hi {
-                for k in 0..3 {
-                    let seed = tile as f32 * 5.31 + k as f32 * 2.17;
-                    // Each fork strikes for a blink, a few times a second.
-                    let strike = (t * (1.3 + hash01(seed + 0.9)) + hash01(seed + 3.3) * 9.0).fract();
-                    if strike > 0.16 {
-                        continue;
-                    }
-                    let x = (tile as f32 + hash01(seed + 5.3)) * period;
-                    let top = SOLAR_STORM_FLOOR + 30.0 + hash01(seed) * (MILKY_WAY_FLOOR - SOLAR_STORM_FLOOR - 40.0);
-                    let mut at = Vec2::new(x, top);
-                    for j in 0..5 {
-                        let fork = seed + j as f32 * 1.9;
-                        let step = Vec2::new((hash01(fork) - 0.5) * 16.0, -(5.0 + 7.0 * hash01(fork + 0.4)));
-                        let mid = at + step * 0.5;
-                        let m = Mat4::from_translation(w(mid.x, mid.y, -2.0))
-                            * Mat4::from_rotation_z(step.y.atan2(step.x))
-                            * Mat4::from_scale(Vec3::new(step.length(), 0.28 * grow, 1.0));
-                        self.renderer.draw_translucent(
-                            &self.quad_mesh,
-                            m,
-                            STORM_COL,
-                            1.0,
-                            0.75 * (1.0 - strike / 0.16),
-                        );
-                        at += step;
-                    }
-                }
-            }
-        }
-
-        // The Milky Way: soft ribbons of starlight drifting across the band.
-        if cam_y + half_h > MILKY_WAY_FLOOR && cam_y - half_h < NORTH_STAR_FLOOR {
-            let mid = 0.5 * (MILKY_WAY_FLOOR + NORTH_STAR_FLOOR);
-            for k in 0..6 {
-                let seed = k as f32 * 4.7;
-                let y = mid + (hash01(seed) - 0.5) * 110.0 + (t * 0.3 + seed).sin() * 3.0;
-                let thick = (7.0 + 16.0 * hash01(seed + 1.3)) * (1.0 + 0.1 * (t * 0.5 + seed).sin());
-                let m = Mat4::from_translation(w(cam_x, y, -6.0 - k as f32))
-                    * Mat4::from_rotation_z(0.02 * (hash01(seed + 2.9) - 0.5))
-                    * Mat4::from_scale(Vec3::new(2.0 * half_w + 80.0, thick, 1.0));
-                self.renderer
-                    .draw_translucent(&self.quad_mesh, m, MILKY_COL, 1.0, 0.035 + 0.03 * hash01(seed + 6.1));
-            }
-        }
-
-        // The North Star: a slow blaze of rays hanging at the top of the sky.
-        let star_y = NORTH_STAR_FLOOR + 75.0;
-        if (star_y - cam_y).abs() < half_h + 70.0 {
-            // So far off that it never drifts: it hangs in the same part of the sky all heat.
-            let x = cam_x + 0.45 * half_w;
-            let pulse = 1.0 + 0.08 * (t * 1.3).sin();
-            for k in 0..4 {
-                let (len, thick) = if k % 2 == 0 { (120.0, 1.6) } else { (60.0, 1.0) };
-                let m = Mat4::from_translation(w(x, star_y, -20.0))
-                    * Mat4::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_4 + 0.05 * (t * 0.4).sin())
-                    * Mat4::from_scale(Vec3::new(len * pulse, thick * pulse, 1.0));
-                self.renderer.draw_translucent(&self.quad_mesh, m, STAR_COL, 1.0, 0.5);
-            }
-            let core = Mat4::from_translation(w(x, star_y, -20.0))
-                * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4)
-                * Mat4::from_scale(Vec3::splat(9.0 * pulse));
-            self.renderer.draw_translucent(&self.quad_mesh, core, white, 1.0, 0.9);
-        }
-
-        // Comet tails: tapering plumes streaming back from each comet's head, hot at the core.
-        for rail in self.sim.rails.iter().filter(|r| r.drift > 0.0) {
-            let head = rail.start();
-            if head.x < cam_x - half_w - 10.0
-                || head.x > cam_x + half_w + 140.0
-                || (head.y - cam_y).abs() > half_h + 12.0
-            {
-                continue;
-            }
-            for (k, (len, thick, alpha)) in [
-                (18.0, 2.6, 0.5),
-                (40.0, 1.7, 0.4),
-                (75.0, 1.0, 0.3),
-                (120.0, 0.45, 0.22),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let flick = 0.85 + 0.15 * (t * 9.0 + rail.id as f32 + k as f32 * 2.1).sin();
-                let m = Mat4::from_translation(w(head.x - len * 0.5 * flick, head.y, -0.5 - 0.1 * k as f32))
-                    * Mat4::from_scale(Vec3::new(len * flick, thick * grow.clamp(1.0, 2.2), 1.0));
-                self.renderer.draw_translucent(
-                    &self.quad_mesh,
-                    m,
-                    lerp3(white, COMET_COL, 0.3 + 0.2 * k as f32),
+            // Snow drifting through.
+            for f in &self.flakes {
+                let x = cx - 30.0 + (f.pos.x - cx * 0.9).rem_euclid(90.0);
+                let y = (f.pos.y - t * f.speed).rem_euclid(26.0);
+                let z = f.pos.z + (t * 0.8 + f.phase).sin() * 0.8;
+                rd.draw_mesh(
+                    &m.spark,
+                    scale * Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::splat(0.55)),
+                    [0.9, 0.96, 1.0],
+                    0.0,
                     1.0,
-                    alpha,
                 );
             }
-        }
 
-        // Speed lines: past cruising pace the sky itself starts streaking by, along the
-        // direction of travel, thicker and longer the faster the yeti goes.
-        let rush = if running && motion != MotionState::Water {
-            smoothstep(50.0, RUSH_SPEED, speed)
-        } else {
-            0.0
-        };
-        if rush > 0.01 {
-            let dir = vel.normalize_or_zero();
-            let side = Vec2::new(-dir.y, dir.x);
-            let span = 2.3 * half_w.max(half_h);
-            let roll = Mat4::from_rotation_z(dir.y.atan2(dir.x));
-            for i in 0..28 {
-                let seed = i as f32 * 1.37;
-                let phase = (hash01(seed) + self.rush_phase * (0.7 + 0.9 * hash01(seed + 3.1)) / span).fract();
-                let at =
-                    Vec2::new(cam_x, cam_y) + dir * ((0.5 - phase) * span) + side * ((hash01(seed + 6.7) - 0.5) * span);
-                // Keep a clear pocket around the yeti so the lines frame it instead of hiding it.
-                if (at - yeti).length() < 2.5 * grow {
-                    continue;
-                }
-                let len = (5.0 + 0.16 * speed) * (0.6 + 0.8 * hash01(seed + 8.3)) * grow.min(3.0) * 0.6;
-                let m = Mat4::from_translation(w(at.x, at.y, 1.2))
-                    * roll
-                    * Mat4::from_scale(Vec3::new(len, 0.07 * grow, 1.0));
-                self.renderer.draw_translucent(
-                    &self.quad_mesh,
-                    m,
-                    [0.86, 0.96, 1.0],
-                    1.0,
-                    rush * (0.10 + 0.22 * hash01(seed + 2.2)),
-                );
+            // The thrown lip goes on last: everything inside the tube shows through it.
+            rd.draw_translucent(&veil, scale, white, 0.55, 0.5);
+            for mesh in [water, lip, veil] {
+                rd.delete_mesh(mesh);
             }
         }
-
-        // Northern lights around Landmark 1 (55 m).
-        let aurora_y = LANDMARKS[1].0 - 8.0;
-        if cam_y + view_h > aurora_y - 12.0 && cam_y - view_h < aurora_y + 80.0 {
-            let parallax = 0.8;
-            let base = (cam_x * (1.0 - parallax) / scene::AURORA_PERIOD).floor();
-            for n in -1..=1 {
-                let x = cam_x * parallax + (base + n as f32) * scene::AURORA_PERIOD;
-                self.renderer.draw_translucent(
-                    &self.aurora_mesh,
-                    Mat4::from_translation(w(x, aurora_y + (t * 0.7).sin() * 1.5, 0.0)),
-                    white,
-                    0.96,
-                    0.12 + 0.03 * (t * 1.4).sin(),
-                );
-            }
-        }
-
-        // Shafts of moonlight slanting down through shallow water.
-        if cam_y - half_h < -1.0 && cam_y + half_h > -34.0 {
-            let period = 9.0;
-            let par = 0.7;
-            let base = (cam_x * (1.0 - par) / period).floor();
-            let n = (half_w / period).ceil() as i32 + 2;
-            for i in -n..=n {
-                let k = base + i as f32;
-                let x = cam_x * par + k * period + (k * 12.9898).sin() * 3.0;
-                let width = 0.8 + ((k * 7.31).sin() * 0.5 + 0.5) * 1.6;
-                let m = Mat4::from_translation(w(x, -15.0, -2.0))
-                    * Mat4::from_rotation_z(0.22)
-                    * Mat4::from_scale(Vec3::new(width, 31.0, 1.0));
-                let a = 0.035 + 0.02 * (t * 0.8 + k).sin();
-                self.renderer
-                    .draw_translucent(&self.quad_mesh, m, [0.55, 0.95, 1.0], 1.0, a);
-            }
-        }
-
-        // Translucent polar sea overlay.
-        if cam_y - half_h < 0.5 {
-            let m = Mat4::from_translation(w(cam_x, -400.0, 3.0))
-                * Mat4::from_scale(Vec3::new(2.0 * half_w + 60.0, 800.0, 1.0));
-            self.renderer
-                .draw_translucent(&self.quad_mesh, m, [0.10, 0.46, 0.66], 0.9, 0.26);
-        }
-
-        // Surface ripples.
-        for r in &self.ripples {
-            let age = 1.0 - r.ttl / 0.7;
-            let s = r.size * (0.4 + 1.6 * age);
-            let m = Mat4::from_translation(w(r.pos.x, 0.05, 2.6)) * Mat4::from_scale(Vec3::new(s, s * 0.22, 1.0));
-            self.renderer
-                .draw_translucent(&self.ring_mesh, m, [0.95, 1.0, 1.0], 1.0, 0.7 * (1.0 - age));
-        }
-
-        // Water Skim approach ring on y = 0 during descent (ONLY during Phase::Heat!).
-        if phase == Phase::Heat
-            && motion == MotionState::Air
-            && vel.y < -0.5
-            && self.sim.arc_apex >= 3.5
-            && yeti.y > 0.1
-        {
-            let tts = self.sim.time_to_splash();
-            if tts <= 0.85 || yeti.y <= 24.0 {
-                let sx = yeti.x + vel.x * tts;
-                let can_skim = self.sim.can_snap_skim_now();
-                let in_zone = tts <= SKIM_TIME_WINDOW || yeti.y <= self.sim.skim_capture_height();
-                let (col, alpha, scale) = if can_skim {
-                    let pulse = 1.0 + 0.16 * (t * 18.0).sin();
-                    (
-                        lerp3([0.35, 1.0, 0.92], RAIL_LIP_GOLD, 0.5 + 0.5 * (t * 14.0).sin()),
-                        0.95,
-                        2.6 * ret_grow * pulse,
-                    )
-                } else if in_zone && blocked {
-                    ([1.0, 0.30, 0.26], 0.85, 2.4 * ret_grow)
-                } else {
-                    let closeness = 1.0 - (tts / 0.85).min(yeti.y / 24.0).clamp(0.0, 1.0);
-                    (
-                        [0.55, 0.94, 1.0],
-                        0.35 + 0.42 * closeness,
-                        (3.2 - 1.0 * closeness) * ret_grow,
-                    )
-                };
-                let m =
-                    Mat4::from_translation(w(sx, 0.10, 2.7)) * Mat4::from_scale(Vec3::new(scale, scale * 0.28, 1.0));
-                self.renderer.draw_translucent(&self.ring_mesh, m, col, 1.0, alpha);
-                if can_skim {
-                    let rm = Mat4::from_translation(w(sx, 0.65, 2.75)) * Mat4::from_scale(Vec3::splat(1.25 * ret_grow));
-                    self.renderer.draw_overlay(&self.reticle_mesh, rm, col, 0.9);
-                }
-            }
-        }
-
-        // Active Water Skim shifting ring under the board: Cyan -> Pulsing Gold Crest -> Flashing Red Danger!
-        if running && motion == MotionState::Skim {
-            let st = self.sim.skim_time;
-            let max_t = self.sim.max_skim_time();
-            let (col, pulse_scale, alpha) = if st >= max_t - 0.16 {
-                let flash = if (t * 28.0).sin() > 0.0 { 1.0 } else { 0.4 };
-                ([1.0, 0.24, 0.22], 2.9 + 0.4 * flash, 0.95)
-            } else if st >= SKIM_CREST_START && st <= SKIM_CREST_END.min(max_t) {
-                let p = 0.5 + 0.5 * (t * 18.0).sin();
-                (RAIL_LIP_GOLD, 2.6 + 0.5 * p, 0.95)
-            } else {
-                ([0.32, 0.96, 1.0], 2.3, 0.78)
-            };
-            let m = Mat4::from_translation(w(yeti.x, 0.12, 2.7))
-                * Mat4::from_scale(Vec3::new(pulse_scale * grow, pulse_scale * 0.30 * grow, 1.0));
-            self.renderer.draw_translucent(&self.ring_mesh, m, col, 1.0, alpha);
-        }
-
-        // Yeti air halos: Spin & Stick timing ring (Cyan -> Gold + Reticle -> Danger),
-        // Apex Zenith halo, Affix Stance reticle, and Lockout warning ring.
-        if running && motion == MotionState::Air {
-            if self.sim.flipping {
-                let danger = self.sim.time_to_splash() < 0.44 || self.sim.spin_turns() >= MAX_TRICK_SPINS as f32 + 0.08;
-                if let Some((_spins, perfect)) = self.sim.trick_stick_zone() {
-                    // Gold Stick window! Crisp pulsing ring + 4-corner stick reticle.
-                    let pulse = 1.0 + 0.14 * (t * 22.0).sin();
-                    let col = if danger && (t * 26.0).sin() > 0.0 {
-                        [1.0, 0.36, 0.26]
-                    } else {
-                        RAIL_LIP_GOLD
-                    };
-                    let ring_s = (if perfect { 2.35 } else { 2.15 }) * grow * pulse;
-                    let rm = Mat4::from_translation(w(yeti.x, yeti.y, 0.35)) * Mat4::from_scale(Vec3::splat(ring_s));
-                    self.renderer
-                        .draw_translucent(&self.ring_mesh, rm, col, 1.0, if perfect { 0.95 } else { 0.80 });
-                    let ret_s = (if perfect { 1.65 } else { 1.48 }) * ret_grow * pulse;
-                    let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.50))
-                        * Mat4::from_rotation_z(heading)
-                        * Mat4::from_scale(Vec3::splat(ret_s));
-                    self.renderer.draw_overlay(&self.reticle_mesh, m, col, 0.95);
-                } else {
-                    // Building spin: contracting cyan ring tightening toward the Gold Stick beat!
-                    let frac = self.sim.spin_turns().fract();
-                    let progress = (frac / (1.0 - STICK_EARLY_TOL)).clamp(0.0, 1.0);
-                    let ring_s = (3.15 - 1.25 * progress) * grow;
-                    let col = if danger { [1.0, 0.32, 0.26] } else { [0.42, 0.96, 1.0] };
-                    let rm = Mat4::from_translation(w(yeti.x, yeti.y, 0.32))
-                        * Mat4::from_rotation_z(heading)
-                        * Mat4::from_scale(Vec3::splat(ring_s));
-                    self.renderer
-                        .draw_translucent(&self.ring_mesh, rm, col, 1.0, 0.40 + 0.32 * progress);
-                }
-            } else if self.sim.reaching() {
-                let s = 1.75 * ret_grow;
-                let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.35))
-                    * Mat4::from_rotation_z(t * 5.0)
-                    * Mat4::from_scale(Vec3::splat(s));
-                self.renderer
-                    .draw_overlay(&self.reticle_mesh, m, [0.55, 1.0, 0.92], 0.9);
-            } else if self.sim.affix_lockout > 0.0 || self.sim.trick_lockout > 0.0 {
-                let lock = self.sim.affix_lockout.max(self.sim.trick_lockout);
-                let s = 2.2 * grow;
-                let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.35)) * Mat4::from_scale(Vec3::splat(s));
-                self.renderer.draw_translucent(
-                    &self.ring_mesh,
-                    m,
-                    [1.0, 0.32, 0.28],
-                    1.0,
-                    0.48 * (lock / 0.55).clamp(0.2, 1.0),
-                );
-            } else if self.sim.trick_poise > 0.0 || self.flash > 0.05 {
-                let s = (2.3 + 0.5 * self.flash) * grow;
-                let m = Mat4::from_translation(w(yeti.x, yeti.y, 0.3))
-                    * Mat4::from_rotation_z(heading)
-                    * Mat4::from_scale(Vec3::splat(s));
-                let a = if self.sim.trick_poise > 0.0 {
-                    0.46
-                } else {
-                    0.5 * self.flash
-                };
-                self.renderer.draw_translucent(&self.ring_mesh, m, c_col, 1.0, a);
-            }
-        }
-
         vp.projector(view_proj)
     }
 }
 
-const YETI_SCALE: f32 = 1.4;
-const GRAVITY_FX: f32 = 16.0;
+/// Whether a pointer event landed on one of the page's own controls rather than the game.
+fn on_control(ev: &PointerEvent) -> bool {
+    ev.target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .is_some_and(|el| matches!(el.closest("button, a, .toy-topbar, .fs-tip"), Ok(Some(_))))
+}
 
 pub fn run() -> Result<(), String> {
     let app = App::build(AppState::new)?;
     let page = app.page.clone();
 
-    // One button: a finger or the mouse held anywhere on the canvas or on the thumb pad...
-    let pad = page.el("surf-pad").ok_or("surf-pad missing")?;
-    for target in [&*page.canvas, &*pad] {
+    // One button: a finger or the mouse held anywhere on the game...
+    {
         let page = page.clone();
-        app.on(target, "pointerdown", move |s, ev: PointerEvent| {
-            ev.prevent_default();
-            ev.stop_propagation();
-            if ev.button() == 0 {
+        app.on_window("pointerdown", move |s, ev: PointerEvent| {
+            if ev.button() == 0 && !on_control(&ev) {
+                ev.prevent_default();
                 s.button_down(format!("pointer:{}", ev.pointer_id()), page.now_ms());
             }
         })?;
